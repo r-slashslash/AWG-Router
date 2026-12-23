@@ -23,11 +23,17 @@ from app.api import telegram  # noqa: E402
 
 MENU = {"host": "203.0.113.5", "exits": (3, 3), "version": "1.24.0", "clients": 4, "online": 2,
         "traffic": ("44,5", "u_gb")}
-STATUS = {"ok": True, "version": "1.24.0", "latest": None, "awg": "3.1", "engine": ("kernel", "3.1.20260812"),
+STATUS = {"ok": True, "version": "1.24.0", "latest": None,
+          "servers": {"awg": {"state": "on", "version": "3.1", "engine": "kernel", "port": 47823},      # 1.27.0: по протоколам
+                      "wg": {"state": "off"}, "socks": {"state": "off"}},
           "v4": "203.0.113.5", "v4_state": "ok", "v6": None,
-          "dns": {"state": "on", "listen": "10.8.1.1", "encrypt": "doh", "queries": 12345, "cached": 8210},
+          "dns": {"state": "on", "names": ["10.8.1.1"], "encrypt": "doh", "queries": 12345, "cached": 8210},
           "uptime": 12 * 86400 + 4 * 3600, "memory": (("412", "u_mb"), ("961", "u_mb")), "online": 2, "total": 4,
           "month": ("12,3", "u_gb"), "cores": 2, "load": "0,14 · 0,11 · 0,09"}   # 1.27.0: ядра и нагрузка CPU
+
+
+# «Состояние» — с 1.27.0 строк столько, сколько включено протоколов: у каждого своё «Онлайн»
+STATUS_SIZES = [(1280, 1426 + i * tgcard.ROW_H) for i in range(3)]
 
 
 def decode(png: bytes):
@@ -120,7 +126,7 @@ class CardTest(unittest.TestCase):
             w, h, _ = self.menu(lang)
             self.assertEqual((w, h), (1280, 800), lang)
             w, h, _ = self.status(lang)
-            self.assertEqual((w, h), (1280, 1334), lang)   # 1.27.0: +2 строки (ядра, нагрузка CPU)
+            self.assertEqual((w, h), (1280, 1426), lang)   # 1.27.0: ядра, нагрузка CPU, серверы WireGuard и SOCKS5
 
     def test_fast_enough_for_one_vcpu(self):
         t = time.perf_counter()
@@ -183,18 +189,19 @@ class CardTest(unittest.TestCase):
         _, _, ok = self.status()
         head = (tgcard.W // 2, tgcard.PAD_Y, tgcard.W - tgcard.PAD_X, tgcard.PAD_Y + 64)
         self.assertGreater(count(ok, tgcard.PILL[True][0], head, tol=6), 2000)
-        _, _, bad = self.status(ok=False, latest="1.25.0", engine=("go",), v6="2001:db8::5",
-                                dns={"state": "on", "listen": "10.8.1.1", "encrypt": "doh", "upstream_error": True})
+        _, _, bad = self.status(ok=False, latest="1.25.0", v6="2001:db8::5",
+                                dns={"state": "on", "names": ["10.8.1.1"], "encrypt": "doh", "upstream_error": True})
         self.assertGreater(count(bad, tgcard.PILL[False][0], head, tol=6), 2000)
         self.assertEqual(count(bad, tgcard.PILL[True][0], head, tol=6), 0)
         top = tgcard.PAD_Y + tgcard.HEAD
         sub = lambda i: row_box(i, tgcard.PAD_X + 40, 700, top)
         self.assertGreater(count(bad, tgcard.BLUE, sub(0)), 100)      # «available 1.25.0»
-        self.assertGreater(count(bad, tgcard.ORANGE, sub(5)), 100)    # «DNS servers don't answer»
+        self.assertGreater(count(bad, tgcard.ORANGE, sub(6)), 100)    # «DNS servers don't answer»
 
     def test_status_missing_values(self):
         """Чего сервер не сообщил (память, время работы, движок, DNS выключен) — «—» или «off», а не ошибка."""
-        self.status(memory=None, uptime=None, engine=None, dns=None, v4=None, v4_state="failed", awg="")
+        self.status(memory=None, uptime=None, dns=None, v4=None, v4_state="failed", servers={
+            "awg": {"state": "on", "version": "", "engine": None, "port": None}, "wg": {"state": None}, "socks": {"state": "off"}})
         self.status(lang="fa", dns={"state": "error"})
         self.status(lang="zh", uptime=59, online=0, total=0)
 
@@ -256,7 +263,7 @@ class BotPictureTest(unittest.TestCase):
         p = self.tg.last("editMessageMedia")
         self.assertEqual(p["message_id"], str(mid))
         self.assertEqual(json.loads(p["media"])["media"], "attach://card")
-        self.assertEqual(decode(p["file"])[:2], (1280, 1334))
+        self.assertIn(decode(p["file"])[:2], STATUS_SIZES)
         self.assertEqual(self.bot._st["pic"], "status")
         self.assertEqual(self.bot._panel_msgs, [mid])
         self.press("sv")
@@ -289,7 +296,7 @@ class BotPictureTest(unittest.TestCase):
     def test_status_command_sends_picture(self):
         self.upd(msg("/status", uid=40))
         p = self.tg.last("sendPhoto")
-        self.assertEqual(decode(p["file"])[:2], (1280, 1334))
+        self.assertIn(decode(p["file"])[:2], STATUS_SIZES)
         self.assertEqual(self.bot._st["pic"], "status")
         self.assertEqual(self.bot._panel_msgs, [self.tg.next_id])
 
@@ -311,7 +318,7 @@ class BotPictureTest(unittest.TestCase):
         with mock.patch.object(notify, "_post", tg):
             self.press("st")
         p = self.tg.last("sendPhoto")
-        self.assertEqual(decode(p["file"])[:2], (1280, 1334))
+        self.assertIn(decode(p["file"])[:2], STATUS_SIZES)
 
 
 class MenuInfoTest(unittest.TestCase):

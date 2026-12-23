@@ -195,6 +195,20 @@ def set_route(st: dict, proto: str, default: str, balance: dict | None = None) -
         rec["balance"] = _clone(balance)
 
 
+def keep_fb(was: dict, rec: dict) -> None:
+    """«По умолчанию» протокола было was, стало rec, и балансировку выключили — запомнить её «Если все выходы недоступны»
+    (balance.fb): выход по умолчанию и резерв балансировки — одно поле, и выбранный вместо неё выход его занял. С этой пометкой
+    балансировку можно вернуть, какой была (бот, routing.balance_back); без неё «Блокировать» молча стало бы резервом нового
+    выхода — часто «Напрямую». У включённой пометки нет (checks.balance)."""
+    b, old = rec.get("balance"), was.get("balance") or {}
+    if not b or b.get("on"):
+        return
+    if old.get("on"):
+        b["fb"] = was["default"]
+    elif "fb" in old:
+        b["fb"] = old["fb"]
+
+
 def drop_route(st: dict, proto: str) -> None:
     """Убрать свою запись протокола: снова туда же, куда AmneziaWG."""
     s = st.get("settings") if isinstance(st.get("settings"), dict) else {}

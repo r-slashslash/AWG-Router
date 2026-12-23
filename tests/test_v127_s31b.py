@@ -932,7 +932,7 @@ class ApiTest(unittest.TestCase):
         self.put(balance={"on": True, "skip": []})
         self.window(["wg"])
         st = panel.store.snapshot()
-        self.assertEqual(protos.route(st, "wg"), {"default": self.x, "balance": {"on": False, "skip": []}})
+        self.assertEqual(protos.route(st, "wg"), {"default": self.x, "balance": {"on": False, "skip": [], "fb": "direct"}})   # 3.2: и её резерв
         self.assertTrue(protos.route(st, "awg")["balance"]["on"])
 
     def test_exit_window_single_protocol(self):

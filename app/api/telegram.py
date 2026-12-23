@@ -9,7 +9,7 @@ import secrets
 import time
 from types import SimpleNamespace
 
-from .. import (checks, config, hostnet, notify,
+from .. import (awgconf, checks, config, hostnet, notify,
                 protos, selfupdate, tgbot)
 from ..checks import bad
 from ..i18n import Msg, msg_of
@@ -146,17 +146,37 @@ _codes: dict[str, tuple[str, float]] = {}       # номер бота (из то
 
 
 # --------------------------------------------------- управление из Telegram
-def set_default_outbound(out: str) -> None:
-    """«Сделать основным» в боте: выход по умолчанию для всех — у всех протоколов (выбор «для чьих клиентов» — этап 3.2);
-    балансировка выключается."""
+def set_default_outbound(out: str, ps: list[str] | None = None) -> bool:
+    """«Сделать по умолчанию» в боте: выход out — «По умолчанию» у клиентов протоколов ps (None — всех включённых), их балансировка
+    выключается; остальные — как были. → сменился ли у кого путь: открытое прежним выходом оборвётся, как из окна «Маршрутизация»
+    (Щ2.05)."""
     def fn(st):
         new = checks.outbound(st, out)
-        for _, rec in protos.routes(st):
-            rec["default"] = new
-            if (rec.get("balance") or {}).get("on"):
-                rec["balance"]["on"] = False
-    routing.mutate_paths(fn)            # открытое прежним выходом — оборвать, как из окна «Маршрутизация» (Щ2.05)
+        shown = routing.switched_on(st)
+        if ps is not None and not set(ps) <= set(shown):
+            bad("err.bad_value")
+        # set_defaults понимает список как кнопки окна выхода: не названный, у кого этот выход уже по умолчанию, ушёл бы «Напрямую»
+        have = [p for p in shown if (r := protos.route(st, p))["default"] == new and not (r.get("balance") or {}).get("on")]
+        routing.set_defaults(st, new, [p for p in shown if ps is None or p in ps or p in have], shown)
+    _, changed = routing.mutate_paths(fn)
     engine.trigger()
+    return changed
+
+
+def balance_back(p: str) -> bool:
+    """«Вернуть балансировку» в боте. → сменился ли у кого путь."""
+    _, changed = routing.mutate_paths(lambda st: routing.balance_back(st, p))
+    engine.trigger()
+    return changed
+
+
+def exit_kind(u: dict) -> str | None:
+    """Чем сервер подключается к выходу: awg | wg | socks — как пометка на его карточке; конфиг не разбирается — None."""
+    try:
+        pc = engine.parsed(u)
+    except awgconf.ConfigError:
+        return None
+    return "socks" if pc.kind == "socks5" else "awg" if pc.version else "wg"
 
 
 def _list_name(lid) -> str:
@@ -182,19 +202,33 @@ def _bot_status() -> dict:
 
 
 def _bot_host_info() -> dict:
-    """Экран бота «Сервер › Состояние»: версия AWG, адреса, время работы, память, ядра и нагрузка CPU хоста."""
-    awg, v4, v6 = "", None, []
+    """Экран бота «Сервер › Состояние»: серверы протоколов (Р23, Р29), адреса, время работы, память, ядра и нагрузка CPU хоста."""
+    sv, v4, v6 = {}, None, []
     try:
         sv = engine.srv.server_view()
-        awg = sv.get("version") or ""
         addrs = sv.get("addrs") or {}
         v4, v6 = addrs.get("v4"), addrs.get("v6") or []
     except Exception as e:  # noqa: BLE001 — сервер не найден: показываем то, что есть
         log.info("bot host info: %s", e)
-    m = engine.module_info()
-    return {"awg": awg, "v4": v4 or engine.public_v4, "v4_state": engine.public_v4_state,
-            "engine": {"server": engine.server_engine, "version": m.get("version") if m.get("loaded") else None},
-            "v6": v6[0] if v6 else None, "dns": engine.dns_view(),
+    st = store.snapshot()
+    states = engine.server_states()
+    wg, sx = sv.get("wg") or {}, sv.get("socks") or {}
+    servers = {
+        "awg": {"version": sv.get("version") or "", "port": sv.get("port")},
+        "wg": {"port": wg.get("port")},
+        "socks": {"port": sx.get("port"), "accept": protos.socks_accept(st), "online": int(sx.get("online") or 0)}}
+    for p, v in servers.items():
+        # цели нет вовсе — о серверах проход ничего не знает: выключенные — по настройкам, остальные лежат
+        v["state"] = states.get(p) or ("down" if protos.is_on(st, p) else "off")
+        if p in protos.CONFIGS and v["state"] == "on":
+            v["engine"] = engine.link_engine(p)
+    dns = engine.dns_view()
+    if dns:
+        # адреса, которые стоят в конфигах клиентов, — включённых серверов VPN; listen в режиме контейнера — адрес маршрутизатора в связи
+        addrs = dns.get("addrs") or {}
+        dns = {**dns, "names": list(dict.fromkeys(a for p in protos.CONFIGS if servers[p]["state"] != "off" and (a := addrs.get(p))))}
+    return {"servers": servers, "v4": v4 or engine.public_v4, "v4_state": engine.public_v4_state,
+            "v6": v6[0] if v6 else None, "dns": dns,
             "uptime": hostnet.uptime(), "memory": hostnet.memory(),
             "cores": os.cpu_count(), "load": hostnet.loadavg()}
 
@@ -240,6 +274,12 @@ bot_ops = SimpleNamespace(
     invite=lambda pk: clients.bot_invite(next(iter(store.peek(lambda st: [
         k for k, v in st.get("shares", {}).items() if v.get("pk") == pk])), "")),
     set_default=set_default_outbound,
+    protos_on=routing.switched_on,
+    can_balance_back=routing.can_balance_back,
+    balance_back=balance_back,
+    exit_kind=exit_kind,
+    exit_reverse=engine.reverse,
+    set_client_out=clients.set_client_out,
     probe=engine.probe,
     trace=lambda target: routing.trace_target(None, target),
     list_name=_list_name,

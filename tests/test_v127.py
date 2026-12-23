@@ -25,7 +25,7 @@ class BotStatusTextTest(unittest.TestCase):
         b = tgbot.Bot.__new__(tgbot.Bot)
         b.ops = mock.Mock(version="1.27.0")
         b.ops.status.return_value = {"host": "203.0.113.5", "server_ok": True, "version": {}}
-        b.ops.host_info.return_value = {"awg": "3.1", "uptime": 60, "memory": None, **host}
+        b.ops.host_info.return_value = {"servers": {"awg": {"state": "on", "version": "3.1"}}, "uptime": 60, "memory": None, **host}
         b.ops.clients.return_value = []
         b._show = mock.Mock()
         b._back_server = lambda c: []
@@ -54,16 +54,16 @@ class StatusCardTest(unittest.TestCase):
 
     def test_sizes_in_every_language(self):
         for lang in tgcard.LANGS:
-            self.assertEqual(self.card(lang)[:2], (1280, 1334), lang)
+            self.assertEqual(self.card(lang)[:2], (1280, 1426), lang)
 
     def test_rows_before_ram(self):
         """Ядра и нагрузка — до RAM (как uptime и RAM: значки синие, значение у правого края)."""
         _, _, rows = self.card()
         icon = lambda i: row_box(i, tgcard.PAD_X, tgcard.PAD_X + 40, TOP)
-        self.assertGreater(count(rows, tgcard.BLUE, icon(7)), 30)   # ядра — строка 7, до RAM (8)
-        self.assertGreater(count(rows, tgcard.BLUE, icon(8)), 30)
-        self.assertGreater(ink(rows, row_box(7, tgcard.W - 200, tgcard.W - tgcard.PAD_X, TOP)), 20)   # «2»
-        self.assertGreater(ink(rows, row_box(8, tgcard.W - 700, tgcard.W - tgcard.PAD_X, TOP)), 150)  # «0.14 · 0.11 · 0.09»
+        self.assertGreater(count(rows, tgcard.BLUE, icon(8)), 30)   # ядра — строка 8, до RAM (10)
+        self.assertGreater(count(rows, tgcard.BLUE, icon(9)), 30)
+        self.assertGreater(ink(rows, row_box(8, tgcard.W - 200, tgcard.W - tgcard.PAD_X, TOP)), 20)   # «2»
+        self.assertGreater(ink(rows, row_box(9, tgcard.W - 700, tgcard.W - tgcard.PAD_X, TOP)), 150)  # «0.14 · 0.11 · 0.09»
 
     def test_missing_values(self):
         self.card(cores=None, load=None)            # «—», не ошибка
@@ -72,21 +72,21 @@ class StatusCardTest(unittest.TestCase):
 
 
 class OwnLookTest(unittest.TestCase):
-    """Доработка PR #72: у «Ядер CPU» свой значок (не как у «Движка»), подпись нагрузки на картинке называет минуты,
+    """Доработка PR #72: у «Ядер CPU» свой значок (не как у строк серверов), подпись нагрузки на картинке называет минуты,
     три числа справа налево (fa) идут, как в тексте бота и в подсказке веб-панели — 1 мин с правого края."""
 
-    def test_cores_icon_is_not_the_engine_one(self):
+    def test_cores_icon_is_not_the_servers_one(self):
         _, _, rows = decode(tgcard.status(tgbot.TEXTS["en"], "en", CARD))
         box = lambda i: row_box(i, tgcard.PAD_X, tgcard.PAD_X + 44, TOP)
         pix = lambda b: [rows[y][b[0] * 3:b[2] * 3] for y in range(b[1], b[3])]
-        self.assertNotEqual(pix(box(2)), pix(box(7)))           # «Движок» — строка 2, «Ядра CPU» — 7
+        self.assertEqual(len({b"".join(pix(box(i))) for i in (1, 2, 3, 8)}), 4)     # AmneziaWG, WireGuard, SOCKS5 и «Ядра CPU»
 
     def test_text_lines_have_their_own_emoji(self):
         for lang in tgcard.LANGS:
             tx = tgbot.TEXTS[lang]
-            engine = tx["st_engine_go"].split()[0]
+            server = tx["st_srv"].split()[0]
             heads = {tx["st_cores"].split()[0], tx["st_load"].split()[0]}
-            self.assertNotIn(engine, heads, lang)
+            self.assertNotIn(server, heads, lang)
             self.assertEqual(len(heads), 2, lang)
 
     def test_label_names_the_minutes(self):

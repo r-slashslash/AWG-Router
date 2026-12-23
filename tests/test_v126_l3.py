@@ -235,7 +235,7 @@ class BotPicturesTest(unittest.TestCase):
         src = read("app", "tgbot.py")
         ex = src.split("def show_exits", 1)[1].split("\n    def ", 1)[0]
         self.assertIn('self._card(L, "exits"', ex)
-        self.assertIn('f"{i}. {u[\'name\']}{star(\'up:\' + u[\'id\'])}"', ex)
+        self.assertIn('f"{i}. {self._exit_tagged(u)}{star(\'up:\' + u[\'id\'])}"', ex)
         self.assertIn('self._show_card(c, "exits", png, note', ex)
         sv = src.split("def show_server", 1)[1].split("\n    def ", 1)[0]
         self.assertIn('"" if photo else tr(L, "sv_title")', sv)

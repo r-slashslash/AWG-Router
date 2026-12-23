@@ -194,8 +194,8 @@ class BotMenuV113Test(unittest.TestCase):
         self.assertEqual(self.cbs(p)[-2:], ["st", "sv"])
         with mock.patch.object(tgcard, "status", side_effect=tgcard.CardError("no atlas")):
             p = self.press("st")
-        for line in ("Panel › Server", "Panel version:", "AWG version:", "IPv4:", "IPv6:",
-                     "Server uptime:", "RAM:", "Clients online:", "Traffic this month:", "Status:"):
+        for line in ("Panel › Server", "Panel version:", "AmneziaWG:", "WireGuard:", "SOCKS5:", "IPv4:", "IPv6:",
+                     "Server uptime:", "RAM:", "AmneziaWG online:", "Traffic this month:", "Status:"):       # 1.27.0: по протоколам
             self.assertIn(line, p["text"])
         self.assertNotIn("Host:", p["text"])
         self.assertEqual(self.cbs(p)[-2:], ["st", "sv"])
@@ -209,14 +209,16 @@ class BotMenuV113Test(unittest.TestCase):
         self.assertEqual(cbs[-1], "sv")
         p = self.press("eo:" + self.uid)
         self.assertIn("Exit113", p["text"])
-        self.assertEqual(self.cbs(p), ["pr:" + self.uid, "df:up:" + self.uid, "ex", "m"])
+        self.assertEqual(self.cbs(p), ["pr:" + self.uid, "mk:" + self.uid, "ex", "m"])
         p = self.press("pr:" + self.uid)
         self.assertIn("🔍", p["text"])
         self.assertIn("pr:" + self.uid, self.cbs(p))                # остаёмся на экране выхода
-        p = self.press("df:up:" + self.uid)
+        self.press("mk:" + self.uid)                                # 1.27.0: сначала «Для каких клиентов?»
+        self.assertEqual(panel.store.snapshot()["routing"]["default"], "direct")
+        p = self.press("mg:all:" + self.uid)
         self.assertEqual(panel.store.snapshot()["routing"]["default"], "up:" + self.uid)
-        self.assertIn("Default exit", p["text"])
-        p = self.press("df:direct")
+        self.assertIn("⭐ Default", p["text"])
+        p = self.press("mg:all:direct")
         self.assertEqual(panel.store.snapshot()["routing"]["default"], "direct")
         self.assertIn("pr:direct", self.cbs(p))
 
@@ -274,7 +276,7 @@ class BotMenuV113Test(unittest.TestCase):
         keys = set(tgbot.TEXTS["en"])
         for lang, tx in tgbot.TEXTS.items():
             self.assertEqual(set(tx), keys, lang)
-            for k in ("start", "st_title", "st_awg", "b_server", "b_probe_one", "b_make_default"):
+            for k in ("start", "st_title", "st_srv", "b_server", "b_probe_one", "b_make_default"):
                 self.assertIn(k, tx, (lang, k))
 
 

@@ -572,16 +572,18 @@ class SwitchEngineTest(unittest.TestCase):
 class BotEngineLineTest(unittest.TestCase):
     def test_line(self):
         from app import tgbot
-        self.assertEqual(tgbot.Bot._engine_line("ru", {"server": "kernel", "version": "3.1.20261113"}),
-                         ["⚙️ Движок: модуль ядра 3.1.20261113"])
-        self.assertEqual(tgbot.Bot._engine_line("en", {"server": "go"}), ["⚙️ Engine: amneziawg-go"])
-        self.assertEqual(tgbot.Bot._engine_line("zh", {"server": None}), [])
+        # 1.27.0: движок — в строке своего сервера
+        line = lambda lang, engine: tgbot.Bot._srv_line(lang, "awg", {"state": "on", "version": "3.1", "engine": engine})
+        self.assertEqual(line("ru", "kernel"), "🛡 AmneziaWG: 3.1 · модуль ядра")
+        self.assertEqual(line("en", "go"), "🛡 AmneziaWG: 3.1 · amneziawg-go")
+        self.assertEqual(line("zh", None), "🛡 AmneziaWG：3.1")
         for lang in notify.LANGS:
-            self.assertNotIn("{", tgbot.tr(lang, "st_engine_kernel", version="3.1"))
+            self.assertNotIn("{", line(lang, "kernel"))
             self.assertNotIn("{", notify.render(lang, "kernel_on", "", version="3.1"))
         self.assertEqual(notify.ENGINE_EVENTS["ev.kernel_on"], ("server", "kernel_on"))
-        info = telegram._bot_host_info()
-        self.assertIn("engine", info)
+        with mock.patch.object(panel.engine, "server_states", return_value={"awg": "on", "wg": "off", "socks": "off"}), \
+                mock.patch.object(panel.engine, "link_engine", return_value="kernel"):
+            self.assertEqual(telegram._bot_host_info()["servers"]["awg"]["engine"], "kernel")
 
 
 if __name__ == "__main__":

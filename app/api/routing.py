@@ -54,6 +54,7 @@ def put_routing(req):
     def fn(st):
         before = rule_lists(st["routing"]["rules"])
         old_rules = st["routing"]["rules"]
+        was = _defaults(st)
         bal = checks.balance(st, body["balance"]) if "balance" in body else st["routing"].get("balance")
         strict = checks.strict(body["strict"] if "strict" in body else st["routing"].get("strict"))
         st["routing"] = {"default": checks.outbound(st, body.get("default")),
@@ -66,6 +67,7 @@ def put_routing(req):
         put_routes(st, body.get("protos"))
         # «Напрямую» с основного адреса — «direct»: основной у тех, кто этой записи следует (кто именно — видно только теперь)
         st["routing"]["default"] = srcaddr.fold(st, st["routing"]["default"], protos.followers(st))
+        _keep_fb(st, was)
         return drop_unused_lists(st, before - rule_lists(st["routing"]["rules"]))
     gone, changed = mutate_paths(fn)
     forget_lists(gone)
@@ -89,11 +91,45 @@ def put_routes(st: dict, v) -> None:
         protos.set_route(st, p, rec["default"], rec.get("balance"))
 
 
+def _defaults(st: dict) -> dict[str, dict]:
+    """«По умолчанию» каждого протокола, каким оно действует сейчас (копия: дальше записи меняются)."""
+    return {p: {"default": r["default"], "balance": dict(r.get("balance") or {})} for p in protos.PROTOS for r in [protos.route(st, p)]}
+
+
+def _keep_fb(st: dict, was: dict[str, dict]) -> None:
+    """После правки «По умолчанию»: у выключенной балансировки каждой записи — её прежний резерв (protos.keep_fb)."""
+    for p, rec in protos.routes(st):
+        protos.keep_fb(was[p], rec)
+
+
+def switched_on(st: dict) -> list[str]:
+    """Включённые протоколы — чьи строки «По умолчанию» видит человек (вкладка — shownProtos, бот); выключены все — AmneziaWG."""
+    return [p for p in protos.PROTOS if protos.is_on(st, p)] or ["awg"]
+
+
+def can_balance_back(st: dict, p: str) -> bool:
+    """Балансировка протокола выключена, а какой была — записано: резерв (balance.fb) и хоть один её выход ещё есть."""
+    b = protos.route(st, p).get("balance") or {}
+    return not b.get("on") and "fb" in b and any(u["id"] not in (b.get("skip") or []) for u in st["upstreams"])
+
+
+def balance_back(st: dict, p: str) -> None:
+    """Включить балансировку протокола, какой она была: те же выходы и то же «Если все выходы недоступны» (бот, «Вернуть
+    балансировку»). Остальные включённые остаются, где были, — и тот, кто шёл туда же, куда AmneziaWG."""
+    shown = switched_on(st)
+    if p not in shown or not can_balance_back(st, p):
+        bad("err.bad_value")
+    b = protos.route(st, p)["balance"]
+    back = checks.balance(st, b)
+    _put_defaults(st, {p: (back["fb"], {"on": True, "skip": back["skip"]})}, shown)
+
+
 def set_defaults(st: dict, out: str, on: list[str], shown) -> None:
     """«По умолчанию» — выход out у протоколов on из показанных shown (окно выхода, бот); у показанного, но снятого, чьё «По
     умолчанию» — этот выход, — «Напрямую». Запись AmneziaWG — и у тех, кто ей следует: показанный и не отмеченный получает свою
     с прежним выходом, иначе сменился бы вместе с ней. Показан один (или ни одного) и своей записи у него нет — меняется запись
     AmneziaWG: и у выключенных, которых отдельно не настраивали. Балансировка у отмеченного выключается (её выходы остаются)."""
+    was = _defaults(st)
     if len(shown) < 2 and (not shown or protos.own_route(st, shown[0]) is None):
         shown, on = ["awg"], ["awg"] if on else []
     want = {}
@@ -104,6 +140,15 @@ def set_defaults(st: dict, out: str, on: list[str], shown) -> None:
             want[p] = (out, {**b, "on": False} if b else None)
         elif r["default"] == out and not (r.get("balance") or {}).get("on"):
             want[p] = ("direct", r.get("balance"))
+    _put_defaults(st, want, shown)
+    _keep_fb(st, was)
+
+
+def _put_defaults(st: dict, want: dict[str, tuple], shown) -> None:
+    """Записать «По умолчанию» {протокол: (выход, балансировка)}: показанный, кто шёл за AmneziaWG и остаётся при прежнем, получает
+    свою запись; показан один и своей записи у него нет — меняется запись AmneziaWG."""
+    if len(shown) < 2 and want and (p := next(iter(want))) != "awg" and protos.own_route(st, p) is None:
+        want = {"awg": want[p]}
     if "awg" in want:
         for p in protos.followers(st):
             if p != "awg" and p in shown and want.get(p) != want["awg"]:

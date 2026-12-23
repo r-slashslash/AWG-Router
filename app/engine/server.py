@@ -10,7 +10,7 @@ import time
 
 from .. import awgserver, config, dnsaway, hostnet, kernelmod, nftgen, protos, routernet, selfupdate, system
 from ..i18n import Msg, msg_of
-from .common import KERNEL_MIN, RUN_DIR, clock, log
+from .common import KERNEL_MIN, RUN_DIR, clock, link_kind, log
 
 V6_TABLE = "awgr6"
 
@@ -155,6 +155,29 @@ class ServerMixin:
             if servers.get(k) in ("down", "hand") and now - since.get(k, now) >= PROBLEM_AFTER:
                 return "hand" if servers[k] == "hand" else k
         return None
+
+    def server_states(self, now: float | None = None) -> dict[str, str]:
+        """Каждый протокол для «Состояния» бота: on | off | hand | down. Лёг меньше PROBLEM_AFTER назад — ещё «on», как и у шапки
+        (server_problem): перезапуск при сохранении — не поломка. Цели нет — пусто."""
+        now = time.monotonic() if now is None else now
+        servers, since = getattr(self, "servers", {}), getattr(self, "_down_since", {})
+        return {p: "on" if servers[p] in ("down", "hand") and now - since.get(p, now) < PROBLEM_AFTER else servers[p]
+                for p in protos.PROTOS if p in servers}
+
+    def link_engine(self, proto: str) -> str | None:
+        """Чем работает сервер VPN протокола: kernel — модуль ядра, go — amneziawg-go; None — не узнать. AmneziaWG — уже известно
+        проходу (server_engine), WireGuard — по его интерфейсу, одной командой (спрашивает только экран бота)."""
+        if proto == "awg":
+            return self.server_engine
+        srv = system.server_of(self.target, proto) if self.target else None
+        if srv is None or config.DRY_RUN:
+            return None
+        try:
+            p = srv.ns(["ip", "-d", "link", "show", srv.iface], check=False, timeout=5)
+        except Exception as e:  # noqa: BLE001 — перезапускается прямо сейчас
+            log.info("%s: the engine of the server: %s", proto, e)
+            return None
+        return link_kind(p.stdout) if p.returncode == 0 else None
 
     def all_servers_off(self) -> bool:
         """Выключены все протоколы — работать некому (каждая новая установка): не «Работает»."""

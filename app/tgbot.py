@@ -22,7 +22,7 @@ import re
 import threading
 import time
 
-from . import config, limits, notify, qr, tgcard, uitext
+from . import config, limits, notify, protos, qr, tgcard, uitext
 from .i18n import Msg
 
 log = logging.getLogger("awgr.tgbot")
@@ -69,12 +69,11 @@ TEXTS = {
         "kbd_off": "Управление из Telegram выключено в панели.",
         "b_add": "➕ Новый клиент", "b_backup": "💾 Копия", "b_list": "‹ Клиенты",
         "b_refresh": "🔄 Обновить", "b_on": "▶️ Включить", "b_off": "⏸ Выключить",
-        "b_config": "📱 QR и файл", "b_share": "🔗 Личная ссылка", "b_days": "+30 дней",
+        "b_config": "📱 Конфиг", "b_share": "🔗 Личная ссылка", "b_days": "+30 дней",
         "b_gb": "+10 ГБ", "b_client": "👤 Клиент", "b_check": "🔍 Проверить «{name}»",
         "b_update": "⬆️ Обновить до {version}", "b_update_go": "✅ Да, обновить", "b_cancel": "Отмена",
-        "st_default": "⭐ Основной выход: {out}",
-        "st_balance": "⚖️ Балансировка между выходами",
-        "st_balance_hint": "«Сделать основным» выключит балансировку.",
+        "st_default": "⭐ По умолчанию: {out}",
+        "st_balance": "⚖️ По умолчанию: балансировка",
         "cd_exit_bal": "Выход: {out} (балансировка)",
         "ex_title": "<b>🌐 Выходы</b>", "ex_up": "🟢 {name}", "ex_off": "⚪ {name} — выключен",
         "ex_down": "🔴 {name} — не работает, его трафик: {to}",
@@ -86,8 +85,17 @@ TEXTS = {
         "cd_off_quota": "⏸ Выключен: исчерпан лимит трафика",
         "cd_ip": "Адрес в туннеле: {ip}", "cd_traffic": "📊 Трафик: {month} за месяц, {total} всего",
         "cd_until": "📅 Действует до {date}", "cd_quota_month": "📦 Лимит: {used} из {quota} за месяц",
-        "cd_quota_total": "📦 Лимит: {used} из {quota} всего", "cd_exit": "Выход: {out}",
+        "cd_quota_total": "📦 Лимит: {used} из {quota} всего", "cd_exit": "Выход: {out} (как у всех)",
+        "b_out": "🌐 Сменить выход", "o_inherit": "Как у всех",
+        "co_title": "🌐 Выход для <b>{name}</b>",
+        "co_ok": "{name} → {out}",
         "cd_app": "📱 Создан не в панели: конфиг есть только на устройстве.",
+        "cd_exit_own": "Выход: {out} (свой)",
+        "co_now": "Сейчас: как у всех → {out}", "co_now_p": "Сейчас: как у всех клиентов {proto} → {out}",
+        "co_now_own": "Сейчас: {out} (свой)", "co_now_bal": "{out} (балансировка)",
+        "co_rules": "Свои правила клиента ({n}) не меняются",
+        "o_block_at": "🚫 Блокировать", "o_bal": "⚖️ Балансировка",
+        "drops": "{done}, открытые соединения оборвутся", "stale": "Кнопка устарела — откройте экран заново.",
         "ago_m": "{n} мин", "ago_h": "{n} ч", "ago_d": "{n} дн.",
         "u_mb": "МБ", "u_gb": "ГБ", "u_tb": "ТБ",
         "ok_on": "▶️ «{name}» включён", "ok_off": "⏸ «{name}» выключен",
@@ -99,12 +107,11 @@ TEXTS = {
         "add_ok": "✅ Клиент <b>{name}</b> создан.",
         "rt_ask": "IP-адрес или домен:",
         "rt_res": "🧭 {target} ({ip}) → {out}", "rt_res_ip": "🧭 {ip} → {out}",
-        "rt_rule": "Правило: список {list} ({net})", "rt_default": "Ни одно правило не подошло: основной выход",
+        "rt_rule": "Правило: список {list} ({net})", "rt_default": "Ни одно правило не подошло: выход по умолчанию",
         "rt_now": "Сейчас: {out} (выход не работает)", "rt_local": "Локальный адрес: через выходы не идёт.",
         "rt_bad": "Это не похоже на IPv4-адрес или домен.", "rt_v6": "IPv6 внутри туннеля не маршрутизируется.",
         "pr_wait": "Проверяю «{name}»…", "pr_ok": "🔍 «{name}»: выход в интернет с {ip} {cc}, {ms} мс", "pr_udp": ", UDP проходит", "pr_no_udp": ", UDP не проходит",
         "pr_fail": "🔍 «{name}» не отвечает: {error}",
-        "df_ok": "⭐ Основной выход: {out}",
         "bk_wait": "Готовлю копию…", "bk_fail": "⚠️ Копия не отправлена: {error}",
         "up_ask": "Обновить панель до {version}? Она перезапустится на несколько минут.",
         "up_started": "⬆️ Обновляю до {version}…", "up_none": "Новой версии нет: {version} — последняя.",
@@ -118,8 +125,14 @@ TEXTS = {
         # картинки меню и «Состояния» (1.24.0, app/tgcard.py): после правки — python3 tools/tgcard_atlas.py
         "pc_server": "VPN-сервер", "pc_exits": "Выходы онлайн", "pc_version": "Версия панели",
         "pc_clients": "Клиенты", "pc_online": "Клиенты онлайн", "pc_traffic": "Общий трафик",
-        "pc_of": "{n} из {total}", "pc_none": "нет", "ps_awg": "Версия AWG", "ps_engine": "Движок",
-        "ps_kernel": "модуль ядра {version}", "ps_v4": "IPv4", "ps_v6": "IPv6", "ps_v4_wait": "определяется…",
+        "pc_of": "{n} из {total}", "pc_none": "нет",
+        "ps_kernel": "модуль ядра", "ps_v4": "IPv4", "ps_v6": "IPv6", "ps_v4_wait": "определяется…",
+        "ps_p_awg": "AmneziaWG", "ps_p_wg": "WireGuard", "ps_p_socks": "SOCKS5",
+        "ps_off": "выключен", "ps_hand": "остановлен командой Docker", "ps_down": "не работает",
+        "ps_acc_all": "интернет и локальная сеть", "ps_acc_net": "интернет", "ps_acc_local": "локальная сеть",
+        "ps_port": "порт {port}", "ps_port_both": "порт {port} · TCP и UDP",
+        "ps_on_awg": "Онлайн AmneziaWG", "ps_on_wg": "Онлайн WireGuard", "ps_on_socks": "Онлайн SOCKS5",
+        "px_rev": "обратный", "px_called": "обратный · последний звонок: {ago} назад", "ago_s": "{n} с",
         "ps_v4_fail": "не определён", "ps_v6_none": "на сервере нет", "ps_dns": "DNS на сервере",
         "ps_dns_off": "выключен", "ps_dns_err": "не работает",
         "ps_dns_upfail": "серверы DNS не отвечают",
@@ -143,13 +156,15 @@ TEXTS = {
         "b_back_exits": "‹ Выходы", "sv_title": "🗄 <b>Сервер</b>",
         "st_title": "📊 <b>Панель › Сервер</b>",
         "st_panel": "🏷 Версия панели: {version}", "st_panel_up": "🏷 Версия панели: {version} (доступна {latest})",
-        "st_awg": "🛡 Версия AWG: {version}", "st_engine_kernel": "⚙️ Движок: модуль ядра {version}", "st_engine_go": "⚙️ Движок: amneziawg-go", "st_v4": "🌐 IPv4: <code>{ip}</code>",
+        "st_v4": "🌐 IPv4: <code>{ip}</code>",
         "st_v6": "🌐 IPv6: <code>{ip}</code>", "st_uptime": "⏱ Время работы сервера: {time}",
         "st_v4_wait": "🌐 IPv4: определяется…",
         "st_v4_fail": "🌐 IPv4: не определён",
         "st_v6_none": "🌐 IPv6: на сервере нет",
         "st_dns_off": "🧭 DNS на сервере: выключен",
         "st_dns_on": "🧭 DNS на сервере: работает на <code>{addr}</code>, {mode}",
+        "st_dns_run": "🧭 DNS на сервере: работает, {mode}",
+        "st_srv": "🛡 {proto}: {what}", "st_online_p": "🟢 Онлайн {proto}: {online} из {total}",
         "st_dns_stats": "   запросов {q}, из кэша {c}",
         "st_dns_plain": "без шифрования",
         "st_dns_upfail": "   ⚠️ серверы DNS не отвечают",
@@ -158,11 +173,19 @@ TEXTS = {
         "st_load": "📈 Нагрузка CPU (1, 5, 15 мин): {load}", "st_online": "🟢 Клиентов онлайн: {online} из {total}",
         "st_traffic": "📶 Трафик за месяц: {size}", "st_ok": "✅ Статус: работает",
         "st_bad": "⚠️ Статус: сервер AmneziaWG недоступен", "up_dh": "{d} дн. {h} ч",
-        "up_hm": "{h} ч {m} мин", "ex_direct": "Напрямую", "eo_default": "⭐ Основной выход",
+        "up_hm": "{h} ч {m} мин", "ex_direct": "Напрямую", "eo_default": "⭐ По умолчанию",
         "px_up": "работает", "px_wait": "подключается", "px_quota": "лимит исчерпан", "px_down": "не отвечает",
         "px_off": "выключен", "px_balance": "Балансировка",
         "eo_month": "📶 Трафик за месяц: {size}", "eo_direct": "🏠 Через IP этого сервера",
-        "b_probe_one": "🔍 Проверить выход", "b_make_default": "⭐ Сделать основным",
+        "b_probe_one": "🔍 Проверить выход", "b_make_default": "⭐ Сделать по умолчанию",
+        "eo_default_p": "⭐ По умолчанию у клиентов {protos}",
+        "eo_rev": "↩️ Обратный", "eo_called": "↩️ Обратный, последний звонок: {ago} назад",
+        "mk_title": "⭐ <b>{name}</b> — по умолчанию", "mk_who": "Для каких клиентов?",
+        "mk_now": "Сейчас: {out}", "mk_now_p": "{proto} → {out}",
+        "mk_bal": "Балансировка выключится.", "mk_bal_p": "Балансировка у клиентов {protos} выключится.",
+        "b_mk_all": "Для всех", "b_mk_go": "✅ Да, сделать", "mk_ok": "⭐ По умолчанию: {out}",
+        "b_bal_back": "⚖️ Вернуть балансировку", "b_bal_back_p": "⚖️ Вернуть балансировку · {proto}",
+        "bal_ok": "⚖️ Балансировка включена",
         "me_need_link": "🤖 Откройте приглашение, которое вам прислали.\n\nНомер этого чата: <code>{chat}</code>",
         "me_bad_link": "Приглашение устарело или скопировано не целиком — попросите новое.",
         "me_gone": "🚫 Приглашение больше не действует — попросите новое.",
@@ -193,12 +216,11 @@ TEXTS = {
         "kbd_off": "Control from Telegram is turned off in the panel.",
         "b_add": "➕ New client", "b_backup": "💾 Backup", "b_list": "‹ Clients",
         "b_refresh": "🔄 Refresh", "b_on": "▶️ Turn on", "b_off": "⏸ Turn off",
-        "b_config": "📱 QR and file", "b_share": "🔗 Personal link", "b_days": "+30 days",
+        "b_config": "📱 Config", "b_share": "🔗 Personal link", "b_days": "+30 days",
         "b_gb": "+10 GB", "b_client": "👤 Client", "b_check": "🔍 Check “{name}”",
         "b_update": "⬆️ Update to {version}", "b_update_go": "✅ Yes, update", "b_cancel": "Cancel",
-        "st_default": "⭐ Default exit: {out}",
-        "st_balance": "⚖️ Load balancing across exits",
-        "st_balance_hint": "“Make default” turns load balancing off.",
+        "st_default": "⭐ Default: {out}",
+        "st_balance": "⚖️ Default: load balancing",
         "cd_exit_bal": "Exit: {out} (load balancing)",
         "ex_title": "<b>🌐 Exits</b>", "ex_up": "🟢 {name}", "ex_off": "⚪ {name} — turned off",
         "ex_down": "🔴 {name} — not working, its traffic: {to}",
@@ -210,8 +232,17 @@ TEXTS = {
         "cd_off_quota": "⏸ Turned off: traffic limit used up",
         "cd_ip": "Tunnel address: {ip}", "cd_traffic": "📊 Traffic: {month} this month, {total} in all",
         "cd_until": "📅 Access until {date}", "cd_quota_month": "📦 Limit: {used} of {quota} this month",
-        "cd_quota_total": "📦 Limit: {used} of {quota} in all", "cd_exit": "Exit: {out}",
+        "cd_quota_total": "📦 Limit: {used} of {quota} in all", "cd_exit": "Exit: {out} (as everyone)",
+        "b_out": "🌐 Change exit", "o_inherit": "As everyone",
+        "co_title": "🌐 Exit for <b>{name}</b>",
+        "co_ok": "{name} → {out}",
         "cd_app": "📱 Created outside the panel: the config exists only on the device.",
+        "cd_exit_own": "Exit: {out} (own)",
+        "co_now": "Now: as everyone → {out}", "co_now_p": "Now: as every {proto} client → {out}",
+        "co_now_own": "Now: {out} (own)", "co_now_bal": "{out} (load balancing)",
+        "co_rules": "The client's own rules ({n}) don't change",
+        "o_block_at": "🚫 Block", "o_bal": "⚖️ Load balancing",
+        "drops": "{done}, open connections drop", "stale": "This button is out of date — open the screen again.",
         "ago_m": "{n} min", "ago_h": "{n} h", "ago_d": "{n} d",
         "u_mb": "MB", "u_gb": "GB", "u_tb": "TB",
         "ok_on": "▶️ “{name}” is on", "ok_off": "⏸ “{name}” is off",
@@ -228,7 +259,6 @@ TEXTS = {
         "rt_bad": "That doesn't look like an IPv4 address or a domain.", "rt_v6": "IPv6 isn't routed inside the tunnel.",
         "pr_wait": "Checking “{name}”…", "pr_ok": "🔍 “{name}”: internet via {ip} {cc}, {ms} ms", "pr_udp": ", UDP passes", "pr_no_udp": ", UDP doesn't pass",
         "pr_fail": "🔍 “{name}” doesn't answer: {error}",
-        "df_ok": "⭐ Default exit: {out}",
         "bk_wait": "Preparing a backup…", "bk_fail": "⚠️ The backup wasn't sent: {error}",
         "up_ask": "Update the panel to {version}? It restarts for a few minutes.",
         "up_started": "⬆️ Updating to {version}…", "up_none": "No new version: {version} is the latest.",
@@ -242,8 +272,14 @@ TEXTS = {
         # картинки меню и «Состояния» (1.24.0, app/tgcard.py): после правки — python3 tools/tgcard_atlas.py
         "pc_server": "VPN server", "pc_exits": "Exits online", "pc_version": "Panel version",
         "pc_clients": "Clients", "pc_online": "Clients online", "pc_traffic": "Total traffic",
-        "pc_of": "{n} of {total}", "pc_none": "none", "ps_awg": "AWG version", "ps_engine": "Engine",
-        "ps_kernel": "kernel module {version}", "ps_v4": "IPv4", "ps_v6": "IPv6", "ps_v4_wait": "detecting…",
+        "pc_of": "{n} of {total}", "pc_none": "none",
+        "ps_kernel": "kernel module", "ps_v4": "IPv4", "ps_v6": "IPv6", "ps_v4_wait": "detecting…",
+        "ps_p_awg": "AmneziaWG", "ps_p_wg": "WireGuard", "ps_p_socks": "SOCKS5",
+        "ps_off": "turned off", "ps_hand": "stopped by a Docker command", "ps_down": "not running",
+        "ps_acc_all": "internet and local network", "ps_acc_net": "internet", "ps_acc_local": "local network",
+        "ps_port": "port {port}", "ps_port_both": "port {port} · TCP and UDP",
+        "ps_on_awg": "AmneziaWG online", "ps_on_wg": "WireGuard online", "ps_on_socks": "SOCKS5 online",
+        "px_rev": "reverse", "px_called": "reverse · last call: {ago} ago", "ago_s": "{n} s",
         "ps_v4_fail": "not detected", "ps_v6_none": "none on the server", "ps_dns": "DNS on the server",
         "ps_dns_off": "off", "ps_dns_err": "not working", "ps_dns_upfail": "DNS servers don't answer", "ps_uptime": "Server uptime", "ps_ram": "RAM",
         "ps_cores": "CPU cores", "ps_load": "CPU load (1, 5, 15 min)",
@@ -265,13 +301,15 @@ TEXTS = {
         "b_back_exits": "‹ Exits", "sv_title": "🗄 <b>Server</b>",
         "st_title": "📊 <b>Panel › Server</b>",
         "st_panel": "🏷 Panel version: {version}", "st_panel_up": "🏷 Panel version: {version} ({latest} available)",
-        "st_awg": "🛡 AWG version: {version}", "st_engine_kernel": "⚙️ Engine: kernel module {version}", "st_engine_go": "⚙️ Engine: amneziawg-go", "st_v4": "🌐 IPv4: <code>{ip}</code>",
+        "st_v4": "🌐 IPv4: <code>{ip}</code>",
         "st_v6": "🌐 IPv6: <code>{ip}</code>", "st_uptime": "⏱ Server uptime: {time}",
         "st_v4_wait": "🌐 IPv4: detecting…",
         "st_v4_fail": "🌐 IPv4: not detected",
         "st_v6_none": "🌐 IPv6: none on the server",
         "st_dns_off": "🧭 DNS on the server: off",
         "st_dns_on": "🧭 DNS on the server: running on <code>{addr}</code>, {mode}",
+        "st_dns_run": "🧭 DNS on the server: running, {mode}",
+        "st_srv": "🛡 {proto}: {what}", "st_online_p": "🟢 {proto} online: {online} of {total}",
         "st_dns_stats": "   {q} queries, {c} from cache",
         "st_dns_plain": "no encryption",
         "st_dns_upfail": "   ⚠️ DNS servers don't answer",
@@ -280,11 +318,19 @@ TEXTS = {
         "st_load": "📈 CPU load (1, 5, 15 min): {load}", "st_online": "🟢 Clients online: {online} of {total}",
         "st_traffic": "📶 Traffic this month: {size}", "st_ok": "✅ Status: running",
         "st_bad": "⚠️ Status: AmneziaWG server unavailable", "up_dh": "{d} d {h} h",
-        "up_hm": "{h} h {m} min", "ex_direct": "Direct", "eo_default": "⭐ Default exit",
+        "up_hm": "{h} h {m} min", "ex_direct": "Direct", "eo_default": "⭐ Default",
         "px_up": "working", "px_wait": "connecting", "px_quota": "limit used up", "px_down": "not responding",
         "px_off": "turned off", "px_balance": "Load balancing",
         "eo_month": "📶 Traffic this month: {size}", "eo_direct": "🏠 Through this server's IP",
         "b_probe_one": "🔍 Check exit", "b_make_default": "⭐ Make default",
+        "eo_default_p": "⭐ Default of {protos} clients",
+        "eo_rev": "↩️ Reverse", "eo_called": "↩️ Reverse, last call: {ago} ago",
+        "mk_title": "⭐ <b>{name}</b> — default", "mk_who": "For which clients?",
+        "mk_now": "Now: {out}", "mk_now_p": "{proto} → {out}",
+        "mk_bal": "Load balancing goes off.", "mk_bal_p": "Load balancing of {protos} clients goes off.",
+        "b_mk_all": "For all", "b_mk_go": "✅ Yes, make default", "mk_ok": "⭐ Default: {out}",
+        "b_bal_back": "⚖️ Bring load balancing back", "b_bal_back_p": "⚖️ Balancing back · {proto}",
+        "bal_ok": "⚖️ Load balancing is on",
         "me_need_link": "🤖 Open the invitation you were sent.\n\nThis chat's number: <code>{chat}</code>",
         "me_bad_link": "The invitation is outdated or wasn't copied whole — ask for a new one.",
         "me_gone": "🚫 The invitation no longer works — ask for a new one.",
@@ -315,12 +361,11 @@ TEXTS = {
         "kbd_off": "已在面板中关闭通过 Telegram 控制。",
         "b_add": "➕ 新建客户端", "b_backup": "💾 备份", "b_list": "‹ 客户端",
         "b_refresh": "🔄 刷新", "b_on": "▶️ 启用", "b_off": "⏸ 停用",
-        "b_config": "📱 二维码和文件", "b_share": "🔗 个人链接", "b_days": "+30 天",
+        "b_config": "📱 配置", "b_share": "🔗 个人链接", "b_days": "+30 天",
         "b_gb": "+10 GB", "b_client": "👤 客户端", "b_check": "🔍 检查「{name}」",
         "b_update": "⬆️ 更新到 {version}", "b_update_go": "✅ 是的，更新", "b_cancel": "取消",
-        "st_default": "⭐ 默认出口：{out}",
-        "st_balance": "⚖️ 出口负载均衡",
-        "st_balance_hint": "「设为默认」会关闭负载均衡。",
+        "st_default": "⭐ 默认：{out}",
+        "st_balance": "⚖️ 默认：负载均衡",
         "cd_exit_bal": "出口：{out}（负载均衡）",
         "ex_title": "<b>🌐 出口</b>", "ex_up": "🟢 {name}", "ex_off": "⚪ {name} — 已停用",
         "ex_down": "🔴 {name} — 无法工作，其流量：{to}",
@@ -332,8 +377,17 @@ TEXTS = {
         "cd_off_quota": "⏸ 已停用：流量限额已用完",
         "cd_ip": "隧道地址：{ip}", "cd_traffic": "📊 流量：本月 {month}，总计 {total}",
         "cd_until": "📅 有效期至 {date}", "cd_quota_month": "📦 限额：本月已用 {used}，共 {quota}",
-        "cd_quota_total": "📦 限额：总计已用 {used}，共 {quota}", "cd_exit": "出口：{out}",
+        "cd_quota_total": "📦 限额：总计已用 {used}，共 {quota}", "cd_exit": "出口：{out}（与其他人相同）",
+        "b_out": "🌐 更换出口", "o_inherit": "与其他人相同",
+        "co_title": "🌐 <b>{name}</b> 的出口",
+        "co_ok": "{name} → {out}",
         "cd_app": "📱 不是在面板中创建的：配置只存在于设备上。",
+        "cd_exit_own": "出口：{out}（专用）",
+        "co_now": "当前：与其他人相同 → {out}", "co_now_p": "当前：与所有 {proto} 客户端相同 → {out}",
+        "co_now_own": "当前：{out}（专用）", "co_now_bal": "{out}（负载均衡）",
+        "co_rules": "客户端自己的规则（{n} 条）不变",
+        "o_block_at": "🚫 阻止", "o_bal": "⚖️ 负载均衡",
+        "drops": "{done}，已打开的连接会断开", "stale": "此按钮已过期——请重新打开该界面。",
         "ago_m": "{n} 分钟", "ago_h": "{n} 小时", "ago_d": "{n} 天",
         "u_mb": "MB", "u_gb": "GB", "u_tb": "TB",
         "ok_on": "▶️ 「{name}」已启用", "ok_off": "⏸ 「{name}」已停用",
@@ -350,7 +404,6 @@ TEXTS = {
         "rt_bad": "这看起来不像 IPv4 地址或域名。", "rt_v6": "隧道内不路由 IPv6。",
         "pr_wait": "正在检查「{name}」…", "pr_ok": "🔍 「{name}」：经由 {ip} {cc} 访问互联网，{ms} 毫秒", "pr_udp": "，UDP 可通过", "pr_no_udp": "，UDP 不通",
         "pr_fail": "🔍 「{name}」无响应：{error}",
-        "df_ok": "⭐ 默认出口：{out}",
         "bk_wait": "正在准备备份…", "bk_fail": "⚠️ 备份未发送：{error}",
         "up_ask": "将面板更新到 {version}？面板会重启几分钟。",
         "up_started": "⬆️ 正在更新到 {version}…", "up_none": "没有新版本：{version} 已是最新。",
@@ -363,8 +416,14 @@ TEXTS = {
         "start": "🌍 VPN 服务器：<code>{host}</code>\n🌐 在线出口：{exits}\n🏷 面板版本：{version}\n👥 客户端：{clients}\n🟢 在线客户端：{online}\n📶 总流量：{traffic}",
         # картинки меню и «Состояния» (1.24.0, app/tgcard.py): после правки — python3 tools/tgcard_atlas.py
         "pc_server": "VPN 服务器", "pc_exits": "在线出口", "pc_version": "面板版本", "pc_clients": "客户端", "pc_online": "在线客户端",
-        "pc_traffic": "总流量", "pc_of": "{n} / {total}", "pc_none": "无", "ps_awg": "AWG 版本", "ps_engine": "引擎",
-        "ps_kernel": "内核模块 {version}", "ps_v4": "IPv4", "ps_v6": "IPv6", "ps_v4_wait": "正在检测…", "ps_v4_fail": "未检测到",
+        "pc_traffic": "总流量", "pc_of": "{n} / {total}", "pc_none": "无",
+        "ps_kernel": "内核模块", "ps_v4": "IPv4", "ps_v6": "IPv6", "ps_v4_wait": "正在检测…", "ps_v4_fail": "未检测到",
+        "ps_p_awg": "AmneziaWG", "ps_p_wg": "WireGuard", "ps_p_socks": "SOCKS5",
+        "ps_off": "已关闭", "ps_hand": "已被 Docker 命令停止", "ps_down": "未运行",
+        "ps_acc_all": "互联网和本地网络", "ps_acc_net": "互联网", "ps_acc_local": "本地网络",
+        "ps_port": "端口 {port}", "ps_port_both": "端口 {port} · TCP 和 UDP",
+        "ps_on_awg": "AmneziaWG 在线", "ps_on_wg": "WireGuard 在线", "ps_on_socks": "SOCKS5 在线",
+        "px_rev": "反向", "px_called": "反向 · 上次呼叫：{ago}前", "ago_s": "{n} 秒",
         "ps_v6_none": "服务器上没有", "ps_dns": "服务器上的 DNS", "ps_dns_off": "已关闭", "ps_dns_err": "未运行",
         "ps_dns_upfail": "DNS 服务器无响应", "ps_uptime": "服务器运行时间", "ps_ram": "内存",
         "ps_cores": "核心数", "ps_load": "处理器负载（1、5、15 分钟）",
@@ -386,13 +445,15 @@ TEXTS = {
         "b_back_exits": "‹ 出口", "sv_title": "🗄 <b>服务器</b>",
         "st_title": "📊 <b>面板 › 服务器</b>",
         "st_panel": "🏷 面板版本：{version}", "st_panel_up": "🏷 面板版本：{version}（可更新至 {latest}）",
-        "st_awg": "🛡 AWG 版本：{version}", "st_engine_kernel": "⚙️ 引擎：内核模块 {version}", "st_engine_go": "⚙️ 引擎：amneziawg-go", "st_v4": "🌐 IPv4：<code>{ip}</code>",
+        "st_v4": "🌐 IPv4：<code>{ip}</code>",
         "st_v6": "🌐 IPv6：<code>{ip}</code>", "st_uptime": "⏱ 服务器运行时间：{time}",
         "st_v4_wait": "🌐 IPv4：正在检测…",
         "st_v4_fail": "🌐 IPv4：未检测到",
         "st_v6_none": "🌐 IPv6：服务器上没有",
         "st_dns_off": "🧭 服务器上的 DNS：已关闭",
         "st_dns_on": "🧭 服务器上的 DNS：运行于 <code>{addr}</code>，{mode}",
+        "st_dns_run": "🧭 服务器上的 DNS：运行中，{mode}",
+        "st_srv": "🛡 {proto}：{what}", "st_online_p": "🟢 {proto} 在线：{online} / {total}",
         "st_dns_stats": "   查询 {q} 次，缓存命中 {c} 次",
         "st_dns_plain": "不加密",
         "st_dns_upfail": "   ⚠️ DNS 服务器无响应",
@@ -401,11 +462,19 @@ TEXTS = {
         "st_load": "📈 处理器负载（1、5、15 分钟）：{load}", "st_online": "🟢 在线客户端：{online} / {total}",
         "st_traffic": "📶 本月流量：{size}", "st_ok": "✅ 状态：运行中",
         "st_bad": "⚠️ 状态：AmneziaWG 服务器不可用", "up_dh": "{d} 天 {h} 小时",
-        "up_hm": "{h} 小时 {m} 分钟", "ex_direct": "直连", "eo_default": "⭐ 默认出口",
+        "up_hm": "{h} 小时 {m} 分钟", "ex_direct": "直连", "eo_default": "⭐ 默认",
         "px_up": "正常", "px_wait": "连接中", "px_quota": "限额已用完", "px_down": "无响应",
         "px_off": "已停用", "px_balance": "负载均衡",
         "eo_month": "📶 本月流量：{size}", "eo_direct": "🏠 通过本服务器的 IP",
         "b_probe_one": "🔍 检查出口", "b_make_default": "⭐ 设为默认",
+        "eo_default_p": "⭐ {protos} 客户端的默认出口",
+        "eo_rev": "↩️ 反向", "eo_called": "↩️ 反向，上次呼叫：{ago}前",
+        "mk_title": "⭐ <b>{name}</b> — 设为默认", "mk_who": "用于哪些客户端？",
+        "mk_now": "当前：{out}", "mk_now_p": "{proto} → {out}",
+        "mk_bal": "负载均衡将关闭。", "mk_bal_p": "{protos} 客户端的负载均衡将关闭。",
+        "b_mk_all": "全部", "b_mk_go": "✅ 是，设为默认", "mk_ok": "⭐ 默认：{out}",
+        "b_bal_back": "⚖️ 恢复负载均衡", "b_bal_back_p": "⚖️ 恢复负载均衡 · {proto}",
+        "bal_ok": "⚖️ 负载均衡已开启",
         "me_need_link": "🤖 请打开发给你的邀请。\n\n本聊天的编号：<code>{chat}</code>",
         "me_bad_link": "邀请已过期或没有完整复制——请索取新的邀请。",
         "me_gone": "🚫 此邀请已失效——请索取新的邀请。",
@@ -436,12 +505,11 @@ TEXTS = {
         "kbd_off": "کنترل از تلگرام در پنل خاموش شد.",
         "b_add": "➕ کلاینت تازه", "b_backup": "💾 پشتیبان", "b_list": "کلاینت‌ها ›",
         "b_refresh": "🔄 تازه‌سازی", "b_on": "▶️ فعال کردن", "b_off": "⏸ غیرفعال کردن",
-        "b_config": "📱 QR و فایل", "b_share": "🔗 پیوند شخصی", "b_days": "+۳۰ روز",
+        "b_config": "📱 پیکربندی", "b_share": "🔗 پیوند شخصی", "b_days": "+۳۰ روز",
         "b_gb": "+۱۰ گیگابایت", "b_client": "👤 کلاینت", "b_check": "🔍 بررسی «{name}»",
         "b_update": "⬆️ به‌روزرسانی به {version}", "b_update_go": "✅ بله، به‌روزرسانی کن", "b_cancel": "لغو",
-        "st_default": "⭐ خروجی اصلی: {out}",
-        "st_balance": "⚖️ توزیع بار بین خروجی‌ها",
-        "st_balance_hint": "«اصلی کردن» توزیع بار را خاموش می‌کند.",
+        "st_default": "⭐ پیش‌فرض: {out}",
+        "st_balance": "⚖️ پیش‌فرض: توزیع بار",
         "cd_exit_bal": "خروجی: {out} (توزیع بار)",
         "ex_title": "<b>🌐 خروجی‌ها</b>", "ex_up": "🟢 {name}", "ex_off": "⚪ {name} — خاموش",
         "ex_down": "🔴 {name} — کار نمی‌کند، ترافیک آن: {to}",
@@ -453,8 +521,17 @@ TEXTS = {
         "cd_off_quota": "⏸ غیرفعال: سقف ترافیک تمام شد",
         "cd_ip": "نشانی در تونل: {ip}", "cd_traffic": "📊 ترافیک: {month} در این ماه، {total} در کل",
         "cd_until": "📅 معتبر تا {date}", "cd_quota_month": "📦 سقف: {used} از {quota} در این ماه",
-        "cd_quota_total": "📦 سقف: {used} از {quota} در کل", "cd_exit": "خروجی: {out}",
+        "cd_quota_total": "📦 سقف: {used} از {quota} در کل", "cd_exit": "خروجی: {out} (مثل بقیه)",
+        "b_out": "🌐 تغییر خروجی", "o_inherit": "مثل بقیه",
+        "co_title": "🌐 خروجی <b>{name}</b>",
+        "co_ok": "{name} ← {out}",
         "cd_app": "📱 بیرون از پنل ساخته شده: پیکربندی فقط روی دستگاه است.",
+        "cd_exit_own": "خروجی: {out} (اختصاصی)",
+        "co_now": "اکنون: مثل بقیه ← {out}", "co_now_p": "اکنون: مثل همهٔ کلاینت‌های {proto} ← {out}",
+        "co_now_own": "اکنون: {out} (اختصاصی)", "co_now_bal": "{out} (توزیع بار)",
+        "co_rules": "قانون‌های خود کلاینت ({n}) تغییر نمی‌کنند",
+        "o_block_at": "🚫 مسدود", "o_bal": "⚖️ توزیع بار",
+        "drops": "{done}، اتصال‌های باز قطع می‌شوند", "stale": "این دکمه قدیمی است — صفحه را دوباره باز کنید.",
         "ago_m": "{n} دقیقه", "ago_h": "{n} ساعت", "ago_d": "{n} روز",
         "u_mb": "مگابایت", "u_gb": "گیگابایت", "u_tb": "ترابایت",
         "ok_on": "▶️ «{name}» فعال شد", "ok_off": "⏸ «{name}» غیرفعال شد",
@@ -466,12 +543,11 @@ TEXTS = {
         "add_ok": "✅ کلاینت <b>{name}</b> ساخته شد.",
         "rt_ask": "نشانی IP یا دامنه:",
         "rt_res": "🧭 {target} ({ip}) ← {out}", "rt_res_ip": "🧭 {ip} ← {out}",
-        "rt_rule": "قانون: فهرست {list} ({net})", "rt_default": "هیچ قانونی جور نشد: خروجی اصلی",
+        "rt_rule": "قانون: فهرست {list} ({net})", "rt_default": "هیچ قانونی جور نشد: خروجی پیش‌فرض",
         "rt_now": "اکنون: {out} (خروجی کار نمی‌کند)", "rt_local": "نشانی محلی: از خروجی‌ها نمی‌رود.",
         "rt_bad": "این شبیه نشانی IPv4 یا دامنه نیست.", "rt_v6": "IPv6 درون تونل مسیریابی نمی‌شود.",
         "pr_wait": "در حال بررسی «{name}»…", "pr_ok": "🔍 «{name}»: اینترنت از {ip} {cc}، {ms} میلی‌ثانیه", "pr_udp": "، UDP عبور می‌کند", "pr_no_udp": "، UDP عبور نمی‌کند",
         "pr_fail": "🔍 «{name}» پاسخ نمی‌دهد: {error}",
-        "df_ok": "⭐ خروجی اصلی: {out}",
         "bk_wait": "در حال آماده کردن پشتیبان…", "bk_fail": "⚠️ پشتیبان فرستاده نشد: {error}",
         "up_ask": "پنل به {version} به‌روزرسانی شود؟ چند دقیقه دوباره راه‌اندازی می‌شود.",
         "up_started": "⬆️ در حال به‌روزرسانی به {version}…", "up_none": "نسخهٔ تازه‌ای نیست: {version} آخرین نسخه است.",
@@ -485,8 +561,14 @@ TEXTS = {
         # картинки меню и «Состояния» (1.24.0, app/tgcard.py): после правки — python3 tools/tgcard_atlas.py
         "pc_server": "سرور VPN", "pc_exits": "خروجی‌های آنلاین", "pc_version": "نسخهٔ پنل",
         "pc_clients": "کلاینت‌ها", "pc_online": "کلاینت‌های آنلاین", "pc_traffic": "ترافیک کل",
-        "pc_of": "{n} از {total}", "pc_none": "ندارد", "ps_awg": "نسخهٔ AWG", "ps_engine": "موتور",
-        "ps_kernel": "ماژول هسته {version}", "ps_v4": "IPv4", "ps_v6": "IPv6", "ps_v4_wait": "در حال تشخیص…",
+        "pc_of": "{n} از {total}", "pc_none": "ندارد",
+        "ps_kernel": "ماژول هسته", "ps_v4": "IPv4", "ps_v6": "IPv6", "ps_v4_wait": "در حال تشخیص…",
+        "ps_p_awg": "AmneziaWG", "ps_p_wg": "WireGuard", "ps_p_socks": "SOCKS5",
+        "ps_off": "خاموش", "ps_hand": "با فرمان Docker متوقف شده", "ps_down": "کار نمی‌کند",
+        "ps_acc_all": "اینترنت و شبکهٔ محلی", "ps_acc_net": "اینترنت", "ps_acc_local": "شبکهٔ محلی",
+        "ps_port": "درگاه {port}", "ps_port_both": "درگاه {port} · TCP و UDP",
+        "ps_on_awg": "AmneziaWG آنلاین", "ps_on_wg": "WireGuard آنلاین", "ps_on_socks": "SOCKS5 آنلاین",
+        "px_rev": "معکوس", "px_called": "معکوس · آخرین تماس: {ago} پیش", "ago_s": "{n} ثانیه",
         "ps_v4_fail": "تشخیص داده نشد", "ps_v6_none": "روی سرور نیست", "ps_dns": "DNS روی سرور",
         "ps_dns_off": "خاموش", "ps_dns_err": "کار نمی‌کند", "ps_dns_upfail": "سرورهای DNS پاسخ نمی‌دهند", "ps_uptime": "مدت کارکرد سرور", "ps_ram": "RAM",
         "ps_cores": "هسته‌های CPU", "ps_load": "بار پردازنده (۱، ۵، ۱۵ دقیقه)",
@@ -508,13 +590,15 @@ TEXTS = {
         "b_back_exits": "خروجی‌ها ›", "sv_title": "🗄 <b>سرور</b>",
         "st_title": "📊 <b>پنل › سرور</b>",
         "st_panel": "🏷 نسخهٔ پنل: {version}", "st_panel_up": "🏷 نسخهٔ پنل: {version} (نسخهٔ {latest} موجود است)",
-        "st_awg": "🛡 نسخهٔ AWG: {version}", "st_engine_kernel": "⚙️ موتور: ماژول هسته {version}", "st_engine_go": "⚙️ موتور: amneziawg-go", "st_v4": "🌐 IPv4: <code>{ip}</code>",
+        "st_v4": "🌐 IPv4: <code>{ip}</code>",
         "st_v6": "🌐 IPv6: <code>{ip}</code>", "st_uptime": "⏱ مدت کارکرد سرور: {time}",
         "st_v4_wait": "🌐 IPv4: در حال تشخیص…",
         "st_v4_fail": "🌐 IPv4: تشخیص داده نشد",
         "st_v6_none": "🌐 IPv6: روی سرور نیست",
         "st_dns_off": "🧭 DNS روی سرور: خاموش",
         "st_dns_on": "🧭 DNS روی سرور: روی <code>{addr}</code> کار می‌کند، {mode}",
+        "st_dns_run": "🧭 DNS روی سرور: کار می‌کند، {mode}",
+        "st_srv": "🛡 {proto}: {what}", "st_online_p": "🟢 {proto} آنلاین: {online} از {total}",
         "st_dns_stats": "   {q} پرسش، {c} از حافظهٔ موقت",
         "st_dns_plain": "بدون رمزگذاری",
         "st_dns_upfail": "   ⚠️ سرورهای DNS پاسخ نمی‌دهند",
@@ -523,11 +607,19 @@ TEXTS = {
         "st_load": "📈 بار پردازنده (۱، ۵، ۱۵ دقیقه): {load}", "st_online": "🟢 کلاینت‌های آنلاین: {online} از {total}",
         "st_traffic": "📶 ترافیک این ماه: {size}", "st_ok": "✅ وضعیت: در حال کار",
         "st_bad": "⚠️ وضعیت: سرور AmneziaWG در دسترس نیست", "up_dh": "{d} روز {h} ساعت",
-        "up_hm": "{h} ساعت {m} دقیقه", "ex_direct": "مستقیم", "eo_default": "⭐ خروجی اصلی",
+        "up_hm": "{h} ساعت {m} دقیقه", "ex_direct": "مستقیم", "eo_default": "⭐ پیش‌فرض",
         "px_up": "کار می‌کند", "px_wait": "در حال اتصال", "px_quota": "سقف تمام شده", "px_down": "پاسخ نمی‌دهد",
         "px_off": "خاموش", "px_balance": "توزیع بار",
         "eo_month": "📶 ترافیک این ماه: {size}", "eo_direct": "🏠 از طریق IP همین سرور",
-        "b_probe_one": "🔍 بررسی خروجی", "b_make_default": "⭐ اصلی کردن",
+        "b_probe_one": "🔍 بررسی خروجی", "b_make_default": "⭐ پیش‌فرض کردن",
+        "eo_default_p": "⭐ پیش‌فرض کلاینت‌های {protos}",
+        "eo_rev": "↩️ معکوس", "eo_called": "↩️ معکوس، آخرین تماس: {ago} پیش",
+        "mk_title": "⭐ <b>{name}</b> — پیش‌فرض", "mk_who": "برای کدام کلاینت‌ها؟",
+        "mk_now": "اکنون: {out}", "mk_now_p": "{proto} ← {out}",
+        "mk_bal": "توزیع بار خاموش می‌شود.", "mk_bal_p": "توزیع بار کلاینت‌های {protos} خاموش می‌شود.",
+        "b_mk_all": "برای همه", "b_mk_go": "✅ بله، پیش‌فرض شود", "mk_ok": "⭐ پیش‌فرض: {out}",
+        "b_bal_back": "⚖️ برگرداندن توزیع بار", "b_bal_back_p": "⚖️ برگرداندن توزیع بار · {proto}",
+        "bal_ok": "⚖️ توزیع بار روشن شد",
         "me_need_link": "🤖 دعوتی را که برایتان فرستاده‌اند باز کنید.\n\nشمارهٔ این چت: <code>{chat}</code>",
         "me_bad_link": "دعوت قدیمی است یا کامل کپی نشده — دعوت تازه بخواهید.",
         "me_gone": "🚫 این دعوت دیگر معتبر نیست — دعوت تازه بخواهید.",
@@ -705,6 +797,18 @@ def vpn_key(L: str, link: str) -> str:
     """Ключ vpn:// для приложения AmneziaVPN — отдельным моноширинным блоком (ВЛ4, 1.26.0): в Telegram под ним кнопка
     «Копировать», строкой внутри сообщения на iOS его неудобно скопировать."""
     return tr(L, "cfg_link") + "\n<pre>" + html.escape(link) + "</pre>"
+
+
+# пометки выходов (владелец 2026-12-05): как сервер подключается к выходу; порядок в списке — этот же, внутри пометки — как на вкладке
+TAGS = {"awg": "AWG", "wg": "WG", "socks": "SOCKS"}
+DOTS = {"up": "🟢", "wait": "🟠", "quota": "🟠", "down": "🔴", "off": "⚪"}     # те же цвета, что у точек картинки «Выходы»
+
+
+def oid(uid: str) -> str:
+    """id выхода в данных кнопки рядом с ключом клиента: предел Telegram — 64 байта на кнопку, а id из копии бывает до 24 знаков
+    (один такой — и Telegram отказал бы всему экрану). Длинный — отпечатком: номер туннеля после удаления выхода достаётся другому,
+    и старая кнопка вела бы не туда."""
+    return uid if len(uid) <= 13 else "~" + hashlib.sha256(uid.encode()).hexdigest()[:12]
 
 
 class BotError(Exception):
@@ -1607,6 +1711,21 @@ class Bot:
             elif op == "dlgo":
                 toast = self.do_delete(c, arg)
                 self.show_clients(c, 0, msg)
+            elif op == "co":                # выбор личного выхода клиента (кнопка «Выход» на карточке)
+                self.show_client_out(c, arg, msg)
+            elif op == "cs":
+                out, _, pk = arg.rpartition(":")     # pk без «:» — разбор однозначен
+                toast = self.do_client_out(c, pk, out)
+                self.show_client(c, pk, msg)
+            elif op == "mk":                # «Сделать по умолчанию» → «Для каких клиентов?»: этот экран и есть подтверждение
+                self.show_make_default(c, arg, msg)
+            elif op == "mg":
+                who, _, uid = arg.partition(":")
+                toast = self.do_default(c, uid, who)
+                self.show_exit(c, uid, msg)
+            elif op == "bb":
+                toast = self.do_balance_back(c, arg)
+                self.show_exits(c, msg)
             elif op == "add":
                 self.ask(c, "add")
             elif op == "rt":
@@ -1619,8 +1738,7 @@ class Bot:
                 self._toast(c, qid, tr(L, "pr_wait", False, name=self._exit_name(arg, L)))
                 qid = ""
                 self.show_exit(c, arg, msg, self.do_probe(c, arg))
-            elif op == "df":
-                toast = self.do_default(c, arg)
+            elif op == "df":                # «Сделать основным» в сообщениях до 1.27.0: протоколов не знает — ничего не меняет
                 self.show_exit(c, arg.removeprefix("up:"), msg)
             elif op == "bk":
                 self._toast(c, qid, tr(L, "bk_wait", False))
@@ -1750,10 +1868,11 @@ class Bot:
         upd = bool(v.get("available") and v.get("latest"))
         mem = h.get("memory")
         tv = s.get("server_traffic") or {}
+        servers = h.get("servers") or {}
+        on = self._online_by_proto(clients, servers, now)
         lines = [tr(L, "st_title"),
                  tr(L, "st_panel_up", version=cur, latest=v["latest"]) if upd else tr(L, "st_panel", version=cur),
-                 tr(L, "st_awg", version=h.get("awg") or "—"),
-                 *self._engine_line(L, h.get("engine")),
+                 *(self._srv_line(L, p, v) for p, v in servers.items()),
                  tr(L, "st_v4", ip=h["v4"]) if h.get("v4") else
                  tr(L, "st_v4_fail" if h.get("v4_state") == "failed" else "st_v4_wait"),
                  tr(L, "st_v6", ip=h["v6"]) if h.get("v6") else tr(L, "st_v6_none"),
@@ -1762,18 +1881,17 @@ class Bot:
                  tr(L, "st_cores", n=h.get("cores") or "—"),
                  tr(L, "st_load", load=fmt_load(h.get("load"), L)),
                  tr(L, "st_ram", used=fmt_size(mem[0], L) if mem else "—", total=fmt_size(mem[1], L) if mem else "—"),
-                 tr(L, "st_online", online=online, total=len(clients)),
+                 *([tr(L, "st_online_p", proto=protos.TITLE[p], online=n, total=t) for p, (n, t) in on.items()]
+                   or [tr(L, "st_online", online=online, total=len(clients))]),
                  tr(L, "st_traffic", size=fmt_size(tv.get("month_rx", 0) + tv.get("month_tx", 0), L)),
                  self._server_line(L, s)]
         rows = []
         if upd:
             rows.append([(tr(L, "b_update", False, version=v["latest"]), "up")])
         rows.append([(tr(L, "b_refresh"), "st")] + self._back_server(c))
-        e = h.get("engine") or {}
         png = self._card(L, "status", {
             "ok": bool(s.get("server_ok")), "bad": s.get("server_bad"), "all_off": bool(s.get("all_off")), "version": cur, "latest": v["latest"] if upd else None,
-            "awg": h.get("awg"), "engine": ("kernel", e.get("version")) if e.get("server") == "kernel" else
-            ("go",) if e.get("server") == "go" else None,
+            "servers": servers, "online_by": on,
             "v4": h.get("v4"), "v4_state": h.get("v4_state"), "v6": h.get("v6"), "dns": h.get("dns"),
             "uptime": h.get("uptime"), "memory": (size_parts(mem[0], L), size_parts(mem[1], L)) if mem else None,
             "cores": h.get("cores"), "load": fmt_load(h.get("load"), L),
@@ -1794,15 +1912,26 @@ class Bot:
             return "⚠️ " + tr(L, "ps_bad_" + bad)
         return "⏸ " + tr(L, "ps_all_off") if s.get("all_off") and not bad else tr(L, "st_bad")
 
+    def _online_by_proto(self, clients: list, servers: dict, now: float) -> dict[str, tuple[int, int]]:
+        """«Онлайн» по протоколам (Р23, Р29): {протокол: (в сети, всего)} включённых; включён один — пусто: строка одна, без имени.
+        У пользователей SOCKS5 рукопожатий нет — кто подключён, говорит сама программа входа."""
+        ps = [p for p, v in servers.items() if v.get("state") != "off"]
+        if len(ps) < 2:
+            return {}
+        out = {}
+        for p in ps:
+            mine = [x for x in clients if (x.get("proto") or "awg") == p]
+            n = servers[p].get("online")
+            out[p] = (sum(1 for x in mine if self._online(x, now)) if n is None else n, len(mine))
+        return out
+
     @staticmethod
-    def _engine_line(L: str, e: dict | None) -> list[str]:
-        """«Движок»: модуль ядра (с версией) или amneziawg-go; сервер ещё не прочитан — строки нет."""
-        e = e or {}
-        if e.get("server") == "kernel":
-            return [tr(L, "st_engine_kernel", version=e.get("version") or "?")]
-        if e.get("server") == "go":
-            return [tr(L, "st_engine_go")]
-        return []
+    def _srv_line(L: str, p: str, v: dict) -> str:
+        """Строка сервера протокола текстом — то же, что на картинке (tgcard.server_words)."""
+        words = [w if kind == "a" else tr(L, w) for kind, w in tgcard.server_words(p, v)]
+        if v.get("port") and v.get("state") == "on":
+            words.append(tr(L, "ps_port_both" if p == "socks" else "ps_port", port=v["port"]))
+        return tr(L, "st_srv", proto=protos.TITLE[p], what=" · ".join(words))
 
     @staticmethod
     def _dns_lines(L: str, d: dict | None) -> list[str]:
@@ -1813,7 +1942,9 @@ class Bot:
             return [tr(L, "st_dns_err")]
         enc = d.get("encrypt") or "plain"
         mode = {"doh": "DoH", "dot": "DoT"}.get(enc) or tr(L, "st_dns_plain")
-        out = [tr(L, "st_dns_on", addr=d.get("listen") or "—", mode=mode)]
+        # адреса — те, что стоят в конфигах клиентов, а не где слушает программа: в режиме контейнера это связь маршрутизатора
+        names = ", ".join(d.get("names") or [])
+        out = [tr(L, "st_dns_on", addr=names, mode=mode) if names else tr(L, "st_dns_run", mode=mode)]
         if d.get("queries") is not None:
             out.append(tr(L, "st_dns_stats", q=d["queries"], c=d.get("cached") or 0))
         if d.get("upstream_error"):
@@ -1905,23 +2036,76 @@ class Bot:
             period = lim.get("period") or "month"
             lines.append(tr(L, "cd_quota_" + period, used=fmt_size(self.ops.used(pk, period), L),
                             quota=fmt_size(lim["quota"], L)))
-        lines.append(tr(L, "cd_exit_bal" if self.ops.balanced(pk) else "cd_exit",
-                        out=self.out_label(c, self.ops.client_out(pk), st)))
+        lines.append(tr(L, "cd_exit_own" if self._own_out(st, pk) != "inherit" else
+                        "cd_exit_bal" if self.ops.balanced(pk) else "cd_exit", out=self._out_dot(c, self.ops.client_out(pk), st)))
         if not x.get("has_config"):
             lines.append("")
             lines.append(tr(L, "cd_app"))
-        row1 = [(tr(L, "b_off"), "off:" + pk) if x.get("enabled") else (tr(L, "b_on"), "on:" + pk)]
-        if x.get("has_config"):
-            row1.append((tr(L, "b_config"), "cfg:" + pk))
-        row2 = [(tr(L, "b_share"), "sh:" + pk), (tr(L, "b_delete"), "dl:" + pk)]
-        row3 = []
+        # ряды — решение владельца 2026-12-10: подключение, выход, продление (только если есть срок или лимит), выключить и удалить
+        row1 = [(tr(L, "b_config"), "cfg:" + pk)] if x.get("has_config") else []
+        row1.append((tr(L, "b_share"), "sh:" + pk))
+        more = []
         if lim.get("expires"):
-            row3.append((tr(L, "b_days"), "d30:" + pk))
+            more.append((tr(L, "b_days"), "d30:" + pk))
         if lim.get("quota"):
-            row3.append((tr(L, "b_gb"), "g10:" + pk))
+            more.append((tr(L, "b_gb"), "g10:" + pk))
+        row4 = [(tr(L, "b_off"), "off:" + pk) if x.get("enabled") else (tr(L, "b_on"), "on:" + pk), (tr(L, "b_delete"), "dl:" + pk)]
         if note:
             lines += ["", note]
-        self._show(c, "\n".join(lines), kb(row1, row2, row3, [(tr(L, "b_list"), "cl:0")] + self._back(c)), msg)
+        self._show(c, "\n".join(lines), kb(row1, [(tr(L, "b_out"), "co:" + pk)], more, row4,
+                                           [(tr(L, "b_list"), "cl:0")] + self._back(c)), msg)
+
+    @staticmethod
+    def _own_out(st: dict, pk: str) -> str:
+        return ((st.get("clients") or {}).get(pk) or {}).get("outbound") or "inherit"
+
+    def show_client_out(self, c: dict, pk: str, msg: dict | None) -> None:
+        """«Сменить выход» клиента (PR #77; решение владельца 2026-12-10): «как у всех», напрямую и выходы — с номерами, пометками и
+        точками картинки «Выходы». Подтверждения нет: один человек, отменяется одним нажатием. «Блокировать» и «Напрямую — с адреса»
+        выбирают в панели: бот их не предлагает, а выбранные показывает текущим выбором — кнопкой, которая ничего не меняет."""
+        L = c["lang"]
+        x = self._client(pk)                 # клиента удалили, пока экран открыт — «такого клиента нет»
+        st = self.ops.snapshot()
+        cur, p = self._own_out(st, pk), x.get("proto") or "awg"
+        now = self._out_dot(c, self.ops.client_out(pk), st)
+        if self.ops.balanced(pk):
+            now = tr(L, "co_now_bal", False, out=now)
+        many = len(self.ops.protos_on(st)) > 1
+        lines = [tr(L, "co_title", name=self._name(x)),
+                 tr(L, "co_now_own", out=now) if cur != "inherit" else
+                 tr(L, "co_now_p", proto=protos.TITLE[p], out=now) if many else tr(L, "co_now", out=now)]
+        cp = (st.get("clients") or {}).get(pk) or {}
+        if cp.get("rules_mode") == "custom" and cp.get("rules"):
+            lines.append(tr(L, "co_rules", n=len(cp["rules"])))
+        # ⭐ — по записи клиента: под балансировкой фактический выход выбирает она, а выбор человека — «Как у всех»
+        star = lambda out: " ⭐" if cur == out else ""
+        every = tr(L, "o_bal", False) if (protos.route(st, p).get("balance") or {}).get("on") else \
+            self._out_dot(c, protos.route(st, p)["default"], st)
+        rows = [[(f"{tr(L, 'o_inherit', False)} · {every}{star('inherit')}", "cs:inherit:" + pk)]]
+        if cur == "block" or cur.startswith("direct@"):
+            rows.append([((tr(L, "o_block_at", False) if cur == "block" else "🏠 " + self.out_label(c, cur, st)) + " ⭐", "co:" + pk)])
+        rows.append([("🏠 " + tr(L, "ex_direct", False) + star("direct"), "cs:direct:" + pk)])
+        rows += [[(f"{i}. {DOTS[self._exit_state(u)]} {self._exit_tagged(u)}{star('up:' + u['id'])}",
+                   f"cs:up:{oid(u['id'])}:{pk}")] for i, u in enumerate(self._exits(st), 1)]
+        rows.append([("‹ " + self._name(x), "c:" + pk)])
+        self._show(c, "\n".join(lines), kb(*rows), msg)
+
+    def _exits(self, st: dict) -> list[dict]:
+        """Выходы по порядку бота: все AWG, потом WG, потом SOCKS, внутри — как на вкладке «Выходы»; конфиг не разбирается — в конце.
+        Номера на картинке и на кнопках — по этому списку."""
+        order = list(TAGS)
+        rank = lambda u: order.index(k) if (k := self.ops.exit_kind(u)) in TAGS else len(order)
+        return sorted(st.get("upstreams") or [], key=rank)
+
+    def _exit_tagged(self, u: dict) -> str:
+        """«Finland · WG»: имя и чем сервер подключается к выходу (пометка латиницей на всех языках)."""
+        tag = TAGS.get(self.ops.exit_kind(u))
+        return f"{u['name']} · {tag}" if tag else u["name"]
+
+    def _out_dot(self, c: dict, out, st: dict) -> str:
+        """Выход для строки «Сейчас: …»: у выхода — цветная точка и имя, остальное — словами (out_label)."""
+        u = next((u for u in st.get("upstreams") or [] if out == "up:" + u["id"]), None)
+        return f"{DOTS[self._exit_state(u)]} {u['name']}" if u else self.out_label(c, out, st)
 
     def _exit_icon(self, u: dict) -> str:
         if not u.get("enabled", True):
@@ -1930,33 +2114,57 @@ class Bot:
             return "🔴"
         return "📦" if self.ops.over_quota(u) else "🟢"
 
+    def _defaults(self, st: dict) -> tuple[dict[str, str], list[str]]:
+        """«По умолчанию» включённых протоколов: ({протокол: выход}, [у кого балансировка]) — при балансировке выхода «по умолчанию» нет."""
+        ps = self.ops.protos_on(st)
+        bal = [p for p in ps if (protos.route(st, p).get("balance") or {}).get("on")]
+        return {p: protos.route(st, p)["default"] for p in ps if p not in bal}, bal
+
+    def _defaults_lines(self, c: dict, st: dict, one: str) -> list[str]:
+        """Что «по умолчанию» сейчас: одной строкой (one — ключ текста), когда протокол один, иначе — по строке на протокол."""
+        L = c["lang"]
+        ps = self.ops.protos_on(st)
+        d, _ = self._defaults(st)
+        what = lambda p: self._out_dot(c, d[p], st) if p in d else tr(L, "o_bal", False)
+        return [tr(L, one, out=what(ps[0]))] if len(ps) < 2 else [tr(L, "mk_now_p", proto=protos.TITLE[p], out=what(p)) for p in ps]
+
     def show_exits(self, c: dict, msg: dict | None, note: str = "") -> None:
-        """Список выходов кнопками; выход открывает свой экран (проверить, сделать основным)."""
+        """Все выходы одним списком (владелец 2026-12-05): номер, пометка AWG, WG или SOCKS, ⭐ у «По умолчанию» хотя бы одного
+        протокола. Выход открывает свой экран; балансировку, выключенную отсюда или в панели, можно вернуть."""
         L = c["lang"]
         st = self.ops.snapshot()
-        ups = st.get("upstreams") or []
-        d = st["routing"]["default"]
-        bal = bool((st["routing"].get("balance") or {}).get("on"))
-        lines = [tr(L, "ex_title"), tr(L, "st_balance") if bal else tr(L, "st_default", out=self.out_label(c, d, st))]
-        if bal:
-            lines.append(tr(L, "st_balance_hint"))
-            d = None            # звезда «основной» не стоит ни на одном: выход выбирает балансировка
+        ups = self._exits(st)
+        ps = self.ops.protos_on(st)
+        d, bal = self._defaults(st)
+        star = lambda out: " ⭐" if out in d.values() else ""
+        back = [[(tr(L, "b_bal_back", False) if len(ps) < 2 else tr(L, "b_bal_back_p", False, proto=protos.TITLE[p]), "bb:" + p)]
+                for p in ps if self.ops.can_balance_back(st, p)]
+        end = [*back, [(tr(L, "b_refresh"), "ex")] + self._back_server(c)]
+        direct = [("🏠 " + tr(L, "ex_direct", False) + star("direct"), "eo:direct")]
+        # картинкой (ВЛ2, 1.26.0): строки с номерами, кнопки — с теми же номерами; не вышло — экран текстом, как раньше
+        png = self._card(L, "exits", {
+            "balance": bool(bal), "balance_for": [protos.TITLE[p] for p in bal] if 0 < len(bal) < len(ps) else [],
+            "rows": [(None, None, None, bool(star("direct")))] + [
+                (i, self._exit_state(u), tgcard.exit_name(u["name"]), bool(star("up:" + u["id"])),
+                 TAGS.get(self.ops.exit_kind(u)), self._called(u)) for i, u in enumerate(ups, 1)]})
+        if png is not None:
+            rows = [direct] + [[(f"{i}. {self._exit_tagged(u)}{star('up:' + u['id'])}", "eo:" + u["id"])] for i, u in enumerate(ups, 1)]
+            self._show_card(c, "exits", png, note, kb(*rows, *end), msg)     # подписи нет — только итог действия
+            return
+        lines = [tr(L, "ex_title")]
+        lines += [tr(L, "st_balance")] if bal and len(ps) < 2 else self._defaults_lines(c, st, "st_default")
         if note:
             lines += ["", note]
-        star = lambda out: " ⭐" if d == out else ""
-        # картинкой (ВЛ2, 1.26.0): строки с номерами, кнопки — с теми же номерами; не вышло — экран текстом, как раньше
-        png = self._card(L, "exits", {"balance": bal, "rows": [(None, None, None, d == "direct")] + [
-            (i, self._exit_state(u), tgcard.exit_name(u["name"]), d == "up:" + u["id"]) for i, u in enumerate(ups, 1)]})
-        if png is not None:
-            rows = [[("🏠 " + tr(L, "ex_direct", False) + star("direct"), "eo:direct")]]
-            rows += [[(f"{i}. {u['name']}{star('up:' + u['id'])}", "eo:" + u["id"])] for i, u in enumerate(ups, 1)]
-            rows.append([(tr(L, "b_refresh"), "ex")] + self._back_server(c))
-            self._show_card(c, "exits", png, note, kb(*rows), msg)     # подписи нет — только итог действия
-            return
-        rows = [[("🏠 " + tr(L, "ex_direct", False) + star("direct"), "eo:direct")]]
-        rows += [[(f"{self._exit_icon(u)} {u['name']}{star('up:' + u['id'])}", "eo:" + u["id"])] for u in ups]
-        rows.append([(tr(L, "b_refresh"), "ex")] + self._back_server(c))
-        self._show(c, "\n".join(lines), kb(*rows), msg)
+        rows = [direct] + [[(f"{i}. {DOTS[self._exit_state(u)]} {self._exit_tagged(u)}{star('up:' + u['id'])}", "eo:" + u["id"])]
+                           for i, u in enumerate(ups, 1)]
+        self._show(c, "\n".join(lines), kb(*rows, *end), msg)
+
+    def _called(self, u: dict):
+        """Обратный выход (PR #71): сколько секунд назад звонил его сервер; ещё не звонил — True; обычный выход — None."""
+        if not self.ops.exit_reverse(u):
+            return None
+        age = self.ops.health(u["id"]).get("handshake_age") if u.get("enabled", True) else None
+        return True if age is None else max(0, float(age))
 
     def _exit_state(self, u: dict) -> str:
         """Слово состояния на картинке «Выходы»: выключен, подключается, лимит исчерпан, работает, не отвечает."""
@@ -1969,30 +2177,57 @@ class Bot:
             return "down"
         return "quota" if self.ops.over_quota(u) else "up"
 
+    def _exit_of(self, st: dict, uid: str) -> tuple[str, str]:
+        """'direct' или id выхода → (значение выхода, имя); нет такого — «Такого выхода больше нет»."""
+        return ("direct", "") if uid == "direct" else ("up:" + uid, self._exit_name(uid, st=st))
+
     def show_exit(self, c: dict, uid: str, msg: dict | None, note: str = "") -> None:
-        """Экран одного выхода ('direct' или id): состояние, трафик за месяц и две кнопки."""
+        """Экран одного выхода ('direct' или id): состояние, у кого он «По умолчанию», трафик за месяц, проверка и «Сделать по
+        умолчанию» (есть у кого — иначе кнопки нет)."""
         L = c["lang"]
         st = self.ops.snapshot()
-        d = st["routing"]["default"]
+        out, name = self._exit_of(st, uid)
         if uid == "direct":
-            out = "direct"
             lines = [f"<b>🏠 {html.escape(tr(L, 'ex_direct', False))}</b>", tr(L, "eo_direct")]
         else:
-            u = next((u for u in st.get("upstreams", []) if u["id"] == uid), None)
-            if not u:
-                raise BotError("gone_exit")
-            out = "up:" + uid
-            lines = [f"<b>🌐 {html.escape(u['name'])}</b>", self._exit_line(c, u, st)]
-        if d == out:
-            lines.append(tr(L, "eo_default"))
+            u = next(u for u in st["upstreams"] if u["id"] == uid)
+            lines = [f"<b>🌐 {html.escape(self._exit_tagged(u))}</b>", self._exit_line(c, u, st)]
+            if (called := self._called(u)) is not None:
+                k, n = ("", 0) if called is True else tgcard.ago_parts(called)
+                lines.append(tr(L, "eo_called", ago=tr(L, k, n=n)) if k else tr(L, "eo_rev"))
+        d, _ = self._defaults(st)
+        ps = self.ops.protos_on(st)
+        mine = [p for p in ps if d.get(p) == out]
+        if mine:
+            lines.append(tr(L, "eo_default") if len(ps) < 2 else tr(L, "eo_default_p", protos=", ".join(protos.TITLE[p] for p in mine)))
         if self.ops.acct_ok():
             tv = self.ops.out_view(uid)
             lines.append(tr(L, "eo_month", size=fmt_size(tv.get("month_rx", 0) + tv.get("month_tx", 0), L)))
         if note:
             lines += ["", note]
-        self._show(c, "\n".join(lines),
-                   kb([(tr(L, "b_probe_one"), "pr:" + uid), (tr(L, "b_make_default"), "df:" + out)],
-                      [(tr(L, "b_back_exits"), "ex")] + self._back(c)), msg)
+        make = [(tr(L, "b_make_default"), "mk:" + uid)] if len(mine) < len(ps) else []
+        self._show(c, "\n".join(lines), kb([(tr(L, "b_probe_one"), "pr:" + uid)], make,
+                                           [(tr(L, "b_back_exits"), "ex")] + self._back(c)), msg)
+
+    def show_make_default(self, c: dict, uid: str, msg: dict | None) -> None:
+        """«Для каких клиентов?» — что «по умолчанию» сейчас у каждого включённого протокола и кнопки тех, у кого этот выход ещё не
+        по умолчанию. Меняется путь многих людей сразу: этот экран и есть подтверждение, первое нажатие ничего не меняет."""
+        L = c["lang"]
+        st = self.ops.snapshot()
+        out, name = self._exit_of(st, uid)
+        ps = self.ops.protos_on(st)
+        d, bal = self._defaults(st)
+        many = len(ps) > 1
+        lines = [tr(L, "mk_title", name=name or tr(L, "ex_direct", False)), *([tr(L, "mk_who"), ""] if many else []),
+                 *self._defaults_lines(c, st, "mk_now")]
+        if bal:
+            lines += ["", tr(L, "mk_bal_p", protos=", ".join(protos.TITLE[p] for p in bal)) if many else tr(L, "mk_bal")]
+        if many:
+            rows = [[(protos.TITLE[p], f"mg:{p}:{uid}") for p in ps if d.get(p) != out], [(tr(L, "b_mk_all"), "mg:all:" + uid)],
+                    [(tr(L, "b_cancel"), "eo:" + uid)]]
+        else:
+            rows = [[(tr(L, "b_mk_go"), f"mg:{ps[0]}:{uid}"), (tr(L, "b_cancel"), "eo:" + uid)]]
+        self._show(c, "\n".join(lines), kb(*rows), msg)
 
     # ------------------------------------------------------------- действия
     def do_days(self, c: dict, pk: str) -> str:
@@ -2085,10 +2320,10 @@ class Bot:
             time.sleep(0.5)
         return tr(c["lang"], "ok_deleted", False, name=self._name(x))
 
-    def _exit_name(self, uid: str, lang: str = "en") -> str:
+    def _exit_name(self, uid: str, lang: str = "en", st: dict | None = None) -> str:
         if uid == "direct":
             return tr(lang, "ex_direct", False)
-        u = next((u for u in self.ops.snapshot().get("upstreams", []) if u["id"] == uid), None)
+        u = next((u for u in (st or self.ops.snapshot()).get("upstreams", []) if u["id"] == uid), None)
         if not u:
             raise BotError("gone_exit")
         return u["name"]
@@ -2109,16 +2344,56 @@ class Bot:
             text = tr(L, "pr_fail", name=name, error=self._err(err, L) if isinstance(err, Msg) else (err or "?"))
         return text.replace("  ", " ")
 
-    def do_default(self, c: dict, out: str) -> str:
+    def _done(self, c: dict, done: str, changed: bool) -> str:
+        """Итог действия всплывающей подсказкой; у кого-то сменился путь — сказать об обрыве, как панель (toast.reconnect)."""
+        return tr(c["lang"], "drops", False, done=done) if changed else done
+
+    def _who(self, st: dict, ps: list[str]) -> str:
+        """Имена протоколов для журнала панели; протокол в работе один — пусто: слов о нём нет."""
+        return ", ".join(protos.TITLE[p] for p in ps) if len(self.ops.protos_on(st)) > 1 else ""
+
+    def do_default(self, c: dict, uid: str, who: str) -> str:
+        """«По умолчанию» — этот выход у клиентов протокола who (или all — у всех включённых)."""
         st = self.ops.snapshot()
-        if out != "direct" and not any(out == "up:" + u["id"] for u in st.get("upstreams", [])):
-            raise BotError("gone_exit")
-        self.ops.set_default(out)
-        label = self.out_label(c, out, st)
+        out, name = self._exit_of(st, uid)
+        ps = self.ops.protos_on(st)
+        if who != "all" and who not in ps:          # протокол успели выключить — или данные кнопки не наши
+            raise BotError("stale")
+        ps = ps if who == "all" else [who]
+        changed = self.ops.set_default(out, ps)
         # в журнал панели — сообщением: его переводит браузер на язык панели, а не бота
-        name = next((u["name"] for u in st.get("upstreams", []) if out == "up:" + u["id"]), "")
-        self.ops.audit(Msg("tg.act_default", name=name) if name else Msg("tg.act_default_direct"))
-        return tr(c["lang"], "df_ok", False, out=label)
+        key, names = "tg.act_default" if name else "tg.act_default_direct", self._who(st, ps)
+        self.ops.audit(Msg(key + "_p", protos=names, **({"name": name} if name else {})) if names else
+                       Msg(key, **({"name": name} if name else {})))
+        label = self._out_dot(c, out, st)
+        done = tr(c["lang"], "mk_ok", False, out=label) if not names else "⭐ " + tr(c["lang"], "mk_now_p", False, proto=names, out=label)
+        return self._done(c, done, changed)
+
+    def do_balance_back(self, c: dict, p: str) -> str:
+        """«Вернуть балансировку»: те же выходы и то же «Если все выходы недоступны», что были, когда её выключили."""
+        st = self.ops.snapshot()
+        if p not in self.ops.protos_on(st) or not self.ops.can_balance_back(st, p):
+            raise BotError("stale")                 # её уже включили, выходов не осталось — или данные кнопки не наши
+        changed = self.ops.balance_back(p)
+        names = self._who(st, [p])
+        self.ops.audit(Msg("tg.act_bal_back_p", protos=names) if names else Msg("tg.act_bal_back"))
+        return self._done(c, tr(c["lang"], "bal_ok", False), changed)
+
+    def do_client_out(self, c: dict, pk: str, out: str) -> str:
+        """Выход одного клиента — запись та же, что у окна клиента. «Блокировать» и «Напрямую — с адреса» из бота не выбирают: такое
+        значение в кнопке — не наше."""
+        L = c["lang"]
+        x = self._client(pk)
+        st = self.ops.snapshot()
+        u = next((u for u in st.get("upstreams") or [] if out == "up:" + oid(u["id"])), None)
+        if u is None and out not in ("inherit", "direct"):
+            raise BotError("gone_exit" if out.startswith("up:") else "stale")
+        to = "up:" + u["id"] if u else out
+        changed = self.ops.set_client_out(pk, to)
+        self.ops.audit(Msg("tg.act_client_out", name=self._name(x), out=u["name"]) if u
+                       else Msg("tg.act_client_out_" + out, name=self._name(x)))      # inherit | direct
+        label = tr(L, "o_inherit", False) if out == "inherit" else self._out_dot(c, to, st)
+        return self._done(c, tr(L, "co_ok", False, name=self._name(x), out=label), changed)
 
     def do_route(self, c: dict, text: str) -> None:
         L = c["lang"]

@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
 import subprocess
 import time
 
@@ -27,6 +28,12 @@ def clock() -> float:
     запуском программы растягивалась на весь сдвиг, а зависшая не замечалась, пока часы не догонят (Ш3.04). Бывают меньше минуты
     (сервер только загрузился): «не запускали» — отдельно (0.0), а не «давно»."""
     return time.monotonic()
+
+
+def link_kind(text: str) -> str | None:
+    """По `ip -d link show <интерфейс>`: kernel — модуль ядра (amneziawg или wireguard), go — amneziawg-go (tun); иначе — None."""
+    return ("kernel" if re.search(r"^\s+(amneziawg|wireguard)\b", text, re.M) else
+            "go" if re.search(r"^\s+tun\b", text, re.M) else None)
 
 
 def _sha(s: str) -> str:
