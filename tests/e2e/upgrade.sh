@@ -11,7 +11,8 @@
 #      E2E_FROM (от новой версии не осталось ничего) → снова вперёд (всё вернулось) → «удалить всё» (на машине ничего нашего). После
 #      каждого шага клиент доходит до сайта, «Блокировать» в панели его останавливает, а через выход сайт видит адрес выхода и
 #      только его (1.27.0: выходы SOCKS5 ведёт своя программа панели, до неё — hev; выходы с обычным WireGuard — WireGuard ядра, до
-#      неё — движок AmneziaWG). Только одноразовая машина.
+#      неё — движок AmneziaWG). Клиент из двух устройств (#88) — телефон на AmneziaWG и роутер на WireGuard — ходит весь этот круг без
+#      остановки: его выход, правило и лимит — с ним на каждом шаге, мимо выхода — ни одного ответа. Только одноразовая машина.
 #
 # Запуск от root на одноразовой машине (машина GitHub Actions) или на тестовом сервере:
 #   E2E_MODE=container|host  E2E_FROM=previous|latest|vX.Y.Z  E2E_CLEANUP=1  E2E_BACK=1  bash tests/e2e/upgrade.sh
@@ -302,6 +303,80 @@ wgexit_kind() { # $1 после чего: с 1.27.0 выход с обычным
   [[ "$kind" =~ ^($want)$ ]] || fail "$1: the WireGuard exit's tunnel is «$kind», expected $want"
   ok "$1: the WireGuard exit's tunnel is $kind"
 }
+# клиент из двух устройств (#88, этап 3.2): телефон (AmneziaWG) и роутер (WireGuard), у клиента свой выход (WGEXIT), «По умолчанию» —
+# «Напрямую»: ответ не с адреса выхода — мимо. $CLIW/duo.log — что видел сайт у каждого, пока идёт duo_watch
+DUO=""; DUOPK=""; DUOPID=""
+duo_ns() { echo "e2e-d$1"; }
+duo_dev() { # $1 номер устройства, $2 его ключ: своя сеть, конфиг от панели, amneziawg-go (у WireGuard — без маскировки)
+  local w="$CLIW" ns c a port n=$1; ns=$(duo_ns "$n"); c="e2ed$n"; a="10.251.$n"
+  ip netns add "$ns" && ip link add "${c}h" type veth peer name "${c}n" && ip link set "${c}n" netns "$ns" || return 1
+  ip addr add "$a.1/24" dev "${c}h"; ip link set "${c}h" up
+  ip netns exec "$ns" sh -c "ip link set lo up; ip addr add $a.2/24 dev ${c}n; ip link set ${c}n up"
+  for port in DOCKER-USER FORWARD; do
+    iptables -I "$port" -i "${c}h" -j ACCEPT 2>/dev/null; iptables -I "$port" -o "${c}h" -j ACCEPT 2>/dev/null
+  done
+  api GET "users/$(quoted "$2")/config" | jq_py 'd["conf"]' >"$w/duo$n.orig" || return 1
+  port=$(sed -n 's/^Endpoint *= *.*:\([0-9]*\)$/\1/p' "$w/duo$n.orig")
+  (umask 077; sed -E "/^(DNS|Address|MTU|Table|PersistentKeepalive) *=/d; s#^AllowedIPs *=.*#AllowedIPs = $SITE/31#; s#^Endpoint *=.*#Endpoint = $a.1:$port#" "$w/duo$n.orig" >"$w/duo$n.conf")
+  ip netns exec "$ns" "$w/awg-go" "${c}w" >"$w/duo$n.go.log" 2>&1; sleep 1
+  ip netns exec "$ns" "$w/awg" setconf "${c}w" "$w/duo$n.conf" || return 1
+  ip netns exec "$ns" ip addr add "$(sed -n 's/^Address *= *\([^, ]*\).*/\1/p' "$w/duo$n.orig")" dev "${c}w"
+  ip netns exec "$ns" ip link set "${c}w" up; ip netns exec "$ns" ip route add "$SITE/31" dev "${c}w"
+}
+quoted() { python3 -c "import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=''))" "$1"; }
+duo_who() { ip netns exec "$(duo_ns "$1")" timeout 4 bash -c 'cat <"/dev/tcp/$0/80"' "$WHO" 2>/dev/null; }
+duo_new() { # прежний сеанс мёртв (сервер пересоздан): рукопожатие сразу
+  ip netns exec "$(duo_ns "$1")" "$CLIW/awg" setconf "e2ed$1w" "$CLIW/duo$1.conf" 2>/dev/null
+}
+duo_watch() { # on — оба устройства ходят к сайту без остановки, off — ни одного ответа мимо выхода
+  local n
+  if [ "$1" = on ]; then
+    : >"$CLIW/duo.log"; touch "$CLIW/duo.on"
+    for n in 1 2; do
+      (while [ -e "$CLIW/duo.on" ]; do
+        w=$(duo_who "$n"); echo "$(date +%T) $n ${w:--}" >>"$CLIW/duo.log"; [ -n "$w" ] || duo_new "$n"; sleep 0.3
+      done) &
+    done
+    DUOPID=$(jobs -p | tail -2 | tr '\n' ' '); return 0
+  fi
+  rm -f "$CLIW/duo.on"
+  # shellcheck disable=SC2086
+  wait $DUOPID 2>/dev/null
+  if grep -vE "^[0-9:]+ [12] (-|site from $WGX)\$" "$CLIW/duo.log"; then fail "$2: a device of the client of two devices went past the client's exit (the lines above)"; fi
+  ok "$2: $(grep -c "site from $WGX" "$CLIW/duo.log") answers to the two devices, every one through the client's exit"
+}
+duo_through() { # $1 после чего, $2… устройства: сайт видит адрес выхода клиента
+  local t=$1 n i w; shift
+  for n in "$@"; do
+    w=""
+    for i in $(seq 1 60); do w=$(duo_who "$n"); [ -n "$w" ] && break; [ $((i % 4)) != 0 ] || duo_new "$n"; sleep 1; done
+    [ "$w" = "site from $WGX" ] || fail "$t: device $n of the client of two devices: the site sees «$w», expected the client's exit"
+  done
+}
+duo_up() { # завести: выход, своё правило (список WHO — тоже в выход) и лимит — у клиента
+  local r l
+  r=$(api POST users '{"name": "e2e-duo", "devices": [{"name": "Phone", "proto": "awg"}, {"name": "Router", "proto": "wg"}]}') || fail "could not add a client of two devices"
+  DUO=$(jq_py 'd["client"]' <<<"$r"); DUOPK=$(jq_py 'd["devices"][0]["public_key"]' <<<"$r")
+  l=$(api POST lists "{\"kind\": \"manual\", \"source\": \"203.0.113.0/24\", \"name\": \"e2e-duo\"}" | jq_py 'd["id"]')
+  api PUT "clients/$DUO" "{\"outbound\": \"up:$WGEXIT\", \"rules_mode\": \"custom\", \"rules\": [{\"lists\": [\"$l\"], \"outbound\": \"block\", \"enabled\": true}]}" >/dev/null \
+    || fail "could not give the client of two devices an exit"
+  api PUT "limits/$DUO" '{"quota_gb": 5}' >/dev/null || fail "could not give the client of two devices a limit"
+  sleep 3
+  duo_dev 1 "$DUOPK" && duo_dev 2 "$(jq_py 'd["devices"][1]["public_key"]' <<<"$r")" || fail "could not make the devices"
+  duo_through "$LATEST" 1 2; duo_have "$LATEST"
+}
+duo_have() { # $1 после чего: что панель знает о клиенте — с 1.27.0 он один, до неё его телефон — отдельный клиент с тем же
+  local got want
+  got=$(api GET state | python3 -c '
+import json, sys
+d, pk = json.load(sys.stdin), sys.argv[1]
+c = next((c for c in d["clients"] if c["public_key"] == pk), None) or {"policy": {}, "limits": {}}
+g = next((g for g in (d.get("groups") or {}).values() if g["name"] == "e2e-duo"), None)
+print(json.dumps([c["policy"].get("outbound"), len(c["policy"].get("rules") or []), round(((c.get("limits") or {}).get("quota") or 0) / 2**30, 3), c.get("enabled"), len(g["devices"]) if g else 0]))' "$DUOPK")
+  want="[\"up:$WGEXIT\", 1, 5.0, true, $(new_layout "v$cur" && echo 2 || echo 0)]"
+  [ "$got" = "$want" ] || fail "$1: the client of two devices is $got, expected $want (exit, own rules, limit, on, devices)"
+  ok "$1: the client of two devices has its exit, rule and limit"
+}
 # серверы, которых прежняя версия не знает: ключ и порт WireGuard, порт SOCKS5; слушает ли кто порт
 wg_file() { sed -n 's/^PrivateKey *= *//p;s/^ListenPort *= *//p' "$DIR/awg-server/wg/awgw0.conf" 2>/dev/null | sha256sum | cut -c1-12; }
 listens() { ss -Hltnu 2>/dev/null | awk '{print $5}' | grep -E "[:.]$1\$" >/dev/null; }
@@ -421,6 +496,9 @@ if [ "$BACK" = 1 ]; then
     api POST users '{"name":"e2e-wg","proto":"wg"}' >/dev/null || fail "could not add a WireGuard client"
     api POST users '{"name":"e2e-socks","proto":"socks"}' >/dev/null || fail "could not add a SOCKS5 user"
     wg_before=$(wg_file); ok "both listen, each has a client"
+    step "A client of two devices"
+    duo_up
+    duo_watch on
   fi
 
   step "Back to $FROM"
@@ -437,6 +515,9 @@ if [ "$BACK" = 1 ]; then
     [ -z "$left" ] || fail "left of $LATEST after the rollback: $left"
     for p in $ports; do listens "$p" && fail "port $p of a server $FROM knows nothing of still listens"; done
     ok "nothing of $LATEST is left, the WireGuard and SOCKS5 ports are closed"
+    duo_through "the rollback to $FROM" 1
+    duo_have "the rollback to $FROM"
+    [ -z "$(duo_who 2)" ] || fail "the WireGuard device got to the site on $FROM, which knows nothing of WireGuard"
   fi
   vpn_check "the rollback to $FROM"
 
@@ -448,6 +529,9 @@ if [ "$BACK" = 1 ]; then
     [ "$(api GET state | jq_py 'sorted(c["name"] for c in d["clients"] if c["name"] in ("e2e-wg", "e2e-socks"))')" = "['e2e-socks', 'e2e-wg']" ] \
       || fail "the WireGuard client or the SOCKS5 user disappeared"
     ok "WireGuard and SOCKS5 are back: the same ports, key and users"
+    duo_through "after the rollback" 1 2
+    duo_have "after the rollback"
+    duo_watch off "back to $FROM and forward"
   fi
 
   step "Uninstall: remove everything"
