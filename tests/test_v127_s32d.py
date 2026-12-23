@@ -1103,6 +1103,13 @@ class SpeedEngineTest(unittest.TestCase):
         e._sync_shaping(self.t, self.st(()))
         self.assertFalse([1 for n, _ in self.batches if n == "split"])
 
+    def test_the_limit_is_gone(self):
+        e = self.e
+        e._sync_shaping(self.t, self.st())
+        self.batches.clear()
+        e._sync_shaping(self.t, self.st(rate_down=None))
+        self.assertEqual((self.shares(), e._splits, e._split_now, e._shape), ([], {}, {}, {}))
+
     def test_the_tree_did_not_stand(self):
         """Очередь не встала — её классы не трогать."""
         e, real = self.e, self.e._tc_batch
