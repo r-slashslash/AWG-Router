@@ -26,11 +26,11 @@ MAGIC = b"AWGRATLAS1\n"
 
 W = 1280                   # ширина картинки: столько Telegram и хранит, мельче на телефоне — буквы мельче
 MENU_H = 800
-STATUS_H = 1334             # 12 строк: 1.27.0 добавило ядра и нагрузку CPU (+2 строки)
 PAD_X = 88
 PAD_Y = 64
 ROW_H = 92                 # строка: 2 точки линии сверху и 90 под текст
 HEAD = 65 + 36             # логотип и отступ до первой строки
+STATUS_FOOT = 65           # «Состояние»: отступ под последней строкой (строк — сколько включено протоколов)
 GAP = 28                   # значок — название
 VALUE_GAP = 40             # название — значение (меньше нельзя: длинный адрес уменьшается, чтобы его не задеть)
 
@@ -67,12 +67,13 @@ PHRASES = {
     "lab": ("pc_server", "pc_exits", "pc_version", "pc_clients", "pc_online", "pc_traffic"),
     "val": ("u_mb", "u_gb", "u_tb"),
     "of": ("pc_of", "pc_none", "ex_direct", "px_up", "px_wait", "px_quota", "px_down", "px_off", "px_balance"),
-    "slab": ("pc_version", "ps_awg", "ps_engine", "ps_v4", "ps_v6", "ps_dns", "ps_uptime", "ps_ram", "ps_cores",
-             "ps_load", "ps_online", "ps_month"),
-    "sval": ("ps_kernel", "st_dns_plain", "ps_dns_off", "ps_dns_err", "ps_v4_wait", "ps_v4_fail", "up_dh", "up_hm",
-             "u_mb", "u_gb", "u_tb", "pc_of"),
+    "slab": ("pc_version", "ps_p_awg", "ps_p_wg", "ps_p_socks", "ps_v4", "ps_v6", "ps_dns", "ps_uptime", "ps_ram", "ps_cores",
+             "ps_load", "ps_online", "ps_on_awg", "ps_on_wg", "ps_on_socks", "ps_month"),
+    "sval": ("ps_kernel", "ps_off", "ps_hand", "ps_down", "px_up", "ps_acc_all", "ps_acc_net", "ps_acc_local", "st_dns_plain",
+             "ps_dns_off", "ps_dns_err", "ps_v4_wait", "ps_v4_fail", "up_dh", "up_hm", "u_mb", "u_gb", "u_tb", "pc_of"),
     "sof": ("pc_of", "ps_v6_none"),
-    "sub": ("ps_upd", "st_dns_stats", "ps_dns_upfail"),
+    "sub": ("ps_upd", "st_dns_stats", "ps_dns_upfail", "st_dns_plain", "ps_port", "ps_port_both", "px_rev", "px_called",
+            "ago_s", "ago_m", "ago_h", "ago_d"),
     "pill": ("ps_ok", "ps_bad", "ps_bad_wg", "ps_bad_socks", "ps_bad_dns", "ps_all_off"),
 }
 LANGS = ("ru", "en", "zh", "fa")
@@ -88,12 +89,12 @@ ICONS = {
     "online": '<circle cx="12" cy="12" r="9" opacity="0.35"/><circle cx="12" cy="12" r="5" fill="#fff" stroke="none"/>',
     "traffic": '<path d="M7 20V5"/><path d="M3 9l4-4 4 4"/><path d="M17 4v15"/><path d="M13 15l4 4 4-4"/>',
     "shield": '<path d="M12 3l7 3v6c0 4.4-3 7.6-7 9-4-1.4-7-4.6-7-9V6l7-3z"/>',
-    "chip": '<rect x="6" y="6" width="12" height="12" rx="2"/>'
-            '<path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
+    "lock": '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+    "plug": '<path d="M9 3v5M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/>',
     "compass": '<circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5 5-2z"/>',
     "clock": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     "ram": '<rect x="3" y="7" width="18" height="10" rx="1.5"/><path d="M7 17v3M12 17v3M17 17v3M7 10v4M12 10v4M17 10v4"/>',
-    # ядра процессора — четыре квадрата (у «Движка» — микросхема с ножками, chip)
+    # ядра процессора — четыре квадрата
     "cores": '<rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/>'
              '<rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/>'
              '<rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/>',
@@ -441,8 +442,9 @@ class Painter:
         return total
 
     def row(self, y: int, icon: str, label: list[Seg], value: list[Seg], sub: list[Seg] | None = None,
-            icon_size: int = 44, icon_color=BLUE) -> None:
-        """Строка списка: линия сверху, значок, название (и мелкая строка под ним), значение у другого края."""
+            icon_size: int = 44, icon_color=BLUE, vsub: list[Seg] | None = None) -> None:
+        """Строка списка: линия сверху, значок, название (и мелкая строка под ним), значение у другого края (vsub — и мелкая
+        строка под значением)."""
         self.cv.rect(PAD_X, y, W - 2 * PAD_X, 2, LINE)
         mid = y + 2 + (ROW_H - 2) // 2
         self.icon(icon, icon_size, PAD_X, mid - icon_size // 2, icon_color)
@@ -457,6 +459,12 @@ class Painter:
         else:
             self.text(label, lx, mid + round(lsize * 0.36))
         vsize = STYLES[value[0].style][0]
+        if vsub:
+            ssize = STYLES[vsub[0].style][0]
+            vbase = mid - (round(vsize * 0.72) + 14 + round(ssize * 0.72)) // 2 + round(vsize * 0.72)
+            self.text(value, W - PAD_X, vbase, end=True)
+            self.text(vsub, W - PAD_X, vbase + 14 + round(ssize * 0.72), end=True)
+            return
         self.text(value, W - PAD_X, mid + round(vsize * 0.36), end=True)
 
     def fit(self, text: str, styles: tuple, room: float, color=INK) -> list[Seg]:
@@ -519,12 +527,32 @@ def menu(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
     return p.cv.png()
 
 
+def server_words(proto: str, v: dict) -> list[tuple[str, str]]:
+    """Что о сервере протокола говорит «Состояние» — картинка и текст (Р3, Р23, Р29): куски ('a', знаки) и ('p', ключ TEXTS). v:
+    state (on | off | hand | down), version (AWG), engine (kernel | go | None), accept ({"internet", "local"} у SOCKS5)."""
+    st = v.get("state")
+    if st != "on":
+        return [("p", {"off": "ps_off", "hand": "ps_hand", "down": "ps_down"}[st])] if st else [("a", "—")]
+    if proto == "socks":
+        a = v.get("accept") or {}
+        return [("p", "ps_acc_all" if a.get("internet") and a.get("local") else "ps_acc_net" if a.get("internet") else "ps_acc_local")]
+    out = [("a", v["version"])] if v.get("version") else []
+    if v.get("engine"):
+        out.append(("p", "ps_kernel") if v["engine"] == "kernel" else ("a", "amneziawg-go"))
+    return out or [("p", "px_up")]
+
+
+SERVER_ICON = {"awg": "shield", "wg": "lock", "socks": "plug"}
+
+
 def status(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
-    """«Состояние» без строки «Хост». d: ok, bad (какой сервер лежит: awg, wg, socks, dns), all_off, version, latest, awg, engine ("kernel", версия) | ("go",) | None,
-    v4, v4_state, v6, dns (None — выключен; state, listen, encrypt, queries, cached, upstream_error), uptime (с),
-    memory (занято, всего в байтах — уже (число, ключ) у каждого), cores (число или None), load (готовая строка
-    «0.14 · 0.11 · 0.09» из tgbot.fmt_load или «—»), online, total, month (число, ключ)."""
-    p = Painter(atlas or Atlas(), lang, STATUS_H)
+    """«Состояние» без строки «Хост». d: ok, bad (какой сервер лежит: awg, wg, socks, dns), all_off, version, latest, servers
+    ({протокол: server_words и port} по порядку), online_by ({протокол: (в сети, всего)}; пусто — одна строка online, total),
+    v4, v4_state, v6, dns (None — выключен; state, names — адреса в конфигах клиентов, encrypt, queries, cached, upstream_error),
+    uptime (с), memory (занято, всего в байтах — уже (число, ключ) у каждого), cores (число или None), load (готовая строка
+    «0.14 · 0.11 · 0.09» из tgbot.fmt_load или «—»), month (число, ключ)."""
+    servers, online_by = d.get("servers") or {}, d.get("online_by") or {}
+    p = Painter(atlas or Atlas(), lang, PAD_Y + HEAD + (9 + len(servers) + max(1, len(online_by))) * ROW_H + STATUS_FOOT)
     p.logo("status", PAD_X, PAD_Y + 4)
     # пометка «Работает» / «Сервер AmneziaWG недоступен» — у другого края шапки
     key = "ps_ok"
@@ -552,15 +580,16 @@ def status(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
     rows = []
     sub = [Seg("sub", BLUE, tpl(tx["ps_upd"], version=_ascii(d["latest"])))] if d.get("latest") else None
     rows.append(("tag", "pc_version", sval(a(d["version"])), sub))
-    rows.append(("shield", "ps_awg", sval(a(d.get("awg") or "—")), None))
-    e = d.get("engine")
-    if e and e[0] == "kernel":
-        eng = sval(tpl(tx["ps_kernel"], version=_ascii(e[1] or "?")))
-    elif e and e[0] == "go":
-        eng = sval(a("amneziawg-go"))
-    else:
-        eng = sval(a("—"))
-    rows.append(("chip", "ps_engine", eng, None))
+    for proto, v in servers.items():
+        pieces = []
+        for kind, w in server_words(proto, v):
+            pieces += [("a", " · ")] if pieces else []
+            pieces.append(("a", _ascii(w)) if kind == "a" else _p(tx, w))
+        st = v.get("state")
+        port = [Seg("sub", BLUE, tpl(tx["ps_port_both" if proto == "socks" else "ps_port"], port=str(v["port"])))] \
+            if st == "on" and v.get("port") else None
+        rows.append((SERVER_ICON[proto], "ps_p_" + proto, sval(pieces, RED if st in ("hand", "down") else GRAY if st != "on" else INK),
+                     None, port))
     if d.get("v4"):
         v4 = p.fit(_ascii(d["v4"]), SHOST_STYLES, room("ps_v4"))
     else:
@@ -569,23 +598,32 @@ def status(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
     v6 = p.fit(_ascii(d["v6"]), SHOST_STYLES, room("ps_v6")) if d.get("v6") else \
         [Seg("sof", GRAY, [_p(tx, "ps_v6_none")])]
     rows.append(("globe", "ps_v6", v6, None))
-    dns, dsub = d.get("dns"), None
+    dns, dsub, dway = d.get("dns"), None, None
     if not dns:
         dval = sval([_p(tx, "ps_dns_off")], GRAY)
     elif dns.get("state") != "on":
         dval = sval([_p(tx, "ps_dns_err")], RED)
     else:
         mode = {"doh": "DoH", "dot": "DoT"}.get(dns.get("encrypt") or "plain")
-        addr = _ascii(dns.get("listen") or "—")
-        # разделитель — своим куском: справа налево (fa) куски идут в обратном порядке, и он оказывался у края
-        dval = sval([("a", addr), ("a", " · "), ("a", mode) if mode else _p(tx, "st_dns_plain")])
+        word = ("a", mode) if mode else _p(tx, "st_dns_plain")
+        names = [("a", _ascii(x)) for x in dns.get("names") or []]
         if dns.get("upstream_error"):
             dsub = [Seg("sub", ORANGE, [_p(tx, "ps_dns_upfail")])]
         elif dns.get("queries") is not None:
             dsub = [Seg("sub", GRAY, tpl(tx["st_dns_stats"], q=str(dns["queries"]), c=str(dns.get("cached") or 0)))]
-        if dsub and p.width(dsub) + p.width(dval) + 2 * GAP > W - 2 * PAD_X - 44 - GAP:
-            dval = sval([("a", addr)])      # рядом со счётчиками не влезает: без «· без шифрования» (П54)
-    rows.append(("compass", "ps_dns", dval, dsub))
+        # разделитель — своим куском: справа налево (fa) куски идут в обратном порядке, и он оказывался у края
+        addrs = []
+        for x in names:
+            addrs += [("a", ", "), x] if addrs else [x]
+        dval = sval([*addrs, ("a", " · "), word] if addrs else [word])
+        free = W - 2 * PAD_X - 40 - 2 * GAP - VALUE_GAP
+        if addrs and p.width(dval) > free - max(p.width(lab("ps_dns")), p.width(dsub) if dsub else 0):
+            # адресов два (AmneziaWG и WireGuard) или рядом длинные счётчики: способ — мелкой строкой под адресами, адреса —
+            # крупно, как поместятся
+            sizes = [[Seg(x, INK, addrs)] for x in SHOST_STYLES]
+            dval = next((x for x in sizes if p.width(x) <= free - max(p.width(lab("ps_dns")), p.width(dsub) if dsub else 0)), sizes[-1])
+            dway = [Seg("sub", GRAY, [word])]
+    rows.append(("compass", "ps_dns", dval, dsub, dway))
     up = d.get("uptime")
     if up is None:
         upv = sval(a("—"))
@@ -608,13 +646,13 @@ def status(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
     mem = d.get("memory")
     ram = sval(tpl(tx["pc_of"], n=_size(tx, mem[0]), total=_size(tx, mem[1]))) if mem else sval(a("—"))
     rows.append(("ram", "ps_ram", ram, None))
-    on = styled(tx["pc_of"], Seg("sval", GREEN_TEXT if d["online"] else GRAY, []), Seg("sof", GRAY, []), "n",
-                n=str(d["online"]), total=str(d["total"]))
-    rows.append(("online", "ps_online", on, None))
+    for key, (n, total) in ({"ps_on_" + x: v for x, v in online_by.items()} or {"ps_online": (d["online"], d["total"])}).items():
+        on = styled(tx["pc_of"], Seg("sval", GREEN_TEXT if n else GRAY, []), Seg("sof", GRAY, []), "n", n=str(n), total=str(total))
+        rows.append(("online", key, on, None))
     rows.append(("traffic", "ps_month", sval(_size(tx, d["month"])), None))
     y = PAD_Y + HEAD
-    for icon, key, value, s in rows:
-        p.row(y, icon, lab(key), value, s, icon_size=40, icon_color=GREEN if icon == "online" else BLUE)
+    for icon, key, value, s, *vs in rows:
+        p.row(y, icon, lab(key), value, s, icon_size=40, icon_color=GREEN if icon == "online" else BLUE, vsub=vs[0] if vs else None)
         y += ROW_H
     return p.cv.png()
 
@@ -636,10 +674,28 @@ def exit_name(s) -> str | None:
     return t or None
 
 
+def ago_parts(sec: float) -> tuple[str, int]:
+    """«N назад» у звонка обратного выхода: (ключ единицы, число) — с секунд: он звонит раз в полминуты и чаще."""
+    sec = max(0, int(sec))
+    if sec < 60:
+        return "ago_s", sec
+    return ("ago_m", sec // 60) if sec < 3600 else ("ago_h", sec // 3600) if sec < 172800 else ("ago_d", sec // 86400)
+
+
+def _call(tx: dict, call) -> list:
+    """«обратный · последний звонок: 12 с назад» кусками; ещё не звонил — просто «обратный»."""
+    if call is True:
+        return [_p(tx, "px_rev")]
+    key, n = ago_parts(call)
+    return tpl(tx["px_called"], ago=tpl(tx[key], n=str(n)))
+
+
 def exits(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
-    """«Выходы» (ВЛ2, 1.26.0). d: balance (bool), rows — [(номер или None, состояние, имя или None, звезда)];
-    состояние: up | wait | quota | down | off | None («Напрямую»: без слова). Номер, цветная точка, имя, слово
-    состояния и ⭐ у основного; при балансировке звёзд нет, сверху строка «⚖ Балансировка»."""
+    """«Выходы» (ВЛ2, 1.26.0). d: balance (bool), balance_for (чьих клиентов, если не всех), rows — [(номер или None, состояние,
+    имя или None, звезда[, пометка AWG | WG | SOCKS[, звонок]])]; состояние: up | wait | quota | down | off | None («Напрямую»: без
+    слова); звонок — у обратного выхода: сколько секунд назад звонил его сервер, True — ещё не звонил, None — выход обычный.
+    Номер, цветная точка, имя с пометкой (у обратного под ними — «обратный · последний звонок: …»), слово состояния и ⭐ у того, кто
+    «По умолчанию»; балансировка — строкой «⚖ Балансировка» сверху."""
     rows = d["rows"]
     if len(rows) > EXITS_MAX + 1:
         raise CardError("too many exits")
@@ -651,10 +707,11 @@ def exits(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
     num_w, star_w = 84, 56
     y = PAD_Y + HEAD
     if d.get("balance"):
-        p.row(y, "scale", of([_p(tx, "px_balance")]), [Seg("of", GRAY, [])])
+        p.row(y, "scale", of([_p(tx, "px_balance")]), [Seg("sof", GRAY, [("a", ", ".join(d.get("balance_for") or []))])])
         y += ROW_H
     dm = p.at.get(f"dot|{DOT}")
-    for num, state, name, star in rows:
+    for num, state, name, star, *more in rows:
+        tag, call = (*more, None, None)[:2]
         p.cv.rect(PAD_X, y, W - 2 * PAD_X, 2, LINE)
         mid = y + 2 + (ROW_H - 2) // 2
         base = mid + round(44 * 0.36)
@@ -670,9 +727,19 @@ def exits(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
         if state:
             sw = p.text(of([_p(tx, "px_" + state)], STATE_TEXT[state]), right, base, end=True)
             right -= sw + VALUE_GAP
+        room = right - nx
+        mark = [Seg("sof", GRAY, [*([("a", "·"), SP] if name else []), ("a", tag)])] if tag else []      # точка — своим куском: fa
+        under = None
+        if call is not None:
+            under = [Seg("sub", GRAY, _call(tx, call))]
+            base = mid - (32 + 14 + 22) // 2 + 32
+            p.text(under, nx, base + 14 + 22)
         if num is None:
             p.text(of([_p(tx, "ex_direct")]), nx, base)
-        elif name:
-            p.text(p.fit(name, NAME_STYLES, right - nx), nx, base)
+        else:
+            gap = 14 if mark and name else 0
+            w = p.text(p.fit(name, NAME_STYLES, room - p.width(mark) - gap), nx, base) if name else 0
+            if mark:
+                p.text(mark, nx + w + gap, base)
         y += ROW_H
     return p.cv.png()

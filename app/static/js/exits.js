@@ -5,12 +5,13 @@
 function viewExits() {
   const cards = S.upstreams.map((u) => {
     const h = u.health || {};
+    const rev = !!u.listen_port;                    // обратный выход (PR #71): его сервер звонит сюда сам
     let st = stateBadge(u);
-    if (u.enabled && h.healthy && !quotaSwitched(u)) st = `<span class="state"><span class="dot ok"></span>${esc(u.kind === "socks5" ? t("ex.working_socks", { ms: h.latency_ms ?? "?" }) : t("ex.working", { ago: fmtAge(h.handshake_age) }))}</span>`;
+    if (u.enabled && h.healthy && !quotaSwitched(u)) st = `<span class="state"><span class="dot ok"></span>${esc(u.kind === "socks5" ? t("ex.working_socks", { ms: h.latency_ms ?? "?" }) : t(rev ? "ex.working_rev" : "ex.working", { ago: fmtAge(h.handshake_age) }))}</span>`;
     // SOCKS5 — ошибка проверки прокси, AmneziaWG — «на связи, но трафик за выходом не проходит» (Л3.11)
     else if (u.enabled && h.error && h.state !== "error") st += ` <span class="small warn-text">${esc(tm(h.error))}</span>`;
     else if (u.enabled && h.state === "error") st = `<span class="state"><span class="dot bad"></span>${esc(tm(h.error) || t("st.error"))}</span>`;
-    else if (u.enabled && h.handshake_age) st += ` <span class="muted small">${esc(t("ex.last_handshake", { ago: fmtAge(h.handshake_age) }))}</span>`;
+    else if (u.enabled && h.handshake_age) st += ` <span class="muted small">${esc(t(rev ? "ex.last_call" : "ex.last_handshake", { ago: fmtAge(h.handshake_age) }))}</span>`;
     // прокси без UDP (Л3.14): выход рабочий (TCP идёт), но без «DNS на сервере» у клиентов не находятся имена сайтов
     if (u.enabled && u.kind === "socks5" && h.healthy && h.udp === false) st += `<div class="small warn-text">${esc(t(S.settings.panel_dns ? "ex.no_udp" : "ex.no_udp_dns"))}</div>`;
     const ver = u.kind === "socks5" ? "SOCKS5" : u.version ? `AWG ${u.version}` : u.config_error ? "" : "WireGuard";
@@ -19,13 +20,13 @@ function viewExits() {
       <div class="exit-bar"></div>
       <div class="exit-main">
         <div class="exit-head">
-          <h3><bdi>${esc(u.name)}</bdi>${ver ? ` <span class="tag">${esc(ver)}</span>` : ""}</h3>
+          <h3><bdi>${esc(u.name)}</bdi>${ver ? ` <span class="tag">${esc(ver)}</span>` : ""}${rev ? ` <span class="tag">${esc(t("ex.reverse"))}</span>` : ""}</h3>
           <label class="switch" title="${esc(t(u.enabled ? "ex.turn_off" : "ex.turn_on"))}"><input type="checkbox" data-toggle="${u.id}" ${u.enabled ? "checked" : ""} aria-label="${esc(t("ex.enabled"))}"><span></span></label>
         </div>
         <div>${st}</div>
         ${u.config_error ? `<p class="err">${esc(tm(u.config_error))}</p>` : ""}
         <div class="kv">
-          <div><span>${esc(t(u.listen_port ? "srv.port" : "ex.server"))}</span><b><bdi>${esc(u.listen_port || exitServer(u) || "—")}</bdi></b></div>
+          <div><span>${esc(t(rev ? "srv.port" : "ex.server"))}</span><b><bdi>${esc(u.listen_port || exitServer(u) || "—")}</bdi></b></div>
           ${u.kind === "socks5" ? `<div><span>${esc(t("ex.socks_user"))}</span><b><bdi>${esc(u.socks_user || t("ex.socks_noauth"))}</bdi></b></div>`
             : `<div><span>${esc(t("ex.address"))}</span><b><bdi>${esc(u.address || "—")}</bdi></b></div>`}
           ${acctOn()

@@ -346,11 +346,15 @@ def route(st: dict, v, proto: str) -> dict:
 
 
 def balance(st: dict, b) -> dict:
-    """Балансировка: {"on": bool, "skip": [id выходов, которые в ней не участвуют]}."""
+    """Балансировка: {"on": bool, "skip": [id выходов, которые в ней не участвуют]}; у выключенной — и "fb", её «Если все выходы
+    недоступны» (protos.keep_fb), чтобы вернуть её такой же. Выхода или адреса из fb больше нет — «Блокировать»: мимо выходов
+    возвращённая балансировка не поведёт."""
     if not isinstance(b, dict) or not isinstance(b.get("skip", []), list):
         bad("err.bad_value")
     skip = [x for x in dict.fromkeys(x for x in b.get("skip") or [] if isinstance(x, str)) if Store.upstream(st, x)]
-    return {"on": flag(b.get("on"), False), "skip": skip}
+    on = flag(b.get("on"), False)
+    fb = {"fb": forgive(lambda: outbound(st, b["fb"]), "block")} if not on and "fb" in b else {}
+    return {"on": on, "skip": skip, **fb}
 
 
 def strict(v) -> bool | None:

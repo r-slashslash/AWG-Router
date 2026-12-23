@@ -548,8 +548,11 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
                 "E=\nAllowedIPs = 0.0.0.0/0\n")
         panel.store.mutate(lambda st: st["upstreams"].append({"id": "urev", "name": "reverse", "num": Store.free_num(st), "config": revc,
                                                               "enabled": True, "fallback": "direct", "created": 1.0}))
+        # выключенная балансировка помнит своё «Если все выходы недоступны» (этап 3.2, часть 2): прошлый выпуск поля не знает
+        panel.store.mutate(lambda st: st["routing"].update(balance={"on": False, "skip": [], "fb": "block"}))
         self.t.kind = self.kind0
         b = backup.make_backup()
+        self.assertEqual(b["state"]["routing"]["balance"]["fb"], "block")
         self.assertEqual((b["state"]["upstreams"][0]["width_down"], b["state"]["upstreams"][awg]["spare"]), (300.0, "203.0.113.7"))
         self.assertEqual(b["panel_version"], __import__("app.version", fromlist=["VERSION"]).VERSION)
         b["server_wg"] = {"conf": "awgw0.conf", "files": {"awgw0.conf": wg_conf(), "clientsTable": wg_table()}}
@@ -597,6 +600,7 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
         self.assertEqual((mine["enabled"], mine.get("protos")), (False, None))      # клиенты AmneziaWG под него не попадают
         self.assertNotIn("rule_protos", st["settings"])
         self.assertEqual(st["routing"]["default"], new["routing"]["default"])
+        self.assertEqual(st["routing"]["balance"], {"on": False, "skip": []})
         self.assertEqual([(u["id"], u["name"]) for u in st["upstreams"]], [(u["id"], u["name"]) for u in new["upstreams"]])
         self.assertFalse([k for u in st["upstreams"] for k in u if k.startswith("width") or k == "spare"])
         rv = next(u for u in st["upstreams"] if u["id"] == "urev")

@@ -275,7 +275,7 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                     "on": True, "docker_visible": True, "shaping": {"down": 40, "up": 20},
                     "accept": {"internet": False, "local": True}, "client_host": "198.51.100.23",
                     "extra_hosts": ["198.51.100.24"], "out_hosts": ["198.51.100.32"], "out_main": "198.51.100.32",
-                    "route": {"default": "direct@198.51.100.32"}}))
+                    "route": {"default": "direct@198.51.100.32", "balance": {"on": False, "skip": [x], "fb": "block"}}}))    # fb — этап 3.2
                 st = panel.store.snapshot(texts=True)          # так состояние выглядит в резервной копии
                 new = backup.clean_backup_state(st)
             finally:

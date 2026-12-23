@@ -662,7 +662,7 @@ class BotStatusTest(unittest.TestCase):
         b = tgbot.Bot.__new__(tgbot.Bot)
         b.ops = mock.Mock(version="1.15.0")
         b.ops.status.return_value = {"host": "203.0.113.5", "server_ok": True, "version": {}}
-        b.ops.host_info.return_value = {"awg": "3.1", "uptime": 60, "memory": None, **host}
+        b.ops.host_info.return_value = {"servers": {"awg": {"state": "on", "version": "3.1"}}, "uptime": 60, "memory": None, **host}
         b.ops.clients.return_value = []
         b._show = mock.Mock()
         b._back_server = lambda c: []
@@ -683,11 +683,12 @@ class BotStatusTest(unittest.TestCase):
 
     def test_dns(self):
         self.assertIn("DNS на сервере: выключен", self.screen(dns=None))
-        t = self.screen(dns={"state": "on", "listen": "10.8.1.1", "queries": 12, "cached": 5, "encrypt": "doh"})
+        t = self.screen(dns={"state": "on", "listen": "172.29.0.2", "names": ["10.8.1.1"], "queries": 12, "cached": 5, "encrypt": "doh"})
         self.assertIn("DNS на сервере: работает на <code>10.8.1.1</code>, DoH", t)
         self.assertIn("запросов 12, из кэша 5", t)
         self.assertNotIn("не отвечают", t)
-        t = self.screen(dns={"state": "on", "listen": "10.8.1.1", "encrypt": "plain", "upstream_error": "x: timeout"})
+        self.assertNotIn("172.29.0.2", t)       # 1.27.0: адрес из конфигов клиентов, а не маршрутизатора в связи
+        t = self.screen(dns={"state": "on", "names": ["10.8.1.1"], "encrypt": "plain", "upstream_error": "x: timeout"})
         self.assertIn(", без шифрования", t)
         self.assertIn("серверы DNS не отвечают", t)
         self.assertIn("DNS на сервере: не работает", self.screen(dns={"state": "error", "error": "x"}))

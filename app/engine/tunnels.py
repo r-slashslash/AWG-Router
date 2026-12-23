@@ -15,7 +15,7 @@ from .. import awgconf, config, cps, limits, nftgen, protos, revexit, socks, sys
 from ..i18n import Msg, msg_of
 from ..store import Store
 from ..traffic import month_key
-from .common import KERNEL_MIN, LOG_DIR, RUN_DIR, UpRT, _sha, log
+from .common import KERNEL_MIN, LOG_DIR, RUN_DIR, UpRT, _sha, link_kind, log
 
 SOCK_DIR = "/var/run/amneziawg"
 BURST_ODD = 2                # проверок прокси подряд, где пачка — без ответа, а по шагам он работает: дальше — по шагам (Щ2.14)
@@ -388,8 +388,7 @@ class TunnelsMixin:
             p = srv.ns(["ip", "-d", "link", "show", srv.iface], check=False, timeout=10)
             out = p.stdout if p.returncode == 0 else ""
             self._srv_iface = p.returncode == 0
-            seen = ("kernel" if re.search(r"^\s+(amneziawg|wireguard)\b", out, re.M) else
-                    "go" if re.search(r"^\s+tun\b", out, re.M) else None)
+            seen = link_kind(out)
             if seen is not None or self._srv_engine_at[0] != srv.key:
                 self.server_engine = seen     # не прочиталось у той же цели — прежнее, выходы не дёргаем
             if self._srv_engine_at[0] != srv.key and self._srv_engine_at[0]:

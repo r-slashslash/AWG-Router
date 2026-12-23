@@ -341,7 +341,7 @@ class StateAndBotTest(unittest.TestCase):
             self.assertIn(tx["ps_all_off"], line(l, {"server_ok": False, "server_bad": None, "all_off": True}))
 
     def test_picture(self):
-        base = dict(version="1.27.0", latest=None, awg="3.1", engine=("go", None), v4="203.0.113.5", v4_state="ok", v6=None, dns=None,
+        base = dict(version="1.27.0", latest=None, servers={"awg": {"state": "on", "version": "3.1", "engine": "go"}}, v4="203.0.113.5", v4_state="ok", v6=None, dns=None,
                     uptime=90, memory=None, cores=2, load="0.1 · 0.1 · 0.1", online=3, total=9, month=("44.5", "u_gb"))
         real, seen = tgcard.Painter.run, []
 
@@ -562,7 +562,7 @@ class TelegramTextsTest(unittest.TestCase):
 
     def test_load_fits(self):
         """Ч2б2.05: нагрузка в сотни — мельче, а не поверх подписи; обычная — прежним размером."""
-        base = dict(version="1.27.0", latest=None, awg="3.1", engine=("go", None), v4="203.0.113.5", v4_state="ok", v6=None, dns=None,
+        base = dict(version="1.27.0", latest=None, servers={"awg": {"state": "on", "version": "3.1", "engine": "go"}}, v4="203.0.113.5", v4_state="ok", v6=None, dns=None,
                     uptime=90, memory=None, cores=2, online=3, total=9, month=("44.5", "u_gb"), ok=True)
         real, seen = tgcard.Painter.row, []
 

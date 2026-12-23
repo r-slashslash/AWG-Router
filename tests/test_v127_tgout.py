@@ -1,4 +1,4 @@
-"""1.27.0: смена выхода клиента из Telegram (кнопка «Выход» на карточке клиента).
+"""1.27.0: смена выхода клиента из Telegram (кнопка «Сменить выход» на карточке клиента).
 
 Серверная часть — та же, что за «Сохранить» окна клиента в панели: запись st["clients"][pk],
 правило уборки (наследование без своих правил и заметки — записи нет), сброс соединений
@@ -119,7 +119,7 @@ class SetClientOutTest(unittest.TestCase):
 
 # ------------------------------------------------------------------- бот
 class BotOutTest(unittest.TestCase):
-    """Кнопка «Выход» на карточке, экран выбора и действие: Telegram подменён."""
+    """Кнопка «Сменить выход» на карточке, экран выбора и действие: Telegram подменён."""
 
     @classmethod
     def setUpClass(cls):
@@ -159,10 +159,10 @@ class BotOutTest(unittest.TestCase):
         self.run_updates(button("co:" + self.pk))
         text = self.tg.screen()["text"]
         self.assertIn("Exit for", text)
-        self.assertIn("Exit:", text)
-        for want in (f"cs:inherit:{self.pk}", f"cs:direct:{self.pk}", f"cs:up:{self.uid}:{self.pk}",
-                     f"cs:block:{self.pk}", f"c:{self.pk}"):
+        self.assertIn("Now:", text)
+        for want in (f"cs:inherit:{self.pk}", f"cs:direct:{self.pk}", f"cs:up:{self.uid}:{self.pk}", f"c:{self.pk}"):
             self.assertIn(want, self.cbs())
+        self.assertNotIn(f"cs:block:{self.pk}", self.cbs())                  # «Блокировать» — только в панели (решение 2026-12-10)
         self.assertTrue(all(len(d.encode()) <= 64 for d in self.cbs()))      # предел Telegram
 
     def test_star_on_raw_record_under_balance(self):
@@ -179,14 +179,22 @@ class BotOutTest(unittest.TestCase):
         chosen = next(b for row in rows for b in row if b["callback_data"] == f"cs:up:{self.uid}:{self.pk}")
         self.assertTrue(inherit["text"].endswith("⭐"))
         self.assertNotIn("⭐", chosen["text"])
-        self.assertIn("(load balancing)", self.tg.screen()["text"])     # строка «Выход:» — выбор балансировщика
+        self.assertIn("load balancing", self.tg.screen()["text"])       # строка «Сейчас:» — выбор балансировщика
 
-    def test_set_block(self):
+    def test_block_stays_panel_only(self):
+        """«Блокировать» — выбор панели: бот его не предлагает, кнопка с таким значением не проходит, а выбранное в панели
+        видно текущим выбором и меняется."""
         self.run_updates(button(f"cs:block:{self.pk}"))
+        self.assertIn("out of date", self.tg.last("answerCallbackQuery")["text"])
+        self.assertFalse(self.rec())
+        clients.set_client_out(self.pk, "block")
+        self.run_updates(button("co:" + self.pk, uid=60))
+        cur = [b for row in self.tg.screen()["reply_markup"]["inline_keyboard"] for b in row if "⭐" in b["text"]]
+        self.assertEqual([b["callback_data"] for b in cur], ["co:" + self.pk])      # нажатие ничего не меняет
+        self.run_updates(button("co:" + self.pk, uid=61))
         self.assertEqual(self.rec()["outbound"], "block")
-        self.assertIn("— blocked", self.tg.last("answerCallbackQuery")["text"])
-        self.assertTrue(any(e["msg"].key == "tg.act_client_out_block" for e in panel.engine.events))
-        self.assertIn("Exit: blocked", self.tg.screen()["text"])            # карточка перерисована
+        self.run_updates(button(f"cs:direct:{self.pk}", uid=62))
+        self.assertEqual(self.rec()["outbound"], "direct")
 
     def test_set_inherit(self):
         clients.set_client_out(self.pk, "block")
@@ -197,7 +205,7 @@ class BotOutTest(unittest.TestCase):
     def test_set_exit(self):
         self.run_updates(button(f"cs:up:{self.uid}:{self.pk}"))
         self.assertEqual(self.rec()["outbound"], "up:" + self.uid)
-        ev = next(e for e in panel.engine.events if e["msg"].key == "tg.act_client_out")
+        ev = [e for e in panel.engine.events if e["msg"].key == "tg.act_client_out"][-1]       # журнал общий на прогон — последнее
         self.assertEqual(ev["msg"].p["out"], "E21")
 
     def test_gone_exit(self):
@@ -210,14 +218,14 @@ class BotOutTest(unittest.TestCase):
         self.assertIn("no longer exists", self.tg.last("answerCallbackQuery")["text"])
 
     def test_gone_client_opens_picker(self):
-        """Клиента удалили, пока экран выбора открыт: кнопка «Выход» на карточке — «клиента нет»."""
+        """Клиента удалили, пока экран выбора открыт: кнопка «Сменить выход» на карточке — «клиента нет»."""
         self.run_updates(button("co:" + "Z" * 43 + "="))
         self.assertIn("no longer exists", self.tg.last("answerCallbackQuery")["text"])
 
     def test_direct_at_stays_panel_only(self):
         """«Напрямую — адрес» — выбор панели: кнопка бота с таким значением не проходит."""
         self.run_updates(button(f"cs:direct@system:{self.pk}"))
-        self.assertIn("no longer exists", self.tg.last("answerCallbackQuery")["text"])
+        self.assertIn("out of date", self.tg.last("answerCallbackQuery")["text"])
         self.assertFalse(self.rec())
 
 
@@ -227,8 +235,7 @@ class I18nKeysTest(unittest.TestCase):
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app", "static", "i18n.js"),
                   encoding="utf-8") as f:
             src = f.read()
-        for key in ("tg.act_client_out", "tg.act_client_out_inherit",
-                    "tg.act_client_out_direct", "tg.act_client_out_block"):
+        for key in ("tg.act_client_out", "tg.act_client_out_inherit", "tg.act_client_out_direct"):
             self.assertEqual(src.count(f'"{key}":'), 4, key)
 
 

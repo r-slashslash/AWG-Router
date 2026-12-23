@@ -333,7 +333,9 @@ textarea.short { min-height: 64px; }
 .exit-bar { background: var(--c, var(--direct)); }
 .exit-main { padding: 16px 18px; display: grid; gap: 10px; }
 .exit-head { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: center; }
-.exit-head h3 { font-size: 1.08rem; display: flex; gap: 10px; align-items: center; }
+.exit-head h3 { font-size: 1.08rem; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; min-width: 0; }
+/* метки (версия, «обратный») — целым словом; тесно — под именем, а не «обра|тный» */
+.exit-head .tag { flex: none; white-space: nowrap; margin-inline-start: 0; }
 .kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 20px; }
 .kv > div > span { display: block; font-size: .8rem; color: var(--muted); }
 .kv > div > b { font-weight: 500; word-break: break-all; }

@@ -1387,7 +1387,7 @@ class StatusCardDnsTest(unittest.TestCase):
             if icon == "compass":
                 rows.append((self.lang, self.width(sub or []), self.width(value)))
             return orig(self, y, icon, label, value, sub, **kw)
-        dns = {"state": "on", "listen": "10.8.0.1", "encrypt": "plain", "queries": 1234567, "cached": 7654321}
+        dns = {"state": "on", "names": ["10.8.0.1"], "encrypt": "plain", "queries": 1234567, "cached": 7654321}
         with mock.patch.object(tgcard.Painter, "row", row):
             for lang in ("ru", "en", "zh", "fa"):
                 tgcard.status(tgbot.TEXTS[lang], lang, {**STATUS, "dns": dns})
