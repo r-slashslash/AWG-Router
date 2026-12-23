@@ -1077,6 +1077,44 @@ def back():
             d.kick(False)
 
 
+def fresh():
+    """Переезд: панель убрана целиком, поставлена заново, копия восстановлена; устройства стучатся всё это время."""
+    devs = T.iv + T.bo + T.gl
+    for d in devs:
+        if d.proto != "socks":
+            d.kick()
+    b = json.load(open(f"{W}/copy-127.json"))
+    t0 = time.time()
+    r = subprocess.run(["bash", f"{HERE}/st.sh", "reinst"], capture_output=True, text=True, timeout=1500)
+    print("\n".join((r.stdout + r.stderr).strip().split("\n")[-6:]))
+    api.op = None
+    for _ in range(60):
+        s = api("GET", "state", quiet=True) or {}
+        if (s.get("target") or {}).get("exists"):
+            break
+        time.sleep(2)
+    res(r.returncode == 0 and bool(s), "everything removed, a new install", r.returncode)
+    time.sleep(3)
+    t1 = time.time()
+    got = api("POST", "restore", {"backup": b, "server": True, "server_wg": True, "server_socks": True})
+    note(f"restore on the new install: {str(got)[:300]}")
+    wait_on()
+    ok = settle(T.iv, E1, 150)
+    res(ok is not None, "moved to a new install: all the client's devices on its exit with their old configs", f"{ok}s after {round(time.time() - t1)}s")
+    ok = settle(T.bo, NONE, 60)
+    res(ok is not None and all(d.hs() > t1 for d in T.bo), "…the blocked client's devices are connected and get nowhere", [d.hs() > t1 for d in T.bo])
+    if T.gl:
+        res(settle(T.gl, GL, 60) is not None, "…own rules act")
+    v = bad(T.iv, E1, t0) + bad(T.bo, NONE, t0) + (bad(T.gl, plus(GL, E1), t0) if T.gl else [])
+    if not res(not v, "the whole move: nothing past", f"{len(seen.of({d.tag for d in devs}, t0))} arrivals, past {len(v)} {tally(v)[:400]}"):
+        for e in v[:12]:
+            print(f"    restore {e[0] - t1:+.3f}s {e[1]} {e[2]} from {e[3]}")
+        kernel_log()
+    for d in devs:
+        if d.proto != "socks":
+            d.kick(False)
+
+
 def cross():
     """Копия 1.27.0 — в 1.26.0, потом вперёд; копия 1.26.0 — в 1.27.0. Последним: номера клиентов при этом теряются."""
     devs = T.iv[:2] + T.bo + T.gl[:2]

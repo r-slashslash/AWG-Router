@@ -36,7 +36,7 @@ jobs:
           m = os.environ["MSG"]
           print("mode=" + re.search(r"vps:(container|host);", m).group(1))
           d = re.search(r"dvv:([a-z0-9,]+);", m)
-          print("dv=" + (d.group(1) if d else "basic,paths,newdev,proto,moves,speed,restarts,backup,thin,share,back,basic"))
+          print("dv=" + (d.group(1) if d else "basic,paths,newdev,proto,moves,speed,quota,restarts,backup,thin,share,back,fresh,cross"))
           PY
       - name: Build and push the image (amd64), audit-32f-vps
         id: b

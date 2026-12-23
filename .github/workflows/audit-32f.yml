@@ -91,3 +91,42 @@ jobs:
         run: |
           sudo tail -n 30 /root/dv/site.err 2>/dev/null
           for c in awg-router awg-router-net amnezia-awg2 awg-router-wg awg-router-socks; do echo "== $c"; sudo docker inspect -f '{{.State.Status}} {{.RestartCount}}' $c; done; sudo tail -n 60 /opt/awg-router/data/*.log 2>/dev/null | cut -c1-200
+
+  mut:      # новые сетевые проверки на сломанном коде: обязаны покраснеть (слово «mut:yes»)
+    if: contains(github.event.head_commit.message, 'mut:yes')
+    strategy:
+      fail-fast: false
+      matrix:
+        m: [shut, hold]
+        mode: [host, veth]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    name: mut-${{ matrix.m }}-${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Break the guard
+        run: |
+          if [ "${{ matrix.m }}" = shut ]; then sed -i 's/                engine\.shut({p: _net(x)/                (lambda *a: None)({p: _net(x)/' app/api/backup.py
+          else sed -i 's/            hold = on and (/            hold = False and (/' app/users.py; fi
+          git diff --stat; [ "$(git diff --numstat | awk '{print $1}')" = 1 ]
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables ufw >/dev/null
+          sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall 2>/dev/null || {
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null
+            sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall
+          }
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage"); docker cp "$id:/out/." "$RUNNER_TEMP/bin/"; docker rm "$id" >/dev/null
+          done
+      - name: The packet tests
+        run: |
+          if [ "${{ matrix.mode }}" = host ]; then sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/host_e2e.py >/tmp/o 2>&1 || true
+          else sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/container_e2e.py router >/tmp/o 2>&1 || true; fi
+          grep -E "новое устройство|другой протокол устройства|восстановление копии, клиент|Traceback|FAIL|passed" /tmp/o | cut -c1-600

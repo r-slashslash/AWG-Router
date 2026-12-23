@@ -35,5 +35,9 @@ case "$1" in
   dv)
     [ -f "$A/from.tgz" ] || curl -fsSL --retry 5 -o "$A/from.tgz" "$REL_URL"
     MODE=$MODE FROM_URL="file://$A/from.tgz" TO_URL="file://$A/branch.tgz" python3 "$SRC/audit/s32f/dv.py" "$2" ;;
+  reinst)       # «убрать всё» и чистая установка ветки
+    printf 'yes\n2\n2\n' | timeout 900 script -qec "awg-router uninstall" /dev/null >"$A/logs/reinst-un.log" 2>&1; echo "uninstall: rc=$?"
+    [ -e "$DIR" ] && { echo "$DIR is still here"; tail -n 20 "$A/logs/reinst-un.log"; exit 1; }
+    inst "$A/branch.tgz" reinst ;;
   clean) python3 "$SRC/audit/s32f/dv.py" clean ;;
 esac

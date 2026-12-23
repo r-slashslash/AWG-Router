@@ -9,13 +9,13 @@
   "id": "c24",
   "mode": "container",
   "inst": "upd",
-  "dv": "basic,paths,newdev,proto,moves,speed,quota,restarts,backup,thin,share,back,cross"
+  "dv": "basic,paths,newdev,proto,moves,speed,quota,restarts,backup,thin,share,back,fresh,cross"
  },
  {
   "id": "h24",
   "mode": "host",
   "inst": "upd",
-  "dv": "basic,paths,newdev,proto,moves,speed,quota,restarts,backup,thin,share,back,cross"
+  "dv": "basic,paths,newdev,proto,moves,speed,quota,restarts,backup,thin,share,back,fresh,cross"
  },
  {
   "id": "c24n",
@@ -35,7 +35,7 @@
   "inst": "upd",
   "os": "ubuntu-22.04",
   "docker": "20.10",
-  "dv": "basic,paths,newdev,proto,moves,speed,quota,restarts,backup,thin,share,back,cross"
+  "dv": "basic,paths,newdev,proto,moves,speed,quota,restarts,backup,thin,share,back,fresh,cross"
  },
  {
   "id": "c22d28",
@@ -43,7 +43,7 @@
   "inst": "upd",
   "os": "ubuntu-22.04",
   "docker": "28.",
-  "dv": "basic,paths,newdev,proto,moves,speed,quota,restarts,backup,thin,share,back,cross"
+  "dv": "basic,paths,newdev,proto,moves,speed,quota,restarts,backup,thin,share,back,fresh,cross"
  },
  {
   "id": "h22d20",
@@ -51,7 +51,7 @@
   "inst": "upd",
   "os": "ubuntu-22.04",
   "docker": "20.10",
-  "dv": "basic,paths,newdev,proto,moves,speed,quota,restarts,backup,thin,share,back,cross"
+  "dv": "basic,paths,newdev,proto,moves,speed,quota,restarts,backup,thin,share,back,fresh,cross"
  },
  {
   "id": "h22d28",
@@ -59,6 +59,6 @@
   "inst": "upd",
   "os": "ubuntu-22.04",
   "docker": "28.",
-  "dv": "basic,paths,newdev,proto,moves,speed,quota,restarts,backup,thin,share,back,cross"
+  "dv": "basic,paths,newdev,proto,moves,speed,quota,restarts,backup,thin,share,back,fresh,cross"
  }
 ]
