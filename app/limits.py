@@ -10,10 +10,12 @@ exp_warned / quota_warned — предупреждение заранее (за 
 from __future__ import annotations
 
 import copy
+import functools
 import logging
 import math
 import time
 
+from . import groups
 from .i18n import Msg
 from .traffic import month_key
 
@@ -69,9 +71,28 @@ def _current(engine, pk: str) -> dict:
     return engine.store.peek(lambda st: dict((st.get("limits") or {}).get(pk) or {}))
 
 
+def whole(st: dict, clients: list[dict]) -> list[dict]:
+    """Клиенты для срока и лимита: клиент из нескольких устройств (groups.py) — один, под своим номером и именем; включён — как
+    клиент целиком. Остальные — как в списке."""
+    if not st["groups"]:
+        return clients
+    out, seen, by = [], set(), groups.by_client(st)
+    for c in clients:
+        cid = groups.of(st, c["public_key"])
+        if not groups.is_cid(cid):
+            out.append(c)
+        elif cid not in seen:
+            seen.add(cid)
+            out.append({"public_key": cid, "name": groups.title(st, cid), "enabled": groups.client_on(st, cid, by[cid]),
+                        "pks": by[cid]})
+    return out
+
+
 def enforce(engine, now: float | None = None) -> None:
     """Вызывается движком после каждого опроса клиентов."""
-    lim = engine.store.peek(lambda s: copy.deepcopy(s.get("limits") or {}))    # только лимиты: без копии всего
+    # только лимиты и чьи устройства: без копии всего
+    lim, own = engine.store.peek(lambda s: (copy.deepcopy(s.get("limits") or {}), {
+        k: copy.deepcopy(s.get(k) or {}) for k in ("groups", "devices")}))
     if not lim:
         return
     now = time.time() if now is None else now
@@ -85,8 +106,9 @@ def enforce(engine, now: float | None = None) -> None:
             if ev:
                 engine.event(*ev)
         return fn
-    for c in list(engine.clients):
+    for c in whole(own, list(engine.clients)):
         pk = c["public_key"]
+        used = functools.partial(groups.used, own, engine.traffic, pk, pks=c.get("pks"))
         L = lim.get(pk)
         if not L:
             continue
@@ -117,10 +139,10 @@ def enforce(engine, now: float | None = None) -> None:
         q = L.get("quota")
         key = mk if period == "month" else "total"
         if q and not expired and c["enabled"] and L.get("quota_warned") != key \
-                and q * WARN_SHARE <= engine.traffic.used(pk, period) < q:
+                and q * WARN_SHARE <= used(period) < q:
             p["quota_warned"] = key
             engine.event("warn", Msg("ev.client_quota_warn", name=_name(c), pk=pk, gb=round(q / GB, 2)))
-        if q and not expired and engine.traffic.used(pk, period) >= q and L.get("quota_done") != key:
+        if q and not expired and used(period) >= q and L.get("quota_done") != key:
             cur = _current(engine, pk)
             if not c["enabled"]:
                 p["quota_done"] = key
@@ -137,7 +159,7 @@ def enforce(engine, now: float | None = None) -> None:
         # Срок продлили или лимит подняли в тот момент, когда проход отключал клиента: сохранение лимитов
         # включает такого клиента само, но отметки «отключён по сроку» тогда ещё не было. Включаем здесь.
         elif not c["enabled"] and not expired and (
-                ao == "exp" or (ao == "quota:" + key and (not q or engine.traffic.used(pk, period) < q))):
+                ao == "exp" or (ao == "quota:" + key and (not q or used(period) < q))):
             batch.then(pk, True, mark(pk, auto_off=None))
         if p:
             patches.setdefault(pk, {}).update(p)

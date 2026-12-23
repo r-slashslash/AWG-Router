@@ -6,7 +6,7 @@ import os
 import re
 import time
 
-from .. import config, protos, shaping, system
+from .. import config, groups, protos, shaping, system
 from ..i18n import Msg
 from .common import RUN_DIR
 
@@ -28,18 +28,18 @@ class SpeedMixin:
         иначе этот проход снял бы ветку протокола и следующий поставил бы снова (подводный камень 24)."""
         lim = st.get("limits") or {}
         try:
-            groups = system.client_groups(t, strict=True)
+            nets = system.client_groups(t, strict=True)
         except Exception as e:  # noqa: BLE001
             log.info("speed limits: client subnet not read (%s) — queues left as they are", e)
             return None
         by_proto: dict[str, dict] = {}
         for c in self.clients:
             if c.get("ip"):
-                L = lim.get(c["public_key"]) or {}
+                L = lim.get(groups.of(st, c["public_key"])) or {}     # одна очередь на все устройства — часть 3б
                 by_proto.setdefault(c.get("proto") or "awg", {})[c["ip"]] = {"down": L.get("rate_down"),
                                                                              "up": L.get("rate_up")}
         out = []
-        for proto, kind, val in groups:
+        for proto, kind, val in nets:
             dev = val if kind == "iface" else t.iface
             out.append({"dev": dev, "ifb": shaping.ifb_of(dev, t.iface), "no": protos.PROTOS.index(proto),
                         "net": val if kind == "net" else None, "total": protos.get(st, proto, "shaping"),

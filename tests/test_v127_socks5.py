@@ -662,7 +662,7 @@ class UsersTest(Base):
         from app import system
         from app.api import clients
         why = "awg syncconf awg0: Unable to modify interface: No such device"
-        for name, call in (("add_client", lambda: clients.add_user(Req({"name": "x"}))),
+        for name, call in (("add_devices", lambda: clients.add_user(Req({"name": "x"}))),
                            ("socks_login", lambda: clients.socks_login(Req({"login": "second"}), "A" * 43 + "="))):
             with mock.patch.object(clients.engine.srv, name, side_effect=system.SysError(why)), self.assertRaises(HTTPError) as c:
                 call()

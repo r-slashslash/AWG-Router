@@ -874,6 +874,11 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                 self._sox_drops(t, st)             # и всё, что шло через выход SOCKS5, который перестал работать
             except Exception:  # noqa: BLE001
                 log.exception("connections of SOCKS5 exits")
+            if listed:
+                try:
+                    self.srv.sync_devices()     # правила с адресами новых устройств стоят — включить их (#88, этап 3.2, часть 3а)
+                except Exception:  # noqa: BLE001
+                    log.exception("devices of clients")
             try:
                 self._addr_pass(t, st, add_only=False)      # ip rule адресов, которых больше нет
             except Exception:  # noqa: BLE001

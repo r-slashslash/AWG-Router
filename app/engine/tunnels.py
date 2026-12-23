@@ -11,7 +11,7 @@ import subprocess
 import threading
 import time
 
-from .. import awgconf, config, cps, limits, nftgen, protos, revexit, socks, system, traffic
+from .. import awgconf, config, cps, groups, limits, nftgen, protos, revexit, socks, system, traffic
 from ..i18n import Msg, msg_of
 from ..store import Store
 from ..traffic import month_key
@@ -1194,7 +1194,7 @@ class TunnelsMixin:
             if ip not in cache:
                 pk = pk_of.get(ip)
                 pol = self.policy_for(st, pk) if pk else None
-                own = (st["clients"].get(pk) or {}).get("rules_mode") == "custom" if pk else False
+                own = groups.rec(st, pk).get("rules_mode") == "custom" if pk else False
                 cache[ip] = (pol["rules"], not own, None if pol["custom"] else traffic.general_default(pol["proto"])) if pol else None
             c = cache[ip]
             if not c:
@@ -1280,6 +1280,7 @@ class TunnelsMixin:
         mk = month_key()
         patches: dict[tuple, dict] = {}
         names = {c["public_key"]: c.get("name") or c.get("ip") or c["public_key"][:8] for c in self.clients}
+        names.update({cid: g["name"] for cid, g in (st.get("groups") or {}).items()})
         over = []               # лимит кончился сейчас, и трафик уходит: начатые соединения закрыть (limit_reached)
         found = [(None, r) for r in st["routing"]["rules"]]
         for pk, cp in st["clients"].items():
@@ -1289,7 +1290,7 @@ class TunnelsMixin:
             q = r.get("quota")
             if not q or not r.get("id"):
                 continue
-            used = self.rule_used(r, pk, pk is not None)
+            used = self.rule_used(st, r, pk, pk is not None)
             gb = float(f"{q / limits.GB:.3g}")
             name = r.get("comment") or ", ".join(r.get("lists") or [])
             if pk:

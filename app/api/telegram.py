@@ -9,7 +9,7 @@ import secrets
 import time
 from types import SimpleNamespace
 
-from .. import (awgconf, checks, config, hostnet, notify,
+from .. import (awgconf, checks, config, groups, hostnet, notify,
                 protos, selfupdate, tgbot)
 from ..checks import bad
 from ..i18n import Msg, msg_of
@@ -243,7 +243,8 @@ def _bot_backup(c: dict) -> None:
 # Действия для бота — те же функции, что за кнопками панели в браузере.
 bot_ops = SimpleNamespace(
     version=VERSION,
-    snapshot=store.snapshot,
+    # клиент из нескольких устройств (#88): у ключа каждого — запись и лимит его клиента (список и карточка по клиентам — часть 6)
+    snapshot=lambda: groups.flat(store.snapshot()),
     status=_bot_status,
     host_info=_bot_host_info,
     clients=lambda: list(engine.clients),
@@ -255,7 +256,7 @@ bot_ops = SimpleNamespace(
     traffic_view=engine.traffic.view,
     out_view=engine.traffic.out_view,
     acct_ok=lambda: engine.acct_state == "ok",
-    used=engine.traffic.used,
+    used=lambda pk, period: store.peek(lambda st: groups.used(st, engine.traffic, groups.of(st, pk), period)),
     client_out=lambda pk: engine.default_out(store.snapshot(), pk),
     balanced=lambda pk: engine.policy_for(store.snapshot(), pk)["balanced"] and pk in engine.bal,
     set_enabled=clients.set_client_enabled,
@@ -270,9 +271,10 @@ bot_ops = SimpleNamespace(
     share=clients.ensure_share,
     share_pk=clients.share_pk,
     share_info=clients.share_info,
-    client_name=lambda pk: next((x.get("name") for x in engine.clients if x["public_key"] == pk), ""),
+    client_name=lambda pk: store.peek(lambda st: groups.title(st, pk)) or
+        next((x.get("name") for x in engine.clients if x["public_key"] == pk), ""),
     invite=lambda pk: clients.bot_invite(next(iter(store.peek(lambda st: [
-        k for k, v in st.get("shares", {}).items() if v.get("pk") == pk])), "")),
+        k for k, v in st.get("shares", {}).items() if v.get("pk") == groups.of(st, pk)])), "")),
     set_default=set_default_outbound,
     protos_on=routing.switched_on,
     can_balance_back=routing.can_balance_back,

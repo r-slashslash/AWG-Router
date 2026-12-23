@@ -5,7 +5,7 @@ import ipaddress
 import re
 import socket
 
-from .. import (awgconf, checks, domains, lists, protos, srcaddr)
+from .. import (awgconf, checks, domains, groups, lists, protos, srcaddr)
 from ..checks import bad, field
 from ..i18n import Msg
 from ..panel import (app, engine, store)
@@ -270,7 +270,7 @@ def refresh_now_or_bg(lid: str) -> dict | None:
 def rule_top(req, rid):
     """Клиенты, больше всех потратившие по правилу за этот месяц (окно правила, 1.24.0)."""
     # только клиенты с общими правилами: свои правила клиента — копия общих с теми же id
-    own = store.peek(lambda st: {pk for pk, c in st["clients"].items() if c.get("rules_mode") == "custom"})
+    own = store.peek(lambda st: {c["public_key"] for c in engine.clients if groups.rec(st, c["public_key"]).get("rules_mode") == "custom"})
     names = {c["public_key"]: c.get("name") or c.get("ip") or "" for c in engine.clients if c["public_key"] not in own}
     return {"top": [{"pk": pk, "name": names[pk], "rx": v[0], "tx": v[1]}
                     for pk, v in engine.traffic.rule_top(rid) if pk in names]}

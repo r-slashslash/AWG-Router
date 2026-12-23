@@ -1019,7 +1019,7 @@ class EngineRouterTest(unittest.TestCase):
         self.srv.dump = mock.Mock(return_value={})
         m = users.ServerManager.__new__(users.ServerManager)
         m.e = mock.Mock()
-        m.e.store.peek.return_value = set()
+        m.e.store.peek = lambda fn: fn({})
         self.assertEqual(m.list_clients(self.t), [])
         self.srv.dump.assert_called_once()
         self.assertEqual(m.load(self.t)[0].port, 51820)

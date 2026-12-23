@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 
-from .. import balance, config, ctflush, nftgen, protos, routernet, shaping, srcaddr, system
+from .. import balance, config, ctflush, groups, nftgen, protos, routernet, shaping, srcaddr, system
 from ..i18n import Msg
 from ..store import Store
 from .common import HELD, RUN_DIR, clock, log
@@ -121,7 +121,7 @@ class RoutesMixin:
         pk — ключ клиента или «@протокол» (who): новый клиент, которого панель ещё не знает."""
         cid, _ = self.who(pk)
         proto = self.proto_of(pk)
-        cp = st["clients"].get(cid or "", {})
+        cp = groups.rec(st, cid)            # устройство — выходом и правилами своего клиента (#88)
         if cp.get("rules_mode") == "custom":
             rules = cp.get("rules") or []
         else:
@@ -182,27 +182,27 @@ class RoutesMixin:
         """Ключ балансировки правила: общее правило — его id, своё правило клиента — «клиент|id»."""
         return f"{pk}|{r['id']}" if own else r["id"]
 
-    def rule_used(self, r: dict, pk: str | None, own: bool) -> int:
+    def rule_used(self, st: dict, r: dict, pk: str | None, own: bool) -> int:
         """Трафик правила за месяц (оба направления) для его лимита: общее правило — по всем клиентам с общими
-        правилами, своё правило клиента — только его."""
+        правилами, своё правило клиента — только его (всех его устройств)."""
         if own and pk:
-            return sum(self.traffic.client_rules(pk).get(r["id"]) or [0, 0])
+            return sum(groups.rules_used(st, self.traffic, groups.of(st, pk)).get(r["id"]) or [0, 0])
         return self.traffic.rule_used(r["id"])
 
-    def rule_over(self, r: dict, pk: str | None, own: bool) -> bool:
+    def rule_over(self, st: dict, r: dict, pk: str | None, own: bool) -> bool:
         """Месячный лимит правила исчерпан (1.24.0), и его трафик должен уйти по quota_action (не «только сообщить»)."""
         q = r.get("quota")
-        return bool(q) and (r.get("quota_action") or "notify") != "notify" and self.rule_used(r, pk, own) >= q
+        return bool(q) and (r.get("quota_action") or "notify") != "notify" and self.rule_used(st, r, pk, own) >= q
 
     def rule_out(self, st: dict, r: dict, pk: str | None, own: bool = False) -> tuple[str, bool]:
         """Выход правила для клиента в терминах настроек и «держать открытые соединения на выходе» (Sticky). С
         балансировкой — назначенный ей выход; рабочих выходов нет — резерв правила (balance_fb), а пока какой-то из
         отмеченных выходов только подключается — блок. Лимит правила исчерпан — его quota_action до нового месяца."""
-        if self.rule_over(r, pk, own):
+        if self.rule_over(st, r, pk, own):
             return r["quota_action"], False
         if not r.get("balance"):
             return r["outbound"], False
-        g = self.rule_group(r, pk, own)
+        g = self.rule_group(r, groups.of(st, pk), own)
         cid, _ = self.who(pk)
         uid = ((getattr(self, "rbal_plan", None) or {}).get(g) or {}).get(cid) if cid else \
             (getattr(self, "rbal_new", None) or {}).get(g)
@@ -217,20 +217,20 @@ class RoutesMixin:
         «клиент, правило») свой Balancer: клиенты — те, кто идёт по этому правилу, скорость клиента — его трафик по
         правилу (учёт по правилам), загрузка выхода — весь трафик выхода (из основной балансировки)."""
         ips = {c["public_key"] for c in self.clients if c.get("ip")}
-        own = {pk for pk, cp in st["clients"].items() if cp.get("rules_mode") == "custom"}
-        general = sorted(pk for pk in ips if pk not in own)
-        groups = {}
+        own = {pk for pk in ips if groups.rec(st, pk).get("rules_mode") == "custom"}
+        general = sorted(ips - own)
+        parts = {}
         for r in st["routing"]["rules"]:
             if r.get("balance") and r.get("enabled", True) and r.get("lists"):
-                groups[r["id"]] = (r, [pk for pk in general if self.proto_of(pk) in protos.rule_protos(r)])
-        for pk in sorted(own & ips):
-            for r in st["clients"][pk].get("rules") or []:
+                parts[r["id"]] = (r, [pk for pk in general if self.proto_of(pk) in protos.rule_protos(r)])
+        for pk in sorted(own):              # своё правило клиента — одно на все его устройства
+            for r in groups.rec(st, pk).get("rules") or []:
                 if r.get("balance") and r.get("enabled", True) and r.get("lists"):
-                    groups[self.rule_group(r, pk, True)] = (r, [pk])
+                    parts.setdefault(self.rule_group(r, groups.of(st, pk), True), (r, []))[1].append(pk)
         recent = self.traffic.take_recent_rules()
         old, saved = getattr(self, "rbal", None) or {}, self._bal_load()["rules"]
         self.rbal, plans, news, nums = {}, {}, {}, set()
-        for g, (r, pks) in groups.items():
+        for g, (r, pks) in parts.items():
             b = old.get(g)
             if b is None:
                 b = balance.Balancer()
@@ -411,7 +411,7 @@ class RoutesMixin:
         for r in st["routing"]["rules"]:
             if r.get("id"):
                 add(r["id"], r)
-        for pk in sorted(c["public_key"] for c in self.clients if c.get("ip")):
+        for pk in sorted({groups.of(st, c["public_key"]) for c in self.clients if c.get("ip")}):
             cp = st["clients"].get(pk) or {}
             if cp.get("rules_mode") == "custom":
                 for r in cp.get("rules") or []:
@@ -473,7 +473,7 @@ class RoutesMixin:
             for k, r in enumerate(pol["rules"]):
                 own = pol.get("own", False)
                 out, sticky = self.rule_out(st, r, pk, own)
-                lim = rl.get(self.rule_group(r, pk, own) if r.get("id") else "", (None,))[0]
+                lim = rl.get(self.rule_group(r, groups.of(st, pk), own) if r.get("id") else "", (None,))[0]
                 if any(lid in dl for lid in r["lists"]):
                     if out == "block" and (r.get("outbound") != "block" or r.get("balance")):
                         out = HELD              # блок временный, а не по правилу: DNS должен их различать (Ч6.23)

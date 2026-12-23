@@ -16,7 +16,7 @@ import copy
 import math
 import re
 
-from . import awgconf, config, cps, dnsaddr, dohttp, domains, limits, lists, notify, protos, shaping, srcaddr, users
+from . import awgconf, config, cps, dnsaddr, dohttp, domains, groups, limits, lists, notify, protos, shaping, srcaddr, users
 from .i18n import Msg, MsgError
 from .store import ID_RE, Store, new_id
 from .web import HTTPError
@@ -123,6 +123,11 @@ def client_key(pk) -> str:
     if not isinstance(pk, str) or not awgconf.KEY_RE.match(pk):
         bad("err.bad_client_key")
     return pk
+
+
+def client_id(v) -> str:
+    """О каком клиенте запрос: ключ (клиент с одним устройством или его устройство) или номер «c_…» клиента из устройств (#88)."""
+    return v if groups.is_cid(v) else client_key(v)
 
 
 # ----------------------------------------------------------- куда идёт трафик

@@ -22,7 +22,7 @@ import re
 import threading
 import time
 
-from . import config, limits, notify, protos, qr, tgcard, uitext
+from . import config, groups, limits, notify, protos, qr, tgcard, uitext
 from .i18n import Msg
 
 log = logging.getLogger("awgr.tgbot")
@@ -959,7 +959,11 @@ class Bot:
                 self.client_card(c, cid, L, tok)
                 return
         link = links.get(cid)
-        if not link or self.ops.share_pk(link.get("tok")) != link.get("pk"):
+        pk = self.ops.share_pk(link.get("tok")) if link else None
+        if pk and pk != link.get("pk"):         # у клиента появилось второе устройство или осталось одно (#88): ссылка та же
+            link["pk"] = pk
+            self._save()
+        if not pk:
             if link:                    # приглашение обновили или клиента удалили
                 links.pop(cid, None)
                 self._save()
@@ -1049,7 +1053,10 @@ class Bot:
         if not rk or not pk:
             return
         try:            # у клиента нет чата с ботом — напоминать некому: тысяча клиентов с одним сроком не займёт очередь
-            if not any(l.get("pk") == pk for l in list((self._st.get("links") or {}).values())):
+            links = list((self._st.get("links") or {}).values())
+            # клиент получил номер или снова стал ключом после привязки (#88) — узнать по самой ссылке; у остальных ключ не меняется
+            if not any(l.get("pk") == pk or (groups.is_cid(pk) or groups.is_cid(l.get("pk"))) and self.ops.share_pk(l.get("tok")) == pk
+                       for l in links):
                 return
         except RuntimeError:            # чаты меняет поток опроса — тогда просто в очередь
             pass
@@ -1098,7 +1105,7 @@ class Bot:
             t = time.time() if now is None else now
             if t - ts <= REMIND_AGE:
                 for cid, link in list((self._st.get("links") or {}).items()):
-                    if cid in done or link.get("pk") != pk or self.ops.share_pk(link.get("tok")) != pk:
+                    if cid in done or self.ops.share_pk(link.get("tok")) != pk:
                         continue
                     L = link.get("lang") or "en"
                     text = self._remind_text(rk, L, link["tok"], t)

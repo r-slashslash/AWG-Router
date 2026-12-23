@@ -13,7 +13,7 @@ import shutil
 import threading
 import time
 
-from . import config, dnsaddr, protos, revexit, srcaddr
+from . import config, dnsaddr, groups, protos, revexit, srcaddr
 from .i18n import Msg, MsgError
 
 log = logging.getLogger("awgr.store")
@@ -72,6 +72,8 @@ DEFAULT_STATE = {
     # сервер сам звонит клиенту (сторона B обратного выхода, этап 3.1, часть 6б): pk → «ip|имя:порт»; "" — снято, строки Endpoint и
     # PersistentKeepalive панели ещё в конфиге его сервера (их убирает проход — ServerManager.sync_dials)
     "dial": {},
+    # клиенты из нескольких устройств (#88; этап 3.2, часть 3а) — groups и devices — здесь не стоят: их нет, пока нет такого клиента
+    # (groups.py), и state.json остальных не меняется
     # «Клиенты видят друг друга» (проверка Ф, Ф1-04): у новой установки — нет; у обновившихся поля нет — да, как раньше
     "settings": {"list_update_hours": 24, "client_to_client": False},
 }
@@ -101,6 +103,16 @@ TEXT_RE = re.compile(r"^[0-9a-f]{16}\Z")
 def new_id(prefix: str) -> str:
     return f"{prefix}{secrets.token_hex(3)}"
 
+
+def to_disk(st: dict) -> dict:
+    """Состояние в памяти → для state.json и копии, как его поймёт прежний выпуск. Клиенты из устройств — первыми: остальные
+    переводят и копии их правил у каждого устройства."""
+    return dnsaddr.to_disk(srcaddr.to_disk(protos.to_disk(revexit.to_disk(groups.to_disk(st)))))
+
+
+def from_disk(st: dict) -> dict:
+    """Обратно (в том же состоянии), в обратном порядке: отпечаток клиента из устройств сверяется с правилами, какие они в памяти."""
+    return groups.from_disk(revexit.from_disk(protos.from_disk(dnsaddr.from_disk(srcaddr.from_disk(st)))))
 
 
 def fsync_dir(path: str) -> None:
@@ -441,7 +453,7 @@ class Store:
             if not isinstance(d, dict):
                 raise ValueError("state is not an object")
             # «Напрямую — адрес» (1.25.0): в памяти одной строкой "direct@…"; свой DNS правила — весь список в "dns"
-            return revexit.from_disk(protos.from_disk(dnsaddr.from_disk(srcaddr.from_disk(d))))
+            return from_disk(d)
         try:
             return load(self.path)
         except (OSError, ValueError) as e:
@@ -509,8 +521,9 @@ class Store:
             # «Напрямую — адрес» — как поймёт панель до 1.25.0: "direct" и адрес рядом (srcaddr.to_disk); в своём DNS
             # правила — только обычные адреса, DoH и DoT — рядом (dnsaddr.to_disk); «только для WireGuard» — выключенным
             # правилом и отметкой рядом (protos.to_disk)
-            # обратный выход (этап 3.1, часть 6а): его резерв — «Блокировать» для прежнего выпуска, настоящий — рядом (revexit.to_disk)
-            json.dump(dnsaddr.to_disk(srcaddr.to_disk(protos.to_disk(revexit.to_disk(state)))), f, ensure_ascii=False, indent=2)
+            # обратный выход (этап 3.1, часть 6а): его резерв — «Блокировать» для прежнего выпуска, настоящий — рядом (revexit.to_disk);
+            # клиент из устройств (этап 3.2, часть 3а): каждое устройство — клиентом с копией правил и выхода (groups.to_disk)
+            json.dump(to_disk(state), f, ensure_ascii=False, indent=2)
             f.flush()
             os.fsync(f.fileno())
         # прежняя версия — жёсткой ссылкой рядом (тот же файл, без копирования): её читает _read
@@ -603,7 +616,7 @@ class Store:
                         l["source"] = self._read_text(l)
                         l.pop("text", None)
                 # «Напрямую — адрес» и свой DNS правила в копии — как на диске (прежние выпуски поймут)
-                st = dnsaddr.to_disk(srcaddr.to_disk(protos.to_disk(revexit.to_disk(st))))
+                st = to_disk(st)
             return st
 
     def peek(self, fn):

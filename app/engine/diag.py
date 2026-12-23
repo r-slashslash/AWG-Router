@@ -8,7 +8,7 @@ import os
 import subprocess
 import sys
 
-from .. import awgconf, config, nftgen, srcaddr, system
+from .. import awgconf, config, groups, nftgen, srcaddr, system
 from ..i18n import Msg
 from ..store import Store
 from ..users import client_dns
@@ -160,7 +160,7 @@ class DiagMixin:
         proto = self.proto_of(pk)
         pk, _ = self.who(pk)                    # «любой клиент» — новый: выход балансировки — для нового клиента
         who = pk or "@" + proto
-        steps.append(Msg("tr.client_rules" if pk and st["clients"].get(pk, {}).get("rules_mode")
+        steps.append(Msg("tr.client_rules" if pk and groups.rec(st, pk).get("rules_mode")
                          == "custom" else "tr.global_rules"))
         def out_of(r: dict) -> str:
             """Выход правила для клиента; с балансировкой (1.24.0) — шаг «балансировка в правиле: выход …»."""
@@ -194,7 +194,7 @@ class DiagMixin:
             steps.append(Msg("tr.balance" if pk else "tr.balance_new",
                              exit=(Store.upstream(st, out[3:]) or {}).get("name", out)))
         else:
-            steps.append(Msg("tr.default_client" if pk and st["clients"].get(pk, {}).get(
+            steps.append(Msg("tr.default_client" if pk and groups.rec(st, pk).get(
                 "outbound", "inherit") != "inherit" else "tr.balance_down" if pol.get("balanced")
                 else "tr.default"))
         return {"result": out, "effective": self.resolve(out, st, proto=proto), "steps": steps}

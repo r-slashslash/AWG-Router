@@ -16,7 +16,7 @@ import secrets
 import subprocess
 import time
 
-from . import awgconf, awgserver, config, cps, hostnet, protos, srcaddr, system
+from . import awgconf, awgserver, config, cps, groups, hostnet, protos, srcaddr, system
 from .awgserver import ServerConf
 from .i18n import Msg, MsgError, msg_of
 
@@ -492,7 +492,9 @@ class ServerManager:
         except Exception as e:  # noqa: BLE001
             log.warning("%s", e)
             live = {}
-        keys = self.e.store.peek(lambda s: set(s.get("keys") or {}))     # только у кого есть конфиг: без копии всего
+        # только у кого есть конфиг и чьи это устройства: без копии всего
+        keys, whose = self.e.store.peek(lambda s: (set(s.get("keys") or {}), {
+            pk: (d["of"], groups.title(s, d["of"]), d.get("name") or "") for pk, d in (s.get("devices") or {}).items()}))
         out = []
         for p in sc.peers:
             ud = names.get(p.public_key, {})
@@ -501,6 +503,11 @@ class ServerManager:
                 "name": ud.get("clientName") or "", "created": ud.get("creationDate") or "",
                 "live": live.get(p.public_key) if p.enabled else None,
                 "has_config": p.public_key in keys, "proto": proto,
+                # клиент из нескольких устройств (groups.py): номер клиента и имя устройства
+                **({"client": whose[p.public_key][0], "client_name": whose[p.public_key][1],
+                    # имён из файла нет (names=False, файл не прочитался) — из записи панели
+                    "device": groups.dev_name(whose[p.public_key][1], ud.get("clientName") or "") or whose[p.public_key][2]}
+                   if p.public_key in whose else {}),
             })
         return out
 
@@ -591,79 +598,127 @@ class ServerManager:
 
     # ---------------------------------------------------------------- клиенты
     def add_client(self, name: str, proto: str = "awg", login: str | None = None, password: str | None = None) -> str:
-        """proto — сервер нового клиента: "awg" или "wg" (обычный WireGuard, этап 2.2; в интерфейсе — этап 3.2), "socks" —
-        пользователь входа SOCKS5 (login и password — свои, С28: проверены checks.socks_login / socks_password; нет —
-        случайные)."""
-        name = (name or "").strip()[:NAME_MAX]
-        if not name:
-            raise UserError(Msg("err.name_required"))
-        if proto == "socks":
-            return self._add_socks(name, login, password)
-        if proto not in protos.CONFIGS:
-            raise UserError(Msg("err.bad_value"))
-        with self.e.lock:
-            t = self._target(proto)
-            if isinstance(t, system.AwgOff) and t.missing and not t.exists:
-                raise UserError(t.off_msg())
-            sc, rows = self.load(t)
-            priv, pub = system.genkey() if not config.DRY_RUN else _demo_keypair()
-            ip = sc.next_ip()
-            sc.peers.append(awgserver.Peer(pub, t.psk_for_new_client(), f"{ip}/32"))
-            rows.append({"clientId": pub, "userData": {
-                "clientName": name, "creationDate": awgserver.amnezia_date()}})
+        """Новый клиент с одним устройством. proto — его сервер: "awg", "wg" (обычный WireGuard, этап 2.2) или "socks" — пользователь
+        входа SOCKS5 (login и password — свои, С28: проверены checks.socks_login / socks_password; нет — случайные)."""
+        return self.add_devices([{"name": name, "proto": proto, "login": login, "password": password}])[0]
 
-            def keep(st):
-                st.setdefault("keys", {})[pub] = priv
-                # сообщить, когда клиент подключится впервые (limits.first_seen)
-                st.setdefault("await_first", {})[pub] = time.time()
-                # личная ссылка (и приглашение в бота по тому же ключу) — сразу у каждого нового клиента (1.22.0)
-                st.setdefault("shares", {})[secrets.token_urlsafe(18)] = {"pk": pub, "created": time.time()}
+    def add_devices(self, devs: list[dict], title: str | None = None, to: str | None = None) -> list[str]:
+        """Новый клиент с устройствами devs ([{"name", "proto", "login"?, "password"?}]; одно — клиент как всегда, title — имя
+        клиента) или новые устройства клиента to (его номер или ключ; этап 3.2, часть 3а). Все или ни одного: каждый сервер — одной
+        записью, не записался второй — у первого всё назад. → ключи.
 
-            def undo(st):
-                st.get("keys", {}).pop(pub, None)
-                st["shares"] = {k: v for k, v in st.get("shares", {}).items() if v.get("pk") != pub}
-            self.e.store.mutate(keep)
-            try:
-                self._write(t, sc, rows)
-            except Exception:
-                self.e.store.mutate(undo)
-                raise
-            self.e.event("info", Msg("ev.user_added", name=name, ip=ip))
-            return pub
+        VPN — закрытый ключ в `keys`; пользователь SOCKS5 (этап 2.4, часть 3б2; Р28) — логин 8 и пароль 20 случайных знаков, номер —
+        видом ключа клиента VPN, `keys` не пишется (конфига VPN нет — окно SOCKS5 в части 5), «впервые подключился» (await_first) — тоже:
+        живых рукопожатий у прокси нет. Личная ссылка — сразу у каждого нового клиента (1.22.0), одна на клиента.
 
-    def _add_socks(self, name: str, login: str | None = None, password: str | None = None) -> str:
-        """Пользователь SOCKS5 (этап 2.4, часть 3б2; С33 — через API до этапа 3.2): в файл панели входа — первый свободный
-        адрес подсети, логин 8 и пароль 20 случайных знаков (Р28: не имя клиента), номер — видом ключа клиента VPN
-        (socksbox.add_user). Под замком движка, как клиент VPN; запись файла панели и сразу — программе (SocksTarget.sync:
-        файл её настроек и reload). Закрытого ключа у него нет — `keys` не пишется (конфига VPN нет; что ему показать —
-        этап 3.2); личная ссылка — сразу, как у всех. «Впервые подключился» (await_first) — нет: живых рукопожатий у
-        прокси нет."""
+        **Новое устройство клиента со своим выходом или правилами создаётся отключённым** (wait): сервер узнаёт его раньше, чем встанут
+        правила с его адресом, и эти доли секунды оно шло бы по «По умолчанию» протокола — мимо выхода клиента, и с «Блокировать».
+        Включает его sync_devices — в том же проходе, сразу после правил."""
+        for d in devs:
+            d["name"] = (d["name"] or "").strip()[:NAME_MAX]
+            if not d["name"]:
+                raise UserError(Msg("err.name_required"))
+            if d["proto"] not in protos.PROTOS:
+                raise UserError(Msg("err.bad_value"))
         from . import socksbox
         with self.e.lock:
-            t = self._target("socks")
-            sc, rows = self.load(t)
-            if sc.network is None:
-                raise UserError(Msg("srv.no_socks"))
-            if login and login in socksbox.logins(sc):
-                raise UserError(Msg("err.socks_login_taken", login=login))     # у двух клиентов один логин — нельзя (Р28)
-            pid, _login, _pw = socksbox.add_user(sc, login, password)
-            ip = sc.peer(pid).ip
-            rows.append({"clientId": pid, "userData": {
-                "clientName": name, "creationDate": awgserver.amnezia_date()}})
+            st = self.e.store.snapshot()
+            was = {c["public_key"]: c for c in getattr(self.e, "clients", None) or ()}
+            mine = groups.members(st, groups.of(st, to)) if to else []
+            if to:
+                if not any(pk in was for pk in mine):
+                    raise UserError(Msg("err.not_found"))
+                if len(mine) + len(devs) > groups.DEVICES_MAX:
+                    raise UserError(Msg("err.bad_value"))
+                title = self.title_of(st, to)
+            many = bool(to) or len(devs) > 1
+            title = title or devs[0]["name"]
+            on = not to or (groups.client_on(st, groups.of(st, to)) if groups.is_cid(groups.of(st, to)) else was[mine[0]]["enabled"])
+            cp = groups.rec(st, to) if to else {}
+            hold = on and ((cp.get("outbound") or "inherit") != "inherit" or cp.get("rules_mode") == "custom")
+            plan: dict[str, tuple] = {}
+            made = []                       # (устройство, протокол, ключ, закрытый ключ, адрес)
+            for d in devs:
+                p = d["proto"]
+                if p not in plan:
+                    t = self._target(p)
+                    if isinstance(t, system.AwgOff) and t.missing and not t.exists:
+                        raise UserError(t.off_msg())
+                    plan[p] = (t, *self.load(t))
+                t, sc, rows = plan[p]
+                priv = None
+                if p == "socks":
+                    if sc.network is None:
+                        raise UserError(Msg("srv.no_socks"))
+                    if d.get("login") and d["login"] in socksbox.logins(sc):
+                        raise UserError(Msg("err.socks_login_taken", login=d["login"]))     # у двух клиентов один логин — нельзя (Р28)
+                    pk = socksbox.add_user(sc, d.get("login"), d.get("password"))[0]
+                else:
+                    priv, pk = system.genkey() if not config.DRY_RUN else _demo_keypair()
+                    sc.peers.append(awgserver.Peer(pk, t.psk_for_new_client(), f"{sc.next_ip()}/32"))
+                peer = sc.peer(pk)
+                peer.enabled = on and not hold
+                rows.append({"clientId": pk, "userData": {
+                    "clientName": groups.label(title, d["name"]) if many else d["name"], "creationDate": awgserver.amnezia_date()}})
+                made.append((d, p, pk, priv, peer.ip))
 
             def keep(st):
-                st.setdefault("shares", {})[secrets.token_urlsafe(18)] = {"pk": pid, "created": time.time()}
+                now = time.time()
+                for _, _, pk, priv, _ in made:
+                    if priv:
+                        st.setdefault("keys", {})[pk] = priv
+                        st.setdefault("await_first", {})[pk] = now      # сообщить, когда подключится впервые (limits.first_seen)
+                cid, rest = made[0][2], made[1:]
+                if to:
+                    cid, rest = groups.of(st, to), made
+                    if not groups.is_cid(cid):
+                        cid = groups.make(st, cid, title)
+                        if not on:
+                            st["groups"][cid]["off"] = True
+                elif many:
+                    cid = groups.make(st, cid, title, made[0][0]["name"])
+                for d, _, pk, _, _ in rest:
+                    groups.add(st, cid, pk, d["name"], wait=hold)
+                if not to:
+                    st.setdefault("shares", {})[secrets.token_urlsafe(18)] = {"pk": cid, "created": now}
 
             def undo(st):
-                st["shares"] = {k: v for k, v in st.get("shares", {}).items() if v.get("pk") != pid}
+                pks = [m[2] for m in made]
+                cid = groups.of(st, pks[0])
+                for pk in pks:
+                    st.get("keys", {}).pop(pk, None)
+                    st.get("await_first", {}).pop(pk, None)
+                    (st.get("devices") or {}).pop(pk, None)
+                    groups.drop_shares(st, pk)
+                if groups.is_cid(cid):
+                    groups.settle(st, cid)
             self.e.store.mutate(keep)
+            done = []
             try:
-                self._write(t, sc, rows)
+                for t, sc, rows in plan.values():
+                    self._write(t, sc, rows)
+                    done.append((t, sc, rows))
             except Exception:
+                new = {m[2] for m in made}
+                for t, sc, rows in done:
+                    sc.peers = [x for x in sc.peers if x.public_key not in new]
+                    try:
+                        self._write(t, sc, [r for r in rows if r["clientId"] not in new])
+                    except Exception as e:  # noqa: BLE001 — и назад не вышло: устройство без записи — обычный клиент, его видно в списке
+                        log.warning("new devices are not taken back: %s", e)
                 self.e.store.mutate(undo)
                 raise
-            self.e.event("info", Msg("ev.user_added", name=name, ip=ip))
-            return pid
+            self.e.event("info", Msg("ev.user_added", name=groups.label(title, devs[0]["name"]) if to else title if many else devs[0]["name"],
+                                     ip=", ".join(m[4] for m in made)))
+            return [m[2] for m in made]
+
+    def title_of(self, st: dict, who: str) -> str:
+        """Имя клиента (номер или ключ): у клиента из устройств — его, у остальных — имя из файла сервера."""
+        cid = groups.of(st, who)
+        if groups.is_cid(cid):
+            return groups.title(st, cid)
+        c = next((c for c in getattr(self.e, "clients", None) or () if c["public_key"] == cid), None) or {}
+        return c.get("name") or c.get("ip") or cid[:8]
 
     def socks_password(self, pk: str, password: str | None = None) -> dict:
         """«Новый пароль» пользователя SOCKS5 (этап 2.4, часть 3б2; кнопка в окне клиента — этап 3.2): новый пароль в файле
@@ -733,14 +788,24 @@ class ServerManager:
     def set_enabled_many(self, wanted: dict[str, bool]) -> set[str]:
         """Включить или выключить многих клиентов одной записью файлов сервера и одним awg syncconf (сроки и
         лимиты, enforce): по одному тысяча клиентов с общим сроком отключалась около 25 с, и всё это время
-        добавить клиента было нельзя. → ключи, которые теперь в нужном состоянии (уже были — тоже)."""
+        добавить клиента было нельзя. → кто теперь в нужном состоянии (уже был — тоже). Номер клиента из устройств — все его
+        устройства, кроме отключённых отдельно (отдельно отключены все — включаются все, иначе кнопка ничего бы не делала)."""
         if not wanted:
             return set()
         with self.e.lock:
             done = set()
+            st = self.e.store.snapshot() if any(map(groups.is_cid, wanted)) else {}
+            flat = {pk: on for pk, on in wanted.items() if not groups.is_cid(pk)}
+            whole = {}                          # клиент из устройств → его ключи, которых это касается
+            for cid, on in wanted.items():
+                if groups.is_cid(cid):
+                    pks = groups.members(st, cid)
+                    whole[cid] = [pk for pk in pks if not on or not st["devices"][pk].get("off")] or pks
+                    flat.update(dict.fromkeys(whole[cid], on))
             # у каждого сервера — одна запись своих файлов и один syncconf (клиенты WireGuard — этап 2.2, пользователи
             # SOCKS5 — этап 2.4, часть 3б2: сроки и лимиты выключают их так же, обрыв — reload программы)
             servers = self._servers()
+            told = set()
             for t in servers:
                 try:
                     sc, rows = self.load(t)
@@ -749,7 +814,7 @@ class ServerManager:
                         raise
                     continue
                 switched = []
-                for pk, on in wanted.items():
+                for pk, on in flat.items():
                     p = sc.peer(pk)
                     if not p:
                         continue
@@ -760,12 +825,120 @@ class ServerManager:
                 if switched:
                     self._write(t, sc, rows)
                 for p in switched:     # после записи: о несостоявшемся отключении журнал и Telegram не сообщают
+                    cid = groups.of(st, p.public_key)
+                    if cid in told:
+                        continue                # о клиенте из устройств — один раз
+                    told.add(cid)
                     self.e.event("info", Msg("ev.user_enabled" if p.enabled else "ev.user_disabled",
-                                             name=self._name(rows, p.public_key)))
-            return done
+                                             name=groups.title(st, cid) or self._name(rows, p.public_key)))
+            hit = {cid: pks for cid, pks in whole.items() if done & set(pks)}
+            if hit:
+                def mark(s):
+                    for cid, pks in hit.items():
+                        if cid not in (s.get("groups") or {}):
+                            continue
+                        s["groups"][cid].pop("off", None)
+                        if not wanted[cid]:
+                            s["groups"][cid]["off"] = True
+                        for pk in pks if wanted[cid] else ():
+                            s["devices"][pk].pop("off", None)
+                self.e.store.mutate(mark)
+            return done | set(hit)
 
-    def delete_client(self, pk: str) -> None:
+    def set_device(self, pk: str, on: bool) -> None:
+        """Включить или отключить одно устройство клиента (отдельно): отключённое так остаётся отключённым и при «Включить клиента».
+        Включили устройство отключённого целиком клиента — клиент включён, остальные его устройства теперь отключены отдельно."""
         with self.e.lock:
+            self.update_client(pk, enabled=on)
+
+            def mark(st):
+                cid = groups.of(st, pk)
+                st["devices"][pk].pop("off", None)
+                st["devices"][pk].pop("wait", None)
+                if not on:
+                    st["devices"][pk]["off"] = True
+                elif st["groups"][cid].pop("off", None):
+                    for x in groups.members(st, cid):
+                        if x != pk:
+                            st["devices"][x]["off"] = True
+            self.e.store.mutate(mark)
+
+    def rename(self, who: str, name: str) -> None:
+        """Новое имя клиента (номер клиента из устройств — и у файлов всех его устройств: «Пётр · Телефон») или устройства."""
+        name = (name or "").strip()[:NAME_MAX]
+        if not name:
+            raise UserError(Msg("err.name_required"))
+        with self.e.lock:
+            st = self.e.store.snapshot()
+            cid = groups.of(st, who)
+            if not groups.is_cid(cid):
+                return self.update_client(who, name=name)
+            old = groups.title(st, cid)
+            devs = {c["public_key"]: c["device"] for c in self.e.clients if c.get("client") == cid}
+            if who != cid:
+                if who not in devs:
+                    raise UserError(Msg("err.not_found"))
+                devs, title = {who: name}, old
+            else:                               # устройство с именем клиента (первое, созданное само) — и дальше с его именем
+                devs, title = {pk: name if d == old else d for pk, d in devs.items()}, name
+            self._rename_files({pk: groups.label(title, d) for pk, d in devs.items()})
+
+            def keep(st):
+                st["groups"][cid]["name"] = title
+                if cid in st["clients"]:
+                    st["clients"][cid]["name"] = title
+                for pk, d in devs.items():
+                    st["devices"][pk]["name"] = d
+            self.e.store.mutate(keep)
+
+    def _rename_files(self, names: dict[str, str]) -> None:
+        """Имена в файлах серверов: {ключ: имя целиком}."""
+        for t in self._servers():
+            try:
+                sc, rows = self.load(t)
+            except UserError:
+                continue
+            hit = [pk for pk in names if sc.peer(pk)]
+            if not hit:
+                continue
+            have = {r["clientId"]: r for r in rows}
+            for pk in hit:
+                if pk not in have:
+                    rows.append(have.setdefault(pk, {"clientId": pk, "userData": {"creationDate": awgserver.amnezia_date()}}))
+                have[pk].setdefault("userData", {})["clientName"] = names[pk]
+            self._write(t, sc, rows)
+
+    def _rename_after(self, names: dict[str, str]) -> None:
+        """Имена в файлах — после дела, которое уже записано: не записались — клиент работает, у имени в файле прежний вид."""
+        try:
+            self._rename_files(names)
+        except Exception as e:  # noqa: BLE001
+            log.warning("the client's name is not written: %s", e)
+
+    def delete_client(self, who: str) -> None:
+        """Удалить клиента (ключ или номер клиента из устройств — со всеми устройствами) или одно устройство (его ключ). Последнее
+        устройство — это сам клиент; осталось одно — клиент снова обычный. Устройство на выключенном сервере, чьих файлов сейчас не
+        достать, — отказ до первого удаления: оно осталось бы в них клиентом без правил."""
+        with self.e.lock:
+            st = self.e.store.snapshot()
+            if not groups.is_cid(who):
+                return self._delete(who)
+            pks, title = groups.members(st, who), groups.title(st, who)
+            if not pks:
+                raise UserError(Msg("err.not_found"))
+            have = {p.public_key for t in self._servers() for p in self.load(t)[0].peers}
+            if lost := [pk for pk in pks if pk not in have]:
+                for p in protos.PROTOS:
+                    if p != "awg" and self._proto_server(p) is None:
+                        raise UserError(Msg("srv.no_socks" if p == "socks" else "srv.no_wg"))
+            for pk in pks:
+                self._delete(pk, quiet=True, there=pk not in lost)
+            self.e.event("info", Msg("ev.user_deleted", name=title))
+
+    def _delete(self, pk: str, quiet: bool = False, there: bool = True) -> None:
+        """quiet — удаляется весь клиент: без события и без переименования оставшихся. there — записан ли он на сервере."""
+        name = ""
+        if there:
             t = self._owner(pk)
             sc, rows = self.load(t)
             if not sc.peer(pk):
@@ -775,17 +948,152 @@ class ServerManager:
             rows = [r for r in rows if r["clientId"] != pk]
             self._write(t, sc, rows)
 
-            def forget(st):
-                st.get("keys", {}).pop(pk, None)
-                st["clients"].pop(pk, None)
-                st.get("limits", {}).pop(pk, None)
-                st.get("cps", {}).pop(pk, None)
-                st.get("chost", {}).pop(pk, None)
-                st.get("dial", {}).pop(pk, None)      # клиента нет — и строк в конфиге: звонить некому
-                st.get("await_first", {}).pop(pk, None)
-                st["shares"] = {k: v for k, v in st.get("shares", {}).items() if v.get("pk") != pk}
-            self.e.store.mutate(forget)
+        def forget(st):
+            left = groups.part(st, pk) if groups.is_cid(groups.of(st, pk)) else None     # правила, лимит и ссылка — клиента
+            st.get("keys", {}).pop(pk, None)
+            st["clients"].pop(pk, None)
+            st.get("limits", {}).pop(pk, None)
+            st.get("cps", {}).pop(pk, None)
+            st.get("chost", {}).pop(pk, None)
+            st.get("dial", {}).pop(pk, None)      # клиента нет — и строк в конфиге: звонить некому
+            st.get("await_first", {}).pop(pk, None)
+            st["shares"] = {k: v for k, v in st.get("shares", {}).items() if v.get("pk") != pk}
+            return left
+        left = self.e.store.mutate(forget)
+        if left or quiet:
+            self._left(pk, left, rename=not quiet)
+            self.e.traffic.forget(pk)           # посчитанное уже у клиента
+        if not quiet:
             self.e.event("info", Msg("ev.user_deleted", name=name))
+
+    def _left(self, pk: str, left: dict | None, rename: bool = True) -> None:
+        """Ключ перестал быть устройством (groups.part): посчитанное остаётся у клиента, осталось одно устройство — счёт и имя клиента
+        теперь его."""
+        if not left:
+            return
+        if left["gone"]:
+            self.e.traffic.forget(left["cid"])
+            return
+        self.e.traffic.leave(pk, left["cid"], left["base"])
+        if left["one"]:
+            self.e.traffic.settle(left["cid"], left["one"], left["one_base"])
+            if rename:
+                self._rename_after({left["one"]: left["title"]})
+
+    def join_check(self, st: dict, to: str, pk: str) -> str:
+        """«Из клиентов»: клиент pk с одним устройством становится устройством клиента to. Можно ли; → имя устройства."""
+        on = {c["public_key"]: c for c in self.e.clients}
+        cid = groups.of(st, to)
+        if pk not in on or not any(x in on for x in groups.members(st, cid)):
+            raise UserError(Msg("err.not_found"))
+        if groups.is_cid(groups.of(st, pk)) or pk == cid or len(groups.members(st, cid)) >= groups.DEVICES_MAX:
+            raise UserError(Msg("err.bad_value"))
+        return groups.dev_name(self.title_of(st, to), on[pk].get("name") or on[pk].get("ip") or pk[:8])
+
+    def join(self, st: dict, to: str, pk: str, mutate) -> None:
+        """Ключ, адрес и конфиг — прежние; выход, правила, срок и лимит — клиента to. Клиент to отключён — отключено и устройство
+        (файл сервера — раньше настроек: мимо исчерпанного лимита оно не идёт); pk отключали вручную — остаётся отключённым отдельно,
+        отключила панель по его сроку или лимиту — работает, как и остальные. mutate — routing.mutate_paths: его соединения, чей путь
+        сменился, оборвутся."""
+        with self.e.lock:
+            name, title = self.join_check(st, to, pk), self.title_of(st, to)
+            cid = groups.of(st, to)
+            was = {c["public_key"]: c["enabled"] for c in self.e.clients}
+            on = groups.client_on(st, cid) if groups.is_cid(cid) else was[cid]
+            hand = not was[pk] and not (groups.limit(st, pk).get("auto_off"))
+            now = on and not hand
+            if was[pk] and not now:
+                self.update_client(pk, enabled=False)
+            base = self.e.traffic.join(pk)
+
+            def fn(s):
+                g = groups.of(s, to)
+                if not groups.is_cid(g):
+                    g = groups.make(s, g, title)
+                    if not on:
+                        s["groups"][g]["off"] = True
+                groups.add(s, g, pk, name, off=hand, base=base, wait=now and not was[pk])
+            try:
+                mutate(fn)
+            except Exception:
+                if was[pk] and not now:
+                    self.update_client(pk, enabled=True)
+                raise
+            self._rename_after({pk: groups.label(title, name)})
+            self.e.trigger()
+
+    def detach(self, pk: str, mutate) -> None:
+        """«Отделить»: устройство — отдельным клиентом с копией выхода, правил, срока, лимита и скорости; ключ, адрес, конфиг и имя в
+        файле сервера («Иван · Телефон») — прежние. Устройство с именем клиента получает к нему протокол: двух «Иванов» не различить."""
+        with self.e.lock:
+            c = next((c for c in self.e.clients if c["public_key"] == pk), None)
+            if c is None or not c.get("client"):
+                raise UserError(Msg("err.not_found"))
+            name = c["name"]
+            if c["device"] == c["client_name"]:
+                name = groups.label(c["client_name"], protos.TITLE[c["proto"]])
+                self._rename_files({pk: name})
+            self._left(pk, mutate(lambda s: groups.detach(s, pk, name)))
+            self.e.trigger()
+
+    def sync_devices(self) -> None:
+        """Конец прохода, правила с адресами всех устройств стоят: новые устройства, ждавшие их, — включить (add_devices); и то, что
+        поменял кто-то другой (прежний выпуск, приложение, правка файла): отключённое там — отключено отдельно, включённое там
+        устройство отключённого клиента AmneziaWG — клиент включён с ним одним. Устройство другого протокола, включённое у отключённого
+        клиента, — его сервер был выключен, когда клиента отключали: отключить. Осталось одно устройство (остальные удалили там) — клиент
+        снова обычный. Клиентов из устройств нет — ничего."""
+        st = self.e.store.peek(lambda s: {"groups": copy.deepcopy(s["groups"]), "devices": copy.deepcopy(s.get("devices") or {})}
+                               if s.get("groups") else None)
+        if not st:
+            return
+        now = {c["public_key"]: c for c in self.e.clients}
+        turn, fix = {}, []                      # включить или отключить; отметки
+        for cid, pks in groups.by_client(st).items():
+            off = bool(st["groups"][cid].get("off"))
+            for pk in [x for x in pks if x in now]:
+                d, on = st["devices"][pk], now[pk]["enabled"]
+                want = not off and not d.get("off")
+                if d.get("wait"):
+                    fix.append((pk, "wait"))
+                    if want and not on:
+                        turn[pk] = True
+                elif on and off and now[pk]["proto"] != "awg":
+                    turn[pk] = False
+                elif on != want:
+                    fix.append((pk, "on" if on else "off"))
+        if turn:
+            for t in self._servers():
+                try:
+                    sc, rows = self.load(t)
+                except UserError:
+                    continue
+                hit = [p for p in sc.peers if p.public_key in turn]
+                for p in hit:
+                    p.enabled = turn[p.public_key]
+                if hit:
+                    self._write(t, sc, rows)
+        if fix:
+            def mark(s):
+                for pk, what in fix:
+                    d = (s.get("devices") or {}).get(pk)
+                    if d is None:
+                        continue
+                    d.pop("wait" if what == "wait" else "off", None)
+                    if what == "off":
+                        d["off"] = True
+                    elif what == "on" and s["groups"][d["of"]].pop("off", None):
+                        L = (s.get("limits") or {}).get(d["of"])
+                        if L and L.get("auto_off"):
+                            L["auto_off"] = None        # остальные его устройства отключены — следующий проход отметит их отдельно
+            self.e.store.mutate(mark)
+        for cid in [c for c, pks in groups.by_client(st).items() if len(pks) < 2]:
+            def one(s, cid=cid):
+                pks = groups.members(s, cid)
+                return groups.title(s, cid), pks, (s["devices"].get(pks[0]) or {}).get("base") if pks else None, groups.settle(s, cid)
+            title, pks, base, left = self.e.store.mutate(one)
+            if left:
+                self.e.traffic.settle(cid, left, base)
+                self._rename_after({left: title})
 
     def client_config(self, pk: str) -> dict:
         # Без блокировки движка: файлы сервера только читаются, а пишутся целиком (os.replace), поэтому

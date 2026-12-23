@@ -20,7 +20,7 @@ import functools
 import ipaddress
 import re
 
-from . import config, protos
+from . import config, groups, protos
 from .i18n import Msg
 
 DIRECT = "direct"
@@ -134,8 +134,9 @@ def _rule_slots(rule: dict, label, ps=None):
 def proto_slots(st: dict, proto_of=None):
     """Все поля выхода в состоянии: (объект, имя поля, подпись места — Msg или None, чьих клиентов касается — протоколы или
     None: любых). «По умолчанию» протокола (protos.routes) — его и тех, у кого своей записи нет; места клиента — его протокола
-    (proto_of: ключ клиента → протокол; в состоянии его нет)."""
+    (proto_of: ключ клиента → протокол; в состоянии его нет), клиента из устройств — протоколов всех его устройств."""
     from .store import Store
+    devs = groups.by_client(st)
     for p, r in protos.routes(st):
         yield r, "default", of_default(st, p, Msg("ref.default")), protos.followers(st) if p == "awg" else [p]
     r = st.get("routing")
@@ -151,7 +152,7 @@ def proto_slots(st: dict, proto_of=None):
         if not isinstance(c, dict):
             continue
         name = c.get("name") or str(pk)[:8]
-        ps = (proto_of(pk) or "awg",) if proto_of is not None else None
+        ps = tuple(dict.fromkeys(proto_of(d) or "awg" for d in devs.get(pk) or (pk,))) if proto_of is not None else None
         yield c, "outbound", Msg("ref.client", client=name), ps
         for i, rule in enumerate(c.get("rules") or []):
             if isinstance(rule, dict):
@@ -347,7 +348,8 @@ def place_protos(st: dict, key: str, proto_of=None) -> list[str]:
         rule = next((x for x in (st.get("routing") or {}).get("rules") or () if str(x.get("id")) == rest.rpartition(":")[0]), {})
         return list(protos.rule_protos(rule))
     if kind in ("client", "crule") and proto_of is not None:
-        return [proto_of(rest if kind == "client" else rest.rpartition(":")[0].rpartition(":")[0]) or "awg"]
+        who = rest if kind == "client" else rest.rpartition(":")[0].rpartition(":")[0]
+        return list(dict.fromkeys(proto_of(pk) or "awg" for pk in groups.members(st, who) or (who,)))
     return ["awg"] if kind == "tg" else list(protos.PROTOS)
 
 

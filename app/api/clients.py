@@ -6,18 +6,35 @@ import os
 import secrets
 import time
 
-from .. import (awgconf, checks, config, cps, limits, protos)
+from .. import (awgconf, checks, config, cps, groups, limits, protos)
 from ..checks import bad
 from ..panel import (STATIC, app, engine, share_url, store, user_errors)
 from ..i18n import MsgError
+from .. import users
 from ..users import UserError
-from ..web import Page
+from ..web import HTTPError, Page
 from . import routing
+
+# --------------------------------------- чей это ключ (клиент из устройств — #88; этап 3.2, часть 3а)
+def whose(pk: str) -> str:
+    """Клиент, о котором запрос: ключ устройства → номер клиента «c_…», остальное — как пришло. Выход, правила, срок, лимит и личная
+    ссылка — клиента, с какого бы его устройства их ни меняли."""
+    return store.peek(lambda st: groups.of(st, pk))
+
+
+def _here(who: str) -> list[dict]:
+    """Устройства клиента who (номер или ключ), какие они сейчас на серверах; нет — отказ «не найден»."""
+    pks = store.peek(lambda st: groups.members(st, who))
+    cs = [c for c in engine.clients if c["public_key"] in pks]
+    if not cs:
+        bad("err.not_found", 404)
+    return cs
+
 
 # ----------------------------------------------- срок и лимит трафика клиента
 @app.put("/api/limits/{pk:path}")
 def put_limits(req, pk):
-    _pk(pk)
+    checks.client_id(pk)
     body = req.json()
     exp = checks.expires(body.get("expires"))
     with checks.field("quota_gb"):            # поле «Лимит трафика» подсвечивается (П65)
@@ -34,22 +51,22 @@ def put_limits(req, pk):
 def apply_limits(pk: str, exp: int | None, quota: int | None, period: str, rates: dict | None = None) -> bool:
     """Срок и лимит клиента (из панели и из Telegram). Если клиента отключили по сроку или
     лимиту, а новые значения это снимают, — включает его. True — включили."""
-    c = next((x for x in engine.clients if x["public_key"] == pk), None)
-    if not c:
-        bad("err.not_found", 404)
+    pk = whose(pk)
+    cs = _here(pk)
     now = time.time()
     enable = False
 
     def fn(st):
         nonlocal enable
         L = st.setdefault("limits", {}).get(pk) or {}
+        on = groups.client_on(st, pk) if groups.is_cid(pk) else cs[0]["enabled"]
         if quota != L.get("quota") or period != L.get("period", "month"):
             L["quota_done"] = L["quota_warned"] = None
         ao = L.get("auto_off") or ""
-        if not c["enabled"] and ao == "exp" and (exp is None or exp > now):
+        if not on and ao == "exp" and (exp is None or exp > now):
             enable = True
-        if not c["enabled"] and ao.startswith("quota:") and \
-                (quota is None or engine.traffic.used(pk, period) < quota):
+        if not on and ao.startswith("quota:") and \
+                (quota is None or groups.used(st, engine.traffic, pk, period) < quota):
             enable = True
         if enable:
             L["auto_off"] = None
@@ -66,21 +83,32 @@ def apply_limits(pk: str, exp: int | None, quota: int | None, period: str, rates
             st["limits"][pk] = L
     store.mutate(fn)
     if enable:
-        user_errors(lambda: engine.srv.update_client(pk, enabled=True))
+        _switch(pk, True)
     engine.trigger()
     return enable
 
 
+def _switch(who: str, on: bool) -> None:
+    """Включить или отключить клиента (номер — все его устройства) или одно устройство."""
+    if groups.is_cid(who):
+        if who not in user_errors(lambda: engine.srv.set_enabled_many({who: on})):
+            bad("err.not_found", 404)
+    elif whose(who) != who:
+        user_errors(lambda: engine.srv.set_device(who, on))
+    else:
+        user_errors(lambda: engine.srv.update_client(who, enabled=on))
+
+
 @app.post("/api/shares/{pk:path}")
 def create_share(req, pk):
-    _pk(pk)
+    checks.client_id(pk)
     return {"url": ensure_share(pk)}
 
 
 def ensure_share(pk: str) -> str:
-    """Личная ссылка клиента: существующая или новая."""
-    if not any(c["public_key"] == pk for c in engine.clients):
-        bad("err.not_found", 404)
+    """Личная ссылка клиента: существующая или новая (у клиента из устройств — одна на все)."""
+    pk = whose(pk)
+    _here(pk)
 
     def fn(st):
         sh = st.setdefault("shares", {})
@@ -96,9 +124,8 @@ def ensure_share(pk: str) -> str:
 def renew_share(req, pk):
     """«Обновить»: новая личная ссылка и новое приглашение в бота; прежние перестают работать (и чат Telegram,
     подключённый по прежнему приглашению, — тоже: бот сверяет ключ при каждом сообщении)."""
-    _pk(pk)
-    if not any(c["public_key"] == pk for c in engine.clients):
-        bad("err.not_found", 404)
+    pk = whose(checks.client_id(pk))
+    _here(pk)
 
     def fn(st):
         sh = {k: v for k, v in st.get("shares", {}).items() if v.get("pk") != pk}
@@ -112,6 +139,8 @@ def renew_share(req, pk):
 
 @app.delete("/api/shares/{pk:path}")
 def delete_share(req, pk):
+    pk = whose(pk)
+
     def fn(st):
         st["shares"] = {k: v for k, v in st.get("shares", {}).items() if v.get("pk") != pk}
     store.mutate(fn)
@@ -143,15 +172,16 @@ def _share_exists(token: str) -> bool:
     return bool(TOKEN_RE.match(token)) and store.peek(lambda st: token in st.get("shares", {}))
 
 
-def _share_of(token: str) -> tuple[str | None, bool, dict | None]:
-    """Клиент личной ссылки: (ключ, есть ли его закрытый ключ, копия его срока и лимита)."""
+def _share_of(token: str) -> tuple[str | None, set[str], dict | None]:
+    """Клиент личной ссылки: (ключ или номер, у каких его устройств есть закрытый ключ, копия его срока и лимита)."""
     if not TOKEN_RE.match(token):
-        return None, False, None
+        return None, set(), None
 
     def fn(st):
         pk = (st.get("shares", {}).get(token) or {}).get("pk")
         lim = st.get("limits", {}).get(pk) if pk else None
-        return pk, bool(pk) and pk in st.get("keys", {}), dict(lim) if isinstance(lim, dict) else None
+        have = {k for k in groups.members(st, pk) if k in st.get("keys", {})} if pk else set()
+        return pk, have, dict(lim) if isinstance(lim, dict) else None
     return store.peek(fn)
 
 
@@ -173,12 +203,17 @@ def share_data(req, token):
 
 
 def share_info(token: str, config: bool = True) -> dict | None:
-    """То, что видит клиент по своей личной ссылке (и в боте по приглашению): None — ссылки нет."""
-    spk, has_key, lim = _share_of(token)
-    c = next((x for x in engine.clients if x["public_key"] == spk), None) if spk else None
-    if not c:
+    """То, что видит клиент по своей личной ссылке (и в боте по приглашению): None — ссылки нет. У клиента из устройств состояние и
+    трафик — его целиком, а конфиг — первого включённого устройства (выбор устройства на странице — часть 3в)."""
+    who, have, lim = _share_of(token)
+    pks = store.peek(lambda st: groups.members(st, who)) if who else []
+    cs = [x for x in engine.clients if x["public_key"] in pks]
+    if not cs:
         return None
+    c = next((x for x in cs if x["enabled"] and x["public_key"] in have), None) or next((x for x in cs if x["enabled"]), cs[0])
     pk = c["public_key"]
+    has_key = pk in have
+    traf = store.peek(lambda st: groups.view(st, engine.traffic, who)) if groups.is_cid(who) else engine.traffic.view(pk)
     cfg = None
     if has_key and config:
         try:
@@ -187,29 +222,29 @@ def share_info(token: str, config: bool = True) -> dict | None:
             cfg.pop("name", None)                  # имя клиента ему не показываем (1.22.0)
         except Exception:  # noqa: BLE001
             cfg = None
-    live = c.get("live") or {}
     return {"enabled": c["enabled"], "now": time.time(),
-            "handshake": live.get("handshake") or None, "config": cfg,
+            "handshake": max((x.get("live") or {}).get("handshake") or 0 for x in cs) or None, "config": cfg,
             # разбивка по выходам — только в панели: на публичной странице она ни к чему
-            "traffic": {k: v for k, v in engine.traffic.view(pk).items() if k != "by_out"},
+            "traffic": {k: v for k, v in traf.items() if k != "by_out"},
             "limits": limits.view(lim), "has_config": has_key}
 
 
 @app.put("/api/clients/{pk:path}")
 def put_client(req, pk):
-    if not awgconf.KEY_RE.match(pk) and not (config.DRY_RUN and pk.startswith("DEMO")):
+    if not groups.is_cid(pk) and not awgconf.KEY_RE.match(pk) and not (config.DRY_RUN and pk.startswith("DEMO")):
         bad("err.bad_client_key")
     body = req.json()
+    pk = whose(pk)
 
     def fn(st):
         # клиента удалили с другого устройства, а окно его осталось открытым: «Сохранить» не должно возвращать его запись
         # (Г29 глубокой проверки 1.23.0) — списки его своих правил считались бы занятыми и не удалялись
-        if pk not in st["clients"] and engine.clients and not any(x["public_key"] == pk for x in engine.clients):
+        if pk not in st["clients"] and engine.clients and not any(groups.of(st, x["public_key"]) == pk for x in engine.clients):
             bad("err.client_gone", 404)
         old = st["clients"].get(pk) or {}
         before = routing.rule_lists(old.get("rules") if old.get("rules_mode") == "custom" else [])
         c = {**checks.client_policy(st, body, engine.dns_listen(), engine.dns_names_check),
-             "name": next((x.get("name") for x in engine.clients if x["public_key"] == pk), "")}
+             "name": _name_of(st, pk)}
         # отметки лимита правил: только у своего правила клиента с тем же лимитом (копия общего — заново)
         routing.keep_quota_marks(old.get("rules") if old.get("rules_mode") == "custom" else [], c["rules"])
         if c["outbound"] == "inherit" and c["rules_mode"] == "inherit" and not c["note"]:
@@ -224,14 +259,19 @@ def put_client(req, pk):
     return {"ok": True, **routing.reconnect(changed)}
 
 
+def _name_of(st: dict, who: str) -> str:
+    """Имя клиента для его записи («где используется», события): у клиента из устройств — его, у остальных — из файла сервера."""
+    return groups.title(st, who) or next((x.get("name") for x in engine.clients if x["public_key"] == who), "") or ""
+
+
 def set_client_out(pk: str, out: str) -> bool:
     """Выход одного клиента (из Telegram): «как у всех», напрямую, выход или блок — как «Сохранить»
     в окне клиента, но только поле выхода. Правила и заметка не трогаются и не перепроверяются
     (правило могло не пройти проверку имён DNS — и блокировало бы смену выхода чужой ошибкой).
     True — у подключённого клиента путь сменился: его соединения закроются, когда встанут новые
     правила (Engine.note_change)."""
-    if not any(c["public_key"] == pk for c in engine.clients):
-        bad("err.not_found", 404)                       # клиента нет — менять нечего (как put_client_host)
+    pk = whose(pk)
+    _here(pk)                                           # клиента нет — менять нечего (как put_client_host)
 
     def fn(st):
         to = checks.outbound(st, out, allow_inherit=True)   # проверка в черновике: отказ — состояние не тронуто
@@ -240,9 +280,7 @@ def set_client_out(pk: str, out: str) -> bool:
             st["clients"].pop(pk, None)                 # «как у всех» без своего и заметки — записи нет (как у put_client)
             return
         st["clients"][pk] = {**old, "outbound": to, "rules_mode": old.get("rules_mode", "inherit"),
-                             "rules": old.get("rules") or [], "note": old.get("note", ""),
-                             "name": next((x.get("name") for x in engine.clients
-                                           if x["public_key"] == pk), "")}
+                             "rules": old.get("rules") or [], "note": old.get("note", ""), "name": _name_of(st, pk)}
     _, changed = routing.mutate_paths(fn)               # сброс соединений при смене пути, как у put_client
     engine.trigger()
     return changed
@@ -302,9 +340,11 @@ def _client_name(v) -> str:
     return v
 
 
-@app.post("/api/users")
-def add_user(req):
-    body = req.json()
+def _device(body, name=None) -> dict:
+    """Одно устройство из запроса — проверено до создания: {"name", "proto", "host", "login", "password", "dial"}. Одна проверка у
+    нового клиента (одно устройство — поля прямо в теле; несколько — "devices") и у «+ Добавить устройство»."""
+    if not isinstance(body, dict):
+        bad("err.bad_value")
     host = _client_host_value(body.get("host"))           # проверка до создания: отказ — без клиента
     # протокол клиента (этап 2.2): "wg" — на сервере обычного WireGuard, "socks" — пользователь входа SOCKS5 (этап 2.4,
     # часть 3б2, С33); нет поля — AmneziaWG, как раньше. Выбор в окне «Новый клиент» — этап 3.2 (Р9, Р28)
@@ -330,20 +370,91 @@ def add_user(req):
     if body.get("password") is not None:
         with checks.field("password"):
             password = checks.socks_password(body["password"])
+    return {"name": _client_name(body.get("name") if name is None else name), "proto": proto, "host": host, "login": login,
+            "password": password, "dial": dial}
+
+
+def _create(devs: list[dict], title: str | None = None, to: str | None = None) -> list[dict]:
+    """Создать устройства (все или ни одного) и записать их адрес сервера и звонок. → по одному ответу на устройство."""
     try:
-        pk = engine.srv.add_client(_client_name(body.get("name")), proto, login, password)
+        pks = engine.srv.add_devices([{k: d[k] for k in ("name", "proto", "login", "password")} for d in devs], title, to)
     except (UserError, MsgError) as e:
         # отказ самого сервера — техническая строка, а не Msg: своего key у неё нет
-        bad(e.msg, field="login" if getattr(e.msg, "key", None) == "err.socks_login_taken" else None)
-    if host:
-        store.mutate(lambda st: st.setdefault("chost", {}).__setitem__(pk, host))
-    if dial:
-        _dial_now(pk, dial)
+        taken = getattr(e.msg, "key", None) == "err.socks_login_taken"
+        n = max((i for i, d in enumerate(devs) if taken and d["login"] == e.msg.p.get("login")), default=0)
+        bad(e.msg, field=(f"device_login_{n}" if title else "login") if taken else None)
+    if hosts := {pk: d["host"] for pk, d in zip(pks, devs) if d["host"]}:
+        store.mutate(lambda st: st.setdefault("chost", {}).update(hosts))
+    for pk, d in zip(pks, devs):
+        if d["dial"]:
+            _dial_now(pk, d["dial"])
     engine.trigger()
-    if proto == "socks":
-        # логин и пароль — в ответе (окно клиента SOCKS5 с ними — этап 3.2): адрес, порт, логин, пароль, ссылки
-        got = user_errors(lambda: engine.srv.client_config(pk))
-        return {"public_key": pk, **{k: got.get(k) for k in ("server", "port", "login", "password", "link", "url")}}
+    out = []
+    for pk, d in zip(pks, devs):
+        got = {}
+        if d["proto"] == "socks":
+            # логин и пароль — в ответе (окно клиента SOCKS5 с ними — этап 3.2): адрес, порт, логин, пароль, ссылки
+            cfg = user_errors(lambda pk=pk: engine.srv.client_config(pk))
+            got = {k: cfg.get(k) for k in ("server", "port", "login", "password", "link", "url")}
+        out.append({"public_key": pk, **got})
+    return out
+
+
+@app.post("/api/users")
+def add_user(req):
+    """Новый клиент: {"name", "proto"?, "host"?, "dial"?, "login"?, "password"?} — с одним устройством; "devices": [{"name", "proto", …}] —
+    с несколькими (#88): name — имя клиента, у каждого устройства — свои. Одно в списке — обычный клиент с именем клиента."""
+    body = req.json()
+    ds = body.get("devices")
+    if ds is None:
+        return _create([_device(body)])[0]
+    if not isinstance(ds, list) or not 1 <= len(ds) <= groups.DEVICES_MAX:
+        bad("err.bad_value", field="devices")
+    title = _client_name(body.get("name")).strip()
+    if not title:
+        bad("err.name_required")
+    if len(ds) == 1:
+        return _create([_device(ds[0], title)])[0]
+    devs = []
+    for i, d in enumerate(ds):
+        try:
+            devs.append(_device(d))
+        except HTTPError as e:                  # поле и номер строки — как у правил (rule_dns_0)
+            e.field = f"device_{e.field or 'name'}_{i}"
+            raise
+    made = _create(devs, title[:users.NAME_MAX])
+    return {"public_key": made[0]["public_key"], "client": whose(made[0]["public_key"]), "devices": made}
+
+
+@app.post("/api/devices/{who:path}")
+def add_device(req, who):
+    """Ещё одно устройство клиента who (номер или ключ): {"name", "proto", …} — новое; {"from": ключ} — «Из клиентов»: клиент с одним
+    устройством становится его устройством (ключ, адрес и конфиг — прежние, личная ссылка — прочь)."""
+    checks.client_id(who)
+    body = req.json()
+    if body.get("from") is None:
+        got = _create([_device(body)], to=whose(who))[0]
+        return {**got, "client": whose(got["public_key"])}
+    pk = _pk(body["from"])
+    st = store.snapshot()
+    own = routing.rule_lists(groups.rec(st, pk).get("rules") if groups.rec(st, pk).get("rules_mode") == "custom" else [])
+    res = {}
+
+    def mutate(fn):
+        _, res["changed"] = routing.mutate_paths(fn)
+    user_errors(lambda: engine.srv.join(st, whose(who), pk, mutate))
+    if own:                 # свои правила ушли вместе с клиентом: списки, которые больше нигде не стоят, — тоже
+        routing.forget_lists(store.mutate(lambda s: routing.drop_unused_lists(s, own)))
+    engine.trigger()
+    return {"public_key": pk, "client": whose(pk), **routing.reconnect(res.get("changed", False))}
+
+
+@app.post("/api/devices-detach/{pk:path}")      # не «/devices/{pk}/detach»: ключ с «/» — :path
+def detach_device(req, pk):
+    """«Отделить»: устройство — отдельным клиентом с копией выхода, правил, срока, лимита и скорости; конфиг прежний."""
+    _pk(pk)
+    user_errors(lambda: engine.srv.detach(pk, store.mutate))
+    engine.trigger()
     return {"public_key": pk}
 
 
@@ -440,11 +551,12 @@ def _dial_now(pk: str, dial: str) -> None:
 
 @app.put("/api/users/{pk:path}")
 def edit_user(req, pk):
+    """Имя и «включён»: у номера клиента из устройств — его целиком, у ключа устройства — только этого устройства."""
     body = req.json()
-    _pk(pk)
+    checks.client_id(pk)
     if body.get("name") is not None:
         name = _client_name(body["name"])
-        user_errors(lambda: engine.srv.update_client(pk, name=name))
+        user_errors(lambda: engine.srv.rename(pk, name))
 
         def keep(st):           # и в записи его пути: оттуда имя берут «где используется» и вопросы об адресах (Ч5.02)
             if pk in st["clients"]:
@@ -458,12 +570,14 @@ def edit_user(req, pk):
 
 
 def set_client_enabled(pk: str, on: bool) -> None:
-    """Включить или выключить клиента вручную (из панели и из Telegram)."""
-    user_errors(lambda: engine.srv.update_client(pk, enabled=on))
+    """Включить или выключить клиента вручную (из панели и из Telegram); ключ устройства — только его."""
+    _switch(pk, on)
 
-    # включили или выключили вручную — автоматическое отключение больше не наше
+    # включили или выключили вручную — автоматическое отключение больше не наше. Отдельно отключённое устройство клиента, которого
+    # отключила панель, — не о нём
     def fn(st):
-        L = st.get("limits", {}).get(pk)
+        who = groups.of(st, pk)
+        L = st.get("limits", {}).get(who) if on or who == pk else None
         if L and L.get("auto_off"):
             L["auto_off"] = None
     store.mutate(fn)
@@ -479,8 +593,8 @@ def del_user(req, pk):
 def delete_user(pk: str) -> None:
     """Удаление клиента: из панели и из бота. Списки его своих правил, которые больше нигде не стоят, — вместе с ним
     (иначе они скачивались бы и слали ошибки, а удалить их в панели негде; П55)."""
-    key = _pk(pk)
-    c = store.snapshot()["clients"].get(key) or {}
+    key = checks.client_id(pk)
+    c = groups.rec(store.snapshot(), key)       # у клиента осталось другое устройство — правила и списки при нём, прочь не пойдут
     own = routing.rule_lists(c.get("rules") if c.get("rules_mode") == "custom" else [])
     user_errors(lambda: engine.srv.delete_client(key))
     if own:
@@ -492,12 +606,15 @@ def delete_user(pk: str) -> None:
 @app.get("/api/rule-traffic/{pk:path}")
 def rule_traffic(req, pk):
     """Трафик клиента по правилам за этот месяц (окно клиента → «Маршрут», 1.24.0): {id правила | "_d": [rx, tx]}."""
-    own = store.peek(lambda st: (st["clients"].get(pk) or {}).get("rules_mode") == "custom")
+    who = whose(pk)
+    own, pks, rules = store.peek(lambda st: (groups.rec(st, who).get("rules_mode") == "custom", groups.members(st, who),
+                                             groups.rules_used(st, engine.traffic, who)))
+    one = pk if pk in pks else next(iter(pks), pk)
     plan = engine.rbal_plan or {}
     # выход клиента в каждом правиле с балансировкой (окно клиента: «сейчас: …»)
-    assign = {g.split("|", 1)[1] if "|" in g else g: p[pk] for g, p in plan.items()
-              if pk in p and (g.startswith(pk + "|") if own else "|" not in g)}
-    return {"state": engine.racct_state, "rules": engine.traffic.client_rules(pk), "assign": assign}
+    assign = {g.split("|", 1)[1] if "|" in g else g: p[one] for g, p in plan.items()
+              if one in p and (g.startswith(who + "|") if own else "|" not in g)}
+    return {"state": engine.racct_state, "rules": rules, "assign": assign}
 
 
 @app.get("/api/users/{pk:path}/config")

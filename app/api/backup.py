@@ -15,8 +15,9 @@ import subprocess
 import threading
 import time
 
-from .. import (awgconf, awgserver, checks, cps, dnsaddr, notify, protos, revexit, routernet, socksbox, srcaddr,
+from .. import (awgconf, awgserver, checks, cps, dnsaddr, groups, notify, protos, revexit, routernet, socksbox, srcaddr,
                 system, users, wginput)
+from .. import store as store_mod
 from ..checks import bad
 from ..i18n import Msg, msg_of, to_json
 from ..panel import (app, engine, notifier, store)
@@ -236,15 +237,23 @@ def clean_backup_state(new: dict) -> dict:
     есть». Неверное поле — ошибка с его именем (checks.backup_field); где копии прощалось и раньше — значение по
     умолчанию (checks.forgive). Здесь же чинится то, что прежние выпуски сохраняли иначе: круги резервов, «как
     резерв» у квоты, прежние имена шаблонов маскировки, IPv6 DNS, подписи правил с именем выхода."""
+    if groups.marked(new):              # клиенты из устройств (#88): вид записи — до перевода; правила и лимит в ней — ниже, как у всех
+        try:
+            groups.check(new["groups"])
+        except groups.Bad as e:
+            bad(Msg("err.backup_field", field=e.field))
     with checks.any_address():          # «Напрямую — адрес»: какие адреса есть у сервера, решает restore_state
         try:
             # и свой DNS правила с DoH/DoT, и «для кого» правила (как на диске)
-            if srcaddr.pinned(new) or dnsaddr.on_disk(new) or protos.marked(new) or revexit.marked(new):
-                new = revexit.from_disk(protos.from_disk(dnsaddr.from_disk(srcaddr.from_disk(copy.deepcopy(new)))))
+            if srcaddr.pinned(new) or dnsaddr.on_disk(new) or protos.marked(new) or revexit.marked(new) or groups.marked(new):
+                new = store_mod.from_disk(copy.deepcopy(new))
+            else:
+                new = {k: v for k, v in new.items() if k != "devices"}      # без groups — не наше
             # копия из 1.26.0 после отката: там удалили выход, который стоит в «По умолчанию» WireGuard или SOCKS5, — как при запуске
             protos.fix_routes(new)
         except (TypeError, AttributeError, ValueError):
-            pass    # поля неверного вида: проверка ниже назовёт поле, а не «внутренняя ошибка» (П57)
+            new = {k: v for k, v in new.items() if k not in ("groups", "devices")}
+            # поля неверного вида: проверка ниже назовёт поле, а не «внутренняя ошибка» (П57)
         return _clean_backup_state(new)
 
 
@@ -331,10 +340,21 @@ def _clean_backup_state(new: dict) -> dict:
     if soft(lambda: checks.strict(r.get("strict")), None):
         st["routing"]["strict"] = True
 
+    # клиенты из устройств: вид записи проверен до перевода с диска (groups.check), здесь — уже как в памяти
+    if new.get("groups"):
+        st["groups"] = {cid: {"name": g["name"].strip(), "created": g.get("created") if checks.number(g.get("created")) else None,
+                              **({"off": True} if g.get("off") else {})} for cid, g in new["groups"].items()}
+        st["devices"] = {pk: {"of": d["of"], **{k: v for k, v in d.items() if k in groups.DEV_FIELDS}}
+                         for pk, d in new["devices"].items()}
+
+    def whose(pk) -> str:
+        """Чьё поле: ключ клиента или номер клиента из устройств этой же копии."""
+        return pk if isinstance(pk, str) and pk in st.get("groups", {}) else checks.client_key(pk)
+
     # политики клиентов
     for pk, c in obj("clients").items():
         f = f"clients.{pk[:12]}"
-        at(f, lambda: checks.client_key(pk))
+        at(f, lambda: whose(pk))
         if not isinstance(c, dict):
             fail(f)
         st["clients"][pk] = {**at(f, lambda: checks.client_policy(st, c)), "name": str(c.get("name") or "")[:60]}
@@ -346,7 +366,7 @@ def _clean_backup_state(new: dict) -> dict:
     # сроки и лимиты
     for pk, L in obj("limits").items():
         f = f"limits.{pk[:12]}"
-        at(f, lambda: checks.client_key(pk))
+        at(f, lambda: whose(pk))
         if not isinstance(L, dict):
             fail(f)
         ao = L.get("auto_off")
@@ -391,7 +411,7 @@ def _clean_backup_state(new: dict) -> dict:
     for tok, sh in obj("shares").items():
         if not checks.TOKEN_RE.match(tok) or not isinstance(sh, dict):
             fail("shares")
-        st["shares"][tok] = {"pk": at("shares", lambda: checks.client_key(sh.get("pk"))),
+        st["shares"][tok] = {"pk": at("shares", lambda: whose(sh.get("pk"))),
                              "created": sh.get("created") if checks.number(sh.get("created")) else None}
 
     # настройки: только известные поля. Адрес сервера, второй адрес, адрес для клиентов и название сервера во

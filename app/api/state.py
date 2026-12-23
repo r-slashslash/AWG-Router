@@ -6,7 +6,7 @@ import hashlib
 import json
 import time
 
-from .. import (awgconf, checks, config, hostnet, limits, lists, notify, protos,
+from .. import (awgconf, checks, config, groups, hostnet, limits, lists, notify, protos,
                 selfupdate, system, totp, users)
 from ..checks import field
 from ..i18n import Msg
@@ -137,16 +137,16 @@ def _state_view() -> dict:
     bot_name = telegram.bot.username()      # приглашение клиента в бота — по тому же ключу, что личная ссылка
     rows = []
     for c in engine.clients:
-        cp = st["clients"].get(c["public_key"], {})
+        cid = groups.of(st, c["public_key"])        # устройство — с выходом, правилами, лимитом и ссылкой своего клиента (#88)
+        cp = groups.rec(st, cid)
         pol = engine.policy_for(st, c["public_key"])
         out = engine.default_out(st, c["public_key"], pol)
         rows.append({
             **c,
             "traffic": engine.traffic.view(c["public_key"], history=False),
-            "limits": limits.view(st.get("limits", {}).get(c["public_key"])),
-            "share_url": f"{origin}/s/{share_of[c['public_key']]}" if c["public_key"] in share_of else None,
-            "bot_url": f"https://t.me/{bot_name}?start={share_of[c['public_key']]}"
-                       if bot_name and c["public_key"] in share_of else None,
+            "limits": limits.view(st.get("limits", {}).get(cid)),
+            "share_url": f"{origin}/s/{share_of[cid]}" if cid in share_of else None,
+            "bot_url": f"https://t.me/{bot_name}?start={share_of[cid]}" if bot_name and cid in share_of else None,
             "cps": clients.cps_view(st.get("cps", {}).get(c["public_key"])),
             "host": engine.srv.own_host(st, c["public_key"], c.get("proto") or "awg"),
             "dial": _dial_view(st, c),
@@ -156,13 +156,17 @@ def _state_view() -> dict:
             "default": out,
             # трафик по своим правилам за месяц — только у клиентов со своими правилами (раздел «Правила клиентов»);
             # остальным окно клиента берёт его отдельным запросом (/api/rule-traffic/…): опрос не должен расти
-            **({"rule_traffic": engine.traffic.client_rules(c["public_key"])}
+            **({"rule_traffic": groups.rules_used(st, engine.traffic, cid)}
                if cp.get("rules_mode") == "custom" else {}),
             "balanced": pol["balanced"] and out != pol["default"],
             "effective": engine.resolve(out, st, proto=pol["proto"]),
         })
     rows.sort(key=lambda c: tuple(int(x) for x in (c.get("ip") or "255.255.255.255").split(".")))
     return {
+        # клиенты из нескольких устройств (#88): имя, включён ли целиком, трафик вместе; их нет — нет и поля
+        **({"groups": {cid: {"name": st["groups"][cid]["name"], "enabled": groups.client_on(st, cid, pks), "devices": pks,
+                             "traffic": groups.view(st, engine.traffic, cid, history=False, pks=pks)}
+                       for cid, pks in groups.by_client(st).items()}} if st.get("groups") else {}),
         "demo": config.DRY_RUN,
         # «Где работает» — сервер AmneziaWG (в режиме контейнера с 1.27.0 — вход, а не маршрутизатор)
         # выключенный выключателем (этап 2.3, часть 1б) — off: true, kind — чем он был бы включённым

@@ -422,6 +422,66 @@ class Traffic:
                 self._dirty = True
         self.save()
 
+    # --- клиент из нескольких устройств (groups.py; 1.27.0, этап 3.2, часть 3а): то, чего у ключа больше нет, — под номером клиента
+    def join(self, pk: str) -> dict:
+        """Ключ становится устройством другого клиента: сколько он уже потратил — {"total", "month": месяц, "m": за месяц} (в счёт
+        нового клиента не идёт). Разбивка по выходам и правилам — с начала: свои правила двух клиентов бывают с одними id."""
+        mk = month_key()
+        with self.lock:
+            out = {"total": self.total(pk), "month": mk, "m": self.month(pk, mk)}
+            d = self.data.get(pk)
+            if d and (d.pop("by_out", None), d.pop("by_rule", None)) != (None, None):
+                self._dirty = True
+        self.save()
+        return out
+
+    @staticmethod
+    def _after(d: dict, base: dict | None) -> tuple[list[int], dict]:
+        """Итоги записи (всего, по месяцам) без того, что было до переноса (base из join)."""
+        total, months = list(d.get("total") or [0, 0]), {m: list(v) for m, v in (d.get("months") or {}).items()}
+        if base:
+            less = lambda a, b: [max(0, a[i] - b[i]) for i in (0, 1)]  # noqa: E731
+            total = less(total, base["total"])
+            months = {m: less(v, base["m"]) if m == base["month"] else v for m, v in months.items() if m >= base["month"]}
+        return total, months
+
+    def leave(self, pk: str, cid: str, base: dict | None = None) -> None:
+        """Устройство удалили или отделили: посчитанное с переноса остаётся у клиента cid, у ключа — ничего (точка отсчёта — прежняя:
+        счётчики сервера идут как шли)."""
+        with self.lock:
+            d = self.data.get(pk)
+            if d:
+                self._into(cid, d, base)
+                self.data[pk] = {**_rec(), "last": d.get("last")}
+                self._dirty = True
+        self.save()
+
+    def settle(self, cid: str, pk: str, base: dict | None = None) -> None:
+        """У клиента осталось одно устройство: его счёт — итоги этого устройства с переноса и всё, что лежало под номером клиента."""
+        with self.lock:
+            d, own = self.data.pop(cid, None), self.data.get(pk)
+            if own and base:
+                own["total"], own["months"] = self._after(own, base)
+                self._dirty = True
+            if d:
+                self._into(pk, d, None)
+                self._dirty = True
+        self.save()
+
+    def _into(self, key: str, d: dict, base: dict | None) -> None:
+        dst = self.data.setdefault(key, _rec())
+        total, months = self._after(d, base)
+        _add(dst, "total", total)
+        for m, v in months.items():
+            _add(dst.setdefault("months", {}), m, v)
+        _trim(dst["months"])
+        for k, keep in (("by_out", KEEP_MONTHS), ("by_rule", RULE_KEEP)):
+            for m, vals in (d.get(k) or {}).items():
+                for x, v in vals.items():
+                    _add(dst.setdefault(k, {}).setdefault(m, {}), x, v)
+            for old in sorted(dst.get(k) or {})[:-keep]:
+                dst[k].pop(old)
+
     def replace(self, data: dict) -> None:
         """Восстановление из резервной копии. Итоги берём из копии, а точки отсчёта —
         текущие: счётчики интерфейса на этом сервере продолжают идти как шли."""

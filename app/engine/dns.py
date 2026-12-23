@@ -651,6 +651,7 @@ class DnsMixin:
 
         def rules_with(entry: str) -> list[dict]:
             names = {c["public_key"]: c.get("name") or c.get("ip") or "" for c in getattr(self, "clients", None) or ()}
+            names.update({cid: g["name"] for cid, g in (st.get("groups") or {}).items()})
             found = [(None, r) for r in (st.get("routing") or {}).get("rules") or ()]
             for pk, cp in (st.get("clients") or {}).items():
                 if cp.get("rules_mode") == "custom":
