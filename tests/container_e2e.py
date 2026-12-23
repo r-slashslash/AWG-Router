@@ -902,7 +902,8 @@ def router_mode(results, sc_priv) -> None:
                                   SITE_NS, SITE_IP)
             exit_srv.devices(lambda name, good, detail="": results.append((f"3.2: {name}", good, detail)), eng, passes,
                              SITE_NS, SITE_IP, {"awg": (CLI_NS, "awgc"), "wg": (WCLI_NS, "wgc")}, SECOND, "awgrsite0")
-            exit_srv.new_devices(lambda name, good, detail="": results.append((f"3.2: {name}", good, detail)), eng, passes, SITE_NS, SITE_IP)
+            exit_srv.new_devices(lambda name, good, detail="": results.append((f"3.2: {name}", good, detail)), eng, passes, SITE_NS, SITE_IP,
+                                 lambda: reconnect(CLI_NS))
             dns_by_proto(results, eng, passes, pid_of, in_ns, wleaks, wreset)
             awg_switch(results, eng, passes, pid_of, in_ns, wleaks, wreset, wg)
             awg_off_changes(results, eng, passes, pid_of, wleaks, wreset, cli_reconf)

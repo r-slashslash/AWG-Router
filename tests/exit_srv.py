@@ -1370,10 +1370,12 @@ def dial_clients(check, eng, passes, site_ns: str, site_gw: str) -> None:
         nx(site_ns, "ip", "addr", "del", f"{X_SITE}/32", "dev", "lo", check=False)
 
 
-def new_devices(check, eng, passes, site_ns: str, site_gw: str) -> None:
+def new_devices(check, eng, passes, site_ns: str, site_gw: str, again=None) -> None:
     """Новое устройство клиента со своим выходом (#88; этап 3.2, часть 3г) стучится с мига, когда у него есть конфиг: сервер узнаёт его
     раньше, чем встают правила с его адресом, и до прохода оно не проходит вовсе (wait), после — выходом клиента; у заблокированного —
-    никогда. Другой протокол устройства — то же с новым ключом, а прежний больше не работает."""
+    никогда. Другой протокол устройства — то же с новым ключом, а прежний больше не работает.
+    Восстановление копии: в маршрутизаторе — сервер AmneziaWG (его контейнер перезапускается сразу; вход WireGuard делает заново проход),
+    на хосте — служба WireGuard. again — переподключить клиента стенда, чей сервер перезапускался."""
     was, said = eng.store.snapshot(), list(eng.events)
     exits, devs, procs, keys = [], [], [], []
 
@@ -1476,11 +1478,12 @@ def new_devices(check, eng, passes, site_ns: str, site_gw: str) -> None:
 
         from app.api import backup
         R = lambda body: type("R", (), {"json": lambda self, *a: body})()  # noqa: E731
+        p = "awg" if eng.target.kind == "router" else "wg"
         for kind in who:
             z = past()
-            pk = eng.srv.add_devices([{"name": "Copy", "proto": "wg"}], to=who[kind])[0]
+            pk = eng.srv.add_devices([{"name": "Copy", "proto": p}], to=who[kind])[0]
             passes(1)
-            d = device(12, pk, "wg")
+            d = device(12, pk, p)
             with mock.patch.multiple(backup, engine=eng, store=eng.store), mock.patch.multiple(backup.routing, engine=eng, store=eng.store), \
                     mock.patch.object(eng, "refresh_lists"):
                 b = backup.make_backup()
@@ -1491,7 +1494,7 @@ def new_devices(check, eng, passes, site_ns: str, site_gw: str) -> None:
                     f.write(d.pc.setconf)
                 procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{d.ns}", "--", "sh", "-c",
                                                f"while :; do {d.tool} setconf {d.dev} {f.name}; sleep 1.5; done"]))
-                backup.restore_backup(R({"backup": b, "server": False, "server_wg": True}))
+                backup.restore_backup(R({"backup": b, "server": p == "awg", "server_wg": p == "wg"}))
                 keys.append(pk)
                 time.sleep(4)
                 early = past() - z, get(d)
@@ -1520,6 +1523,8 @@ def new_devices(check, eng, passes, site_ns: str, site_gw: str) -> None:
                 pass
         eng.store.mutate(lambda s: (s.clear(), s.update(was)))
         passes(3)
+        if again:
+            again()
         eng.events[:] = said
         for x in exits:
             x.down()
