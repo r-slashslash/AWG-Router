@@ -1,0 +1,86 @@
+# ВРЕМЕННЫЙ стенд этапа 3.2, часть 1 (ветка audit-tmp-32a-mem): Э1.06 — окно, отпущенное после тесноты; Э1.03 — список «качают» на старых
+# ядрах. Рядом — код до исправления (f90dc64, папка wt0). Удалить с веткой.
+name: audit-32a-mem
+on:
+  push:
+    branches: [audit-tmp-32a-mem]
+permissions:
+  contents: read
+jobs:
+  page:     # страница и загрузка разом: остаётся ли загрузка в окне, с которым её застала теснота, — на ядрах, которые у людей
+    if: contains(github.event.head_commit.message, 'page:')
+    strategy:
+      fail-fast: false
+      matrix:
+        vm: [jammy, bookworm, noble, trixie, focal, bullseye]
+        n: [1, 2]
+    name: page ${{ matrix.vm }} ${{ matrix.n }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Boot
+        run: bash audit/kern/boot.sh ${{ matrix.vm }}
+      - name: The panel's image as a folder, with the code and the tools
+        run: |
+          docker build -q -t eh-old .
+          mkdir root; id=$(docker create eh-old); docker export "$id" | sudo tar -x -C root; docker rm "$id" >/dev/null
+          H=root/home/claude; sudo mkdir -p $H/sb $H/wt $H/wt0 $H/st-r2-mem/audit/s31
+          sudo gcc -O2 -static -o $H/sb/wire audit/eh/old/wire.c; sudo gcc -O2 -static -o $H/sb/nt audit/s31/nt.c
+          sudo cp -r app tests $H/wt/; git fetch -q --depth 1 origin f90dc64fab16af72e7215f9c3935c2cbdc54fe54; git archive FETCH_HEAD app | sudo tar -x -C $H/wt0
+          sudo cp audit/s31/newrun.py $H/st-r2-mem/audit/s31/; sudo cp audit/eh/old/mem1.py root/root/
+      - name: In the old system
+        run: |
+          S="ssh -i key -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ServerAliveInterval=15 root@127.0.0.1"
+          sudo tar -C root -cf - . | $S 'mkdir -p /r; tar -C /r -xf -'
+          $S bash -s <<'V'
+          . /etc/os-release; echo "$PRETTY_NAME, $(uname -r)"
+          modprobe -a tun tcp_bbr nft_tproxy nft_socket veth || true
+          mount --bind /dev /r/dev; mount -t proc proc /r/proc; mount -t sysfs sys /r/sys
+          go() { chroot /r env PMS=$1 REP=${4:-8} python3 -c "import os; os.chdir('/home/claude'); os.execvp('python3', ['python3', '/root/mem1.py', '$2', '$3'])" 2>&1 | tail -1; }
+          mkdir -p /r/usr/share; chroot /r env DATA_DIR=/tmp python3 -c "import os; os.chdir('/home/claude/wt'); os.execvp('python3', ['python3', '-m', 'unittest', '-v', 'tests.test_v127_s32a.WindowTest', 'tests.test_v127_s32a.SeenTest'])" 2>&1 | tail -12
+          for r in 1 2 3; do for p in 20 75; do for c in wt wt0; do go $p $c with:30; done; done; done
+          for r in 1 2; do for p in 20 75; do for c in wt wt0; do go $p $c late:40; done; done; done
+          V
+
+
+  memory:
+    if: contains(github.event.head_commit.message, 'mem:') || contains(github.event.head_commit.message, 'probe:')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(contains(github.event.head_commit.message, 'probe:') && '["ubuntu-24.04"]' || '["ubuntu-24.04", "ubuntu-22.04"]') }}
+        what: ${{ fromJSON(contains(github.event.head_commit.message, 'probe:') && '["probe-new1", "probe-new2", "probe-new3", "probe-new4", "probe-new5", "probe-new6"]' || '["crowd-new", "crowd-old", "sni"]') }}
+    name: ${{ matrix.what }} ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Tools
+        run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq nftables wireguard-tools ethtool >/dev/null
+          M="tcp_bbr sch_fq_codel sch_netem wireguard nft_tproxy nft_socket"
+          sudo modprobe -a $M || { sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null; sudo modprobe -a $M; }
+          gcc -O2 -static -o audit/s31/nt audit/s31/nt.c
+          docker build -q -f audit/s31/Dockerfile --build-arg "PYIMG=$(grep -oE 'python:3[^ ]+' Dockerfile | tail -1)" -t shch2-mem .
+          git fetch -q --depth 1 origin f90dc64fab16af72e7215f9c3935c2cbdc54fe54; mkdir old127; git archive FETCH_HEAD app | tar -x -C old127
+          git fetch -q --depth 1 origin refs/tags/v1.26.0; mkdir old126; git archive FETCH_HEAD app | tar -x -C old126
+      - name: One core, the memory of a 1 GB server
+        env:
+          WHAT: ${{ matrix.what }}
+        run: |
+          go() { sudo env ONECPU=1 SYSMEM="9825 13101 19650" LINK=wg "$@" bash audit/s31/job.sh shch2-mem || true
+                 sudo umount /tmp/s31root/proc /tmp/s31root/tmp/s31 "/tmp/s31root/$PWD" || true; sudo rm -rf /tmp/s31root; }
+          case "$WHAT" in
+            crowd-*) [ "$WHAT" = crowd-old ] && export CODE="$PWD/old127" || export CODE="$PWD"
+              for c in 30 60 100 30 60 100; do go CODE="$CODE" CROWD=$c CROWDHOW="stuck,paused" SMALLBUF=2 ROADS=40/20 GROUPS31=slow PROGS=new; done
+              for c in 300; do go CODE="$CODE" CROWD=$c CROWDHOW="stuck,vanished" SMALLBUF=3 ROADS=40/20 GROUPS31=slow PROGS=new; done
+              ;;
+            probe-*) [ "$WHAT" = probe-old ] && export CODE="$PWD/old127" || export CODE="$PWD"
+              for c in 60 100 60 100; do go PARTS=0.3 CROWD=$c CROWDHOW="paused" SMALLBUF=2 ROADS=40/20 GROUPS31=slow PROGS=sni; done
+              for c in 60 100; do go CODE="$CODE" CROWD=$c CROWDHOW="paused" SMALLBUF=2 ROADS=40/20 GROUPS31=slow PROGS=new; done
+              for d in "$PWD" "$PWD/old127"; do echo "CODEDIR $d"; go CODE="$d" SMALLBUF=3 ROADS=40/20,120/20 MEMK=8,32,100 GROUPS31=mem PROGS=new; done ;;
+            down-*) [ "$WHAT" = down-old ] && export CODE="$PWD/old127" || export CODE="$PWD"
+              for i in 1 2; do go CODE="$CODE" SMALLBUF=3 ROADS=40/20,120/20 MEMK=8,32,100,300 GROUPS31=mem PROGS=new; done ;;
+            sni) for c in 30 60 100 30 60 100; do go CROWD=$c CROWDHOW="stuck,paused" SMALLBUF=2 ROADS=40/20 GROUPS31=slow PROGS=sni; done ;;
+          esac

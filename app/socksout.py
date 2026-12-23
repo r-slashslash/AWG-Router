@@ -1337,7 +1337,7 @@ class Flow:
                 ctl.close()
             return
         if ctl is None:
-            self.unwait()                     # остаётся на UDP_RETRY (stale): её датаграммы — прочь
+            self.drop()                       # остаётся на UDP_RETRY (stale): её датаграммы — прочь
             self.at = time.monotonic()
             return
         self.ctl = ctl
@@ -1358,6 +1358,13 @@ class Flow:
         self.loop.on(ctl.fileno(), self.on_ctl)
         for p in self.wait:
             self.put(p)
+        self.unwait()
+
+    def drop(self) -> None:
+        """Связки не будет (прокси не дал или поток закрывают): всё, что её ждало, — выброшено, а ядро это уже посчитало (Щ2.12, Э1.01)."""
+        for p in self.wait or ():
+            hl = 10 if p[3] == 1 else 22
+            self.loop.lose(self, p[3:hl], 1, len(p) - hl)
         self.unwait()
 
     def unwait(self) -> None:
@@ -1425,10 +1432,7 @@ class Flow:
         if self.dead:
             return
         self.dead = True
-        for p in self.wait or ():             # связки так и не дождались
-            hl = 10 if p[3] == 1 else 22
-            self.loop.lose(self, p[3:hl], 1, len(p) - hl)
-        self.unwait()
+        self.drop()                           # связки так и не дождались
         self.loop.forget(self)
         for c in list(self.conns.values()):
             c.close()
