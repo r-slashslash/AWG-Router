@@ -132,6 +132,7 @@ class SplitMixin:
             have = now[k][1] if k in now else q.ceil
             if abs(c - have) > have / 1000:
                 todo.append((c > have, k, q, c))
+        self._split_now = {k: v for k, v in now.items() if k in want or v[1] != v[0].ceil}
         if not todo:
             return
         todo.sort(key=lambda x: x[0])
