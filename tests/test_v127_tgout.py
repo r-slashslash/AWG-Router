@@ -38,6 +38,13 @@ class Req:
         return self.body
 
 
+def balance_on(t):
+    """Балансировка — без правил: состояние прогона общее, и другие тесты оставляют в нём правила со списками, которых уже нет."""
+    st = panel.store.snapshot()
+    t.addCleanup(lambda: panel.store.mutate(lambda s: s.update(routing=st["routing"], lists=st["lists"])))
+    routing.put_routing(Req({"default": "direct", "rules": [], "balance": {"on": True}}))
+
+
 # ------------------------------------------------------------------- серверная часть
 class SetClientOutTest(unittest.TestCase):
     """clients.set_client_out: запись клиента, правило уборки, проверки, балансировка."""
@@ -108,9 +115,7 @@ class SetClientOutTest(unittest.TestCase):
         self.assertFalse(clients.set_client_out(pk, "block"))      # тот же выход — ничего не меняется
 
     def test_own_exit_not_balanced(self):
-        st = panel.store.snapshot()
-        routing.put_routing(Req({"default": "direct", "rules": st["routing"]["rules"], "balance": {"on": True}}))
-        self.addCleanup(lambda: panel.store.mutate(lambda s: s["routing"].pop("balance", None)))
+        balance_on(self)
         clients.set_client_out(self.pk, "block")
         st = panel.store.snapshot()
         self.assertFalse(panel.engine.policy_for(st, self.pk)["balanced"])
@@ -168,9 +173,7 @@ class BotOutTest(unittest.TestCase):
     def test_star_on_raw_record_under_balance(self):
         """⭐ — по записи в state, а не по фактическому выходу: под балансировкой фактический —
         выбор балансировщика, а ⭐ стоит на «Как у всех» (иначе она бы съехала на выход)."""
-        st = panel.store.snapshot()
-        routing.put_routing(Req({"default": "direct", "rules": st["routing"]["rules"], "balance": {"on": True}}))
-        self.addCleanup(lambda: panel.store.mutate(lambda s: s["routing"].pop("balance", None)))
+        balance_on(self)
         panel.engine.bal[self.pk] = self.uid          # кого выбрала балансировка
         self.addCleanup(lambda: panel.engine.bal.pop(self.pk, None))
         self.run_updates(button("co:" + self.pk))
