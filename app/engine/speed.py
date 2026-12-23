@@ -8,6 +8,7 @@ import time
 
 from .. import config, groups, protos, shaping, system
 from ..i18n import Msg
+from . import split
 from .common import RUN_DIR
 
 log = logging.getLogger("awgr.engine")
@@ -35,9 +36,12 @@ class SpeedMixin:
         by_proto: dict[str, dict] = {}
         for c in self.clients:
             if c.get("ip"):
-                L = lim.get(groups.of(st, c["public_key"])) or {}     # одна очередь на все устройства — часть 3б
-                by_proto.setdefault(c.get("proto") or "awg", {})[c["ip"]] = {"down": L.get("rate_down"),
-                                                                             "up": L.get("rate_up")}
+                who = groups.of(st, c["public_key"])
+                L = lim.get(who) or {}
+                by_proto.setdefault(c.get("proto") or "awg", {})[c["ip"]] = {
+                    "down": L.get("rate_down"), "up": L.get("rate_up"),
+                    # клиент из устройств: очередь одна на все (shaping), на разных протоколах — предел делится (split.py)
+                    **({"of": who, "on": bool(c.get("enabled", True))} if groups.is_cid(who) else {})}
         out = []
         for proto, kind, val in nets:
             dev = val if kind == "iface" else t.iface
@@ -57,13 +61,16 @@ class SpeedMixin:
             return shaping.server_of_ifb(ifb)
         return t.iface if m.group(1) == "0" else f"{config.IFACE_PREFIX}{int(m.group(1))}"
 
+    @split.locked
     def _sync_shaping(self, t: system.Target, st: dict) -> None:
         """Держит очереди tc такими, как в настройках ограничения скорости. Ничего не задано — tc
         не вызывается вовсе (кроме одной уборки на цель: остатки прошлого запуска панели)."""
         p = self.shaping_plan(t, st)
         if p is None:
             return                                   # подсеть входа не прочиталась — очереди как стоят
-        roots, ingress = p["roots"], p["ingress"]
+        roots, ingress, shared = p["roots"], p["ingress"], p.get("split") or {}
+        if shared or getattr(self, "_splits", None):
+            self._split_take(shared)
         if not roots and self._shape_key == t.key and not self._shape:
             self.shape_state = None
             return
@@ -122,9 +129,15 @@ class SpeedMixin:
             if err:
                 errors.append(Msg("sh.failed", dev=dev, detail=err))
                 self._shape.pop(dev, None)
+                if getattr(self, "_split_now", None):
+                    self._split_fresh(dev)
                 t.ns(["tc", "qdisc", "del", "dev", dev, "root"], check=False)   # не оставлять половину
             else:
                 self._shape[dev] = h
+                if getattr(self, "_split_now", None):
+                    self._split_fresh(dev)
+        if shared or getattr(self, "_split_now", None):
+            self._split_apply(t)
         for src, ifb in ingress.items():
             if ifb not in links or (src not in links and src != t.iface):
                 continue                              # перенаправлять некуда или неоткуда (awgw0 ещё нет) — следующий проход
@@ -164,6 +177,7 @@ class SpeedMixin:
         r = t.ns(["tc", "-batch", path], check=False, timeout=30)
         return None if r.returncode == 0 else (r.stderr or r.stdout or "").strip()[-300:] or "tc"
 
+    @split.locked
     def _clear_shaping(self, t: system.Target) -> None:
         """Убирает все наши очереди и ifb (удаление панели, «восстановить при остановке»)."""
         if config.DRY_RUN:
@@ -181,3 +195,4 @@ class SpeedMixin:
         for dev in ours:
             t.ns(["tc", "qdisc", "del", "dev", dev, "root"], check=False)
         self._shape, self._shape_key, self.shape_state = {}, None, None
+        self._splits, self._split_now = {}, {}

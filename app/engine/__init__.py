@@ -39,6 +39,7 @@ from .share import ShareMixin
 from .sox import SoxMixin
 from .spare import SpareMixin
 from .speed import SpeedMixin
+from .split import SplitMixin
 from .tunnels import TunnelsMixin
 
 HOST_FAST_TRIES, HOST_FAST_WAIT = 30, 20     # внешний IPv4: сначала 30 попыток раз в 20 секунд,
@@ -70,7 +71,7 @@ def wmem_msg(err: str) -> Msg | None:
                keep=f"echo net.core.wmem_max={need} > /etc/sysctl.d/90-awg-router.conf")
 
 
-class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMixin, DiagMixin, AddrsMixin):
+class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMixin, SplitMixin, DiagMixin, AddrsMixin):
     def __init__(self, store: Store):
         self.store = store
         self.lock = threading.RLock()

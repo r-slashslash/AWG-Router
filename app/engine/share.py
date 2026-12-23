@@ -126,6 +126,11 @@ class ShareMixin:
 
     def _watch_share(self) -> None:
         while not self.stop_ev.wait(SHARE_EVERY):
+            if self._splits and not config.DRY_RUN:         # и предел клиента на разных протоколах (split.py)
+                try:
+                    self._split_tick(self.target)
+                except Exception:  # noqa: BLE001 — следующая секунда попробует снова
+                    log.exception("the shares of clients' speed limits")
             if not self._share_full or config.DRY_RUN:
                 continue
             try:

@@ -324,8 +324,8 @@ class RoutesMixin:
             self.__dict__["_bal_saved"] = saved
         return saved
 
-    def _bal_save(self, default: dict, own: dict) -> None:
-        now = {"default": default, "rules": self._rbal_home, "own": own}
+    def _bal_save(self) -> None:
+        now = {"default": self._bal_home, "rules": self._rbal_home, "own": self._own_home}
         if now == self._bal_load():
             return
         try:
@@ -417,8 +417,9 @@ class RoutesMixin:
             self.own_nums |= {m["num"] for m in members}
             at_own.update(self._spread(b.home(), {k: devs}))
             self._bal_said(st, b, "ev.balance_move")
+        self._bal_home, self._own_home = home, at_own
         if keep:
-            self._bal_save(home, at_own)
+            self._bal_save()
 
     def bal_of(self, st: dict, proto: str) -> dict:
         """Балансировка, по которой идут клиенты протокола «как у всех» (его запись или AmneziaWG): {"new": выход для нового
