@@ -25,7 +25,7 @@ MODE = os.environ.get("MODE", "container")
 SMALL = os.environ.get("SMALL") == "1"
 LABEL = os.environ.get("LABEL", MODE)
 SITE, RNAME, RIP, DNS = "198.51.100.80", "198.51.100.81", "198.51.100.82", "198.51.100.53"
-NAMES = {"198.51.100.1": "D", "198.51.101.11": "E1", "198.51.101.12": "E2", "198.51.101.13": "SX"}
+NAMES = {"198.51.100.1": "D", "198.51.101.11": "E1", "198.51.101.12": "E2", "198.51.101.13": "SX", "198.51.101.2": "SX"}
 fails = []
 
 
@@ -142,7 +142,7 @@ class Seen:
                 p = x.split(" ", 3)
                 if len(p) < 4:
                     continue
-                t, kind, src, tag = float(p[0]), p[1], NAMES.get(p[2], p[2]), p[3]
+                t, kind, src, tag = float(p[0]), p[1], "D" if p[2].startswith("10.") else NAMES.get(p[2], p[2]), p[3]
                 if kind == "D":
                     m = re.match(r"n\d+-([a-z0-9]+)\.q\.t\.test", tag)
                     if m:
@@ -202,8 +202,11 @@ class Dev:
                     break
                 time.sleep(0.05)
         nx(self.ns, "ip", "link", "set", self.dev, "mtu", "1380", "up")
+        self.routes()
+
+    def routes(self):
         for r in ("198.51.100.0/24", "10.0.0.0/9", "10.128.0.0/9"):
-            nx(self.ns, "ip", "route", "add", r, "dev", self.dev)
+            nx(self.ns, "ip", "route", "replace", r, "dev", self.dev)
 
     def configure(self, conf):
         """Конфиг, который выдала панель."""
@@ -218,6 +221,7 @@ class Dev:
             f.write(text)
         nx(self.ns, "ip", "addr", "flush", "dev", self.dev, "scope", "global")
         nx(self.ns, "ip", "addr", "add", ip.split("/")[0] + "/32", "dev", self.dev)
+        self.routes()                           # ушёл последний адрес интерфейса — ядро убрало и его маршруты
         nx(self.ns, f"{W}/awg", "setconf", self.dev, self.path)
 
     def kick(self, on=True):
@@ -431,7 +435,8 @@ def W_(*src, **over):
     return {"*": set(src), **{k: set(v) for k, v in over.items()}}
 
 
-NONE = W_(d=["D"])         # имена заблокированного идут «Напрямую» — так решено (#65): «все серверы DNS в блоке — с самого сервера»
+NONE = W_(d=["D"])         # «Блокировать»: имена заблокированного идут «Напрямую» — так решено (#65): «все серверы DNS в блоке — с самого сервера»
+OFF = W_()                  # отключён, выходов нет: ни сайтов, ни имён
 
 
 def change(what, devs, act, before, after, secs=60, hold=4):
@@ -635,7 +640,8 @@ def newdev():
         fast_new("own rules", "g", GL, n, cid=T.gleb)
         fast_new("own balancing", "v", W_("E1", "E2"), n, cid=T.vera)
     t0 = time.time() - 5
-    quiet("the devices that were there meanwhile", T.iv + T.bo, W_("E1"), t0)
+    quiet("the devices of the exit's client meanwhile", T.iv, E1, t0)
+    quiet("the devices of the blocked client meanwhile", T.bo, NONE, t0)
 
 
 def proto():
@@ -699,7 +705,7 @@ def moves():
     for p in ("awg", "wg"):
         k = api("POST", "users", {"name": f"Guest-{p}", "proto": p})["public_key"]
         g = Dev(f"guest{p}", p).start(k)
-        settle([g], D, 40)
+        res(settle([g], D, 40) is not None, f"a guest ({p}) goes Direct before it becomes a device")
         change(f"«From clients» ({p}): a client that went Direct goes by Ivan's exit with everything open closed", [g],
                lambda k=k: api("POST", f"devices/{q(T.ivan)}", {"from": k}), D, E1)
         change(f"«Detach» ({p}): its own client with a copy of the exit — past it nothing", [g], lambda k=k: api("POST", f"devices-detach/{q(k)}"), E1, E1)
@@ -707,14 +713,14 @@ def moves():
         change(f"«Detach» ({p}) from a blocked client — still nothing", [g], lambda k=k: api("POST", f"devices-detach/{q(k)}"), NONE, NONE)
         api("DELETE", f"users/{q(k)}")
         g.down()
-    change("one device off", T.iv[:1], lambda: api("PUT", f"users/{q(T.iv[0].key)}", {"enabled": False}), E1, NONE)
-    change("«Disconnect the client»", T.iv, lambda: api("PUT", f"users/{q(T.ivan)}", {"enabled": False}), E1, NONE)
+    change("one device off", T.iv[:1], lambda: api("PUT", f"users/{q(T.iv[0].key)}", {"enabled": False}), E1, OFF)
+    change("«Disconnect the client»", T.iv, lambda: api("PUT", f"users/{q(T.ivan)}", {"enabled": False}), E1, OFF)
     for d in T.iv[1:2]:
         d.kick()
-    change("«Connect the client»: those off one by one stay off", T.iv[1:], lambda: api("PUT", f"users/{q(T.ivan)}", {"enabled": True}), NONE, E1)
-    quiet("the phone switched off by itself stayed off", T.iv[:1], NONE, time.time() - 5)
+    change("«Connect the client»: those off one by one stay off", T.iv[1:], lambda: api("PUT", f"users/{q(T.ivan)}", {"enabled": True}), OFF, E1)
+    quiet("the phone switched off by itself stayed off", T.iv[:1], OFF, time.time() - 5)
     T.iv[0].kick()
-    change("the phone on again", T.iv[:1], lambda: api("PUT", f"users/{q(T.iv[0].key)}", {"enabled": True}), NONE, E1)
+    change("the phone on again", T.iv[:1], lambda: api("PUT", f"users/{q(T.iv[0].key)}", {"enabled": True}), OFF, E1)
     for d in T.iv[:2]:
         d.kick(False)
     # включить и отключить много раз: ни пакета мимо в первый миг
@@ -734,7 +740,7 @@ def moves():
                 time.sleep(2)
             time.sleep(2)
             v = bad([x], allowed, t0)
-            on = seen.of({x.tag}, time.time() - 2)
+            on = [e for e in seen.of({x.tag}, time.time() - 2) if e[2] != "d"]
             res(not v and not after and bool(on) == (allowed is E1), f"off and on ×{n} ({p}, {'own exit' if who == 'i' else 'Block'})", f"past {len(v)} {tally(v)[:200]}; while off {len(after)}")
             api("DELETE", f"users/{q(k)}")
             x.down()
@@ -791,12 +797,12 @@ def quota():
     api("PUT", f"limits/{q(T.ivan)}", {"quota_gb": round((used + 30e6) / 2 ** 30, 4)})
     out = {}
     ths = [threading.Thread(target=pull, args=(d.ns, 8, out)) for d in who[:2]]
-    change("the limit of the client is used up by two devices together: all three stop", who, lambda: [x.start() for x in ths], E1, NONE, secs=90)
+    change("the limit of the client is used up by two devices together: all three stop", who, lambda: [x.start() for x in ths], E1, OFF, secs=90)
     g = state()["groups"][T.ivan]
     res(not g["enabled"], "the client is off as a whole", g)
     for d in who[:2]:
         d.kick()
-    change("the limit raised: all three are back", who, lambda: api("PUT", f"limits/{q(T.ivan)}", {"quota_gb": 50}), NONE, E1, secs=90)
+    change("the limit raised: all three are back", who, lambda: api("PUT", f"limits/{q(T.ivan)}", {"quota_gb": 50}), OFF, E1, secs=90)
     for d in who[:2]:
         d.kick(False)
 
@@ -851,13 +857,133 @@ def falls():
     a, b = (T.e1, T.e2) if now == {"E1"} else (T.e2, T.e1)
     A, B = W_(f"E{a.n}"), W_(f"E{b.n}")
     change(f"own balancing: {'E1' if a.n == 1 else 'E2'} down — both devices together on the other", T.ve, lambda: a.link(False), A, B, secs=300)
-    change("own balancing: both down — nothing, not Direct (the exit's own fallback is Direct)", T.ve, lambda: b.link(False), B, NONE, secs=300, hold=20)
+    change("own balancing: both down — nothing, not Direct (the exit's own fallback is Direct)", T.ve, lambda: b.link(False), B, OFF, secs=300, hold=20)
     a.link(True)
     b.link(True)
     ok = settle(T.ve, W_("E1", "E2"), 120)
     time.sleep(5)
     srcs = {e[3] for e in seen.of({d.tag for d in T.ve}, time.time() - 4)}
     res(ok is not None and len(srcs) == 1, "own balancing: back — one exit for both", f"{ok}s {srcs}")
+    settle(T.iv, E1, 60)
+
+
+# ---------------------------------------------------------------- один предел и окно в тесноте на 1 ГБ (Э1.03, Э1.06 — этап 3.2, часть 1)
+PAGE = r"""
+import selectors, socket, struct, sys, time
+ip, n, size = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+t = time.time(); sel = selectors.DefaultSelector(); left = {}
+for i in range(n):
+    s = socket.socket(); s.setblocking(False)
+    try: s.connect((ip, 5006))
+    except BlockingIOError: pass
+    sel.register(s, 2); left[s] = size
+while left:
+    for k, ev in sel.select(20) or sys.exit("stuck"):
+        s = k.fileobj
+        if ev & 2: s.send(struct.pack("<Q", size)); sel.modify(s, 1); continue
+        d = s.recv(262144); left[s] -= len(d)
+        if not d or left[s] <= 0: sel.unregister(s); s.close(); del left[s]
+print("%.2f" % (time.time() - t))
+"""
+
+
+def sox():
+    """Прокси SOCKS5 и сайт на C (audit/s32f/nt) — выход SX; дорога до прокси — 40 мс туда-обратно."""
+    if getattr(T, "sx", ""):
+        return
+    shutil.copy(f"{HERE}/nt", f"{W}/nt")
+    os.chmod(f"{W}/nt", 0o755)
+    spawn("ds", f"{W}/nt", "sink")
+    spawn("de", f"{W}/nt", "proxy", "198.51.101.13", "1080", "dvuser", "dvpass")
+    time.sleep(1)
+    T.sx = api("POST", "upstreams", {"name": "dv-sox", "config": "socks5://dvuser:dvpass@198.51.101.13:1080", "fallback": "block"})["id"]
+    sh("modprobe", "sch_netem", check=False)
+    for c in ("tc qdisc replace dev deh root netem delay 20ms limit 100000", "ip netns exec de tc qdisc replace dev eth0 root netem delay 20ms limit 100000"):
+        sh(*c.split())
+    for _ in range(60):
+        if next((u.get("health") or {}).get("healthy") for u in state()["upstreams"] if u["id"] == T.sx):
+            return
+        time.sleep(1)
+    raise RuntimeError("the SOCKS5 exit is not up")
+
+
+def nt(ns, *a, secs=60):
+    try:
+        return json.loads(nx(ns, f"{W}/nt", *a, check=False, timeout=secs).stdout.strip().split("\n")[-1] or "{}")
+    except ValueError:
+        return {}
+
+
+def thin():
+    """Э1.06: страница из 30 соединений и в ту же секунду долгая загрузка — не застревает ли она на 3–13 Мбит/с."""
+    sox()
+    d = T.iv[0]
+    for x in T.iv:
+        x.halt()
+    api("PUT", f"clients/{q(T.ivan)}", {"outbound": f"up:{T.sx}"})
+    for _ in range(40):
+        if nt(d.ns, "down", SITE, "1", "2", "1").get("mbps", 0) > 1:
+            break
+        time.sleep(1)
+    d.kick()
+    got = []
+    for _ in range(int(os.environ.get("THIN", "24"))):
+        box = {}
+        th = threading.Thread(target=lambda b=box: b.update(nt(d.ns, "down", SITE, "1", "9", "5")))
+        th.start()
+        pg = nx(d.ns, sys.executable, "-I", "-c", PAGE, SITE, "30", "100000", check=False).stdout.strip()
+        th.join()
+        got.append((box.get("mbps", 0), pg))
+        time.sleep(0.7)
+    d.kick(False)
+    v = sorted(g[0] for g in got)
+    slow = [x for x in v if x < v[-1] / 4]
+    res(not slow, "Э1.06: a page of 30 connections and a download at the same moment through a SOCKS5 exit: none stays slow",
+        f"{len(v)} times, Mbit/s after 5 s: {' '.join(f'{x:.0f}' if x >= 20 else f'{x:.1f}' for x in v)}; the page, s: {sorted(g[1] for g in got)[len(got) // 2]}; "
+        f"free memory {sh('free', '-m').stdout.split()[12]} MB")
+    api("PUT", f"clients/{q(T.ivan)}", {"outbound": T.up1})
+    for x in T.iv:
+        x.start()
+    settle(T.iv, E1, 60)
+
+
+def share():
+    """Э1.03: общий предел скорости правила с балансировкой между выходом SOCKS5 и WireGuard — ровно."""
+    sox()
+    lim = 20
+    for x in T.iv + T.bo:
+        x.halt()
+    ds = []
+    for i in range(4):
+        k = api("POST", "users", {"name": f"Load{i}"})["public_key"]
+        d = Dev(f"load{i}", "awg")
+        d.key = k
+        d.configure(api("GET", f"users/{q(k)}/config")["conf"])
+        ds.append(d)
+    api("PUT", "routing", {"default": "direct", "rules": [{"lists": [T.lip], "enabled": True, "balance": [T.sx, T.e1.uid], "balance_fb": "block", "rate_down": lim}]})
+    time.sleep(12)
+    ps = [subprocess.Popen(["ip", "netns", "exec", d.ns, f"{W}/nt", "down", RIP, "2", "34", "4"], stdout=subprocess.PIPE, text=True) for d in ds]
+    rx = lambda: [int(nx(d.ns, "cat", f"/sys/class/net/{d.dev}/statistics/rx_bytes").stdout) for d in ds]  # noqa: E731
+    time.sleep(6)
+    rows, was, t = [], rx(), time.time()
+    for _ in range(24):
+        time.sleep(1)
+        now, t1 = rx(), time.time()
+        rows.append([round((b - a) * 8 / 1e6 / (t1 - t), 2) for a, b in zip(was, now, strict=True)])
+        was, t = now, t1
+    [p.wait() for p in ps]
+    r = next(iter(state()["rule_balance"].values()), {})
+    sums = sorted(round(sum(x), 1) for x in rows)
+    mean = sum(sums) / len(sums)
+    res(0.85 * lim <= mean <= 1.12 * lim and sums[-2] <= 1.25 * lim and len(r) == 2, f"Э1.03: a rule's limit of {lim} Mbit/s over a SOCKS5 and a WireGuard exit together",
+        f"mean {mean:.1f}, seconds {sums[0]}…{sums[-1]}; clients on exits {sorted(r.values())}; by client {[round(sum(c) / len(rows), 1) for c in zip(*rows, strict=True)]}")
+    print("   per second:", " ".join(str(round(sum(x), 1)) for x in rows))
+    api("PUT", "routing", {"default": "direct", "rules": []})
+    for d in ds:
+        api("DELETE", f"users/{q(d.key)}")
+        d.down()
+    for x in T.iv + T.bo:
+        x.start()
     settle(T.iv, E1, 60)
 
 
@@ -882,9 +1008,9 @@ def backup():
         d.kick()
     change("the copy restored over a working panel: the client's devices stay on its exit", T.iv, lambda: api("POST", "restore", full), E1, E1, secs=120)
     res(shape(state()) == was, "after the restore: devices, rules, limit — the same")
-    change("the client deleted: none of the devices", T.iv, lambda: api("DELETE", f"users/{q(T.ivan)}"), E1, NONE)
+    change("the client deleted: none of the devices", T.iv, lambda: api("DELETE", f"users/{q(T.ivan)}"), E1, OFF)
     t0 = time.time()
-    change("restored from the copy: all devices back on its exit, nothing past from the first moment", T.iv, lambda: api("POST", "restore", full), NONE, E1, secs=120)
+    change("restored from the copy: all devices back on its exit, nothing past from the first moment", T.iv, lambda: api("POST", "restore", full), OFF, E1, secs=120)
     quiet("the blocked client's devices meanwhile", T.bo, NONE, t0)
     res(shape(state()) == was, "after the second restore: the same", "" if shape(state()) == was else shape(state()))
     for d in T.iv[:2] + T.bo:
@@ -924,10 +1050,7 @@ def back():
     if T.gl:
         gp = (rows.get(T.gl[0].key) or {}).get("policy") or {}
         res(gp.get("rules_mode") == "custom" and len(gp.get("rules") or []) == 2, "1.26.0: own rules are there", gp)
-    if os.path.exists(f"{W}/copy-127.json"):
-        r = api("POST", "restore", {"backup": json.load(open(f"{W}/copy-127.json")), "server": True}, quiet=True)
-        res(bool(r) and settle(fake, E1, 90) is not None, "1.26.0 restores the copy of 1.27.0, the phone is on its exit", str(r)[:200])
-    old = api("GET", "backup")
+    json.dump(api("GET", "backup"), open(f"{W}/copy-126.json", "w"))
     time.sleep(5)
     rc = update(os.environ["TO_URL"], "forward")
     st = state()
@@ -949,11 +1072,42 @@ def back():
         for e in v[:12]:
             print(f"    +{e[0] - t0:.3f}s {e[1]} {e[2]} from {e[3]}")
         kernel_log()
-    r = api("POST", "restore", {"backup": old, "server": True}, quiet=True)
-    res(bool(r) and settle(T.iv[:1], E1, 90) is not None, "a copy made in 1.26.0 restores, the phone is on its exit", str(r)[:200])
     for d in devs:
         if d.proto != "socks":
             d.kick(False)
+
+
+def cross():
+    """Копия 1.27.0 — в 1.26.0, потом вперёд; копия 1.26.0 — в 1.27.0. Последним: номера клиентов при этом теряются."""
+    devs = T.iv[:2] + T.bo + T.gl[:2]
+    for d in devs:
+        d.kick()
+    t0 = time.time()
+    rc = update(os.environ["FROM_URL"], "cross-back")
+    res(rc == 0 and settle(T.iv[:1], E1, 120) is not None, "1.26.0 again, the phone on its exit", rc)
+    r = api("POST", "restore", {"backup": json.load(open(f"{W}/copy-127.json")), "server": True}, quiet=True)
+    res(bool(r) and settle(T.iv[:1], E1, 90) is not None, "1.26.0 restores the copy of 1.27.0, the phone is on its exit", str(r)[:200])
+    time.sleep(5)
+    rc = update(os.environ["TO_URL"], "cross-forward")
+    api("PUT", "server", {"wg": {"on": True}, "socks": {"on": True}, "confirm": True})
+    wait_on()
+    ok = settle(T.iv[:2], E1, 90)
+    st = state()
+    rows = {c["public_key"]: c for c in st["clients"]}
+    note(f"after the copy of 1.27.0 in 1.26.0 and forward: groups {[(g['name'], len(g['devices'])) for g in (st.get('groups') or {}).values()]}; "
+         + "; ".join(f"{d.tag}: {(rows.get(d.key) or {}).get('name')} {((rows.get(d.key) or {}).get('policy') or {}).get('outbound')}" for d in T.iv + T.bo + T.gl))
+    res(ok is not None, "the phone and the router on the client's exit", f"{ok}s {tally(seen.of({d.tag for d in T.iv[:2]}, time.time() - 3))[:300]}")
+    v = bad(T.iv, E1, t0) + bad(T.bo, NONE, t0) + (bad(T.gl, plus(GL, E1), t0) if T.gl else [])
+    if not res(not v, "all that way nothing past", f"past {len(v)} {tally(v)[:400]}"):
+        for e in v[:12]:
+            print(f"    +{e[0] - t0:.3f}s {e[1]} {e[2]} from {e[3]}")
+    t0 = time.time()
+    r = api("POST", "restore", {"backup": json.load(open(f"{W}/copy-126.json")), "server": True}, quiet=True)
+    res(bool(r) and settle(T.iv[:1], E1, 90) is not None, "a copy made in 1.26.0 restores, the phone is on its exit", str(r)[:200])
+    v = bad(T.iv, E1, t0) + bad(T.bo, NONE, t0)
+    res(not v, "meanwhile nothing past", tally(v)[:300])
+    for d in devs:
+        d.kick(False)
 
 
 def clean():
@@ -964,9 +1118,14 @@ def clean():
             print("down:", e)
     for p in procs:
         p.kill()
+    for x in (f"{W}/awg-go", f"{W}/nt", "s32f/cli.py", "s32f/site.py", "e2e_servers.py http chk"):
+        sh("pkill", "-f", x, check=False)
     for n in sh("ip", "netns", "list").stdout.split("\n"):
         if re.match(r"(ds|de|dc\d+)\b", n):
             sh("ip", "netns", "del", n.split()[0], check=False)
+    if getattr(T, "sx", ""):
+        time.sleep(3)
+        sh("rmmod", "sch_netem", check=False)
     for x in ("dsh", "deh"):
         sh("ip", "link", "del", x, check=False)
         accept(x, on=False)

@@ -1,0 +1,141 @@
+# ВРЕМЕННЫЙ стенд этапа 3.2, часть 3г, на тестовом VPS в России (1 vCPU, 1 ГБ, модуль ядра, ufw): клиенты из двух и трёх устройств на настоящей панели
+# (audit/s32f/dv.py). Слова в сообщении коммита: «vps:container;», «vps:host;» — режим; «dvv:<сценарии>;»; «phase:cl» — только уборка.
+# Снимок системы до, уборка и сверка — шаги audit/vps25/vps.sh. Удалить с веткой audit-tmp-32f.
+name: audit-32f-vps
+on:
+  push:
+    branches: [audit-tmp-32f]
+permissions:
+  contents: read
+concurrency:
+  group: audit-sh3-vps
+  cancel-in-progress: false
+env:
+  VPS: sudo env PYTHONDONTWRITEBYTECODE=1 SXK=wg bash e2e-src/audit/vps25/vps.sh own
+jobs:
+  images:
+    if: contains(github.event.head_commit.message, 'vps:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      panel: ${{ steps.b.outputs.panel }}
+      mode: ${{ steps.p.outputs.mode }}
+      dv: ${{ steps.p.outputs.dv }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: What to run
+        id: p
+        env:
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          python3 - >>"$GITHUB_OUTPUT" <<'PY'
+          import os, re
+          m = os.environ["MSG"]
+          print("mode=" + re.search(r"vps:(container|host);", m).group(1))
+          d = re.search(r"dvv:([a-z0-9,]+);", m)
+          print("dv=" + (d.group(1) if d else "basic,paths,newdev,proto,moves,speed,restarts,backup,thin,share,back,basic"))
+          PY
+      - name: Build and push the image (amd64), audit-32f-vps
+        id: b
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          r=ghcr.io/r-slashslash/awg-router
+          for i in 1 2 3 4; do docker build -q -t "$r:audit-32f-vps" . && break; [ $i = 4 ] && exit 1; sleep 40; done
+          for i in 1 2 3; do docker push -q "$r:audit-32f-vps" >/dev/null && break; sleep 15; done
+          echo "panel=$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$r:audit-32f-vps" | grep awg-router@ | head -1)" >>"$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
+  n1:
+    if: ${{ needs.images.result == 'success' }}
+    needs: [images]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 200
+    outputs:
+      free: ${{ steps.free.outcome }}
+    env:
+      ST: sudo env PYTHONDONTWRITEBYTECODE=1 SMALL=1 CLI_KERNEL=1 N=5 DV_DIR=/opt/awgr25/dv DV_ARC=/opt/awgr25/arc MODE=${{ needs.images.outputs.mode }} LABEL=vps-${{ needs.images.outputs.mode }} PANEL_REF=${{ needs.images.outputs.panel }} bash e2e-src/audit/s32f/st.sh
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          for i in $(seq 1 12); do      # до GitHub из России соединение рвётся
+            curl -fsSL --max-time 120 -o code.tgz "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" && tar -tzf code.tgz >/dev/null && break
+            [ "$i" = 12 ] && exit 1; sleep 15
+          done
+          tar -xzf code.tgz --strip-components=1 -C e2e-src; rm -f code.tgz
+      - name: Nothing of the panel here before the stand (else nothing is installed and nothing is removed)
+        id: free
+        run: |
+          bad=""
+          for x in /opt/awg-router /opt/awgr25; do [ -e "$x" ] && bad="$bad $x"; done
+          [ -n "$(sudo ls -A /etc/amnezia/amneziawg 2>/dev/null)" ] && bad="$bad /etc/amnezia/amneziawg"
+          for x in amnezia-awg2 awg-router awg-router-net awg-router-wg awg-router-socks; do sudo docker container inspect "$x" >/dev/null 2>&1 && bad="$bad container:$x"; done
+          [ -z "$bad" ] || { echo "the VPS is not clean:$bad"; exit 1; }
+          echo "clean"
+      - name: iptables lines left by the last run
+        run: $VPS iptclean
+      - name: The system before the stand
+        run: |
+          $VPS sysnap before
+          sudo sh -c "ufw status 2>/dev/null | grep -E '^[0-9]+(/(udp|tcp))?' | awk '{print \$1}' | sort -u >/opt/awgr25/ufw-before"
+      - name: The machine and ghcr.io
+        run: $VPS machine
+      - name: The branch archive (for the way back of the system)
+        run: $VPS branch "${{ needs.images.outputs.panel }}"
+      - name: Install 1.26.0 and update to this code
+        run: $ST install upd
+      - name: Stand
+        run: $ST dv ${{ needs.images.outputs.dv }}
+      - name: The network of the stand gone
+        if: always()
+        run: $ST clean
+
+  fin:
+    if: ${{ always() && (needs.n1.outputs.free == 'success' || contains(github.event.head_commit.message, 'phase:cl')) }}
+    needs: [n1]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 150
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          for i in $(seq 1 12); do
+            curl -fsSL --max-time 120 -o code.tgz "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" && tar -tzf code.tgz >/dev/null && break
+            [ "$i" = 12 ] && exit 1; sleep 15
+          done
+          tar -xzf code.tgz --strip-components=1 -C e2e-src; rm -f code.tgz
+      - name: The stand is here (else nothing is removed)
+        id: here
+        run: sudo test -d /opt/awgr25
+      - name: The network of the stand gone
+        if: always() && steps.here.outcome == 'success'
+        run: sudo env PYTHONDONTWRITEBYTECODE=1 DV_DIR=/opt/awgr25/dv python3 e2e-src/audit/s32f/dv.py clean
+      - name: Uninstall - remove everything
+        if: always() && steps.here.outcome == 'success'
+        run: |
+          printf 'yes\n2\n2\n' | sudo timeout 900 script -qec "awg-router uninstall" /dev/null 2>&1 | sed -E 's/([0-9]{1,3}\.){3}[0-9]{1,3}/<ip>/g' | tail -n 12
+      - name: The VPS as it was - the kernel module with its source, kernel.panic
+        if: always() && steps.here.outcome == 'success'
+        run: $VPS vpsback
+      - name: Clean up the stand
+        if: always() && steps.here.outcome == 'success'
+        run: $VPS clean
+      - name: ufw rules from before the stand back
+        if: always() && steps.here.outcome == 'success'
+        run: $VPS ufwback
+      - name: The system as before the stand
+        if: always() && steps.here.outcome == 'success'
+        run: $VPS samesys
+      - name: The stand gone
+        if: always() && steps.here.outcome == 'success'
+        run: $VPS bye
