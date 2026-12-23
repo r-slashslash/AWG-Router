@@ -383,12 +383,50 @@ class Exit:
         nx("de", "ip", "link", "set", self.dev, "up" if up else "down")
 
 
+def mask(x):
+    return re.sub(r"(\d{1,3}\.){3}\d{1,3}", "<ip>", x)
+
+
 def kernel_log():
     try:
         ev = state()["events"][:14]
     except Exception as e:  # noqa: BLE001
         ev = [str(e)]
-    print("  --- events\n  " + "\n  ".join(re.sub(r"(\d{1,3}\.){3}\d{1,3}", "<ip>", json.dumps(x, ensure_ascii=False))[:260] for x in ev), flush=True)
+    print("  --- events\n  " + "\n  ".join(mask(json.dumps(x, ensure_ascii=False))[:260] for x in ev), flush=True)
+    r = sh("docker", "logs", "--since", "3m", "-t", "awg-router", check=False)
+    out = [x for x in (r.stdout + r.stderr).split("\n") if x and not re.search(r'"(GET|POST|PUT|DELETE) |configured logging driver', x)]
+    print("  --- panel log\n  " + "\n  ".join(mask(x)[11:230] for x in out[-40:]), flush=True)
+    print("  --- exits\n  " + "\n  ".join(HEALTH[-25:]), flush=True)
+
+
+HEALTH = []
+
+
+def watch_exits():
+    """Что панель думает о выходах, раз в 3 с: выход «лёг» — его резерв «Напрямую» выбран человеком, это не утечка, но почему он лёг?"""
+    a, was, busy = Api(), None, 0.0
+
+    def cpu():
+        f = [int(x) for x in open("/proc/stat").readline().split()[1:9]]
+        return sum(f), f[3] + f[4]
+    c0 = cpu()
+
+    def run():
+        nonlocal was, busy, c0
+        while True:
+            time.sleep(3)
+            s = a("GET", "state", quiet=True)
+            c1 = cpu()
+            busy, c0 = 100 - 100 * (c1[1] - c0[1]) / max(1, c1[0] - c0[0]), c1
+            if not s:
+                continue
+            now = {u["name"]: ((u.get("health") or {}).get("state"), round((u.get("health") or {}).get("handshake_age") or -1)) for u in s["upstreams"]}
+            HEALTH.append(f"{time.strftime('%H:%M:%S')} cpu {busy:.0f}% {now}")
+            st = {k: v[0] for k, v in now.items()}
+            if was is not None and st != was:
+                print(f"  exits: {HEALTH[-1]}", flush=True)
+            was = st
+    threading.Thread(target=run, daemon=True).start()
 
 
 # ---------------------------------------------------------------- проверки
@@ -511,6 +549,7 @@ def setup():
             break
         time.sleep(1)
     res(all(h.get("healthy") for h in hs), "both exits are up", [h.get("state") for h in hs])
+    watch_exits()
     T.devs = {}
 
     def dev(tag, proto, key):
@@ -619,7 +658,8 @@ def fast_new(what, who, allowed, n, protos=("awg", "wg", "socks"), cid=None):
             f"past {len(viol)}{': ' + tally(viol)[:300] if viol else ''}; answer {min(latency)}–{max(latency)}s"
             + (f", first packet {min(first)}…{max(first)}s from the answer" if first else ", connected " + str(up)) + (f"; no packet {lost}" if lost else "")
             + (f"; after deletion {tally(gone)[:200]}" if gone else ""))
-        if viol:
+        if viol or lost:
+            print("   when: " + ", ".join(f"{time.strftime('%H:%M:%S', time.localtime(e[0]))} {e[1]}/{e[2]}" for e in viol[:3] + viol[-2:]))
             kernel_log()
 
 
@@ -1125,6 +1165,16 @@ def fresh():
     r = subprocess.run(["bash", f"{HERE}/st.sh", "reinst"], capture_output=True, text=True, timeout=1500)
     print("\n".join(x for x in (r.stdout + r.stderr).split("\n") if "rc=" in x or "still here" in x))     # не всё: там пароль панели
     api.op = None
+    if os.environ.get("CLI_KERNEL") == "1":         # «убрать всё» унесло модуль ядра, а с ним и туннели устройств: на amneziawg-go
+        os.environ["CLI_KERNEL"] = "0"
+        for d in devs + T.pe:
+            if d.proto != "socks" and nx(d.ns, "ip", "link", "show", d.dev, check=False).returncode:
+                d.halt()
+                d.link()
+                d.configure(d.conf)
+                d.run(dns_of(d.conf))
+                if d is not T.pe[0]:
+                    d.kick()
     for _ in range(60):
         s = api("GET", "state", quiet=True) or {}
         if (s.get("target") or {}).get("exists"):

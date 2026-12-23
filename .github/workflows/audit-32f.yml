@@ -63,7 +63,7 @@ jobs:
     timeout-minutes: 120
     name: ${{ matrix.j.id }}
     env:
-      ST: sudo env MODE=${{ matrix.j.mode }} LABEL=${{ matrix.j.id }} N=${{ matrix.j.n }} PANEL_REF=${{ needs.images.outputs.panel }} bash audit/s32f/st.sh
+      ST: sudo env MODE=${{ matrix.j.mode }} LABEL=${{ matrix.j.id }} N=${{ matrix.j.n }} SMALL=${{ matrix.j.one || 0 }} PANEL_REF=${{ needs.images.outputs.panel }} bash audit/s32f/st.sh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: Docker version
@@ -83,7 +83,13 @@ jobs:
       - name: Machine
         run: docker version --format 'docker {{.Server.Version}}'; uname -r; nproc; python3 -V
       - name: Install
-        run: $ST install ${{ matrix.j.inst }}
+        run: |
+          $ST install ${{ matrix.j.inst }}
+          $ST logson
+      - name: One core, as on an ordinary VPS
+        if: matrix.j.one == 1
+        run: |
+          for c in /sys/devices/system/cpu/cpu[1-9]*/online; do echo 0 | sudo tee "$c" >/dev/null; done; nproc
       - name: Stand
         run: $ST dv ${{ matrix.j.dv }}
       - name: Logs

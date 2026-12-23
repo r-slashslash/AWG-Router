@@ -91,7 +91,9 @@ jobs:
       - name: The branch archive (for the way back of the system)
         run: $VPS branch "${{ needs.images.outputs.panel }}"
       - name: Install 1.26.0 and update to this code
-        run: $ST install upd
+        run: |
+          $ST install upd
+          $ST logson
       - name: Stand
         run: $ST dv ${{ needs.images.outputs.dv }}
       - name: The network of the stand gone

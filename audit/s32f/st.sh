@@ -32,6 +32,9 @@ case "$1" in
       tail -n 6 "$A/logs/update.log"; echo "update: rc=$rc"; [ "$rc" = 0 ] || exit 1
     else inst "$A/branch.tgz" new; fi
     docker ps --format '{{.Names}} {{.Status}}' ;;
+  logson)       # журнал панели (по умолчанию его нет): только для стенда
+    sed -i 's/driver: *"\{0,1\}none"\{0,1\}/driver: json-file/' "$DIR/docker-compose.yml" && (cd "$DIR" && docker compose up -d awg-router 2>&1 | tail -2)
+    docker inspect -f 'log driver: {{.HostConfig.LogConfig.Type}}' awg-router ;;
   dv)
     [ -f "$A/from.tgz" ] || curl -fsSL --retry 5 -o "$A/from.tgz" "$REL_URL"
     MODE=$MODE FROM_URL="file://$A/from.tgz" TO_URL="file://$A/branch.tgz" python3 "$SRC/audit/s32f/dv.py" "$2" ;;

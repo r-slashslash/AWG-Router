@@ -60,5 +60,40 @@
   "os": "ubuntu-22.04",
   "docker": "28.",
   "dv": "basic,paths,newdev,proto,moves,speed,quota,restarts,backup,thin,share,back,fresh,cross"
+ },
+ {
+  "id": "c24one1",
+  "mode": "container",
+  "inst": "new",
+  "one": 1,
+  "dv": "basic,newdev,newdev,newdev"
+ },
+ {
+  "id": "c24one2",
+  "mode": "container",
+  "inst": "new",
+  "one": 1,
+  "dv": "basic,newdev,newdev,newdev"
+ },
+ {
+  "id": "c24one3",
+  "mode": "container",
+  "inst": "new",
+  "one": 1,
+  "dv": "basic,newdev,newdev,newdev"
+ },
+ {
+  "id": "h24one1",
+  "mode": "host",
+  "inst": "new",
+  "one": 1,
+  "dv": "basic,newdev,newdev,newdev"
+ },
+ {
+  "id": "h24one2",
+  "mode": "host",
+  "inst": "new",
+  "one": 1,
+  "dv": "basic,newdev,newdev,newdev"
  }
 ]
