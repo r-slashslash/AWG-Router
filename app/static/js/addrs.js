@@ -210,12 +210,12 @@ function serverAddrsHtml() {
   const ins = [main, ...(S.hosts.choices || []).filter((h) => h !== main)].filter(Boolean);
   const chev = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" class="chev"><path d="M9 6l6 6-6 6"/></svg>`;
   const inCards = ins.map((h) => {
-    const who = S.clients.filter((c) => (c.host || main) === h);
+    const who = S.clients.filter((c) => (c.host || main) === h), n = new Set(who.map((c) => c.client || c.public_key)).size;   // адрес — у устройства, счёт — по людям
     const names = h === main ? "" : who.map((c) => c.name || c.ip).slice(0, 4).join(sep("list")) + (who.length > 4 ? " " + t("ra.more", { n: who.length - 4 }) : "");
     const dom = !/^[\d.]+$/.test(h) && !h.includes(":");
     return `<button type="button" class="panel addr-card" data-addr-in="${esc(h)}">
       <span class="addr-main"><span><b dir="ltr" class="mono">${esc(h)}</b>${h === main ? ` <span class="pill">${esc(t("ra.main"))}</span>` : ""}${dom ? ` <span class="pill">${esc(t("ra.domain"))}</span>` : ""}</span>
-        <span class="small muted">${esc(names ? t("ra.in_with", { count: addrCount(who.length), names }) : addrCount(who.length))}</span></span>${chev}</button>`;
+        <span class="small muted">${esc(names ? t("ra.in_with", { count: addrCount(n), names }) : addrCount(n))}</span></span>${chev}</button>`;
   }).join("");
   const outs = [{ ip: (A.system || {}).ip || "", key: "system", state: "ok", seen: (A.system || {}).seen, cc: (A.system || {}).cc },
     ...(A.out || []).filter((x) => x.state !== "bad").map((x) => ({ ...x, key: x.ip }))];

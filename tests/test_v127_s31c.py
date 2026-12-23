@@ -303,7 +303,7 @@ class RuleTest(unittest.TestCase):
     def test_windows_pass_the_protocol(self):
         """Окно клиента и «Правила клиентов» копируют правила протокола этого клиента, «По умолчанию» — его."""
         src = {n: js("js/" + n) for n in ("clients.js", "clientrules.js")}
-        self.assertEqual(sum(s.count("copyRules(S.routing.rules, c.proto)") for s in src.values()), 2)
+        self.assertEqual(sum(s.count("copyRules(S.routing.rules, c.ps)") for s in src.values()), 2)
         self.assertNotRegex("".join(src.values()), r"copyRules\(S\.routing\.rules\)|exitName\(S\.routing\.default\)")
         html = node("return clientRulesHtml();", state(wg="up:u3", clients=[client("w", "wg", rules_mode="custom"), client("a", rules_mode="custom")]))
         self.assertEqual(re.findall(r'value="inherit" selected ?>([^<]+)<', html), ["По умолчанию «US»", "По умолчанию «NL»"])

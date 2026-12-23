@@ -114,6 +114,7 @@ window.addEventListener("awgr-theme", redrawQrs);     // кнопка «день
 
 const TOKEN = location.pathname.split("/").filter(Boolean).pop();
 let D = null, ERR = null;
+let DEV = null;                 // выбранное устройство (клиент из нескольких, #88): его ключ
 
 function statusHtml() {
   const L = D.limits || {};
@@ -139,7 +140,7 @@ function render() {
   document.title = D ? `${t("share.title")} · AWG Router` : "AWG Router";      // без имени клиента
   if (ERR) { $("#main").innerHTML = `<div class="panel empty"><p>${esc(ERR)}</p></div>`; return; }
   if (!D) { $("#main").innerHTML = `<p class="muted">${esc(t("probe.checking"))}</p>`; return; }
-  const cfg = D.config;
+  const cfg = D.config, me = (D.devices || []).find((x) => x.id === D.device);
   $("#main").innerHTML = `
     <section class="section">
       <h1 class="share-title">${esc(t("share.title"))}</h1>
@@ -148,35 +149,50 @@ function render() {
     <section class="section">
       <div class="section-head"><h2>${esc(t("share.conn"))}</h2></div>
       <div class="panel panel-pad">
+        <div id="share-devs"></div>
         ${cfg ? `
         <ol class="share-steps"><li>${esc(t("share.step1"))}</li><li>${esc(t("share.step2"))}</li></ol>
         <div class="connect">
           <div class="qr-box">${qrImage(cfg.conf)}</div>
           <div class="connect-actions">
             <button class="btn" id="s-dl">${esc(t("cl.download"))}</button>
-            <button class="btn" id="s-link">${esc(t("cl.copy_link"))}</button>
+            ${cfg.link ? `<button class="btn" id="s-link">${esc(t("cl.copy_link"))}</button>` : ""}
             <button class="btn ghost" id="s-copy">${esc(t("cl.copy_conf"))}</button>
             <details class="small"><summary>${esc(t("cl.show_conf"))}</summary><pre class="code" dir="ltr">${esc(cfg.conf)}</pre></details>
           </div>
-        </div>` : `<div class="notice">${esc(t("share.no_config"))}</div>`}
+        </div>` : `<div class="notice">${esc(t(me && me.off ? "toast.dev_off" : "share.no_config"))}</div>`}
       </div>
     </section>`;
   if (cfg) {
     $("#s-dl").onclick = () => download(cfg.filename, cfg.conf);
-    $("#s-link").onclick = () => copyText(cfg.link);
+    if (cfg.link) $("#s-link").onclick = () => copyText(cfg.link);
     $("#s-copy").onclick = () => copyText(cfg.conf);
   }
+  drawDevs();
 }
+/** выбор устройства — у клиента из нескольких */
+function drawDevs() {
+  const box = $("#share-devs"), devs = D.devices || [];
+  if (!box || devs.length < 2) return;
+  box.innerHTML = `<div class="dev-chips">${devs.map((x) => `<button type="button" class="dev-chip" data-dv="${esc(x.id)}" aria-pressed="${x.id === D.device}"><span class="dot ${x.handshake && D.now - x.handshake < 180 ? "ok" : ""}"></span><bdi>${esc(x.name)}</bdi></button>`).join("")}</div>`;
+  box.querySelectorAll("[data-dv]").forEach((b) => { b.onclick = () => { DEV = b.dataset.dv; load(true); }; });
+}
+/** что нарисовано, кроме состояния и точек «в сети»: устройство добавили, удалили, отключили — страница заново */
+const drawn = () => D && JSON.stringify([D.device, (D.devices || []).map((x) => [x.id, x.name, x.off]), !!D.config]);
 
 async function load(first) {
+  const dev = DEV;
   try {
-    const r = await fetch("/s/api/" + encodeURIComponent(TOKEN), { cache: "no-store" });
+    const r = await fetch("/s/api/" + encodeURIComponent(TOKEN), { cache: "no-store", headers: dev ? { "X-Device": dev } : {} });
+    if (dev !== DEV) return;                     // пока шёл ответ, выбрали другое устройство
     if (r.status === 404) { ERR = t("share.gone"); D = null; render(); return; }
     if (!r.ok) throw new Error("HTTP " + r.status);
+    const was = drawn();
     D = await r.json(); ERR = null;
-    if (first || !$("#share-status")) render(); else $("#share-status").innerHTML = statusHtml();
+    if (first || !$("#share-status") || drawn() !== was) render(); else { $("#share-status").innerHTML = statusHtml(); drawDevs(); }
   } catch (e) {
-    if (first) { ERR = t("panel.offline", { e: e.message }); render(); }
+    if (first && D) toast(t("panel.offline", { e: e.message }), true);      // выбрали другое устройство, а связи нет — страница на месте
+    else if (first) { ERR = t("panel.offline", { e: e.message }); render(); }
   }
 }
 

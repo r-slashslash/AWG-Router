@@ -172,16 +172,19 @@ def _share_exists(token: str) -> bool:
     return bool(TOKEN_RE.match(token)) and store.peek(lambda st: token in st.get("shares", {}))
 
 
-def _share_of(token: str) -> tuple[str | None, set[str], dict | None]:
-    """Клиент личной ссылки: (ключ или номер, у каких его устройств есть закрытый ключ, копия его срока и лимита)."""
+def _share_of(token: str) -> tuple[str | None, list[str], set[str], set[str], dict | None]:
+    """Клиент личной ссылки: (ключ или номер, ключи его устройств по порядку, у каких есть закрытый ключ, какие отключены отдельно,
+    копия его срока и лимита)."""
     if not TOKEN_RE.match(token):
-        return None, set(), None
+        return None, [], set(), set(), None
 
     def fn(st):
         pk = (st.get("shares", {}).get(token) or {}).get("pk")
-        lim = st.get("limits", {}).get(pk) if pk else None
-        have = {k for k in groups.members(st, pk) if k in st.get("keys", {})} if pk else set()
-        return pk, have, dict(lim) if isinstance(lim, dict) else None
+        if not pk:
+            return None, [], set(), set(), None
+        lim, pks = st.get("limits", {}).get(pk), groups.members(st, pk)
+        off = {k for k in pks if st["devices"][k].get("off")} if groups.is_cid(pk) else set()
+        return pk, pks, {k for k in pks if k in st.get("keys", {})}, off, dict(lim) if isinstance(lim, dict) else None
     return store.peek(fn)
 
 
@@ -196,23 +199,26 @@ def share_page(req, token):
 
 @app.get("/s/api/{token}", public=True)
 def share_data(req, token):
-    d = share_info(token)
+    # какое устройство показать (клиент из нескольких, #88) — заголовком: ключ в адресе попал бы в журналы прокси перед панелью
+    hdr = getattr(req, "headers", None)
+    d = share_info(token, device=hdr.get("X-Device") if hdr else None)
     if d is None:
         bad("err.share_gone", 404)
     return d
 
 
-def share_info(token: str, config: bool = True) -> dict | None:
+def share_info(token: str, config: bool = True, device: str | None = None) -> dict | None:
     """То, что видит клиент по своей личной ссылке (и в боте по приглашению): None — ссылки нет. У клиента из устройств состояние и
-    трафик — его целиком, а конфиг — первого включённого устройства (выбор устройства на странице — часть 3в)."""
-    who, have, lim = _share_of(token)
-    pks = store.peek(lambda st: groups.members(st, who)) if who else []
-    cs = [x for x in engine.clients if x["public_key"] in pks]
+    трафик — его целиком, devices — все его устройства, а конфиг — выбранного (device — его ключ; нет такого среди его устройств —
+    первого включённого): по одному на запрос, а не все сразу. Отключённое отдельно видно, но без конфига."""
+    who, pks, have, off, lim = _share_of(token)
+    here = {x["public_key"]: x for x in engine.clients if x["public_key"] in pks}
+    cs = [here[k] for k in pks if k in here]
     if not cs:
         return None
-    c = next((x for x in cs if x["enabled"] and x["public_key"] in have), None) or next((x for x in cs if x["enabled"]), cs[0])
+    c = here.get(device) or next((x for x in cs if x["enabled"] and x["public_key"] in have), None) or next((x for x in cs if x["enabled"]), cs[0])
     pk = c["public_key"]
-    has_key = pk in have
+    has_key = pk in have and pk not in off
     traf = store.peek(lambda st: groups.view(st, engine.traffic, who)) if groups.is_cid(who) else engine.traffic.view(pk)
     cfg = None
     if has_key and config:
@@ -222,7 +228,13 @@ def share_info(token: str, config: bool = True) -> dict | None:
             cfg.pop("name", None)                  # имя клиента ему не показываем (1.22.0)
         except Exception:  # noqa: BLE001
             cfg = None
-    return {"enabled": c["enabled"], "now": time.time(),
+    many = groups.is_cid(who)
+    return {"enabled": store.peek(lambda st: groups.client_on(st, who)) if many else c["enabled"], "now": time.time(),
+            # название, равное имени клиента (первое устройство создаётся с ним), — протоколом: имени ему не показываем (1.22.0)
+            **({"device": pk, "devices": [{
+                "id": x["public_key"], "proto": x["proto"], "off": x["public_key"] in off,
+                "name": x["device"] if x["device"] != x["client_name"] else protos.TITLE[x["proto"]],
+                "handshake": (x.get("live") or {}).get("handshake") or None} for x in cs]} if many else {}),
             "handshake": max((x.get("live") or {}).get("handshake") or 0 for x in cs) or None, "config": cfg,
             # разбивка по выходам — только в панели: на публичной странице она ни к чему
             "traffic": {k: v for k, v in traf.items() if k != "by_out"},
@@ -374,6 +386,18 @@ def _device(body, name=None) -> dict:
             "password": password, "dial": dial}
 
 
+READY_SECS = 5.0
+
+
+def _ready(pk: str) -> None:
+    """Новое устройство клиента со своим выходом включает проход, когда встали правила с его адресом (users.add_devices, wait): подождать
+    его, чтобы ответ и окно за ним показали устройство работающим. Проход дольше — ответить как есть."""
+    engine.trigger()
+    till = time.monotonic() + READY_SECS
+    while time.monotonic() < till and store.peek(lambda st: ((st.get("devices") or {}).get(pk) or {}).get("wait")):
+        time.sleep(0.1)
+
+
 def _create(devs: list[dict], title: str | None = None, to: str | None = None) -> list[dict]:
     """Создать устройства (все или ни одного) и записать их адрес сервера и звонок. → по одному ответу на устройство."""
     try:
@@ -434,6 +458,7 @@ def add_device(req, who):
     body = req.json()
     if body.get("from") is None:
         got = _create([_device(body)], to=whose(who))[0]
+        _ready(got["public_key"])
         return {**got, "client": whose(got["public_key"])}
     pk = _pk(body["from"])
     st = store.snapshot()
@@ -453,9 +478,26 @@ def add_device(req, who):
 def detach_device(req, pk):
     """«Отделить»: устройство — отдельным клиентом с копией выхода, правил, срока, лимита и скорости; конфиг прежний."""
     _pk(pk)
+    _ready(pk)                                  # только что добавленное: отделённое раньше правил так и осталось бы отключённым
     user_errors(lambda: engine.srv.detach(pk, store.mutate))
     engine.trigger()
     return {"public_key": pk}
+
+
+@app.put("/api/device-proto/{pk:path}")
+def device_proto(req, pk):
+    """Другой протокол устройства или клиента с одним устройством: {"proto"} — новый ключ и новый конфиг (ServerManager.change_proto)."""
+    key = _pk(pk)
+    body = req.json()
+    proto = body.get("proto") if isinstance(body, dict) else None
+    if proto not in protos.PROTOS:
+        bad("err.bad_value", field="proto")
+    dial = store.peek(lambda st: (st.get("dial") or {}).get(key)) or ""
+    new = user_errors(lambda: engine.srv.change_proto(key, proto))
+    if dial and new != key and proto in protos.CONFIGS:
+        _dial_now(new, dial)                    # сервер звонит на адрес самого устройства — он прежний
+    _ready(new)
+    return {"public_key": new, "client": whose(new)}
 
 
 @app.post("/api/socks-password/{pk:path}")    # не «/users/{pk}/password»: номер пользователя с «/» — :path

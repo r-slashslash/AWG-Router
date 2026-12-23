@@ -115,9 +115,10 @@ function throughHtml(u) {
     else if (r.balance_fb === out || r.quota_action === out) spare.push(own ? t("ex.fb_client_rule", { rule: name, client }) : t("ex.fb_rule", { rule: name }));
   };
   S.routing.rules.forEach((r) => rule(r));
-  for (const c of S.clients) {
-    const client = c.name || c.ip;
-    if (c.policy.outbound === out) way.push(t("ref.client", { client }));
+  for (const c of people()) {
+    const client = c.name || c.ip, own = ownBal(c.policy);              // своя балансировка клиента (#93) — выходы и её запасной
+    if (own ? c.policy.balance.includes(u.id) : c.policy.outbound === out) way.push(t("ref.client", { client }));
+    else if (own && c.policy.balance_fb === out) spare.push(t("ex.fb_client", { client }));
     if (c.policy.rules_mode === "custom") (c.policy.rules || []).forEach((r) => rule(r, client, true));
   }
   const tg = S.settings.telegram || {};

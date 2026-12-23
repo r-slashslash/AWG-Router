@@ -1619,8 +1619,10 @@ class UiHandlersTest(unittest.TestCase):
         self.assertLess(keep.index("typedFields(skip)"), keep.index("render()"))
 
     def test_empty_client_name_says_so(self):
-        body = _fn(self.js, "  const go = async () => {\n    const name = $(\"#n-name\")")
-        self.assertIn('toast(t("cl.name_required"), true)', body)
+        body = _fn(self.js, "  const go = async () => {\n    const name = title();")
+        self.assertIn('needName($("#n-name"), "cl.name_required")', body)
+        body = _fn(self.js, "function needName(el, key)")
+        self.assertIn("toast(t(key), true)", body)
         self.assertIn('classList.add("invalid")', body)
 
     def test_client_save_not_twice(self):

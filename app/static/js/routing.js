@@ -29,14 +29,15 @@ function fillRuleTraffic(root = $("#main")) {
     const html = ruleTrafficHtml(el.dataset.rtr.split(" ").reduce((a, k) => [0, 1].map((n) => a[n] + ((g[k] || [])[n] || 0)), [0, 0]));
     if (el.innerHTML !== html) el.innerHTML = html;
   });
-  const own = Object.fromEntries(S.clients.map((c) => [c.public_key, c.rule_traffic || {}]));
+  const own = Object.fromEntries(people().map((c) => [c.id, c.rule_traffic || {}]));
   $$("[data-rtr-pk]", root).forEach((el) => {
     const html = ruleTrafficHtml((own[el.dataset.rtrPk] || {})[el.dataset.rtrC]);
     if (el.innerHTML !== html) el.innerHTML = html;
   });
 }
 /** строки правил: номер (выбор места), что ловит правило и выход; нажатие открывает окно правила. tr — места для
-    трафика правила: "g" — общие правила, "c" — правила клиента (pk — в разделе «Правила клиентов»), proto — его протокол */
+    трафика правила: "g" — общие правила, "c" — правила клиента (pk — в разделе «Правила клиентов»), proto — его протокол или
+    протоколы его устройств */
 function ruleRowsHtml(rules, tr = "", pk = "", proto = null) {
   if (!rules.length) return `<p class="muted small" style="margin:0 0 4px">${esc(t("re.none"))}</p>`;
   const s = esc(sep("list"));
@@ -51,7 +52,7 @@ function ruleRowsHtml(rules, tr = "", pk = "", proto = null) {
     const what = r.lists.length ? r.lists.map(listLabel).join(s) : `<span class="muted">${esc(t("rw.no_lists"))}</span>`;
     // месячный лимит правила исчерпан (1.24.0): до нового месяца трафик правила идёт по «Когда лимит исчерпан»
     const over = r.quota && r.quota_hit === S.month && r.quota_action && r.quota_action !== "notify"
-      ? `<div class="small warn-text">📦 ${th("rq.over", { gb: fmtNum(+(r.quota / 1024 ** 3).toFixed(3)), to: outChip(r.quota_action, "", proto ? [proto] : r.protos) })}</div>` : "";
+      ? `<div class="small warn-text">📦 ${th("rq.over", { gb: fmtNum(+(r.quota / 1024 ** 3).toFixed(3)), to: outChip(r.quota_action, "", proto ? [].concat(proto) : r.protos) })}</div>` : "";
     // ограничение скорости правила (1.24.0): на всех его клиентов вместе
     const rate = r.rate_down || r.rate_up ? `<div class="small ${S.rule_traffic && S.rule_traffic.limits ? "muted" : "warn-text"}">${S.rule_traffic && S.rule_traffic.limits ? "" : "⚠ "}${esc(t("ex.rate"))}: ${rateHtml(r.rate_down, r.rate_up)}</div>` : "";
     return `<div class="rule rule-item ${r.enabled === false ? "off" : ""}" data-i="${i}">
@@ -61,7 +62,7 @@ function ruleRowsHtml(rules, tr = "", pk = "", proto = null) {
     : `<div class="rule-n">${esc(fmtNum(i + 1))}</div>`}
       <button type="button" class="rule-open" data-open aria-label="${esc(t("rw.edit"))}">
         ${r.comment || r.protos ? `<span class="rule-title">${r.comment ? `<bdi>${esc(r.comment)}</bdi>` : ""}${onlyTag(r)}</span>` : ""}
-        <span class="rule-line"><span class="rule-what">${what}</span> <span aria-hidden="true">—</span> ${ruleOutChip(r, proto ? [proto] : r.protos)}${r.balance && r.balance.length && tr === "c" ? ` <span class="small muted nowrap" data-rbal-c="${esc(r.id)}"></span>` : ""}</span>
+        <span class="rule-line"><span class="rule-what">${what}</span> <span aria-hidden="true">—</span> ${ruleOutChip(r, proto ? [].concat(proto) : r.protos)}${r.balance && r.balance.length && tr === "c" ? ` <span class="small muted nowrap" data-rbal-c="${esc(r.id)}"></span>` : ""}</span>
         ${tr === "g" ? `<span class="small muted rule-tr" data-rtr="${esc(r.id)}"></span>` : ""}${tr === "c" ? `<span class="small muted rule-tr" data-rtr-c="${esc(r.id)}"${pk ? ` data-rtr-pk="${esc(pk)}"` : ""}></span>` : ""}
         ${rate}${over}${warn}
       </button>
@@ -136,6 +137,32 @@ async function dropNewLists(ids) {
   }
   refresh();
 }
+/** Балансировка правила или клиента (#93): какие выходы и «Если все выходы недоступны». r — {balance, balance_fb}, ps — чьих клиентов
+    касается, counts — {id выхода: сколько клиентов на нём} (у правила). Поля — id и id-fb, галочки — data-rbal */
+function balFields(id, r, ps, counts = {}) {
+  const ids = r.balance || [], on = ids.length > 0;
+  const row = (u) => {
+    // как у балансировки «По умолчанию»: сколько клиентов правила на выходе или почему он сейчас не в работе
+    const yes = ids.includes(u.id), n = counts[u.id];
+    const live = u.enabled !== false && !quotaSwitched(u) && (u.health || {}).healthy;
+    const why = !yes ? "" : n ? t("ex.bal_clients", { n }) : !u.enabled ? t("bal.off") : quotaSwitched(u) ? t("bal.quota") : live ? "" : t("bal.down");
+    return `<label class="check"><input type="checkbox" data-rbal="${esc(u.id)}" ${yes ? "checked" : ""}><span><bdi>${esc(u.name)}</bdi>${why ? ` <span class="muted small">— ${esc(why)}</span>` : ""}</span></label>`;
+  };
+  return `<div class="panel panel-pad bal-box rw-bal" id="${id}" data-field="balance" ${on ? "" : "hidden"}>
+      <div class="field"><span>${esc(t("bal.exits"))}</span>${S.upstreams.length ? `<div class="check-cols">${S.upstreams.map(row).join("")}</div>${noWidthHtml(S.upstreams.filter((u) => ids.includes(u.id)))}`
+    : `<p class="small muted" style="margin:0">${esc(t("bal.no_exits"))}</p>`}</div>
+      <label class="field" style="margin-bottom:0"><span>${esc(t("bal.fallback"))}</span>
+        <select id="${id}-fb" data-field="balance_fb">${outOptions(r.balance_fb || "block", { ps })}</select></label>
+    </div>`;
+}
+/** отмеченные выходы — в порядке вкладки «Выходы» */
+const balPicked = (m) => $$("[data-rbal]", m).filter((x) => x.checked).map((x) => x.dataset.rbal);
+function bindBalFields(m) {
+  $$("[data-rbal]", m).forEach((i) => i.onchange = () => {
+    const on = balPicked(m);
+    noWidthSet(m, S.upstreams.filter((u) => on.includes(u.id)));
+  });
+}
 /** Окно правила. ok(правило, новые списки) — сохранить (страница) или положить в черновик (окно клиента); false —
     остаться в окне. del — удалить правило (нет — новое). Готовых правил стран здесь нет (владелец, 2026-11-20): список
     страны — просто список; правило её доменов со своим DNS делается так же, как любое (кнопок «Применить для …» с
@@ -149,16 +176,16 @@ function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null
   let forPs = PROTO_ALL.filter((p) => shownProtos().includes(p) || (r.protos || []).includes(p));
   if (r.protos && forPs.every((p) => r.protos.includes(p))) forPs = PROTO_ALL;
   if (pk || pick || forPs.length < 2) forPs = [];
-  const protoOfPk = (x) => (S.clients.find((c) => c.public_key === x) || {}).proto || "awg";
+  const psOf = (x) => (personOf(x) || { ps: ["awg"] }).ps;
   // чьих клиентов касается правило: «Напрямую» — основной адрес их протокола
   const whose = () => {
-    if (pk) return [protoOfPk(pk)];
-    if (pick) return $("#rw-pk") && $("#rw-pk").value ? [protoOfPk($("#rw-pk").value)] : undefined;
+    if (pk) return psOf(pk);
+    if (pick) return $("#rw-pk") && $("#rw-pk").value ? psOf($("#rw-pk").value) : undefined;
     if (!$("#rw-for")) return r.protos;
     const ps = picked($("#rw-for"));
     return ps.length && ps.length < forPs.length ? ps : undefined;
   };
-  const ps0 = pk ? [protoOfPk(pk)] : pick ? undefined : r.protos;
+  const ps0 = pk ? psOf(pk) : pick ? undefined : r.protos;
   const made = [];               // списки, созданные в этом окне: «Отмена» — удалить их
   let form = null;               // открытая форма списка: {kind, id}
   let timer = null;
@@ -173,17 +200,7 @@ function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null
     <div id="rw-dns"></div>
     <label class="field"><span>${esc(t("rw.exit"))}</span><select id="rw-out"><option value="balance" ${r.balance && r.balance.length ? "selected" : ""}>${esc(t("bal.option"))}</option>${outOptions(r.balance && r.balance.length ? "" : r.outbound, { ps: ps0 })}</select>
       <span class="hint" id="rw-out-bind">${bindHintHtml(r.balance && r.balance.length ? "" : r.outbound)}</span></label>
-    <div class="panel panel-pad bal-box rw-bal" id="rw-bal" ${r.balance && r.balance.length ? "" : "hidden"}>
-      <div class="field"><span>${esc(t("bal.exits"))}</span>${S.upstreams.length ? `<div class="check-cols">${S.upstreams.map((u) => {
-    // как у балансировки «По умолчанию»: сколько клиентов правила на выходе или почему он сейчас не в работе
-    const on = (r.balance || []).includes(u.id), n = (S.rule_balance && S.rule_balance[balKey] || {})[u.id];
-    const live = u.enabled !== false && !quotaSwitched(u) && (u.health || {}).healthy;
-    const why = !on ? "" : n ? t("ex.bal_clients", { n }) : !u.enabled ? t("bal.off") : quotaSwitched(u) ? t("bal.quota") : live ? "" : t("bal.down");
-    return `<label class="check"><input type="checkbox" data-rbal="${esc(u.id)}" ${on ? "checked" : ""}><span><bdi>${esc(u.name)}</bdi>${why ? ` <span class="muted small">— ${esc(why)}</span>` : ""}</span></label>`;
-  }).join("")}</div>${noWidthHtml(S.upstreams.filter((u) => (r.balance || []).includes(u.id)))}` : `<p class="small muted" style="margin:0">${esc(t("bal.no_exits"))}</p>`}</div>
-      <label class="field" style="margin-bottom:0"><span>${esc(t("bal.fallback"))}</span>
-        <select id="rw-bal-fb">${outOptions(r.balance_fb || "block", { ps: ps0 })}</select></label>
-    </div>
+    ${balFields("rw-bal", r, ps0, (S.rule_balance && S.rule_balance[balKey]) || {})}
     ${S.rule_traffic && S.rule_traffic.state === "ok" || r.quota ? `<div class="row2">
       <label class="field"><span>${esc(t("rq.quota"))}</span>
         <input type="text" id="rw-quota" data-field="rule_quota_${at}" inputmode="decimal" autocomplete="off" placeholder="${esc(t("cl.no_limit"))}" value="${r.quota ? +(r.quota / 1024 ** 3).toFixed(3) : ""}"></label>
@@ -244,7 +261,7 @@ function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null
     }
     if ($("#rw-out").value === "balance") {
       // балансировка в правиле (1.24.0): выходы — в порядке вкладки «Выходы»; outbound — первый (для панели до 1.24.0)
-      r.balance = $$("[data-rbal]", m).filter((x) => x.checked).map((x) => x.dataset.rbal);
+      r.balance = balPicked(m);
       r.balance_fb = $("#rw-bal-fb", m).value;
       if (r.balance.length) r.outbound = "up:" + r.balance[0];
     } else {
@@ -256,10 +273,7 @@ function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null
     $("#rw-bal", m).hidden = e.target.value !== "balance";
     $("#rw-out-bind", m).innerHTML = bindHintHtml(e.target.value);     // с какого адреса подключается этот выход
   };
-  $$("[data-rbal]", m).forEach((i) => i.onchange = () => {
-    const on = $$("[data-rbal]", m).filter((x) => x.checked).map((x) => x.dataset.rbal);
-    noWidthSet(m, S.upstreams.filter((u) => on.includes(u.id)));
-  });
+  bindBalFields(m);
 
   const drawDns = (dom) => {
     const box = $("#rw-dns", m);

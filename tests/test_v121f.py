@@ -986,7 +986,9 @@ class SpeedTest(unittest.TestCase):
         self.assertNotIn("history", tr.view("k1", history=False))
         self.assertIn("history", tr.view("k1"))
         with open(os.path.join(ROOT, "app", "api", "state.py"), encoding="utf-8") as f:
-            self.assertIn('engine.traffic.view(c["public_key"], history=False)', f.read())
+            self.assertIn('groups.device_view(st, engine.traffic, c["public_key"])', f.read())      # этап 3.2, часть 3в: с переноса
+        from app import groups
+        self.assertNotIn("history", groups.device_view({}, tr, "k1"))
         with mock.patch.object(panel.store, "snapshot", side_effect=AssertionError("full copy")):
             self.assertTrue(panel.panel_url().endswith("/"))
             panel._tls_alt()

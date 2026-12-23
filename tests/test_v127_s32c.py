@@ -497,7 +497,8 @@ class Server(unittest.TestCase):
         for d in (self.d, self.hd):
             self.addCleanup(shutil.rmtree, d, True)
         for p in (mock.patch.object(config, "HOST_ROOT", ""), mock.patch.object(e, "notifier"), mock.patch.object(e, "trigger"),
-                  mock.patch.object(socksbox, "control", return_value={"ok": True})):
+                  mock.patch.object(socksbox, "control", return_value={"ok": True}),
+                  mock.patch.object(api, "READY_SECS", 0)):         # проход здесь запускают сами — ждать его в ответе некому
             p.start()
             self.addCleanup(p.stop)
         self.addCleanup(self.back)
@@ -990,6 +991,9 @@ class JoinTest(Server):
         w = api.add_device(Req({"name": "Роутер", "proto": "wg"}), pk)["public_key"]
         self.spend(w, 9), self.spend(pk, 5)
         api.detach_device(Req({}), pk)                                  # отделяется первое: ссылка и счёт — у клиента, то есть у роутера
+        self.e.clients = self.e.srv.list_clients(self.e.target)         # роутер ещё ждал правил: включить его и вернуть клиенту ключ — проход
+        self.e.srv.sync_devices()
+        self.assertEqual(self.on(w), [True])
         st = self.st()
         self.assertFalse({"groups", "devices"} & st.keys())
         self.assertEqual((st["clients"][w]["outbound"], st["limits"][w]["quota"], st["shares"][tok]["pk"]), ("up:uz1", 3 * limits.GB, w))

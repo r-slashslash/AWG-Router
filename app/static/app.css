@@ -504,7 +504,8 @@ dialog #toasts { top: 12px; bottom: auto; }
 .row-off td { opacity: .55; }
 .row-off td:first-child { opacity: 1; }
 .seg-wide { display: flex; width: 100%; margin-bottom: 16px; }
-.seg-wide button { flex: 1; min-width: 0; padding-inline: 6px; }   /* «Управление» на 375 px вылезал за окно */
+/* ширина — по тексту: поровну «Подключение» на 375 px на 2 px вылезало за своё место (К 1 проверки Э) */
+.seg-wide button { flex: 1 1 auto; min-width: 0; padding-inline: 6px; }
 .notice { padding: 12px 14px; border-radius: 9px; background: var(--surface-2); border: 1px solid var(--rule); font-size: .92rem; margin-bottom: 12px; }
 .notice.warn { background: color-mix(in srgb, var(--warn) 10%, var(--surface)); border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
 .connect { display: flex; flex-wrap: wrap; gap: 18px; align-items: flex-start; }
@@ -521,6 +522,58 @@ dialog #toasts { top: 12px; bottom: auto; }
 /* конфиг целиком, без прокрутки: длинные строки переносятся (копируется и скачивается текст без переносов) */
 .connect-actions details pre { margin-top: 8px; max-height: none; overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 560px) { .qr-box { margin-inline: auto; } }
+/* ---------- устройства клиента (#88) ---------- */
+/* список: кнопки протоколов над таблицей, стрелка у клиента и строки его устройств */
+.cl-protos { margin-bottom: 12px; max-width: 100%; }
+.pp-short { display: none; }
+.dev-exp { width: 28px; height: 28px; padding: 0; margin-inline-end: 8px; vertical-align: middle; display: inline-grid; place-items: center;
+  border: 1px solid var(--rule-strong); border-radius: 7px; background: var(--surface); color: var(--ink-2); cursor: pointer; }
+.dev-exp:hover { border-color: var(--ink-2); }
+.dev-exp[aria-expanded="true"] svg { transform: rotate(180deg); }
+.table tr.dev-row { background: var(--surface-2); }
+.table tr.dev-row td:first-child { padding-inline-start: 52px; }
+.cl-exit + .cl-exit { margin-top: 6px; }
+@media (max-width: 760px) {
+  .cl-protos { display: flex; }
+  .cl-protos button { flex: 1 1 auto; padding-inline: 6px; }
+  .pp-long { display: none; }
+  .pp-short { display: inline; }
+  /* у клиента из устройств адреса в строке нет: трафик — рядом с «2 в сети» */
+  .table.responsive tr.cl-group td[data-m="month"] { grid-row: 2; }
+  .table.responsive tr.cl-group td[data-m="right"] { grid-row: 1; }
+  .table.responsive tr.dev-row { padding-inline-start: 34px; }
+  .table.responsive tr.dev-row td:first-child { padding: 0; }
+}
+/* окно клиента: выбор устройства в «Подключении» и список в «Управлении» (тот же вид — «Из клиентов») */
+.dev-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.dev-chip { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-height: 36px; padding: 5px 13px; font: inherit; font-size: .92rem;
+  color: inherit; border: 1px solid var(--rule-strong); border-radius: 999px; background: var(--surface); cursor: pointer; }
+.dev-chip > bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.dev-chip:hover { border-color: var(--ink-2); }
+.dev-chip[aria-pressed="true"] { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 10%, var(--surface)); }
+.dev-more { border-style: dashed; justify-content: center; min-width: 40px; }
+.dev-list { border: 1px solid var(--rule); border-radius: 9px; overflow: hidden; }
+.dev-line { display: flex; align-items: center; gap: 12px; width: 100%; box-sizing: border-box; min-height: 44px; padding: 9px 12px; margin: 0;
+  font: inherit; color: inherit; text-align: start; border: 0; border-bottom: 1px solid var(--rule); background: none; }
+.dev-line:last-child { border-bottom: 0; }
+button.dev-line, label.dev-line { cursor: pointer; }
+button.dev-line:hover, label.dev-line:hover { background: var(--surface-2); }
+.dev-line .chev { flex: none; color: var(--muted); }
+[dir="rtl"] .dev-line .chev { transform: scaleX(-1); }
+.dev-line.off { color: var(--muted); }
+.dev-main { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.dev-main b { font-weight: 550; }
+.dev-main > .small { display: block; }
+.dev-side { flex: none; display: grid; justify-items: end; text-align: end; }
+#c-devlist + .btn { width: 100%; }
+#n-devs + .btn { justify-self: start; }
+.dev-new { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.dev-new input { flex: 1 1 0; min-width: 0; }
+.dev-new select { flex: none; width: auto; }
+.dev-pick { margin: 10px 0 14px; max-height: 46vh; overflow-y: auto; }
+.dev-pick input { width: 18px; height: 18px; flex: none; margin: 0; accent-color: var(--primary); }
+/* «Правила клиентов»: выходы своей балансировки клиента — нажатие открывает его окно */
+.link-chip { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin-top: 4px; max-width: 100%; cursor: pointer; display: inline-flex; }
 .manage-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 0; border-top: 1px solid var(--rule); }
 .btn.danger { color: var(--bad); }
 .btn.danger:hover { border-color: var(--bad); }

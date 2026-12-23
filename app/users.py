@@ -602,7 +602,7 @@ class ServerManager:
         входа SOCKS5 (login и password — свои, С28: проверены checks.socks_login / socks_password; нет — случайные)."""
         return self.add_devices([{"name": name, "proto": proto, "login": login, "password": password}])[0]
 
-    def add_devices(self, devs: list[dict], title: str | None = None, to: str | None = None) -> list[str]:
+    def add_devices(self, devs: list[dict], title: str | None = None, to: str | None = None, swap: bool = False) -> list[str]:
         """Новый клиент с устройствами devs ([{"name", "proto", "login"?, "password"?}]; одно — клиент как всегда, title — имя
         клиента) или новые устройства клиента to (его номер или ключ; этап 3.2, часть 3а). Все или ни одного: каждый сервер — одной
         записью, не записался второй — у первого всё назад. → ключи.
@@ -613,7 +613,9 @@ class ServerManager:
 
         **Новое устройство клиента со своим выходом или правилами создаётся отключённым** (wait): сервер узнаёт его раньше, чем встанут
         правила с его адресом, и эти доли секунды оно шло бы по «По умолчанию» протокола — мимо выхода клиента, и с «Блокировать».
-        Включает его sync_devices — в том же проходе, сразу после правил."""
+        Включает его sync_devices — в том же проходе, сразу после правил.
+
+        swap — устройство встаёт вместо другого (change_proto): места ему хватает и у клиента с DEVICES_MAX, «создан» в журнале нет."""
         for d in devs:
             d["name"] = (d["name"] or "").strip()[:NAME_MAX]
             if not d["name"]:
@@ -628,7 +630,7 @@ class ServerManager:
             if to:
                 if not any(pk in was for pk in mine):
                     raise UserError(Msg("err.not_found"))
-                if len(mine) + len(devs) > groups.DEVICES_MAX:
+                if len(mine) + len(devs) - swap > groups.DEVICES_MAX:
                     raise UserError(Msg("err.bad_value"))
                 title = self.title_of(st, to)
             many = bool(to) or len(devs) > 1
@@ -708,8 +710,9 @@ class ServerManager:
                         log.warning("new devices are not taken back: %s", e)
                 self.e.store.mutate(undo)
                 raise
-            self.e.event("info", Msg("ev.user_added", name=groups.label(title, devs[0]["name"]) if to else title if many else devs[0]["name"],
-                                     ip=", ".join(m[4] for m in made)))
+            if not swap:
+                self.e.event("info", Msg("ev.user_added", name=groups.label(title, devs[0]["name"]) if to else title if many else devs[0]["name"],
+                                         ip=", ".join(m[4] for m in made)))
             return [m[2] for m in made]
 
     def title_of(self, st: dict, who: str) -> str:
@@ -1035,6 +1038,32 @@ class ServerManager:
                 self._rename_files({pk: name})
             self._left(pk, mutate(lambda s: groups.detach(s, pk, name)))
             self.e.trigger()
+
+    def change_proto(self, pk: str, proto: str) -> str:
+        """Протокол устройства (или клиента с одним устройством) — другой: новый ключ и адрес на другом сервере — нужен новый конфиг, —
+        прежний ключ перестаёт работать. Место в списке, название, выход, правила, срок, лимит, посчитанный трафик и личная ссылка — те
+        же. Новое — раньше, чем уходит прежнее: сервер отказал — всё как было; прежнее не удалилось — нового нет. Маскировка и входящий
+        адрес у протоколов свои — как у всех. → новый ключ."""
+        with self.e.lock:
+            c = next((c for c in self.e.clients if c["public_key"] == pk), None)
+            if c is None:
+                raise UserError(Msg("err.not_found"))
+            if proto == c["proto"]:
+                return pk
+            st = self.e.store.snapshot()
+            dev, name = (st.get("devices") or {}).get(pk), c.get("name") or c.get("ip") or pk[:8]
+            new = self.add_devices([{"name": c["device"] if dev else self.title_of(st, pk), "proto": proto, "login": None,
+                                     "password": None}], to=pk, swap=True)[0]
+            try:
+                self.e.store.mutate(lambda s: groups.take_place(s, new, pk))
+                if dev and dev.get("off"):
+                    self.set_device(new, False)             # отключённое отдельно отключено и дальше
+                self._delete(pk, quiet=True)
+            except Exception:
+                self._delete(new, quiet=True)
+                raise
+            self.e.event("info", Msg("ev.proto_changed", name=name, proto=protos.TITLE[proto]))
+            return new
 
     def sync_devices(self) -> None:
         """Конец прохода, правила с адресами всех устройств стоят: новые устройства, ждавшие их, — включить (add_devices); и то, что

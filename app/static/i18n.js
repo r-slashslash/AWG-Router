@@ -4381,6 +4381,64 @@ Object.assign(I18N.fa, {
   "ex.fb_client_rule": "پشتیبان قانون «{rule}» کلاینت {client}",
 });
 
+/* ============================================ устройства клиента (#88) и его балансировка (#93); 1.27.0, этап 3.2 */
+Object.assign(I18N.ru, {
+  "dv.title": "Устройства", "dv.add": "Добавить устройство", "dv.name": "Название", "dv.proto": "Протокол",
+  "dv.name_required": "Укажите название устройства", "dv.remove": "Убрать",
+  "n.devices": { one: "{n} устройство", few: "{n} устройства", many: "{n} устройств", other: "{n} устройства" },
+  "dv.online": "{n} в сети", "dv.new": "Новое", "dv.from": "Из клиентов", "dv.move": "Перенести",
+  "dv.move_warn": "Конфиг и адрес не изменятся. Правила, выход и лимиты — как у клиента «{name}»; прежняя личная ссылка перестанет работать.",
+  "dv.apart": "Сделать отдельным клиентом", "dv.apart_btn": "Отделить", "dv.off": "Отключить устройство", "dv.on": "Включить устройство",
+  "dv.delete_confirm": "Удалить устройство «{name}» навсегда? Его конфиг перестанет работать.",
+  "dv.delete_all": "Удалить клиента «{name}» и все его устройства навсегда? Их конфиги перестанут работать.",
+  "dv.proto_warn": "Понадобится новый конфиг, прежний перестанет работать.",
+  "toast.dev_added": "Устройство «{name}» добавлено", "toast.dev_deleted": "Устройство удалено", "toast.dev_off": "Устройство отключено",
+  "toast.dev_on": "Устройство включено", "toast.dev_apart": "Теперь это отдельный клиент", "cl.all": "Все",
+  "ex.fb_client": "резерв клиента {client}", "ev.proto_changed": "Клиент «{name}»: протокол теперь {proto}, нужен новый конфиг",
+});
+Object.assign(I18N.en, {
+  "dv.title": "Devices", "dv.add": "Add device", "dv.name": "Name", "dv.proto": "Protocol",
+  "dv.name_required": "Enter the device's name", "dv.remove": "Remove",
+  "n.devices": { one: "{n} device", other: "{n} devices" },
+  "dv.online": "{n} online", "dv.new": "New", "dv.from": "From clients", "dv.move": "Move",
+  "dv.move_warn": "The config and the address stay. Rules, exit and limits are those of “{name}”; the old personal link stops working.",
+  "dv.apart": "Make a separate client", "dv.apart_btn": "Separate", "dv.off": "Disable device", "dv.on": "Enable device",
+  "dv.delete_confirm": "Delete device “{name}” for good? Its config will stop working.",
+  "dv.delete_all": "Delete client “{name}” and all its devices for good? Their configs will stop working.",
+  "dv.proto_warn": "A new config will be needed, the old one stops working.",
+  "toast.dev_added": "Device “{name}” added", "toast.dev_deleted": "Device deleted", "toast.dev_off": "Device disabled",
+  "toast.dev_on": "Device enabled", "toast.dev_apart": "It is a separate client now", "cl.all": "All",
+  "ex.fb_client": "fallback of client {client}", "ev.proto_changed": "Client “{name}”: now on {proto}, needs a new config",
+});
+Object.assign(I18N.zh, {
+  "dv.title": "设备", "dv.add": "添加设备", "dv.name": "名称", "dv.proto": "协议",
+  "dv.name_required": "请输入设备名称", "dv.remove": "移除",
+  "n.devices": { other: "{n} 台设备" },
+  "dv.online": "{n} 台在线", "dv.new": "新设备", "dv.from": "从客户端中选择", "dv.move": "移入",
+  "dv.move_warn": "配置和地址不变。规则、出口和限额与「{name}」相同；原个人链接将失效。",
+  "dv.apart": "设为独立客户端", "dv.apart_btn": "分离", "dv.off": "停用设备", "dv.on": "启用设备",
+  "dv.delete_confirm": "永久删除设备「{name}」？其配置将失效。",
+  "dv.delete_all": "永久删除客户端「{name}」及其所有设备？它们的配置将失效。",
+  "dv.proto_warn": "需要新配置，旧配置将失效。",
+  "toast.dev_added": "设备「{name}」已添加", "toast.dev_deleted": "设备已删除", "toast.dev_off": "设备已停用",
+  "toast.dev_on": "设备已启用", "toast.dev_apart": "现在是独立客户端", "cl.all": "全部",
+  "ex.fb_client": "客户端 {client} 的备用", "ev.proto_changed": "客户端「{name}」：协议改为 {proto}，需要新配置",
+});
+Object.assign(I18N.fa, {
+  "dv.title": "دستگاه‌ها", "dv.add": "افزودن دستگاه", "dv.name": "نام دستگاه", "dv.proto": "پروتکل",
+  "dv.name_required": "نام دستگاه را وارد کنید", "dv.remove": "برداشتن",
+  "n.devices": { one: "{n} دستگاه", other: "{n} دستگاه" },
+  "dv.online": "{n} آنلاین", "dv.new": "جدید", "dv.from": "از کلاینت‌ها", "dv.move": "انتقال",
+  "dv.move_warn": "پیکربندی و آدرس تغییر نمی‌کند. قوانین، خروجی و محدودیت‌ها مثل «{name}» می‌شود؛ لینک شخصی قبلی از کار می‌افتد.",
+  "dv.apart": "تبدیل به کلاینت جدا", "dv.apart_btn": "جدا کردن", "dv.off": "غیرفعال کردن دستگاه", "dv.on": "فعال کردن دستگاه",
+  "dv.delete_confirm": "دستگاه «{name}» برای همیشه حذف شود؟ پیکربندی آن از کار می‌افتد.",
+  "dv.delete_all": "کلاینت «{name}» و همهٔ دستگاه‌هایش برای همیشه حذف شود؟ پیکربندی‌هایشان از کار می‌افتد.",
+  "dv.proto_warn": "پیکربندی تازه لازم می‌شود و قبلی از کار می‌افتد.",
+  "toast.dev_added": "دستگاه «{name}» اضافه شد", "toast.dev_deleted": "دستگاه حذف شد", "toast.dev_off": "دستگاه غیرفعال شد",
+  "toast.dev_on": "دستگاه فعال شد", "toast.dev_apart": "اکنون کلاینت جداگانه است", "cl.all": "همه",
+  "ex.fb_client": "پشتیبان کلاینت {client}", "ev.proto_changed": "کلاینت «{name}»: پروتکل اکنون {proto} است، پیکربندی تازه لازم است",
+});
+
 /* Разделители: перечисление, фразы, ссылки */
 const SEP = {
   list: { zh: "、", fa: "، " }, phrase: { zh: "，", fa: "، " }, refs: { zh: "；", fa: "؛ " },

@@ -141,7 +141,9 @@ def _state_view() -> dict:
         out = engine.default_out(st, c["public_key"], pol)
         rows.append({
             **c,
-            "traffic": engine.traffic.view(c["public_key"], history=False),
+            "traffic": groups.device_view(st, engine.traffic, c["public_key"]),
+            # новое устройство ждёт правил с его адресом (доли секунды — users.add_devices): оно не «отключено»
+            **({"wait": True} if (st.get("devices") or {}).get(c["public_key"], {}).get("wait") else {}),
             "limits": limits.view(st.get("limits", {}).get(cid)),
             "share_url": f"{origin}/s/{share_of[cid]}" if cid in share_of else None,
             "bot_url": f"https://t.me/{bot_name}?start={share_of[cid]}" if bot_name and cid in share_of else None,

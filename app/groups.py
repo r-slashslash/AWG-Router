@@ -174,9 +174,11 @@ def client_on(st: dict, cid: str, pks: list[str] | None = None) -> bool:
 
 
 def settle(st: dict, cid: str) -> str | None:
-    """Осталось одно устройство — клиент снова просто его ключ (→ он); ни одного — клиента нет. Два и больше — ничего."""
+    """Осталось одно устройство — клиент снова просто его ключ (→ он); ни одного — клиента нет. Два и больше — ничего. Единственное ещё
+    ждёт правил (wait) — тоже ничего: без записи о нём включить его было бы некому; включит и вернёт ему ключ конец прохода
+    (ServerManager.sync_devices)."""
     pks = members(st, cid)
-    if len(pks) > 1:
+    if len(pks) > 1 or pks and (st["devices"].get(pks[0]) or {}).get("wait"):
         return None
     st["groups"].pop(cid, None)
     if pks:
@@ -240,6 +242,29 @@ def view(st: dict, traffic, cid: str, history: bool = True, pks: list[str] | Non
     if history:
         out["history"] = [[k, *v] for k, v in sorted(hist.items())[-12:]]
     return out
+
+
+def device_view(st: dict, traffic, pk: str) -> dict:
+    """Traffic.view устройства без истории: перенесённое «Из клиентов» — с переноса, как и в счёте клиента (иначе у «Роутера» за месяц
+    было бы больше, чем у всего «Ивана»)."""
+    v = traffic.view(pk, history=False)
+    b = ((st.get("devices") or {}).get(pk) or {}).get("base")
+    if b:
+        m = b["m"] if b.get("month") == month_key() else (0, 0)
+        for k, less in zip(("month_rx", "month_tx", "total_rx", "total_tx"), (*m, *b["total"])):
+            v[k] = max(0, v[k] - less)
+    return v
+
+
+def take_place(st: dict, new: str, old: str) -> None:
+    """Устройство new — на месте old в списке клиента (сменили протокол: ключ другой, а устройство то же)."""
+    out = {}
+    for pk, d in st["devices"].items():
+        if pk == old:
+            out[new] = st["devices"][new]
+        if pk != new:
+            out[pk] = d
+    st["devices"] = out
 
 
 def rules_used(st: dict, traffic, cid: str) -> dict[str, list[int]]:

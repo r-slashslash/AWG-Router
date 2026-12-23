@@ -35,7 +35,20 @@ function patchClients(html) {
    область patchClients (прежние строки `rows`, прежние `was`/`now`), а строка с ней — следующая замена, и так
    по цепочке. Каждая заменённая строка оставалась в памяти навсегда: на тысяче клиентов страница росла на
    ~20 МБ в минуту, на пятидесяти — ~70 МБ в час (оптимизация 2026-11-21). */
-function clientRowClick(e) { editClient(e.currentTarget.dataset.pk); }
+function clientRowClick(e) {
+  const tr = e.currentTarget, id = tr.dataset.pk;
+  if (e.target.closest && e.target.closest("[data-exp]")) {      // стрелка — показать устройства клиента, а не открыть окно
+    if (!openClients.delete(id)) openClients.add(id);
+    render();
+  } else if (tr.dataset.dev) editClient(id, "connect", id);
+  else editClient(id);
+}
+const openClients = new Set();                  // клиенты, чьи устройства показаны строками
+let clientProto = "";                           // кнопки над таблицей: протокол, чьи клиенты показаны; "" — все
+const PROTO_SHORT = { awg: "AWG", wg: "WG", socks: "SOCKS" };
+/** протоколы, что есть у клиентов: кнопки над таблицей и пометки у имени — когда их два и больше (владелец 2026-12-23) */
+const clientProtos = () => PROTO_ALL.filter((p) => S.clients.some((c) => (c.proto || "awg") === p));
+const protoTag = (p) => `<span class="tag">${PROTO_SHORT[p] || esc(p)}</span>`;
 
 function viewClients() {
   clientParts = null;
@@ -51,35 +64,19 @@ function viewClients() {
     </div>`;
   if (serverMissing()) return `<section class="section">${head}<div class="panel empty"><p>${esc(t("srv.missing"))}</p><button class="btn primary" data-goto="server">${esc(t("srv.create_title"))}</button></div></section>`;
   if (!S.clients.length) return `<section class="section">${head}<div class="panel empty"><p>${esc(t("cl.empty"))}</p></div></section>`;
-  const rowList = sortedClients().map((c) => {
-    const live = c.live || {};
-    const age = live.handshake ? S.now - live.handshake : null;
-    const online = c.enabled && age != null && age < 180;
-    const p = c.policy;
-    const tags = (!c.enabled ? `<span class="tag tag-off">${esc(t("cl.disabled_tag"))}</span>` : "") +
-      (p.rules_mode === "custom" ? `<span class="tag">${esc(t("cl.custom_tag"))}</span>` : "") +
-      (p.note ? `<span class="tag"><bdi>${esc(p.note)}</bdi></span>` : "") +
-      (c.cps ? `<span class="tag" title="${esc(t("cl.cps"))}">${esc(cpsTag(c.cps))}</span>` : "") + limitTags(c);
-    const wanted = p.outbound !== "inherit" ? p.outbound : c.default;
-    // скорость сейчас — пустое место в строке, заполняет fillSpeeds: строка не меняется на каждом опросе
-    const activity = !c.enabled ? `<span class="muted">—</span>`
-      : `<span class="state"><span class="dot ${online ? "ok" : ""}"></span>${esc(online ? t("cl.online") : fmtAge(age))}</span>`
-        + (online ? `<span class="cl-speed small muted" data-speed="${esc(c.public_key)}"></span>` : "");
-    return [c.public_key, `<tr class="click ${c.enabled ? "" : "row-off"}" ${endingSoon(c) ? 'data-soon="1"' : ""} data-pk="${esc(c.public_key)}" data-q="${esc((c.name + " " + c.ip + " " + p.note).toLowerCase())}">
-      <td><span class="client-name"><bdi>${esc(c.name || t("cl.unnamed"))}</bdi></span>${tags}</td>
-      <td data-m="sub" class="nowrap"><bdi>${esc(c.ip || "—")}</bdi></td>
-      <td data-m="sub">${activity}</td>
-      <td data-m="month" class="nowrap muted"><span class="m-label">${esc(t("ex.month"))}: </span>${trafficCell(c)}</td>
-      <td data-m="right">${effChip(c.effective, wanted, c.proto)}${p.outbound !== "inherit" ? `<div class="small muted" style="margin-top:3px">${esc(t("cl.manual"))}</div>`
-        : c.balanced ? `<div class="small muted" style="margin-top:3px">⚖️ ${esc(t("cl.balanced"))}</div>` : ""}</td>
-    </tr>`];
-  });
+  const protos = clientProtos(), many = protos.length > 1;
+  if (!many || !protos.includes(clientProto)) clientProto = "";
+  const rowList = sortedClients().flatMap((c) => clientRows(c, many));
   const rows = rowList.map((r) => r[1]).join("");
-  const nSoon = S.clients.filter(endingSoon).length;
+  const nSoon = people().filter(endingSoon).length;
   if (!nSoon) clientSoon = false;
   const soon = nSoon ? `<div class="soon-bar"><button type="button" class="btn sm" id="client-soon" aria-pressed="${clientSoon}">⏳ ${esc(t("cl.soon", { n: nSoon }))}</button></div>` : "";
+  // на телефоне — короткие имена: «AmneziaWG · 12» трёх протоколов в строку не помещаются
+  const pick = (p, name, short, n) => `<button type="button" data-pick-proto="${p}" aria-pressed="${p === clientProto}"><span class="pp-long">${esc(name)}</span><span class="pp-short">${esc(short)}</span> · ${esc(fmtNum(n))}</button>`;
+  const filter = many ? `<div class="seg cl-protos" id="cl-protos">${pick("", t("cl.all"), t("cl.all"), people().length)}${protos.map((p) =>
+    pick(p, PROTO_TITLE[p], PROTO_SHORT[p], people().filter((c) => c.ps.includes(p)).length)).join("")}</div>` : "";
   const shell = `
-  <section class="section">${head}${soon}
+  <section class="section">${head}${soon}${filter}
     <div class="panel"><table class="table responsive">
       <thead><tr><th>${esc(t("cl.col_name"))}</th><th>${esc(t("cl.col_ip"))}</th><th>${esc(t("cl.col_activity"))}</th><th>${esc(t("cl.col_month"))}</th><th>${esc(t("cl.col_exit"))}</th></tr></thead>
       <tbody id="cl-rows">${ROWS_MARK}</tbody>
@@ -89,12 +86,59 @@ function viewClients() {
   clientParts = { shell, rows: rowList, order: rowList.map((r) => r[0]).join(","), html, banner: "" };
   return html;
 }
+/** Строки клиента в списке: [[ключ, html], …]. С одним устройством — одна, как была; из нескольких — его строка (сколько устройств,
+    сколько в сети, трафик вместе) и, когда открыта стрелкой, строки устройств. many — у клиентов протоколов больше одного: пометки */
+function clientRows(c, many) {
+  const p = c.policy, d0 = c.devs[0], open = c.group && openClients.has(c.id);
+  const exits = [...new Set(c.devs.map((d) => exitCell(d, p)))];       // выход один на все устройства; разный — у «По умолчанию» разных протоколов
+  const tags = (c.group ? `<span class="tag">${esc(t("n.devices", { n: c.n }))}</span>` : many ? protoTag(d0.proto || "awg") : "")
+    + (!c.enabled ? `<span class="tag tag-off">${esc(t("cl.disabled_tag"))}</span>` : "") +
+    (p.rules_mode === "custom" ? `<span class="tag">${esc(t("cl.custom_tag"))}</span>` : "") +
+    (p.note ? `<span class="tag"><bdi>${esc(p.note)}</bdi></span>` : "") +
+    (c.cps ? `<span class="tag" title="${esc(t("cl.cps"))}">${esc(cpsTag(c.cps))}</span>` : "") + limitTags(c);
+  const find = [c.name, p.note, ...c.devs.flatMap((d) => [d.ip, d.device])].filter(Boolean).join(" ").toLowerCase();
+  const chev = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>`;
+  const rows = [[c.id, `<tr class="click ${c.enabled ? "" : "row-off"}${c.group ? " cl-group" : ""}" ${endingSoon(c) ? 'data-soon="1"' : ""} data-pk="${esc(c.id)}" data-ps="${c.ps.join(" ")}" data-q="${esc(find)}">
+      <td>${c.group ? `<button type="button" class="dev-exp" data-exp aria-expanded="${open}" aria-label="${esc(t("dv.title"))}">${chev}</button>` : ""}<span class="client-name"><bdi>${esc(c.name || t("cl.unnamed"))}</bdi></span>${tags}</td>
+      <td data-m="${c.group ? "hide" : "sub"}" class="nowrap">${c.group ? "" : `<bdi>${esc(c.ip || "—")}</bdi>`}</td>
+      <td data-m="sub">${activityHtml(c)}</td>
+      <td data-m="month" class="nowrap muted"><span class="m-label">${esc(t("ex.month"))}: </span>${trafficCell(c)}</td>
+      <td data-m="right">${exits.length > 1 ? exits.map((x) => `<div class="cl-exit">${x}</div>`).join("") : exits[0]}</td>
+    </tr>`]];
+  for (const d of open ? c.devs : []) {
+    rows.push([d.public_key, `<tr class="click dev-row ${d.enabled || d.wait ? "" : "row-off"}" data-pk="${esc(d.public_key)}" data-dev="${esc(c.id)}">
+      <td><span class="client-name"><bdi>${esc(d.device || d.ip)}</bdi></span>${many ? protoTag(d.proto || "awg") : ""}${d.enabled || d.wait ? "" : `<span class="tag tag-off">${esc(t("cl.disabled_tag"))}</span>`}${d.cps ? `<span class="tag" title="${esc(t("cl.cps"))}">${esc(cpsTag(d.cps))}</span>` : ""}</td>
+      <td data-m="sub" class="nowrap"><bdi>${esc(d.ip || "—")}</bdi></td>
+      <td data-m="sub">${activityHtml({ ...d, devs: [d] })}</td>
+      <td data-m="month" class="nowrap muted"><span class="m-label">${esc(t("ex.month"))}: </span>${esc(fmtBytes(monthBytes(d)))}</td>
+      <td data-m="right">${exits.length > 1 ? exitCell(d, p) : ""}</td>
+    </tr>`]);
+  }
+  return rows;
+}
+/** куда идёт устройство: чип выхода и под ним — «назначен вручную» или «балансировка» (и своя, #93) */
+function exitCell(d, p) {
+  const own = ownBal(p), wanted = p.outbound !== "inherit" && !own ? p.outbound : d.default;
+  const note = p.outbound !== "inherit" && !(own && d.balanced) ? esc(t("cl.manual")) : d.balanced ? `⚖️ ${esc(t("cl.balanced"))}` : "";
+  return effChip(d.effective, wanted, d.proto) + (note ? `<div class="small muted" style="margin-top:3px">${note}</div>` : "");
+}
+/** «в сети» (у клиента из устройств — сколько), когда был, и место под скорость сейчас — его заполняет fillSpeeds: строка не
+    меняется на каждом опросе */
+function activityHtml(c) {
+  if (!c.enabled) return `<span class="muted">—</span>`;
+  const on = c.devs.filter(isOnline), last = lastSeen(c);
+  const text = !on.length ? fmtAge(last ? S.now - last : null) : c.group ? t("dv.online", { n: on.length }) : t("cl.online");
+  return `<span class="state"><span class="dot ${on.length ? "ok" : ""}"></span>${esc(text)}</span>`
+    + (on.length ? `<span class="cl-speed small muted" data-speed="${esc(c.devs.map((d) => d.public_key).join(" "))}"></span>` : "");
+}
+const lastSeen = (c) => (c.enabled && Math.max(0, ...c.devs.map((d) => (d.live && d.live.handshake) || 0))) || 0;
 /* Скорость клиентов сейчас (1.23.0): S.speeds приходит с каждым ответом опроса, и короткий ответ «ничего не
    изменилось» её тоже несёт — обновляются только эти места, не строки таблицы. «↓ к клиенту ↑ от клиента». */
 function fillSpeeds() {
   const sp = (S && S.speeds) || {};
   $$("#main [data-speed]").forEach((el) => {
-    const v = sp[el.dataset.speed];
+    // у клиента из устройств — вместе (ключи через пробел)
+    const v = el.dataset.speed.split(" ").reduce((a, k) => (sp[k] ? [(a || [0, 0])[0] + sp[k][0], (a || [0, 0])[1] + sp[k][1]] : a), null);
     const d = v ? fmtMbps(v[0]) : "0", u = v ? fmtMbps(v[1]) : "0";
     const html = v && (d !== "0" || u !== "0") ? mbpsHtml([`↓ ${d}`, `↑ ${u}`]) : "";
     if (el.innerHTML !== html) el.innerHTML = html;
@@ -105,11 +149,10 @@ let clientSort = (() => { try { return localStorage.getItem("awgr.sort") || "ip"
 function monthBytes(c) { const x = c.traffic || {}; return (x.month_rx || 0) + (x.month_tx || 0); }
 function totalBytes(c) { const x = c.traffic || {}; return (x.total_rx || 0) + (x.total_tx || 0); }
 function sortedClients() {
-  const list = [...S.clients];
-  const hs = (c) => (c.enabled && c.live && c.live.handshake) || 0;
+  const list = [...people()];
   if (clientSort === "name") list.sort((a, b) => (a.name || "").localeCompare(b.name || "", LANG));
   else if (clientSort === "traffic") list.sort((a, b) => monthBytes(b) - monthBytes(a));
-  else if (clientSort === "activity") list.sort((a, b) => hs(b) - hs(a));
+  else if (clientSort === "activity") list.sort((a, b) => lastSeen(b) - lastSeen(a));
   return list;
 }
 function isoDay(ts) {
@@ -178,7 +221,12 @@ function trafficHtml(c) {
 }
 function filterClients() {
   const q = ($("#client-search").value || "").toLowerCase().trim();
-  $$("tr[data-q]").forEach((tr) => tr.hidden = !!(q && !tr.dataset.q.includes(q)) || (clientSoon && !tr.dataset.soon));
+  const gone = new Set();                       // строки устройств — вместе со строкой клиента
+  $$("tr[data-q]").forEach((tr) => {
+    tr.hidden = !!(q && !tr.dataset.q.includes(q)) || (clientSoon && !tr.dataset.soon) || !!(clientProto && !tr.dataset.ps.split(" ").includes(clientProto));
+    if (tr.hidden) gone.add(tr.dataset.pk);
+  });
+  $$("tr[data-dev]").forEach((tr) => { tr.hidden = gone.has(tr.dataset.dev); });
 }
 /** срок кончается через 3 дня или меньше, или израсходовано 90 % лимита (как предупреждения в Telegram) */
 let clientSoon = false;
@@ -196,7 +244,12 @@ bind.clients = () => {
   if (s) s.oninput = filterClients;
   const soon = $("#client-soon");
   if (soon) soon.onclick = () => { clientSoon = !clientSoon; soon.setAttribute("aria-pressed", clientSoon); filterClients(); };
-  if (clientSoon && s) filterClients();
+  $$("#cl-protos [data-pick-proto]").forEach((b) => b.onclick = () => {
+    clientProto = b.dataset.pickProto;
+    $$("#cl-protos [data-pick-proto]").forEach((x) => x.setAttribute("aria-pressed", x === b));
+    filterClients();
+  });
+  if ((clientSoon || clientProto) && s) filterClients();
   const so = $("#client-sort");
   if (so) so.onchange = () => {
     clientSort = so.value;
@@ -228,45 +281,14 @@ function leaveOk() {
 
 /** Свой адрес сервера в конфиге клиента (#37): «как у всех» и адреса с вкладки «Сервер».
  *  Выбора нет, пока у сервера один адрес. */
-function hostSelect(id, cur) {
-  const H = S.hosts || {}, choices = (H.choices || []).filter((h) => h !== H.default);
+function hostSelect(id, cur, proto = "awg") {
+  const H = ((S.hosts || {}).by_proto || {})[proto] || S.hosts || {}, choices = (H.choices || []).filter((h) => h !== H.default);
   if (!choices.length && !cur) return "";
   const opts = [["", t("cl.host_default", { v: H.default || "—" })], ...choices.map((h) => [h, h])];
   if (cur && !opts.some(([v]) => v === cur)) opts.push([cur, cur]);
   return `<label class="field"><span>${esc(t("cl.host"))}</span>
     <select id="${id}" dir="auto">${opts.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
     ${id === "c-host" ? `<span class="field-warn" id="c-host-warn" hidden>${esc(t("cl.need_config"))}</span>` : ""}</label>`;
-}
-
-function addClient() {
-  openModal(t("cl.add_title"), `
-    <label class="field"><span>${esc(t("cl.name"))}</span>
-      <input type="text" id="n-name" maxlength="60" autofocus>
-    </label>${hostSelect("n-host", "")}`,
-  `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="n-save">${esc(t("cl.create"))}</button>`);
-  const go = async () => {
-    const name = $("#n-name").value.trim();
-    if (!name) {                                // поле и так в фокусе: без сообщения нажатие ничего не меняло (П62)
-      const el = $("#n-name");
-      el.classList.add("invalid");
-      el.addEventListener("input", () => el.classList.remove("invalid"), { once: true });
-      el.focus();
-      toast(t("cl.name_required"), true);
-      return;
-    }
-    if ($("#n-save").disabled) return;          // второй Enter, пока первый запрос идёт, — не второй клиент
-    $("#n-save").disabled = true;
-    try {
-      const body = { name };
-      if ($("#n-host") && $("#n-host").value) body.host = $("#n-host").value;
-      const r = await api("POST", "users", body);
-      await refresh();
-      toast(t("toast.client_added", { name }));
-      editClient(r.public_key, "connect");
-    } catch (e) { toast(e.message, true); $("#n-save").disabled = false; }
-  };
-  $("#n-save").onclick = go;
-  $("#n-name").onkeydown = (e) => { if (e.key === "Enter") go(); };
 }
 
 /** Растровая картинка, где каждый модуль — целое число физических пикселей (не меньше 3):
@@ -350,36 +372,44 @@ async function copyText(text) {
   toast(t("toast.copied"));
 }
 
-function editClient(pk, section = null) {
-  const c = S.clients.find((x) => x.public_key === pk);
+/** Окно клиента. id — его номер или ключ; dev — какое устройство показать в «Подключении» (ключ). Устройства (#88; этап 3.2,
+    часть 3в): общее — выход, правила, срок, лимит, ссылка — в окне одно, своё у устройства — «Подключение» (выбор сверху) и окно
+    устройства. Добавили, удалили, отделили — перерисовываются только эти места (reload): набранное в окне остаётся. bal — сразу
+    выбрана «Балансировка» («Правила клиентов») */
+function editClient(id, section = null, dev = null, bal = false) {
+  let c = personOf(id);
   if (!c) return;
-  const draft = { outbound: c.policy.outbound, rules_mode: c.policy.rules_mode, note: c.policy.note,
-    rules: c.policy.rules_mode === "custom" ? structuredClone(c.policy.rules) : copyRules(S.routing.rules, c.proto) };
-  const proto = c.proto || "awg";
-  let view = section || (c.has_config ? "connect" : "route");
-  const L = c.limits || {};
+  const has = c.devs.some((d) => d.has_config);
+  let d = c.devs.find((x) => x.public_key === dev) || c.devs.find((x) => x.enabled && x.has_config) || c.devs[0];
+  const draft = { rules_mode: c.policy.rules_mode,
+    rules: c.policy.rules_mode === "custom" ? structuredClone(c.policy.rules) : copyRules(S.routing.rules, c.ps) };
+  let view = section || (has ? "connect" : "route");
+  const L = c.limits || {}, out0 = clientOut(c.policy);
   openModal(c.name || c.ip, `
-    <p class="muted small" style="margin-top:0"><bdi>${esc(c.ip || "")}</bdi> · ${esc(t("cl.key"))} <span class="mono">${esc(pk.slice(0, 10))}…</span>${c.enabled ? "" : ` · <span class="err">${esc(t("cl.disabled_tag"))}</span>`}</p>
+    <p class="muted small" id="c-sub" style="margin-top:0"></p>
     <div class="seg seg-wide" id="c-view">
       <button type="button" data-v="connect">${esc(t("cl.v_connect"))}</button>
       <button type="button" data-v="route">${esc(t("cl.v_route"))}</button>
       <button type="button" data-v="manage">${esc(t("cl.v_manage"))}</button>
     </div>
-    <div id="c-pane-connect" class="c-pane">${hostSelect("c-host", c.host || "")}<div id="c-cps-box"></div><div id="c-conn"></div>${clientLinks(c)}</div>
+    <div id="c-pane-connect" class="c-pane"><div id="c-devs"></div><div id="c-host-box"></div><div id="c-cps-box"></div><div id="c-conn"></div>${clientLinks(c)}</div>
     <div id="c-pane-route" class="c-pane">
       <label class="field"><span>${esc(t("cl.default_exit"))}</span>
-        <select id="c-out">${outOptions(draft.outbound, { inherit: t("out.inherit_now", { exit: exitName(defOf(proto).default, [proto]) }), ps: [proto] })}</select>
-        <span class="hint" id="c-out-bind">${bindHintHtml(draft.outbound)}</span>
+        <select id="c-out" data-field="outbound">${outOptions(out0, { inherit: inheritLabel(c.ps), balance: true, ps: c.ps })}</select>
+        <span class="hint" id="c-out-bind">${bindHintHtml(out0)}</span>
       </label>
+      ${balFields("c-bal", c.policy, c.ps)}
       <div class="field"><span>${esc(t("cl.rules"))}</span>
         <div class="seg" id="c-mode"><button type="button" data-v="inherit">${esc(t("cl.rules_global"))}</button><button type="button" data-v="custom">${esc(t("cl.rules_own"))}</button></div>
       </div>
       <div id="c-rules"></div>
-      <label class="field" style="margin-top:14px"><span>${esc(t("cl.note"))}</span><input type="text" id="c-note" maxlength="120" value="${esc(draft.note)}"></label>
+      <label class="field" style="margin-top:14px"><span>${esc(t("cl.note"))}</span><input type="text" id="c-note" maxlength="120" value="${esc(c.policy.note)}"></label>
     </div>
     <div id="c-pane-manage" class="c-pane">
       <label class="field"><span>${esc(t("cl.name"))}</span><input type="text" id="c-name" maxlength="60" value="${esc(c.name)}"></label>
-      ${trafficHtml(c)}
+      <div class="field"><span>${esc(t("dv.title"))}</span><div id="c-devlist" class="dev-list"></div>
+        <button type="button" class="btn sm" id="c-dev-add">+ ${esc(t("dv.add"))}</button></div>
+      <div id="c-traffic"></div>
       <div class="row2">
         <label class="field"><span>${esc(t("cl.expires"))}</span>
           <input type="date" id="c-exp" value="${esc(L.expires ? isoDay(L.expires) : "")}">
@@ -404,21 +434,66 @@ function editClient(pk, section = null) {
   // телефоне подпись переносится внутри кнопки, кнопки остаются в одной строке
   `<button class="btn danger left" id="c-delete">${esc(t("cl.delete"))}</button><button class="btn" data-close>${esc(t("btn.close"))}</button><button class="btn primary" id="c-save">${esc(t("btn.save"))}</button>`);
 
-  const hostSel = $("#c-host");
-  if (hostSel) hostSel.onchange = async () => {
-    hostSel.disabled = true;
-    try {
-      const r = await api("PUT", "hosts/" + encodeURIComponent(pk), { host: hostSel.value });
-      c.host = r.host; toast(t("cl.host_saved")); $("#c-host-warn").hidden = false; loadConnect(); refresh();
-    } catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); hostSel.value = c.host || ""; }
-    hostSel.disabled = false;
+  /* ---- устройства: строка сверху, выбор в «Подключении», список в «Управлении» */
+  const drawDevs = () => {
+    const off = (x) => (x.enabled || x.wait ? "" : ` · <span class="err">${esc(t("cl.disabled_tag"))}</span>`);
+    const full = c.n >= DEVICES_MAX;
+    $("#c-dev-add").hidden = full;
+    $("#c-sub").innerHTML = c.group ? off(c).replace(" · ", "") : devLine(c.devs[0]) + off(c);
+    $("#c-sub").hidden = !$("#c-sub").innerHTML;
+    $("#c-devs").innerHTML = !c.group ? "" : `<div class="dev-chips">${c.devs.map((x, i) => `<button type="button" class="dev-chip" data-dv="${i}" aria-pressed="${x === d}"><span class="dot ${isOnline(x) ? "ok" : ""}"></span><bdi>${esc(x.device || x.ip)}</bdi></button>`).join("")}${full ? "" : `<button type="button" class="dev-chip dev-more" id="c-dev-plus" aria-label="${esc(t("dv.add"))}">+</button>`}</div>
+      <p class="muted small" style="margin:0 0 12px">${devLine(d, false)}${c.enabled ? off(d) : ""}</p>`;
+    $$("#c-devs [data-dv]").forEach((b) => b.onclick = () => { d = c.devs[+b.dataset.dv]; drawDevs(); drawConnect(); });
+    if ($("#c-dev-plus")) $("#c-dev-plus").onclick = addDev;
+    $("#c-devlist").innerHTML = c.devs.map((x, i) => deviceRowHtml(c, x, i)).join("");
+    $$("#c-devlist [data-dv]").forEach((b) => b.onclick = () => deviceWindow(c, c.devs[+b.dataset.dv], reload));
+    $("#c-traffic").innerHTML = trafficHtml(c);
   };
-  let cpsChanged = false;           // маскировку меняли в этом окне: строка «понадобится новый конфиг» остаётся
+  const addDev = () => addDeviceWindow(c, reload);
+  $("#c-dev-add").onclick = addDev;
+  /** устройства поменялись: состояние заново и только их места в окне. next — какое показать; gone — ключ, который ушёл от клиента */
+  const reload = async ({ next = null, gone = null } = {}) => {
+    const was = d.public_key, keys = [next, ...c.devs.map((x) => x.public_key)].filter((k) => k && k !== gone);
+    await refresh();
+    const now = keys.map(personOf).find(Boolean);          // по устройствам: номер у клиента появляется и пропадает
+    if (!now) { closeModal(); return; }
+    c = now;
+    d = c.devs.find((x) => x.public_key === (next || d.public_key)) || c.devs[0];
+    const opt = $('#c-out option[value="inherit"]');
+    if (opt) opt.textContent = inheritLabel(c.ps);
+    drawDevs();
+    drawLinks();
+    if ($("#c-pane-connect").dataset.loaded && d.public_key !== was) drawConnect();     // то же устройство — его поля и набранное в них остаются
+  };
+
+  /* ---- «Подключение» показанного устройства. Ответ, пришедший, когда уже смотрят другое, не рисуется */
+  const shown = (my) => my.public_key === d.public_key;
+  const changed = { host: new Set(), cps: new Set() };       // что меняли в этом окне: строка «понадобится новый конфиг» остаётся
+  const loadHost = () => {
+    const my = d, box = $("#c-host-box");
+    box.innerHTML = hostSelect("c-host", my.host || "", my.proto || "awg");
+    const sel = $("#c-host");
+    if (!sel) return;
+    $("#c-host-warn").hidden = !changed.host.has(my.public_key);
+    sel.onchange = async () => {
+      sel.disabled = true;
+      try {
+        const r = await api("PUT", "hosts/" + encodeURIComponent(my.public_key), { host: sel.value });
+        my.host = r.host; changed.host.add(my.public_key); toast(t("cl.host_saved"));
+        if (shown(my)) { $("#c-host-warn").hidden = false; loadConnect(); }
+        refresh();
+      } catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); sel.value = my.host || ""; }
+      sel.disabled = false;
+    };
+  };
   const loadCps = async () => {
-    const box = $("#c-cps-box");
+    const my = d, box = $("#c-cps-box");
+    // маскировка — только у AmneziaWG
+    if (!my.has_config || (my.proto || "awg") !== "awg") { box.innerHTML = ""; return; }
     let info;
     try { info = await api("GET", "cps"); } catch { return; }
-    const cur = c.cps ? c.cps.preset : "server";
+    if (!shown(my)) return;
+    const cur = my.cps ? my.cps.preset : "server";
     // шаблон сервера — это и есть пункт «по умолчанию»: отдельно его не показываем
     // (кроме клиента, за которым он закреплён раньше, чтобы его выбор было видно)
     const srv = info.server_match;
@@ -429,20 +504,22 @@ function editClient(pk, section = null) {
         <select id="c-cps"><option value="server" ${cur === "server" ? "selected" : ""}>${esc(srvLabel)}</option>
           ${presets.map((p) => `<option value="${p.id}" ${cur === p.id ? "selected" : ""}>${esc(cpsName(p.id))}</option>`).join("")}
           <option value="custom" ${cur === "custom" ? "selected" : ""}>${esc(t("cps.custom"))}</option></select>
-        <span class="field-warn" id="c-cps-warn" ${cpsChanged ? "" : "hidden"}>${esc(t("cl.need_config"))}</span></label>
+        <span class="field-warn" id="c-cps-warn" ${changed.cps.has(my.public_key) ? "" : "hidden"}>${esc(t("cl.need_config"))}</span></label>
       <div id="c-cps-custom" hidden></div>`;
     const sel = $("#c-cps"), custom = $("#c-cps-custom");
     const save = async (body) => {
       sel.disabled = true;
       try {
-        const r = await api("PUT", "cps/" + encodeURIComponent(pk), body);
-        c.cps = r.cps; toast(t("cl.cps_saved")); cpsChanged = true; $("#c-cps-warn").hidden = false; loadConnect(); refresh();
+        const r = await api("PUT", "cps/" + encodeURIComponent(my.public_key), body);
+        my.cps = r.cps; changed.cps.add(my.public_key); toast(t("cl.cps_saved"));
+        if (shown(my)) { $("#c-cps-warn").hidden = false; loadConnect(); }
+        refresh();
       } catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); }
       sel.disabled = false;
     };
     const showCustom = () => {
-      const start = c.cps && c.cps.preset === "custom" ? c.cps.values
-        : c.cps ? (info.presets.find((p) => p.id === c.cps.preset) || {}).values || {} : info.server;
+      const start = my.cps && my.cps.preset === "custom" ? my.cps.values
+        : my.cps ? (info.presets.find((p) => p.id === my.cps.preset) || {}).values || {} : info.server;
       custom.hidden = false;
       custom.innerHTML = cpsFields("cc", start) + `<div class="actions" style="margin:-4px 0 14px"><button class="btn sm primary" id="c-cps-apply">${esc(t("cl.cps_apply"))}</button></div>`;
       bindCpsSizes("cc");
@@ -460,41 +537,43 @@ function editClient(pk, section = null) {
     };
   };
   const loadConnect = async () => {
-    const box = $("#c-conn");
-    if (!c.has_config) {
+    const my = d, box = $("#c-conn");
+    if (!my.has_config) {
       box.innerHTML = `<div class="notice">${esc(t("cl.no_config"))}</div>`;
       return;
     }
     box.innerHTML = `<p class="muted">${esc(t("probe.checking"))}</p>`;
     try {
-      const cfg = await api("GET", `users/${encodeURIComponent(pk)}/config`);
+      const cfg = await api("GET", `users/${encodeURIComponent(my.public_key)}/config`);
+      if (!shown(my)) return;
       box.innerHTML = `
         ${cfg.warn_host ? `<div class="notice warn">${esc(t("cl.warn_host"))}</div>` : ""}
         <div class="connect">
           <div class="qr-box">${qrImage(cfg.conf)}</div>
           <div class="connect-actions">
             <button class="btn" id="c-dl">${esc(t("cl.download"))}</button>
-            <button class="btn" id="c-link">${esc(t("cl.copy_link"))}</button>
+            ${cfg.link ? `<button class="btn" id="c-link">${esc(t("cl.copy_link"))}</button>` : ""}
             <button class="btn ghost" id="c-copy">${esc(t("cl.copy_conf"))}</button>
             <details class="small"><summary>${esc(t("cl.show_conf"))}</summary><pre class="code" dir="ltr">${esc(cfg.conf)}</pre></details>
           </div>
         </div>`;
       $("#c-dl").onclick = () => download(cfg.filename, cfg.conf);
-      $("#c-link").onclick = () => copyText(cfg.link);
+      if (cfg.link) $("#c-link").onclick = () => copyText(cfg.link);
       $("#c-copy").onclick = () => copyText(cfg.conf);
-    } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+    } catch (e) { if (shown(my)) box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
   };
+  const drawConnect = () => { $("#c-cps-box").innerHTML = ""; loadHost(); loadCps(); loadConnect(); };
   const showView = () => {
     $$("#c-view button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === view));
     $$(".c-pane").forEach((el) => el.hidden = el.id !== "c-pane-" + view);
     $("#c-save").hidden = view === "connect";
     if (view === "connect" && !$("#c-pane-connect").dataset.loaded) {
       $("#c-pane-connect").dataset.loaded = 1;
-      if (c.has_config) loadCps();
-      loadConnect();
+      drawConnect();
     }
   };
   $$("#c-view button").forEach((b) => b.onclick = () => { view = b.dataset.v; showView(); });
+  drawDevs();
 
   // свои правила клиента — то же окно правила, что на «Маршрутизации» (1.23.0); «Готово» кладёт правило в черновик,
   // сохраняется всё кнопкой окна клиента. Списки, созданные в окне правила, — сразу на сервере: окно клиента закрыли
@@ -503,7 +582,7 @@ function editClient(pk, section = null) {
   $("#modal").addEventListener("close", () => dropNewLists(newLists.splice(0)), { once: true });
   const setRules = (next) => draft.rules.splice(0, draft.rules.length, ...next);
   const openOwn = (i) => ruleWindow(i === null ? { lists: [], outbound: "block", enabled: true, comment: "" } : draft.rules[i], {
-    title: i === null ? t("rw.new") : t("rw.title"), okLabel: t("rw.done"), at: i === null ? draft.rules.length : i, pk,
+    title: i === null ? t("rw.new") : t("rw.title"), okLabel: t("rw.done"), at: i === null ? draft.rules.length : i, pk: c.id,
     ok: (nr, made) => { setRules(withRule(draft.rules, i, nr)); newLists.push(...made); drawMode(); },
     del: i === null ? null : { i, fn: () => { draft.rules.splice(i, 1); drawMode(); } },
   });
@@ -521,7 +600,7 @@ function editClient(pk, section = null) {
       if (el.innerHTML !== html) el.innerHTML = html;
     });
   };
-  api("GET", "rule-traffic/" + encodeURIComponent(pk)).then((r) => {
+  api("GET", "rule-traffic/" + encodeURIComponent(c.id)).then((r) => {
     ruleAt = r.assign || {};
     if (r.state === "ok") ruleTr = r.rules || {};
     fillOwn();
@@ -531,11 +610,11 @@ function editClient(pk, section = null) {
     $$("#c-mode button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === draft.rules_mode));
     const box = $("#c-rules");
     if (draft.rules_mode === "inherit") {
-      box.innerHTML = S.routing.rules.some((r) => ruleFor(r, proto)) ? rulesSummary(S.routing.rules, "c", proto) + elseLine
+      box.innerHTML = S.routing.rules.some((r) => ruleForAny(r, c.ps)) ? rulesSummary(S.routing.rules, "c", c.ps) + elseLine
         : `<p class="muted small">${esc(t("cl.no_global"))}</p>`;
       watchRules(box);
     } else {
-      box.innerHTML = ruleRowsHtml(draft.rules, "c", "", proto) + elseLine + `<button class="btn sm" type="button" id="c-rule-add" style="margin-top:8px">${esc(t("rw.add"))}</button>`;
+      box.innerHTML = ruleRowsHtml(draft.rules, "c", "", c.ps) + elseLine + `<button class="btn sm" type="button" id="c-rule-add" style="margin-top:8px">${esc(t("rw.add"))}</button>`;
       bindRuleRows(box, draft.rules, (next) => { setRules(next); drawMode(); }, openOwn);
       $("#c-rule-add").onclick = () => openOwn(null);
     }
@@ -548,10 +627,12 @@ function editClient(pk, section = null) {
   $("#c-save").onclick = async () => {
     const btn = $("#c-save");
     if (btn.disabled) return;                    // до трёх запросов подряд: второе нажатие — второй набор (П62)
+    const way = clientWay($("#c-out").value, balPicked($("#c-bal")), $("#c-bal-fb").value);
+    if (!way) { view = "route"; showView(); toast(t("rbal.need"), true); return; }
     btn.disabled = true;
     try {
       const name = $("#c-name").value.trim();
-      if (name && name !== c.name) await api("PUT", "users/" + encodeURIComponent(pk), { name });
+      if (name && name !== c.name) await api("PUT", "users/" + encodeURIComponent(c.id), { name });
       const exp = $("#c-exp").value ? Math.floor(new Date($("#c-exp").value + "T23:59:59").getTime() / 1000) : null;
       const q = $("#c-quota").value.trim();
       const per = $("#c-period").value;
@@ -559,35 +640,49 @@ function editClient(pk, section = null) {
       const rd = $("#c-rd").value.trim(), ru = $("#c-ru").value.trim();
       if (exp !== (L.expires || null) || q !== oldQ || per !== (L.period || "month")
           || rd !== String(L.rate_down || "") || ru !== String(L.rate_up || "")) {
-        const r = await api("PUT", "limits/" + encodeURIComponent(pk), { expires: exp, quota_gb: q === "" ? null : q, period: per,
+        const r = await api("PUT", "limits/" + encodeURIComponent(c.id), { expires: exp, quota_gb: q === "" ? null : q, period: per,
           rate_down: rd || null, rate_up: ru || null });
         if (r.enabled) toast(t("toast.client_enabled"));
       }
-      const rr = await api("PUT", "clients/" + encodeURIComponent(pk), {
-        outbound: $("#c-out").value, rules_mode: draft.rules_mode,
+      const rr = await api("PUT", "clients/" + encodeURIComponent(c.id), {
+        ...way, rules_mode: draft.rules_mode,
         rules: draft.rules_mode === "custom" ? draft.rules : [], note: $("#c-note").value.trim() });
       newLists.length = 0;                       // сохранены вместе с правилами клиента
       closeModal(); toast(t("toast.saved_applying")); reconnectToast(rr); refresh();
     } catch (e) { toast(e.message, true); markField(e, document.querySelector("dialog[open]")); }
     finally { btn.disabled = false; }
   };
-  const cOut = $("#c-out");
-  if (cOut) cOut.addEventListener("change", () => { $("#c-out-bind").innerHTML = bindHintHtml(cOut.value); });
-  const reopen = async () => { await refresh(); editClient(pk, "connect"); };
-  bindClientLinks(c, reopen);
+  $("#c-out").addEventListener("change", (e) => {
+    $("#c-bal").hidden = e.target.value !== "balance";
+    $("#c-out-bind").innerHTML = bindHintHtml(e.target.value);
+  });
+  bindBalFields($("#c-bal"));
+  if (bal) { $("#c-out").value = "balance"; $("#c-bal").hidden = false; }
+  const drawLinks = () => {
+    const box = $("#modal .client-links");
+    if (box) box.outerHTML = clientLinks(c);
+    bindClientLinks(c, async () => { await refresh(); editClient(c.id, "connect", d.public_key); });
+  };
+  drawLinks();
   $("#c-toggle").onclick = async () => {
     try {
-      await api("PUT", "users/" + encodeURIComponent(pk), { enabled: !c.enabled });
+      await api("PUT", "users/" + encodeURIComponent(c.id), { enabled: !c.enabled });
       closeModal(); toast(t(c.enabled ? "toast.client_disabled" : "toast.client_enabled")); refresh();
     } catch (e) { toast(e.message, true); }
   };
   $("#c-delete").onclick = async () => {
-    if (!await ask(t("cl.delete_confirm", { name: c.name || c.ip }), { from: $("#c-delete"), ok: t("btn.delete"), danger: true })) return;
+    if (!await ask(t(c.group ? "dv.delete_all" : "cl.delete_confirm", { name: c.name || c.ip }), { from: $("#c-delete"), ok: t("btn.delete"), danger: true })) return;
     try {
-      await api("DELETE", "users/" + encodeURIComponent(pk));
+      await api("DELETE", "users/" + encodeURIComponent(c.id));
       closeModal(); toast(t("toast.client_deleted")); refresh();
     } catch (e) { toast(e.message, true); }
   };
+}
+/** Выход клиента для PUT /api/clients: один выход — или своя балансировка (#93): выходы, «Если все выходы недоступны» и outbound —
+    первый из них. null — балансировка выбрана, а выходов не отмечено */
+function clientWay(out, ids, fb) {
+  if (out !== "balance") return { outbound: out };
+  return ids.length ? { outbound: "up:" + ids[0], balance: ids, balance_fb: fb } : null;
 }
 
 /* Личная ссылка и приглашение в бота — в «Подключении», под QR и кнопками (1.22.0). Обе — по одному ключу:
@@ -608,7 +703,7 @@ function clientLinks(c) {
   </div>`;
 }
 function bindClientLinks(c, reopen) {
-  const pk = c.public_key;
+  const pk = c.id;
   const share = $("#c-share-copy"), bot = $("#c-bot-copy"), renew = $("#c-links-renew");
   if (share) share.onclick = () => copyText(c.share_url);
   if (bot) bot.onclick = () => copyText(c.bot_url);

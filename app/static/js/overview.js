@@ -23,10 +23,11 @@ function defaultLines() {
 }
 function viewOverview() {
   const counts = {}, assigned = {};
-  for (const c of S.clients) {
-    const e = isDirect(c.effective) ? "direct" : c.effective;     // «Напрямую» с любого адреса — одна строка
-    counts[e] = (counts[e] || 0) + 1;
-    assigned[c.default] = (assigned[c.default] || 0) + 1;
+  // по людям: у клиента из устройств выход один, а разные «По умолчанию» их протоколов — по одному разу на каждом (#88)
+  const each = (c, f) => new Set(c.devs.map(f));
+  for (const c of people()) {
+    for (const e of each(c, (d) => (isDirect(d.effective) ? "direct" : d.effective))) counts[e] = (counts[e] || 0) + 1;     // «Напрямую» с любого адреса — одна строка
+    for (const o of each(c, (d) => d.default)) assigned[o] = (assigned[o] || 0) + 1;
   }
   const track = (cls, color, title, meta, side) => `
     <div class="track ${cls}" style="--c:${color}">

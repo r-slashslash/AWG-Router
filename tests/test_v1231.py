@@ -28,7 +28,8 @@ class RowClickTest(unittest.TestCase):
         body = js[js.index("function patchClients("):js.index("function viewClients(")]
         self.assertIn("tr.onclick = clientRowClick", body)
         self.assertNotRegex(js, r"tr\.onclick\s*=\s*\(")          # ни одной стрелки-обработчика строки
-        self.assertRegex(js, r"function clientRowClick\(e\) \{ editClient\(e\.currentTarget\.dataset\.pk\); \}")
+        # ключ — у самой строки: что делать дальше, решает она же (окно клиента, его устройства — этап 3.2, часть 3в)
+        self.assertRegex(js, r"function clientRowClick\(e\) \{\n  const tr = e\.currentTarget, id = tr\.dataset\.pk;")
         # обработчик не вкладывается в функцию: иначе он снова держал бы её область
         self.assertTrue(re.search(r"(?m)^function clientRowClick\(", js))
 

@@ -221,6 +221,30 @@ function schedulePoll() {
   }, Math.min(POLL_MAX_MS, Math.max(POLL_MS, renderCost * POLL_BUSY)));
 }
 
+/* Клиент — человек, а не ключ (#88; этап 3.2, часть 3в). S.clients — ключи: у клиента из нескольких устройств по строке на каждое.
+   people() — клиенты: id — номер «c_…» (у клиента с одним устройством — его ключ; номер — пока оно ждёт правил, доли секунды), devs — строки его устройств по порядку, ps — их
+   протоколы, n — сколько устройств всего (group — их несколько). Общее (выход, правила, срок, лимит, ссылка) у строк одного клиента одно и то же. Всё, где
+   человек видит «клиент», — отсюда; по S.clients — только то, что у каждого ключа своё (адрес, конфиг, путь в «Проверке маршрута») */
+let _people = null;
+function people() {
+  if (_people && _people.of === S.clients && _people.by === S.groups) return _people.list;
+  const G = S.groups || {}, seen = {}, list = [], row = S.groups ? new Map(S.clients.map((c) => [c.public_key, c])) : null;
+  for (const c of S.clients) {
+    const g = c.client && G[c.client];
+    if (!g) list.push({ ...c, id: c.public_key, devs: [c], n: 1, group: false, ps: [c.proto || "awg"] });
+    else if (!seen[c.client]) {
+      const devs = g.devices.map((pk) => row.get(pk)).filter(Boolean), group = g.devices.length > 1;
+      list.push(seen[c.client] = { ...c, ...(group ? { ip: "", cps: null } : {}), id: c.client, name: g.name, enabled: g.enabled, traffic: g.traffic, live: null, devs,
+        n: g.devices.length, group, ps: PROTO_ALL.filter((p) => devs.some((d) => (d.proto || "awg") === p)) });
+    }
+  }
+  _people = { of: S.clients, by: S.groups, list };
+  return list;
+}
+/** клиент по его номеру или ключу любого его устройства */
+const personOf = (id) => people().find((c) => c.id === id || c.devs.some((d) => d.public_key === id));
+const isOnline = (c) => !!(c.enabled && c.live && c.live.handshake && S.now - c.live.handshake < 180);
+
 const LINE_COLORS = 8;
 function upstreamById(id) { return S.upstreams.find((u) => u.id === id); }
 /** адрес сервера выхода: из конфига, а пока идёт по запасному — тот */
@@ -245,11 +269,14 @@ function exitName(v, ps) {
 
 /** правило действует на клиентов протокола (этап 3.1, Р14): «для кого» не выбрано — на всех */
 const ruleFor = (r, p) => !r.protos || r.protos.includes(p);
+/** … хоть на одно устройство клиента: ps — протоколы его устройств (один или список) */
+const ruleForAny = (r, ps) => [].concat(ps).some((p) => ruleFor(r, p));
 /** Свои правила клиента начинаются с копии общих — без месячного лимита и ограничения скорости (1.24.0): у общего
     правила они на всех его клиентов вместе, а у копии были бы свои, отдельные — клиент выпал бы из общего предела.
-    proto — протокол клиента: только те правила, что на него действовали (этап 3.1), и без «для кого» — клиент один */
+    proto — протокол клиента (или протоколы его устройств): только те правила, что на него действовали (этап 3.1), и без «для кого» —
+    клиент один */
 function copyRules(rules, proto = "awg") {
-  return structuredClone(rules).filter((r) => ruleFor(r, proto)).map((r) => {
+  return structuredClone(rules).filter((r) => ruleForAny(r, proto)).map((r) => {
     for (const k of ["quota", "quota_gb", "quota_action", "quota_hit", "quota_warned", "rate_down", "rate_up", "protos"]) delete r[k];
     return r;
   });
@@ -286,9 +313,11 @@ function effChip(eff, wanted, proto = "awg") {
   }
   return outChip(val, "", ps);
 }
-function outOptions(selected, { inherit = null, exclude = null, block = true, ps = undefined } = {}) {
+/** balance — в выборе есть «Балансировка» (у клиента, #93); выбрана она — selected === "balance" */
+function outOptions(selected, { inherit = null, balance = false, exclude = null, block = true, ps = undefined } = {}) {
   const opts = [];
   if (inherit !== null) opts.push(["inherit", inherit]);
+  if (balance) opts.push(["balance", t("bal.option")]);
   // «Напрямую» — у каждого исходящего адреса своё, основной первым (1.25.0); неработающий — серый
   opts.push(...directOptions(selected, ps));
   for (const u of S.upstreams) if ("up:" + u.id !== exclude) opts.push(["up:" + u.id, u.name]);   // просто имя выхода: «Выход: Германия»
@@ -311,6 +340,15 @@ function defOf(p) {
   const r = ownRoute(p) || S.routing, b = r.balance || {};
   return { default: r.default, balance: { on: !!b.on, skip: b.skip || [] } };
 }
+/** «По умолчанию «…»» в выборе выхода клиента: балансировка так и названа, а не именем её запасного выхода (#93); у устройств разных
+    протоколов «По умолчанию» разные — через запятую */
+const inheritLabel = (ps) => t("out.inherit_now", { exit: [...new Set(ps.map((p) => {
+  const d = defOf(p);
+  return d.balance.on ? t("bal.option") : exitName(d.default, [p]);
+}))].join(sep("list")) });
+/** выбор клиента для списка выходов: своя балансировка (#93) или один выход */
+const ownBal = (policy) => ((policy && policy.balance) || []).length > 0;
+const clientOut = (policy) => (ownBal(policy) ? "balance" : policy.outbound || "inherit");
 /** балансировка «По умолчанию» протокола: рабочие выходы и сколько его клиентов на каждом */
 const balOf = (p) => ((S.balance || {}).protos || {})[p] || { members: [], clients: {} };
 /** сколько клиентов на выходе по балансировкам «По умолчанию» всех строк; ни в одной его нет — null */
@@ -387,12 +425,14 @@ function ruleWhat(r) {
 /** строки правил политики: слева — что ловит правило (его списки), справа — выход. Выключенное правило —
  *  серое и зачёркнутое, со своим номером */
 /** Список правил словами. tr = "c" — с местами для трафика клиента по правилам (окно клиента, 1.24.0). proto — только
-    правила, что действуют на клиентов протокола (окно клиента, этап 3.1): номера — как на «Маршрутизации», без пометок */
+    правила, что действуют на клиентов протокола (окно клиента, этап 3.1): номера — как на «Маршрутизации», без пометок; у клиента
+    из устройств разных протоколов — их список: пометка у правила, которое действует не на все его устройства */
 function rulesSummary(rules, tr = "", proto = null) {
-  if (!rules.some((r) => !proto || ruleFor(r, proto))) return `<p class="muted small" style="margin:0">${esc(t("ov.no_rules"))}</p>`;
+  const ps = proto && [].concat(proto);
+  if (!rules.some((r) => !ps || ruleForAny(r, ps))) return `<p class="muted small" style="margin:0">${esc(t("ov.no_rules"))}</p>`;
   return `<ol class="summary rule-sum">${rules.map((r, i) => {
-    if (proto && !ruleFor(r, proto)) return "";
-    const n = r.lists.length, tag = proto ? "" : onlyTag(r);
+    if (ps && !ruleForAny(r, ps)) return "";
+    const n = r.lists.length, tag = ps && ps.every((p) => ruleFor(r, p)) ? "" : onlyTag(r);
     const cls = [r.enabled === false ? "off" : "", n > 1 ? "many" : "", n > 2 ? "three" : "", openRules.has(r.id) ? "open" : ""]
       .filter(Boolean).join(" ");
     const name = ruleOwnName(r);
@@ -404,7 +444,7 @@ function rulesSummary(rules, tr = "", proto = null) {
       .map(([k, ls]) => `<div class="small warn-text rule-warn">⚠ ${th(k, { lists: names(ls) })}</div>`).join("");
     return `<li class="${cls}"${r.enabled === false ? ` title="${esc(t("rl.off"))}"` : ""}>
       <span class="rule-n">${esc(fmtNum(i + 1))}.</span>${name || tag ? `<div class="rule-name">${name ? `<bdi>${esc(name)}</bdi>` : ""}${tag}</div>` : ""}
-      <div class="rule-row"><span class="rule-what">${ruleWhat(r)}</span><span class="rule-dash" aria-hidden="true">—</span>${ruleOutChip(r, proto ? [proto] : r.protos)}${r.balance && r.balance.length && tr === "c" ? `<span class="small muted nowrap" data-rbal-c="${esc(r.id)}"></span>` : ""}${tr === "c" ? `<span class="small muted rule-tr" data-rtr-c="${esc(r.id)}"></span>` : ""}</div>${warn}</li>`;
+      <div class="rule-row"><span class="rule-what">${ruleWhat(r)}</span><span class="rule-dash" aria-hidden="true">—</span>${ruleOutChip(r, ps ? ps.filter((p) => ruleFor(r, p)) : r.protos)}${r.balance && r.balance.length && tr === "c" ? `<span class="small muted nowrap" data-rbal-c="${esc(r.id)}"></span>` : ""}${tr === "c" ? `<span class="small muted rule-tr" data-rtr-c="${esc(r.id)}"></span>` : ""}</div>${warn}</li>`;
   }).join("")}</ol>`;
 }
 /* Телефон: выход правила не влез в строку рядом со списками — показываем один список и «+N» (не влез и тогда —
@@ -711,14 +751,14 @@ function renderTitle() {
 function renderStatus() {
   renderTitle();
   const tg = S.target;
-  const online = S.clients.filter((c) => c.live && c.live.handshake && S.now - c.live.handshake < 180).length;
+  const online = people().filter((c) => c.devs.some(isOnline)).length;
   renderBrandTraffic();
   // состояние: причина ошибки — во всплывающей подсказке, подробности — в полосах под шапкой (по нажатию)
   const [kind, label, hint] = headerState();
   const problem = kind === "bad";
   $("#status").innerHTML = `<span class="state${problem ? " state-bad" : ""}" id="state" title="${esc(hint || "")}"><span class="dot ${kind === "busy" ? "warn" : kind}"></span><b>${esc(label)}</b></span>`
     + sysmonHtml()   // порядок: статус → ресурсы сервера → клиенты
-    + (tg ? `<span>${esc(t("n.clients", { n: S.clients.length }) + sep("phrase") + t("status.online", { n: online }))}</span>` : "");
+    + (tg ? `<span>${esc(t("n.clients", { n: people().length }) + sep("phrase") + t("status.online", { n: online }))}</span>` : "");
   // подробности ошибки — полосой сверху; о сервере, который лежит, говорит вкладка «Сервер»
   if (problem) $("#state").onclick = () => statusProblem() ? window.scrollTo({ top: 0, behavior: "smooth" }) : goTab("server");
   // новая версия: метка в строке состояния (видна и на телефоне) и точка на вкладке «Система»
