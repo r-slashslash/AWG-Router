@@ -79,6 +79,13 @@ out.sort(); print("%.2f %.2f" % (out[len(out) // 2], out[-1]))
         big = page(1, 20_000_000, 3).communicate(timeout=100)[0].strip()
         d = down(1, 16, 3); time.sleep(1); b = page(30, 100_000, 12).communicate(timeout=100)[0].strip(); m = rcv(); r = val(d)
         print(f"{os.path.basename(CODE):5} {','.join(OPT) or '-':12} LOW {LOW} до прокси {2*float(PMS):.0f} мс, вкладок {n}: страница одна (середина/худшая) {a} с; 20 МБ {big} с; рядом с загрузкой {b} с, загрузка {r.get('mbps')} Мбит/с; сжато/МБ {m}", flush=True)
+    if SCN.startswith("crowd"):         # crowd:N — N загрузок разом: всего Мбит/с на 1–5-й и на 6–16-й секунде, худшая и лучшая
+        n = int(SCN.partition(":")[2]); out = []
+        for r in range(int(E("REP", "3"))):
+            a = json.loads(down(n, 4, 1).communicate(timeout=60)[0]); time.sleep(1.5)
+            d = down(n, 10, 6); time.sleep(11); t = rcv(); b = json.loads(d.communicate(timeout=60)[0]); time.sleep(1.5)
+            out.append(f"{a['mbps']:.0f} / {b['mbps']:.0f} ({b['lo']:.1f}–{b['hi']:.1f}; сжато {t[0]}, {t[1]} МБ)")
+        print(f"{os.uname().release.split('-')[0]:8} {os.path.basename(CODE):5} {','.join(OPT) or '-':8} LOW {LOW} до прокси {2*float(PMS):.0f} мс, {n} загрузок разом, Мбит/с на 1–5 с / 6–16 с: {' | '.join(out)}", flush=True)
     if SCN.startswith("with"):          # with:N[:KB] — страница из N соединений и в ту же секунду долгая загрузка (видео на той же странице); повторить REP раз
         a = SCN.split(":"); n, kb = int(a[1]), int(a[2]) if len(a) > 2 else 100
         got = []
