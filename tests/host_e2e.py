@@ -1052,6 +1052,7 @@ def wg_exit_host(eng, st, passes):
     exit_srv.reverse_exits(check, eng, passes, SITE_NS, S_DIRECT, {"awg": (AC_NS, "awgc"), "wg": (WC_NS, "wgc")})
     exit_srv.dial_clients(check, eng, passes, SITE_NS, S_DIRECT)
     exit_srv.devices(check, eng, passes, SITE_NS, S_DIRECT, {"awg": (AC_NS, "awgc"), "wg": (WC_NS, "wgc")}, HOST2)
+    exit_srv.new_devices(check, eng, passes, SITE_NS, S_DIRECT)
     was = st.snapshot()
     up = lambda s: next(u for u in s["upstreams"] if u["id"] == "ue2e")  # noqa: E731
     try:
