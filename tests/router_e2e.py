@@ -41,6 +41,8 @@ from app import config, nftgen, routernet, shaping, system  # noqa: E402
 from app.engine import Engine  # noqa: E402
 from app.engine.common import RUN_DIR  # noqa: E402
 
+import exit_srv  # noqa: E402
+
 NS = ["cli", "inp", "rtr", "inet", "up1", "lnk", "wcl", "wgi"]
 LAY = routernet.layout("10.255.255.240/28")
 SUBNET = "10.8.1.0/24"
@@ -1034,8 +1036,8 @@ def speed_by_proto(kind, e, t):
     e.clients = [{"ip": "10.8.1.2", "public_key": "A", "proto": "awg"}, {"ip": "10.8.2.2", "public_key": "W", "proto": "wg"}]
     e.shape_state, e._shape, e._shape_key, e._shape_retry = None, {}, None, 0.0
 
-    def shape(awg=None, wg=None, limits=None):
-        s = {"settings": {"shaping": awg} if awg else {}, "limits": limits or {}, "upstreams": []}
+    def shape(awg=None, wg=None, limits=None, *ivan):
+        s = {"settings": {"shaping": awg} if awg else {}, "limits": limits or {}, "upstreams": [], "devices": {k: {"of": "c_ivan"} for k in ivan}}
         if wg:
             s["settings"]["wg"] = {"shaping": wg}
         e._sync_shaping(t, s)
@@ -1059,6 +1061,25 @@ def speed_by_proto(kind, e, t):
     near("адрес подсети WireGuard без своего класса (10.8.2.3) — в ветке WireGuard", speed("wcl", "10.8.2.3"), 3)
     shape(None, {"down": 3}, {"W": {"rate_down": 1.5}})
     near("личный лимит клиента WireGuard 1,5 внутри его общего 3", speed("wcl"), 1.5)
+    # клиент из двух устройств на разных протоколах (#88; этап 3.2, часть 3б): предел один, качает одно или оба
+    hold = subprocess.Popen(["ip", "netns", "exec", "rtr", "sleep", "600"])
+    e._split_rd, was = (None, None, 0.0), getattr(t, "pid", None)
+    t.pid = hold.pid
+    try:
+        shape(None, None, {"c_ivan": {"rate_down": 5, "rate_up": 4}}, "A", "W")
+        with exit_srv.Shares(e, t):
+            near("клиент из двух устройств, предел 5: качает один телефон", speed(), 5, 0.6)
+            time.sleep(1)
+            for up, want in ((False, 5), (True, 4)):
+                res = {}
+                th = [threading.Thread(target=lambda n=n, ip=ip: res.__setitem__(n, speed(n, ip, up))) for n, ip in (("cli", "10.8.1.2"), ("wcl", "10.8.2.2"))]
+                [x.start() for x in th]
+                [x.join() for x in th]
+                near(f"…{'отдают' if up else 'качают'} оба ({res}) — вместе", round(sum(res.values()), 2), want, 0.6, 1.25)
+                check("…и ни одно не осталось без своей доли", min(res.values(), default=0) >= want * 0.2, res)
+    finally:
+        t.pid = was
+        hold.kill()
     shape(None, {"up": 4})
     near("отдача WireGuard 4 (ifb на входе связи маршрутизатора, ветка по подсети)", speed("wcl", "10.8.2.2", up=True), 4)
     a = speed("cli", "10.8.1.2", up=True)

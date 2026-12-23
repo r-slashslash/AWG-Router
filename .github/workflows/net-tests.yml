@@ -5,6 +5,7 @@
 #   tests/domains_socks_e2e.py — выход SOCKS5 (socksout.py) и правила по доменам (sniproxy);
 #   tests/test_v127_s31f.py    — дорога выхода SOCKS5 в ядре: настоящие правила и проход движка (юнит-тест, но от root);
 #   tests/test_v127_s31j.py    — выход AmneziaWG или WireGuard упал или вернулся: что с открытыми соединениями (так же);
+#   tests/test_v127_s32d.py    — очереди клиента из нескольких устройств: смена доли на ходу и счёт (юнит-тест, но от root);
 #   tests/shaping_e2e.py       — ограничение скорости (tc: клиенты, все вместе, выходы) и балансировка
 #                                (открытое соединение остаётся на прежнем выходе);
 #   tests/router_e2e.py        — режим контейнера 1.27.0 в пространствах имён: входы AmneziaWG и WireGuard (страж) →
@@ -71,7 +72,8 @@ jobs:
       # копия этой версии в коде прошлого выпуска (1.27.0, С16: откат на прошлую версию с копией этой): настоящий код
       # последнего выпуска, кроме этой версии (tests/test_v127_backup.py, PrevReleaseTest; пропуск здесь — ошибка); с ним же —
       # «вперёд, назад и снова вперёд» на одном файле состояния (tests/test_v127_ch8.py, OnceCopiedTest; правила и «По
-      # умолчанию» протоколов — tests/test_v127_s31b.py, DowngradeTest)
+      # умолчанию» протоколов — tests/test_v127_s31b.py, DowngradeTest; клиенты из
+      # нескольких устройств и своя балансировка клиента — tests/test_v127_s32c.py, tests/test_v127_s32d.py)
       - name: The previous release reads this version's backup and state
         if: ${{ !cancelled() }}      # и после красного шага выше: один упавший тест не прячет эту проверку (Щ0.01)
         run: |
@@ -84,7 +86,9 @@ jobs:
           git archive "$prev" | tar -x -C "$RUNNER_TEMP/prev"
           set -o pipefail
           AWGR_PREV_SRC="$RUNNER_TEMP/prev" AWGR_TEST_PREV=1 python -W always::ResourceWarning -m unittest \
-            tests.test_v127_backup.PrevReleaseTest tests.test_v127_ch8.OnceCopiedTest tests.test_v127_s31b.DowngradeTest -v 2>&1 | tee "$RUNNER_TEMP/prev.log"
+            tests.test_v127_backup.PrevReleaseTest tests.test_v127_ch8.OnceCopiedTest tests.test_v127_s31b.DowngradeTest \
+            tests.test_v127_s32c.RealPreviousReleaseTest tests.test_v127_s32c.PrevBackupTest tests.test_v127_s32d.OwnBalancePrevTest \
+            -v 2>&1 | tee "$RUNNER_TEMP/prev.log"
 
       # QUIC клиента и сервера есть в OpenSSL 3.5+ образа панели, а не в системной libssl машины GitHub: DoH по HTTP/3
       # (tests/test_doh_http.py, H3Test) — в самом базовом образе из Dockerfile; пропуск там — ошибка (AWGR_TEST_H3)
@@ -157,10 +161,12 @@ jobs:
         if: always()
         run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/wg_compat_e2e.py
 
-      - name: The roads of exits in the kernel (test_v127_s31f.py, test_v127_s31j.py, test_v127_shch2.py)
+      - name: The roads of exits and the queues in the kernel (test_v127_s31f.py, test_v127_s31j.py, test_v127_shch2.py, test_v127_s32d.py)
         # 1.27.0, этап 3.1: правила панели и проход движка, клиент в своей сети, программа socksout.py, прокси — без Docker
         if: always()
-        run: sudo env PATH="$PATH" "$(which python)" -m unittest tests.test_v127_s31f tests.test_v127_s31j tests.test_v127_shch2.RealTest -v
+        run: >-
+          sudo env PATH="$PATH" "$(which python)" -m unittest tests.test_v127_s31f tests.test_v127_s31j tests.test_v127_shch2.RealTest
+          tests.test_v127_s32d.KernelTest -v
 
       - name: Server outgoing addresses (addrs_e2e.py)
         # 1.25.0: «Напрямую — адрес», защита, выходы AWG и SOCKS5 со второго адреса
