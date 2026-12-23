@@ -380,9 +380,11 @@ class Exit:
 
 
 def kernel_log():
-    r = sh("docker", "logs", "--since", "5m", "awg-router", check=False)
-    out = [x for x in (r.stdout + r.stderr).split("\n") if not re.search(r'"(GET|POST|PUT|DELETE) ', x)]
-    print("  --- panel log\n  " + "\n  ".join(re.sub(r"(\d{1,3}\.){3}\d{1,3}", "<ip>", x)[:220] for x in out[-25:]), flush=True)
+    try:
+        ev = state()["events"][:14]
+    except Exception as e:  # noqa: BLE001
+        ev = [str(e)]
+    print("  --- events\n  " + "\n  ".join(re.sub(r"(\d{1,3}\.){3}\d{1,3}", "<ip>", json.dumps(x, ensure_ascii=False))[:260] for x in ev), flush=True)
 
 
 # ---------------------------------------------------------------- проверки
@@ -429,7 +431,7 @@ def W_(*src, **over):
     return {"*": set(src), **{k: set(v) for k, v in over.items()}}
 
 
-NONE = W_()
+NONE = W_(d=["D"])         # имена заблокированного идут «Напрямую» — так решено (#65): «все серверы DNS в блоке — с самого сервера»
 
 
 def change(what, devs, act, before, after, secs=60, hold=4):
@@ -547,8 +549,8 @@ def basic():
         time.sleep(4)
         srcs = {e[3] for e in seen.of({d.tag for d in T.ve}, time.time() - 4)}
         res(ok is not None and len(srcs) == 1, "own balancing: both devices — through one and the same exit", f"{ok}s {srcs}")
-    v = bad(T.bo, NONE, t0 - 30) + bad(T.iv, plus(E1, D), 0)
-    res(not v, "from the first packet: Block — nothing; own exit — nothing but it and what was before it was set", tally(v)[:300])
+    v = bad(T.bo, NONE, t0) + bad(T.iv, E1, t0)
+    res(not v, "all that time: Block — nothing; own exit — nothing but it", tally(v)[:300])
     st = state()
     note(f"groups: {[(g['name'], len(g['devices'])) for g in st['groups'].values()]}, rows {len(st['clients'])}")
 

@@ -90,4 +90,4 @@ jobs:
         if: always()
         run: |
           sudo tail -n 30 /root/dv/site.err 2>/dev/null
-          for c in awg-router awg-router-net amnezia-awg2 awg-router-wg awg-router-socks; do echo "== $c"; sudo docker logs --tail 40 $c 2>&1 | grep -vE '"(GET|POST|PUT|DELETE) ' | cut -c1-200 | tail -n 25; done
+          for c in awg-router awg-router-net amnezia-awg2 awg-router-wg awg-router-socks; do echo "== $c"; sudo docker inspect -f '{{.State.Status}} {{.RestartCount}}' $c; done; sudo tail -n 60 /opt/awg-router/data/*.log 2>/dev/null | cut -c1-200

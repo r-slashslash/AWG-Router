@@ -102,12 +102,15 @@ def vpn(dns):
         with socket.create_connection((SITE, 5354), 2) as s:
             s.settimeout(2)
             out("l", "OPEN")
-            while True:
+            miss = 0
+            while miss < 3:                     # приложение: молчит 6 с — открыть заново
                 s.sendall(num("l").encode() + b"\n")
                 try:
                     d = s.recv(200)
+                    miss = 0
                 except socket.timeout:
                     out("l", "-")
+                    miss += 1
                     continue
                 if not d:
                     return "END"
@@ -174,12 +177,15 @@ def socks(addr, login, pw):
         s, _ = hello(addr, login, pw, 1, SITE, 5354)
         with s:
             out("l", "OPEN")
-            while True:
+            miss = 0
+            while miss < 3:
                 s.sendall(num("l").encode() + b"\n")
                 try:
                     d = s.recv(200)
+                    miss = 0
                 except socket.timeout:
                     out("l", "-")
+                    miss += 1
                     continue
                 if not d:
                     return "END"
