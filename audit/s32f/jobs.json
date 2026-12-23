@@ -1,0 +1,11 @@
+[
+ {"id": "try", "mode": "container", "inst": "new", "dv": "basic,paths"},
+ {"id": "c24", "mode": "container", "inst": "upd", "dv": "basic,paths,newdev,proto,moves,speed,quota,restarts,backup,back,basic"},
+ {"id": "h24", "mode": "host", "inst": "upd", "dv": "basic,paths,newdev,proto,moves,speed,quota,restarts,backup,back,basic"},
+ {"id": "c24n", "mode": "container", "inst": "new", "dv": "basic,falls,newdev,proto,moves"},
+ {"id": "h24n", "mode": "host", "inst": "new", "dv": "basic,falls,newdev,proto,moves"},
+ {"id": "c22d20", "mode": "container", "inst": "upd", "os": "ubuntu-22.04", "docker": "20.10", "dv": "basic,paths,newdev,proto,moves,speed,quota,restarts,backup,back,basic"},
+ {"id": "c22d28", "mode": "container", "inst": "upd", "os": "ubuntu-22.04", "docker": "28.", "dv": "basic,paths,newdev,proto,moves,speed,quota,restarts,backup,back,basic"},
+ {"id": "h22d20", "mode": "host", "inst": "upd", "os": "ubuntu-22.04", "docker": "20.10", "dv": "basic,paths,newdev,proto,moves,speed,quota,restarts,backup,back,basic"},
+ {"id": "h22d28", "mode": "host", "inst": "upd", "os": "ubuntu-22.04", "docker": "28.", "dv": "basic,paths,newdev,proto,moves,speed,quota,restarts,backup,back,basic"}
+]
