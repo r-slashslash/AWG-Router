@@ -50,7 +50,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(contains(github.event.head_commit.message, 'probe:') && '["ubuntu-24.04"]' || '["ubuntu-24.04", "ubuntu-22.04"]') }}
-        what: ${{ fromJSON(contains(github.event.head_commit.message, 'probe:') && '["probe-new1", "probe-new2", "probe-new3", "probe-new4", "probe-new5", "probe-new6"]' || '["crowd-new", "crowd-old", "sni"]') }}
+        what: ${{ fromJSON(contains(github.event.head_commit.message, 'probe:') && '["probe-new1", "probe-new2", "probe-new3", "probe-new4", "probe-new5", "probe-new6"]' || '["crowd-new", "crowd-old", "sni-new", "sni-old", "crowd-new2", "sni-new2"]') }}
     name: ${{ matrix.what }} ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -72,9 +72,9 @@ jobs:
           go() { sudo env ONECPU=1 SYSMEM="9825 13101 19650" LINK=wg "$@" bash audit/s31/job.sh shch2-mem || true
                  sudo umount /tmp/s31root/proc /tmp/s31root/tmp/s31 "/tmp/s31root/$PWD" || true; sudo rm -rf /tmp/s31root; }
           case "$WHAT" in
-            crowd-*) [ "$WHAT" = crowd-old ] && export CODE="$PWD/old127" || export CODE="$PWD"
-              for c in 30 60 100 30 60 100; do go CODE="$CODE" CROWD=$c CROWDHOW="stuck,paused" SMALLBUF=2 ROADS=40/20 GROUPS31=slow PROGS=new; done
-              for c in 300; do go CODE="$CODE" CROWD=$c CROWDHOW="stuck,vanished" SMALLBUF=3 ROADS=40/20 GROUPS31=slow PROGS=new; done
+            crowd-*|sni-*) case "$WHAT" in *-old) export CODE="$PWD/old127" ;; *) export CODE="$PWD" ;; esac
+              p=new; [ "${WHAT%%-*}" = sni ] && p=sni
+              for c in 30 60 100 30 60 100 30 60 100 30 60 100; do go CODE="$CODE" CROWD=$c CROWDHOW="paused" SMALLBUF=2 ROADS=40/20 GROUPS31=slow PROGS=$p; done
               ;;
             probe-*) [ "$WHAT" = probe-old ] && export CODE="$PWD/old127" || export CODE="$PWD"
               for c in 60 100 60 100; do go PARTS=0.3 CROWD=$c CROWDHOW="paused" SMALLBUF=2 ROADS=40/20 GROUPS31=slow PROGS=sni; done
@@ -82,5 +82,4 @@ jobs:
               for d in "$PWD" "$PWD/old127"; do echo "CODEDIR $d"; go CODE="$d" SMALLBUF=3 ROADS=40/20,120/20 MEMK=8,32,100 GROUPS31=mem PROGS=new; done ;;
             down-*) [ "$WHAT" = down-old ] && export CODE="$PWD/old127" || export CODE="$PWD"
               for i in 1 2; do go CODE="$CODE" SMALLBUF=3 ROADS=40/20,120/20 MEMK=8,32,100,300 GROUPS31=mem PROGS=new; done ;;
-            sni) for c in 30 60 100 30 60 100; do go CROWD=$c CROWDHOW="stuck,paused" SMALLBUF=2 ROADS=40/20 GROUPS31=slow PROGS=sni; done ;;
           esac

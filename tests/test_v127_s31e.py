@@ -1565,7 +1565,7 @@ class CeilingTest(unittest.TestCase):
         s.sets.clear()
         self.c.tight[(s, 1)] = 5
         self.c._free(s, 0, MB)
-        self.assertEqual(s.sets, [(0, MB), ("lock", 1), ("lowat", MB), ("lowat", 1)])      # порог чтения: окно раздвинет само ядро (Э1.06)
+        self.assertEqual(s.sets, [(0, MB), ("lock", 1)])
 
     def test_old_kernel_and_no_rights(self):
         s = Sk(force=False, lock=False)

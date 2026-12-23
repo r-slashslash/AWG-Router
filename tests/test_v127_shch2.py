@@ -759,7 +759,7 @@ class CrowdTest(unittest.TestCase):
         self.tick([(c, 1_000_000) for c in cs[:30]] + [(c, 9_000_000) for c in cs[30:]], n=20)
         self.assertEqual([c.socks[1].sets for c in cs], [[(0, 300_000)]] * 30 + [[]] * 30)
         self.tick([(cs[0], 9_000_000)] + [(c, 1_000_000) for c in cs[1:]])
-        self.assertEqual(cs[0].socks[1].sets[-3], ("lock", 0))
+        self.assertEqual(cs[0].socks[1].sets[-1], ("lock", 0))
         self.setUp()
         cs = [self.con(300_000) for _ in range(20)]
         self.tick([(c, 1_000_000) for c in cs], n=20)
@@ -793,7 +793,7 @@ class CrowdTest(unittest.TestCase):
         c, s = self.small()
         cs = [self.con() for _ in range(60)]
         self.tick([(c, s.buf[0] / 2 / 0.02), *((x, 200_000) for x in cs)], n=6)
-        self.assertEqual((s.buf[0], s.sets[-3], (s, 0) in self.c.tight), (131_072, ("lock", 0), False))
+        self.assertEqual((s.buf[0], s.sets[-1], (s, 0) in self.c.tight), (131_072, ("lock", 0), False))
 
     def test_given_back_on_account_of_what_is_free(self):
         """Шестьдесят начали разом, окно мешает каждому: отпущенное ядро растит вдвое за оборот, и все вместе набрали бы 80 МБ. Отпущены —

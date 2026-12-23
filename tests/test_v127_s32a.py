@@ -18,7 +18,7 @@ os.environ.setdefault("PANEL_PASSWORD", "test-password")
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path[:0] = [ROOT, os.path.join(ROOT, "tests")]
 
-from app import awgserver, config, nftgen, routernet, socksout as so, system  # noqa: E402
+from app import awgserver, config, nftgen, routernet, socksout as so, system, tcpmem  # noqa: E402
 from app.engine import share  # noqa: E402
 
 import test_v127_s31e as e31  # noqa: E402
@@ -57,6 +57,8 @@ if t._back(b):
     assert t._set(b, 0, was // 2) and t._size(b, 0) == was // 2
     t.tight[(b, 0)] = was
     t._free(b, 0, was)
+    assert t._size(b, 0) == was
+    t._widen(b, was)
     top = int(open("/proc/sys/net/ipv4/tcp_rmem").read().split()[2])
     print(was, t._size(b, 0), min(2 * was, top), b.getsockopt(socket.SOL_SOCKET, socket.SO_RCVLOWAT), b.getsockopt(socket.SOL_SOCKET, tcpmem.SO_BUF_LOCK))
 for s in (a, b, c):
@@ -68,6 +70,68 @@ for s in (a, b, c):
         self.assertEqual((low, lock), (1, 0))
         self.assertGreaterEqual(now, want)
         self.assertGreater(now, was)
+
+
+class CrowdIsOverTest(shch2.CrowdTest):
+    """Э1.06, когда раздвигать: отпущенные в тесноте растут по-прежнему сами — все разом они съели бы память, стоит приложениям встать на
+    паузу (Щ2.17; стенд: у остальных 46–140 Мбит/с вместо 400), — а кончилась теснота, раздвигает ядро, один раз."""
+
+    def freed(self, **kw):
+        cs = [self.con(300_000, **kw) for _ in range(60)]
+        self.tick([(c, 1_000_000) for c in cs], n=20)
+        self.tick([(cs[0], 9_000_000)] + [(c, 1_000_000) for c in cs[1:]])
+        return cs, cs[0].socks[1]
+
+    def test_not_in_a_crowd_but_right_after(self):
+        cs, s = self.freed()
+        self.assertEqual((s.sets[-1], self.c.thin), (("lock", 0), {s}))
+        self.tick([(cs[0], 9_000_000)] + [(c, 1_000_000) for c in cs[1:]], n=5)
+        self.assertNotIn("lowat", [x[0] for x in s.sets])
+        s.sets.clear()
+        for c in cs[2:]:
+            c.closed = True
+            self.c.forget(c)
+        self.tick([(c, 9_000_000) for c in cs[:2]], n=20)
+        self.assertEqual(s.sets, [("lowat", 300_000), ("lowat", 1)])
+        self.assertFalse(self.c.thin)
+
+    def test_not_while_memory_is_short(self):
+        """Соединений немного, но память заняли другие: раздвигать нечем — после."""
+        cs, s = self.freed()
+        s.sets.clear()
+        for c in cs[2:]:
+            c.closed = True
+            self.c.forget(c)
+        self.used, cs[1].socks[0].w = 500 * tcpmem.PAGE * 1000, 30 * e31.MB
+        self.tick([(c, 1_000_000) for c in cs[:2]])
+        self.assertIsNotNone(self.c.L)
+        self.assertEqual((s.sets, self.c.thin), ([], {s}))
+        self.used, cs[1].socks[0].w = None, 0
+        self.tick([(c, 1_000_000) for c in cs[:2]], n=3)
+        self.assertIn(("lowat", 1), s.sets)
+
+    def test_closed_is_forgotten(self):
+        cs, s = self.freed()
+        self.c.forget(cs[0])
+        self.assertFalse(self.c.thin)
+
+    def test_few_at_once(self):
+        """Соединений немного — отпущенное раздвигается сразу; очередь отправки — никогда; ядро до 5.14 не трогаем."""
+        for lock, want in ((True, [(0, 64_000), ("lock", 0), ("lowat", 64_000), ("lowat", 1)]), (False, [(0, 64_000)])):
+            s = e31.Sk(rb=32_000, lock=lock)
+            self.setUp()
+            self.c.tight = {(s, 0): 64_000}
+            self.c._fit(s, 0, 0, 32_000, tcpmem.INF, tcpmem.INF)
+            self.assertEqual(s.sets, want)
+        s = e31.Sk(sb=32_000)
+        self.c.tight = {(s, 1): 64_000}
+        self.c._fit(s, 1, 0, 32_000, tcpmem.INF, tcpmem.INF)
+        self.assertEqual(s.sets, [(1, 64_000), ("lock", 0)])
+
+
+# от прежнего — только заготовки, а не его же проверки ещё раз
+for _n in unittest.TestLoader().getTestCaseNames(shch2.CrowdTest):
+    setattr(CrowdIsOverTest, _n, None)
 
 
 class SeenTest(unittest.TestCase):
