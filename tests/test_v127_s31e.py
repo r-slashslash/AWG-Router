@@ -1402,6 +1402,9 @@ class Sk:
                 raise OSError(errno.ENOPROTOOPT, "x")
             self.sets.append(("lock", v))
             return
+        if opt == socket.SO_RCVLOWAT:
+            self.sets.append(("lowat", v))
+            return
         if opt in tcpmem.SO_FORCE:
             if not self.force:
                 raise OSError(errno.EPERM, "x")
@@ -1514,7 +1517,7 @@ class CeilingTest(unittest.TestCase):
         s.r = 1000
         step(20, 5 * MB)
         self.assertEqual(s.buf[0], 6 * MB)
-        self.assertEqual(s.sets[-1], ("lock", 0))
+        self.assertEqual(s.sets[-3], ("lock", 0))
 
     def test_queue_that_empties_is_not_spare(self):
         """Очередь бывает большой, но и пустеет: она работает, трогать её нельзя; и у быстрого клиента — тоже."""
@@ -1607,7 +1610,7 @@ class CeilingTest(unittest.TestCase):
         self.c.add(c)
         self.assertEqual(self.todo[0][0], tcpmem.SOON)
         self.tick(c)
-        self.assertEqual((s.sets[-1], self.c.tight, self.c.each), (("lock", 0), {}, tcpmem.INF))
+        self.assertEqual((s.sets[-3], self.c.tight, self.c.each), (("lock", 0), {}, tcpmem.INF))
         self.c.open(Sk(rb=131_072))                                 # открылось и молчит
         for _ in range(10):
             self.now += 0.1

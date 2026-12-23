@@ -605,7 +605,8 @@ def _limit_chains(wg, limits: dict[int, tuple[int, int]], labels: bool, sox: boo
     — мимо: и с клиентом (к посреднику — только перенаправленные, dnat), и с самим сервером (через lo).
     shared — номера, чей предел делят ядро и программа (engine/share.py): у них перед пределом — доля ядра (rs_: её меняют на ходу, а у
     нового «limit» в запасе целая секунда — сам предел стоит на месте и лишнего не пропустит), счётчики прошедшего (rp_) и
-    выброшенного (rd_) по сторонам и список клиентов, от которых что-то приходило за последние секунды (rc_)."""
+    выброшенного (rd_) по сторонам и список клиентов, от которых что-то приходило за последние секунды (rc_; «update», а не «add»: «add» срок
+    не продлевает, и клиент, который не умолкал, пропадал из списка раз в SHARE_SEEN — доли прыгали, Э1.03)."""
     out = []
     if labels:
         strip = 0xFFFFFFFF ^ config.RULE_LIM_MASK
@@ -623,8 +624,8 @@ def _limit_chains(wg, limits: dict[int, tuple[int, int]], labels: bool, sox: boo
     for j, (down, up) in sorted(limits.items()):
         lab = f"ct label {config.RULE_LIM_BASE + j}"
         if j in shared:
-            fw.append(f"\t\tiifname {wg} {lab} add @rc_{j} {{ ip saddr }}")
-            inp.append(f"\t\tiifname {wg} {mine}{lab} add @rc_{j} {{ ip saddr }}")
+            fw.append(f"\t\tiifname {wg} {lab} update @rc_{j} {{ ip saddr }}")
+            inp.append(f"\t\tiifname {wg} {mine}{lab} update @rc_{j} {{ ip saddr }}")
         for d, on, who, whi in (("u", up, f"iifname {wg} ", f"iifname {wg} {mine}"), ("d", down, f"oifname {wg} ", f"iifname != {inner} ")):
             if not on:
                 continue

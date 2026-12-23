@@ -143,6 +143,7 @@ class Ceiling:
         self.back: bool | None = None
         self.let: dict = {}           # сокет → (до какого размера его окно, отпущенное ядру, скоро вырастет, до каких пор ждать)
         self.left = 0.0               # тесно — сколько ещё можно обещать в этот просмотр отпущенным
+        self.thin: set = set()        # сокеты, чьё окно отпущено в тесноте: раздвинуть, когда она кончится (_widen)
 
     def set_low(self, tcp_mem) -> None:
         self.low = low_bound(tcp_mem)
@@ -186,6 +187,7 @@ class Ceiling:
     def leave(self, sk) -> None:
         self.idle.pop(sk, None)
         self.let.pop(sk, None)
+        self.thin.discard(sk)
         if self.tight:
             self.tight.pop((sk, 0), None)
             self.tight.pop((sk, 1), None)
@@ -275,6 +277,8 @@ class Ceiling:
         for sk, way, used, buf, spare, _, _ in rows:
             if way or self.recv:
                 self._fit(sk, way, used, buf, min(self.L or INF, spare), spare)
+            if not way and self.L is None and sk in self.thin:
+                self._widen(sk, buf)
 
     def _crowd(self, rows: list, room: float, dt: float) -> None:
         """Тесно: очереди отправки делят занятое, как всегда, а очередям приёма считается обещанное — придёт всё, и вместе с
@@ -338,8 +342,13 @@ class Ceiling:
             if grow:
                 size = min(size, buf + self.grant)            # мельче 1/8 не растёт — выходит, не больше восьми таких долей
             if size >= was:
-                if grow is None or self._let(sk, buf, grow):
+                if grow is None:
                     self._free(sk, way, was)
+                    if not way:
+                        self._widen(sk, was)
+                elif self._let(sk, buf, grow):
+                    self._free(sk, way, was)
+                    self.thin.add(sk)
                 elif was > buf:
                     self._set(sk, way, was)
             elif size - buf > buf / 8:
@@ -383,5 +392,19 @@ class Ceiling:
         try:
             # биты: 1 — отправку, 2 — приём держим мы; другая очередь этого сокета остаётся с нашим пределом
             sk.setsockopt(socket.SOL_SOCKET, SO_BUF_LOCK, (2 if way else 1) if other else 0)
+        except OSError:
+            pass
+
+    def _widen(self, sk, size: int) -> None:
+        """Раздвинуть отпущенное окно приёма (Э1.06). Само ядро растит его, только когда за оборот прочитано больше, чем бывало раньше, а
+        запертое, выбранное целиком, больше не даст: на 5.15 и 6.1 загрузка оставалась на 64 КБ до конца. Порог чтения — на миг и назад:
+        под него ядро раздвигает окно вдвое (tcp_set_rcvlowat) и дальше подбирает как обычно. Только когда места много: в тесноте окна,
+        пошедшие в рост все разом, съедали память, стоило приложениям встать на паузу, — у остальных 46–140 Мбит/с вместо 400."""
+        self.thin.discard(sk)
+        if not self._back(sk):
+            return                                      # до 5.14 размер и так держим мы
+        try:
+            for v in (size, 1):
+                sk.setsockopt(socket.SOL_SOCKET, socket.SO_RCVLOWAT, v)
         except OSError:
             pass
