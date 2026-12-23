@@ -13,7 +13,7 @@ import time
 LOG = open(sys.argv[1], "a", buffering=1)
 MODE, TAG, SITE, RIP, RNAME = sys.argv[2:7]
 REST = sys.argv[7:]
-FAST = "fast" in REST
+FAST = int(REST[-1][5:]) if REST[-1].startswith("fast=") else 0      # во сколько раз реже самого частого
 SEQ = {}
 LOCK = threading.Lock()
 
@@ -119,13 +119,13 @@ def vpn(dns):
     if FAST:
         f = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         f.setblocking(False)
-        spray("u", 0.01, lambda: f.sendto(num("u").encode(), (SITE, 5353)))
+        spray("u", 0.01 * FAST, lambda: f.sendto(num("u").encode(), (SITE, 5353)))
         q = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         q.setblocking(False)
-        spray("d", 0.01, lambda: q.sendto(query(dname()), (dns, 53)))
+        spray("d", 0.01 * FAST, lambda: q.sendto(query(dname()), (dns, 53)))
         for _ in range(4):
-            loop("t", 0.05, lambda: get(SITE, "t", "site.test"))
-            loop("h", 0.05, lambda: get(RNAME, "h", "rule.t.test"))
+            loop("t", 0.05 * FAST, lambda: get(SITE, "t", "site.test"))
+            loop("h", 0.05 * FAST, lambda: get(RNAME, "h", "rule.t.test"))
     else:
         loop("u", 0.1, call)
         loop("n", 0.4, new)
@@ -213,7 +213,7 @@ def socks(addr, login, pw):
         n = dname()
         return get(n, "t", n)
     n = 4 if FAST else 1
-    e = 0.05 if FAST else 0.4
+    e = 0.05 * FAST or 0.4
     for _ in range(n):
         loop("t", e, lambda: get(SITE, "t", "site.test"))
         loop("d", e, byname)

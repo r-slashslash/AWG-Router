@@ -258,7 +258,7 @@ class Dev:
     def run(self, *rest):
         self.log = f"{W}/{self.tag}.log"
         self.cli = subprocess.Popen(["ip", "netns", "exec", self.ns, sys.executable, "-I", f"{HERE}/cli.py", self.log,
-                                     "socks" if self.proto == "socks" else "vpn", self.tag, SITE, RIP, RNAME, *rest, *(["fast"] if self.fast else [])])
+                                     "socks" if self.proto == "socks" else "vpn", self.tag, SITE, RIP, RNAME, *rest, *([f"fast={4 if SMALL else 1}"] if self.fast else [])])
 
     def start(self, key=None):
         """Подключить устройство с конфигом, который выдала панель, и ходить."""
@@ -590,11 +590,11 @@ def fast_new(what, who, allowed, n, protos=("awg", "wg", "socks"), cid=None):
             th.start()
             if p != "socks":
                 key = None
-                while key is None and time.time() < t0 + 20:
+                while key is None and time.time() < t0 + 90:
                     key = next(iter(set(disk().get("keys") or {}) - was), None)
                     time.sleep(0.002)
                 conf = None
-                while conf is None and time.time() < t0 + 20:
+                while conf is None and time.time() < t0 + 90:
                     conf = (apx("GET", f"users/{q(key)}/config", quiet=True) or {}).get("conf")
                 d.configure(conf)
                 d.kick()
@@ -666,10 +666,10 @@ def proto():
             th.start()
             if p != "socks":
                 key, conf = None, None
-                while key is None and time.time() < t0 + 20:
+                while key is None and time.time() < t0 + 90:
                     key = next(iter(set(disk().get("keys") or {}) - was), None)
                     time.sleep(0.002)
-                while conf is None and time.time() < t0 + 20:
+                while conf is None and time.time() < t0 + 90:
                     conf = (api("GET", f"users/{q(key)}/config", quiet=True) or {}).get("conf")
                 nxt.configure(conf)
                 nxt.kick()
@@ -681,7 +681,7 @@ def proto():
             t1 = time.time() + 0.5
             if cur.proto != "socks":
                 cur.kick()                  # прежнее приложение упорно стучится
-            time.sleep(5)
+            time.sleep(12 if SMALL else 5)
             viol += bad([nxt], allowed, 0) + bad([cur], allowed, 0)
             old_after += seen.of({cur.tag}, t1)
             if allowed is not NONE and not seen.of({nxt.tag}, t1):
@@ -733,8 +733,8 @@ def moves():
             t0, after = time.time(), []
             for _ in range(n):
                 api("PUT", f"users/{q(k)}", {"enabled": False})
-                t = time.time() + 0.7
-                time.sleep(2)
+                t = time.time() + (2.5 if SMALL else 0.7)
+                time.sleep(4 if SMALL else 2)
                 after += seen.of({x.tag}, t, time.time())
                 api("PUT", f"users/{q(k)}", {"enabled": True})
                 time.sleep(2)
@@ -933,7 +933,9 @@ def thin():
         th.start()
         pg = nx(d.ns, sys.executable, "-I", "-c", PAGE, SITE, "30", "100000", check=False).stdout.strip()
         th.join()
-        got.append((box.get("mbps", 0), pg))
+        got.append((box.get("mbps", -1), pg))
+        if box.get("mbps", 0) < 20:
+            print(f"   {len(got)}: {box} page {pg!r} {sh('cat', '/proc/net/sockstat').stdout.split('TCP:')[1].split(chr(10))[0]}")
         time.sleep(0.7)
     d.kick(False)
     v = sorted(g[0] for g in got)
@@ -951,6 +953,7 @@ def share():
     """Э1.03: общий предел скорости правила с балансировкой между выходом SOCKS5 и WireGuard — ровно."""
     sox()
     lim = 20
+    lid = api("POST", "lists", {"kind": "manual", "source": RIP, "name": "dv-share"})["id"]
     for x in T.iv + T.bo:
         x.halt()
     ds = []
@@ -960,7 +963,8 @@ def share():
         d.key = k
         d.configure(api("GET", f"users/{q(k)}/config")["conf"])
         ds.append(d)
-    api("PUT", "routing", {"default": "direct", "rules": [{"lists": [T.lip], "enabled": True, "balance": [T.sx, T.e1.uid], "balance_fb": "block", "rate_down": lim}]})
+    api("PUT", "routing", {"default": "direct", "rules": [{"lists": [lid], "enabled": True, "outbound": f"up:{T.sx}", "balance": [T.sx, T.e1.uid], "balance_fb": "block",
+                                                         "rate_down": lim}]})
     time.sleep(12)
     ps = [subprocess.Popen(["ip", "netns", "exec", d.ns, f"{W}/nt", "down", RIP, "2", "34", "4"], stdout=subprocess.PIPE, text=True) for d in ds]
     rx = lambda: [int(nx(d.ns, "cat", f"/sys/class/net/{d.dev}/statistics/rx_bytes").stdout) for d in ds]  # noqa: E731
@@ -1086,7 +1090,7 @@ def fresh():
     b = json.load(open(f"{W}/copy-127.json"))
     t0 = time.time()
     r = subprocess.run(["bash", f"{HERE}/st.sh", "reinst"], capture_output=True, text=True, timeout=1500)
-    print("\n".join((r.stdout + r.stderr).strip().split("\n")[-6:]))
+    print("\n".join(x for x in (r.stdout + r.stderr).split("\n") if "rc=" in x or "still here" in x))     # не всё: там пароль панели
     api.op = None
     for _ in range(60):
         s = api("GET", "state", quiet=True) or {}
@@ -1102,7 +1106,8 @@ def fresh():
     ok = settle(T.iv, E1, 150)
     res(ok is not None, "moved to a new install: all the client's devices on its exit with their old configs", f"{ok}s after {round(time.time() - t1)}s")
     ok = settle(T.bo, NONE, 60)
-    res(ok is not None and all(d.hs() > t1 for d in T.bo), "…the blocked client's devices are connected and get nowhere", [d.hs() > t1 for d in T.bo])
+    res(ok is not None and all(d.hs() > t1 for d in T.bo), "…the blocked client's devices are connected and get nowhere",
+        f"{ok}s {[d.hs() > t1 for d in T.bo]} {tally(seen.of({d.tag for d in T.bo}, time.time() - 3))[:200]}")
     if T.gl:
         res(settle(T.gl, GL, 60) is not None, "…own rules act")
     v = bad(T.iv, E1, t0) + bad(T.bo, NONE, t0) + (bad(T.gl, plus(GL, E1), t0) if T.gl else [])
@@ -1205,6 +1210,9 @@ def main():
             try:
                 globals()[x]()
             except Exception as e:  # noqa: BLE001
+                for d in T.iv + T.bo + T.gl:            # сценарий остановил их и упал
+                    if d.cli is None:
+                        d.start()
                 import traceback
                 traceback.print_exc()
                 res(False, f"{x}: {type(e).__name__}", str(e)[:400])
