@@ -7,6 +7,9 @@
 
 devices (этап 3.2, часть 3б): клиент из двух устройств на разных протоколах — один выход, одна балансировка, смена обрывает оба.
 
+new_devices (часть 3г): новое устройство клиента со своим выходом и заблокированного стучится, пока правил с его адресом ещё нет, — и другой
+протокол устройства, и устройство, которое вернула копия: ни пакета мимо, прежний ключ не работает.
+
 dial_clients (часть 6б): сервер панели сам звонит клиенту (сторона B обратного выхода) — устройству с конфигом, который выдала панель.
 
 road_changes (часть 5): дорога выхода меняется на ходу. Выход упал или вернулся — открытые соединения («звонок» по UDP одним сокетом и
@@ -24,7 +27,7 @@ import time
 
 from app import awgconf, config, groups, lists, protos, users
 from app.engine import common, roads, spare, tunnels
-from app.store import Store
+from app.store import TEXT_KINDS, Store
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 X_SITE = "198.51.100.90"
@@ -104,6 +107,16 @@ def tcp():
         except (OSError,IndexError) as e: out("T","END",type(e).__name__)
         s.close(); time.sleep(0.3)
 threading.Thread(target=udp,daemon=True).start(); tcp()
+"""
+
+# устройство, которое не ждёт ответа: пакеты к сайту без остановки
+KNOCK = r"""
+import socket,sys,time
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+while True:
+    try: s.sendto(b"x",(sys.argv[1],5353))
+    except OSError: pass
+    time.sleep(0.02)
 """
 
 
@@ -1127,10 +1140,13 @@ class Device:
             nx(self.ns, "ip", "link", "add", self.dev, "type", "wireguard")
         else:
             log = open(f"/tmp/{self.dev}.log", "w")
+            sock = f"/var/run/amneziawg/{self.dev}.sock"        # от прежнего устройства с тем же номером (убито силой): «готов» раньше времени
+            if os.path.exists(sock):
+                os.unlink(sock)
             self.procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{self.ns}", "--", "amneziawg-go", "-f", self.dev],
                                                stdout=log, stderr=log))
             for _ in range(50):
-                if os.path.exists(f"/var/run/amneziawg/{self.dev}.sock"):
+                if os.path.exists(sock):
                     break
                 time.sleep(0.1)
         with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False) as f:
@@ -1347,6 +1363,173 @@ def dial_clients(check, eng, passes, site_ns: str, site_gw: str) -> None:
             sh("iptables", "-D", "INPUT", *r, check=False)
         for d in devs.values():
             d.down()
+        for x in exits:
+            x.down()
+        sh("nft", "delete", "table", "inet", "e2e_x", check=False)
+        sh("ip", "route", "del", f"{X_SITE}/32", check=False)
+        nx(site_ns, "ip", "addr", "del", f"{X_SITE}/32", "dev", "lo", check=False)
+
+
+def new_devices(check, eng, passes, site_ns: str, site_gw: str, again=None) -> None:
+    """Новое устройство клиента со своим выходом (#88; этап 3.2, часть 3г) стучится с мига, когда у него есть конфиг: сервер узнаёт его
+    раньше, чем встают правила с его адресом, и до прохода оно не проходит вовсе (wait), после — выходом клиента; у заблокированного —
+    никогда. Другой протокол устройства — то же с новым ключом, а прежний больше не работает.
+    Восстановление копии: в маршрутизаторе — сервер AmneziaWG (его контейнер перезапускается сразу; вход WireGuard делает заново проход),
+    на хосте — служба WireGuard. again — переподключить клиента стенда, чей сервер перезапускался."""
+    was, said = eng.store.snapshot(), list(eng.events)
+    for x in was["lists"]:                      # тексты списков — в файлах, а они уходят вместе со списками (lay)
+        if x["kind"] in TEXT_KINDS:
+            x["source"] = eng.store.list_text(x["id"])
+            x.pop("text", None)
+    exits, devs, procs, keys = [], [], [], []
+
+    def past() -> int:
+        p = sh("nft", "-j", "list", "table", "inet", "e2e_x", check=False)
+        return sum(e["counter"]["packets"] for x in json.loads(p.stdout or "{}").get("nftables", [])
+                   for e in (x.get("rule", {}).get("expr") or []) if "counter" in e)
+
+    def device(n: int, pk: str, proto: str) -> Device:
+        """Устройство с конфигом панели; сервер — на адресе хоста в его сети. Стучится: рукопожатие заново раз в 0,3 с, пакеты — без остановки."""
+        port = eng.srv.load(users.server_of(eng.target, proto), names=False)[0].port
+        conf = re.sub(r"(?m)^Endpoint *=.*$", f"Endpoint = 192.0.8.{4 * n + 1}:{port}\nPersistentKeepalive = 1",
+                      re.sub(r"(?m)^PersistentKeepalive *=.*\n?", "", eng.srv.client_config(pk)["conf"]))
+        d = Device(n, conf).up()
+        devs.append(d)
+        with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False) as f:
+            f.write(d.pc.setconf)
+        procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{d.ns}", "--", "sh", "-c",
+                                       f"while :; do {d.tool} show {d.dev} latest-handshakes | grep -qE '[1-9][0-9]+$' || {d.tool} setconf {d.dev} {f.name}; sleep 0.3; done"]))
+        procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{d.ns}", "--", sys.executable, "-c", KNOCK, X_SITE]))
+        return d
+
+    def drop(d: Device) -> None:
+        for p in [p for p in procs if d.ns in " ".join(p.args)]:
+            p.kill()
+            p.wait()
+        d.down()
+        devs.remove(d)
+    get = lambda d: nx(d.ns, sys.executable, "-c", GET, X_SITE, check=False, timeout=20).stdout.strip()  # noqa: E731
+    try:
+        nx(site_ns, "ip", "addr", "add", f"{X_SITE}/32", "dev", "lo", check=False)
+        sh("ip", "route", "replace", f"{X_SITE}/32", "via", site_gw)
+        tunnels_of = ", ".join(f'"{config.IFACE_PREFIX}{n}"' for n in range(1, 10))
+        sh("nft", "-f", "-", input=("table inet e2e_x {\n chain f {\n  type filter hook postrouting priority -10; policy accept;\n"
+                                    f"  oifname != {{ {tunnels_of} }} ip daddr {X_SITE} counter\n }}\n}}\n"))
+        nx_ = Exit(11, "NX", False)
+        exits.append(nx_.up())
+
+        def lay(s):
+            s["upstreams"].append({"id": "ux11", "name": "NX", "num": Store.free_num(s), "config": nx_.conf(), "enabled": True, "fallback": "block",
+                                   "created": time.time(), "bind": ""})
+            s["lists"], s["clients"] = [], {}           # списки других сценариев копия не примет, а нужны они только им
+            s["routing"].update(default="direct", rules=[])
+            s["routing"].pop("balance", None)
+            protos.set_route(s, "wg", "direct")
+        eng.store.mutate(lay)
+        passes(1)
+        who = {}
+        for kind, out in (("exit", "up:ux11"), ("block", "block")):
+            keys.append(eng.srv.add_client(f"New {kind}", "awg"))
+            who[kind] = keys[-1]
+            eng.store.mutate(lambda s, pk=keys[-1], o=out: s["clients"].__setitem__(pk, {"outbound": o, "rules_mode": "inherit", "rules": [], "note": ""}))
+        passes(2)
+        end = time.time() + 40
+        while time.time() < end and (eng.health.get("ux11") or {}).get("state") != "up":
+            passes(1)
+        for kind in who:
+            for n, proto in ((12, "awg"), (13, "wg")):
+                z = past()
+                pk = eng.srv.add_devices([{"name": f"Dev {proto}", "proto": proto}], to=who[kind])[0]
+                keys.append(pk)
+                d = device(n, pk, proto)
+                time.sleep(4)
+                early = d.handshake(), past() - z, get(d)
+                passes(1)
+                end = time.time() + 20
+                while time.time() < end and not d.handshake():
+                    time.sleep(0.3)
+                time.sleep(2)
+                got = get(d)
+                check(f"новое устройство ({proto}), клиент {'со своим выходом' if kind == 'exit' else '«Блокировать»'}: до правил с его адресом — ни рукопожатия, ни "
+                      "пакета, после — по правилам клиента", not early[0] and not early[1] and early[2].startswith("FAIL") and d.handshake() > 0
+                      and got.startswith("NX" if kind == "exit" else "FAIL") and past() == z, (early, d.handshake(), got, past() - z))
+                # другой протокол: новый ключ — так же ждёт правил, прежний — мёртв сразу
+                other = "wg" if proto == "awg" else "awg"
+                pk2 = eng.srv.change_proto(pk, other)
+                keys[-1] = pk2
+                x = device(n + 2, pk2, other)
+                nx(d.ns, d.tool, "setconf", d.dev, "/dev/stdin", input=d.pc.setconf)       # прежнее приложение переподключается
+                time.sleep(4)
+                early = x.handshake(), d.handshake(), past() - z, get(x), get(d)
+                passes(1)
+                end = time.time() + 20
+                while time.time() < end and not x.handshake():
+                    time.sleep(0.3)
+                time.sleep(2)
+                got = get(x), get(d)
+                check(f"другой протокол устройства ({proto} → {other}), клиент {'со своим выходом' if kind == 'exit' else '«Блокировать»'}: новый ключ ждёт правил и идёт по "
+                      "правилам клиента, прежний не работает", not any(early[:3]) and early[3].startswith("FAIL") and x.handshake() > 0
+                      and got[0].startswith("NX" if kind == "exit" else "FAIL") and got[1].startswith("FAIL") and not d.handshake() and past() == z,
+                      (early, x.handshake(), d.handshake(), got, past() - z))
+                drop(d)
+                drop(x)
+                eng.srv.delete_client(pk2)
+                keys.pop()
+
+        # ---- копия вернула устройство, которого на сервере уже не было: сервер знает его раньше правил с его адресом. Устройство стучится
+        # заново всё это время
+        from unittest import mock
+
+        from app.api import backup
+        R = lambda body: type("R", (), {"json": lambda self, *a: body})()  # noqa: E731
+        p = "awg" if eng.target.kind == "router" else "wg"
+        for kind in who:
+            z = past()
+            pk = eng.srv.add_devices([{"name": "Copy", "proto": p}], to=who[kind])[0]
+            passes(1)
+            d = device(12, pk, p)
+            with mock.patch.multiple(backup, engine=eng, store=eng.store), mock.patch.multiple(backup.routing, engine=eng, store=eng.store), \
+                    mock.patch.object(eng, "refresh_lists"):
+                b = backup.make_backup()
+                eng.srv.delete_client(pk)
+                passes(2)
+                gone = get(d)
+                with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False) as f:
+                    f.write(d.pc.setconf)
+                procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{d.ns}", "--", "sh", "-c",
+                                               f"while :; do {d.tool} setconf {d.dev} {f.name}; sleep 1.5; done"]))
+                backup.restore_backup(R({"backup": b, "server": p == "awg", "server_wg": p == "wg"}))
+                keys.append(pk)
+                time.sleep(4)
+                early = past() - z, get(d)
+                passes(3)
+            end = time.time() + 30
+            while time.time() < end:
+                got = get(d)
+                if got.startswith("NX") or kind == "block" and d.handshake():
+                    break
+                time.sleep(0.5)
+            check(f"восстановление копии, клиент {'со своим выходом' if kind == 'exit' else '«Блокировать»'}: вернувшееся устройство до правил с его адресом закрыто, "
+                  "после — по правилам клиента", gone.startswith("FAIL") and not early[0] and early[1].startswith("FAIL") and d.handshake() > 0
+                  and got.startswith("NX" if kind == "exit" else "FAIL") and past() == z, (gone, early, d.handshake(), got, past() - z))
+            drop(d)
+            eng.srv.delete_client(pk)
+            keys.pop()
+    finally:
+        for p in procs:
+            p.kill()
+        for d in list(devs):
+            d.down()
+        for pk in reversed(keys):
+            try:
+                eng.srv.delete_client(pk)
+            except Exception:  # noqa: BLE001
+                pass
+        eng.store.mutate(lambda s: (s.clear(), s.update(was)))
+        passes(3)
+        if again:
+            again()
+        eng.events[:] = said
         for x in exits:
             x.down()
         sh("nft", "delete", "table", "inet", "e2e_x", check=False)
