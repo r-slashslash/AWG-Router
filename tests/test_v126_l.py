@@ -122,19 +122,24 @@ class _NowThread:
         self.target()
 
 
+SOX = {"exits": {"u1": {}}, "ports": [10500]}              # ответ программы выходов: выход u1 держит
+
+
 class SocksRetryTest(unittest.TestCase):
     """Одна неудачная проверка рабочего прокси уводила клиентов на резерв на минуту (с «Напрямую» — с адреса
     сервера); теперь неудача сразу повторяется, и выход лежит только после двух неудач подряд."""
 
     def setUp(self):
         e = Engine.__new__(Engine)
-        e.health, e._socks_res, e._socks_busy, e._parsed = {}, {}, set(), {}
+        e.health, e._socks_res, e._socks_busy, e._parsed, e._rr_busy = {}, {}, set(), {}, set()
         e.events, e.trigger = [], lambda: None
         e.event = lambda level, msg: e.events.append((level, msg.key))
         self.e = e
         self.u = {"id": "u1", "name": "P", "config": "socks5://198.51.100.9:1080"}
-        self.r = UpRT(3, "h", "k")
+        e.store = mock.Mock(snapshot=lambda: {"upstreams": [self.u]})      # куда ушли клиенты — в событии (решения Ч, Ч2б2.09)
+        self.r = UpRT(3, "h", "k", "socks5")
         self.r.socks_ip = "198.51.100.9"
+        e._sox_ports = {("u1", None): 10500}
         self.r.started = 0
         self.answers = []
         self.sleeps = []
@@ -147,8 +152,8 @@ class SocksRetryTest(unittest.TestCase):
 
     def check(self, now, *answers):
         self.answers = [{"ok": a, "ms": 5, "at": now, "error": None} for a in answers]
-        self.e._socks_health(None, self.u, self.r, now, links={self.r.iface: {}})
-        self.e._socks_health(None, self.u, self.r, now, links={self.r.iface: {}})   # проход после проверки
+        self.e._socks_health(None, self.u, self.r, now, SOX)
+        self.e._socks_health(None, self.u, self.r, now, SOX)   # проход после проверки
         self.assertEqual(self.answers, [], "проверок было меньше, чем ждали")
         return self.e.health["u1"]["healthy"]
 
@@ -279,109 +284,9 @@ class QuicZeroRttTest(test_v121.SnifferQuicTest):
     test_not_quic_passes_short_header_blocked = test_udp_of = None
 
 
-# ------------------------------------------------- Л2.04 неудачная запись адреса в набор «фильтра по DNS»
-from tests import test_v125_p31d as p31d  # noqa: E402
+# ------------------------------------------------- Л2.04, Л2.10: «фильтр по DNS» убран в 1.27.0 (этап 2.3, часть 2) —
+# его тесты ушли вместе с ним; что от него осталось убрать при обновлении — tests/test_v127_p2.py
 from app import dnsproxy  # noqa: E402
-
-
-class SetWriteFailureTest(p31d.SetWriteTest):
-    """Запись адреса в набор один раз не прошла — адрес всё равно считался записанным на 30 минут: следующие ответы на
-    имена сайта его не писали и записи не ждали, соединения шли по «По умолчанию», с «Напрямую» — мимо выхода. Теперь
-    неудачно записанный адрес следующий ответ пишет снова и ждёт записи; живым он остаётся (его вернёт resync)."""
-
-    def setUp(self):
-        super().setUp()
-        self.fail = []                         # тексты ошибок для ближайших команд nft
-
-    def fake_run(self, cmd, **kw):
-        if self.fail:
-            err = self.fail.pop(0)
-            with self.lock:
-                self.calls.append((time.monotonic(), time.monotonic(), "FAILED " + (kw.get("input") or "")))
-            return dnsproxy.subprocess.CompletedProcess(cmd, 1, "", err)
-        return super().fake_run(cmd, **kw)
-
-    def ok_calls(self):
-        return [c for c in self.calls if not c[2].startswith("FAILED")]
-
-    def test_failed_write_is_written_again_by_the_next_answer(self):
-        net, p = self._proxy()
-        net.ips.update({"www.youtube.com.": "192.0.2.40", "m.youtube.com.": "192.0.2.40"})
-        self.fail = ["Error: Could not process rule: Device or resource busy"]
-
-        async def go():
-            await resolve(p, p31d.q_msg("www.youtube.com"))
-            self.assertIsNone(self.kernel.left("192.0.2.40"))          # не записан
-            t0 = time.monotonic()
-            await resolve(p, p31d.q_msg("m.youtube.com", qid=2))
-            return t0, time.monotonic()
-        t0, t1 = self._run(go)
-        self.assertEqual(len(self.calls), 2)                            # вторая команда — от следующего ответа
-        self.assertGreater(self.kernel.left("192.0.2.40"), 1700)
-        self.assertGreaterEqual(t1, self.written("192.0.2.40"))         # и ответ ждал её
-        self.assertIn("192.0.2.40", p.live)
-
-    def test_failed_in_the_window_comes_back_with_resync(self):
-        """Доп. 1 к Л2.04: в окне «полчаса перехвата» набора нет — запись отказывает «No such file or directory»; адрес
-        остаётся живым, и resync (новая таблица с набором) его возвращает."""
-        net, p = self._proxy()
-        net.ips["www.youtube.com."] = "192.0.2.41"
-        self.fail = ["Error: No such file or directory; did you mean set 'local4'"]
-
-        async def go():
-            await resolve(p, p31d.q_msg("www.youtube.com"))
-            p.resync()
-            for _ in range(100):
-                await asyncio.sleep(0.02)
-                if self.kernel.left("192.0.2.41"):
-                    break
-        self._run(go)
-        self.assertGreater(self.kernel.left("192.0.2.41") or 0, 1700)
-
-    def test_nft_error_lines_are_throttled(self):
-        out = []
-        with mock.patch("builtins.print", side_effect=lambda *a, **k: out.append(a[0])), \
-                mock.patch.dict(dnsproxy._nft_err, {"at": 0.0, "n": 0}), \
-                mock.patch.object(dnsproxy.time, "monotonic", return_value=1000.0):
-            for _ in range(5):
-                dnsproxy._nft_error("Error: busy")
-        self.assertEqual(len(out), 1)
-
-    # тесты родителя здесь не повторяем
-    for _n in [n for n in dir(p31d.SetWriteTest) if n.startswith("test_")]:
-        locals()[_n] = None
-    del _n
-
-
-def resolve(p, q):
-    return p31d.resolve(p, q)
-
-
-# ------------------------------------------------- Л2.10 откат на 1.24.0 и обратно с «фильтром по DNS»
-from tests import test_v125_z as vz  # noqa: E402
-
-
-class RollbackWindowTest(vz.DomWideTest):
-    """dom-wide.json с прошлого запуска говорил «фильтр уже был включён», а набор адресов пуст: между запусками работала
-    1.24.0 (она этот файл не трогает и набор не сохраняет), устройства узнали адреса у неё — полчаса перехвата не
-    открывались, и сайты из правил шли по запомненным адресам мимо обработчика."""
-
-    def test_rollback_and_back_opens_the_window(self):
-        self.steady()
-        # 1.26.0 остановилась в начале теста (файл набора записан тогда), полтора часа работала 1.24.0, снова 1.26.0
-        e = self.restart(0)
-        self.assertFalse(self.narrow(3 * self.routes.DOM_WIDE_SECS, e))
-        self.assertTrue(self.narrow(5 * self.routes.DOM_WIDE_SECS, e))        # окно кончилось
-
-    def test_no_set_file_opens_the_window(self):
-        self.steady()
-        e = self.restart(self.routes.DOM_WIDE_SECS + 10, set_file=False)
-        self.assertFalse(self.narrow(self.routes.DOM_WIDE_SECS + 10, e))
-
-    # тесты родителя здесь не повторяем
-    for _n in [n for n in dir(vz.DomWideTest) if n.startswith("test_")]:
-        locals()[_n] = None
-    del _n
 
 
 # ------------------------------------------------- Л10.07 + Л4.10 файл имён клиентов (clientsTable)
@@ -560,190 +465,14 @@ class UfwAfterPortChangeTest(unittest.TestCase):
         self.assertNotIn("open_firewall_udp", body)
 
 
-# ------------------------------------------------- Л8.09 (+ Л9.10, Е5) набор «фильтра по DNS» в своей таблице
+# ------------------------------------------------- Л8.09 (+ Л9.10, Е5): своя таблица набора «фильтра по DNS» убрана в 1.27.0
 import shutil  # noqa: E402
 import subprocess  # noqa: E402
-
-
-def _gen_dom(**kw):
-    gp = {"rules": [(["ru"], 1)], "default": "direct", "domain": [(["yt"], 1)]}
-    return nftgen.generate("awg0", {"ru": ["5.3.0.0/16"]}, [{"num": 1, "snat": "10.9.0.2", "mtu": 1280}],
-                           gp, {}, 10443, dom_filter=True, **kw)
 
 
 def _chain(txt, name):
     start = txt.index(f"\tchain {name} {{")
     return txt[start:txt.index("\n\t}", start) + 3]
-
-
-class DomTableRulesetTest(unittest.TestCase):
-    """С большим списком сетей запись адреса в набор шла дольше, чем ответ DNS её ждёт (nft читал всю таблицу), и первое
-    соединение к новому сайту из правила шло мимо выхода. Набор — в своей таблице: пересборка таблицы панели его не
-    трогает; правила панели смотрят на бит, который ставит её цепочка; бит снимается до маршрутизации."""
-
-    def test_own_table(self):
-        t = nftgen.dom_ruleset("awg0")
-        self.assertNotIn("delete table", t)                           # набор с адресами остаётся
-        self.assertIn(f"table ip {nftgen.DOM_TABLE} {{", t)
-        self.assertIn("flags timeout", t)
-        self.assertIn("type filter hook prerouting priority mangle + 4;", t)   # раньше c_quic (+5) и c_prerouting (+10)
-        self.assertIn(f"ip daddr @dom4 meta mark set meta mark | {config.DOM_BIT:#x} return", t)
-        self.assertIn('iifname != "awg0" return', t)
-        self.assertIn("ip daddr { 0.0.0.0/8, 10.0.0.0/8", t)            # местные сети — без бита
-        self.assertIn(nftgen.DOM_CLEAR, t)                               # чужой бит снимается
-
-    def test_main_table_checks_the_bit(self):
-        txt = _gen_dom(quic=True)
-        self.assertNotIn("set dom4", txt)
-        pol = _chain(txt, "p_global")
-        self.assertIn(f"{nftgen.DOM_MATCH}tcp dport {{ 80, 443 }} ct state new meta mark set", pol)
-        self.assertIn(f"ct status dnat {nftgen.DOM_CLEAR} accept", pol)
-        self.assertIn(nftgen.DOM_MATCH + "queue", _chain(txt, "c_quic"))
-        # c_quic стирает чужую метку, но не бит набора
-        self.assertIn(f"meta mark set meta mark & {config.DOM_BIT:#x}", _chain(txt, "c_quic"))
-        self.assertNotIn("meta mark set 0x0\n", _chain(txt, "c_quic"))
-
-    def test_bit_is_never_routed(self):
-        for kw in ({}, {"quic": True}):
-            txt = _gen_dom(**kw)
-            self.assertIn(f"{nftgen.DOM_CLEAR} accept", _chain(txt, "o_direct"))
-            self.assertIn(f'iifname "awg0" {nftgen.DOM_MATCH}reject', _chain(txt, "c_forward"))
-        # вердикт очереди — без бита: пакет, который очередь пропустила как был (bypass), — не «вердикт»
-        pre = _chain(_gen_dom(quic=True), "c_prerouting")
-        self.assertIn(f"meta mark & {0xFFFFFFFF ^ config.DOM_BIT:#x} != 0x0", pre)
-        self.assertNotIn("udp dport 443 meta mark != 0x0 ", pre)
-
-    def test_bit_free(self):
-        """Бит не пересекается с метками панели и битами вердикта QUIC."""
-        used = (config.QUIC_SLOT_MASK | config.RULE_LIM_MASK | config.QUIC_CT_BIT | 0xFFFF)
-        self.assertEqual(config.DOM_BIT & used, 0)
-
-    @unittest.skipUnless(os.geteuid() == 0 and shutil.which("nft") and shutil.which("unshare"), "нужны root и nft")
-    def test_kernel_keeps_the_set_over_a_panel_rebuild(self):
-        """Настоящий nftables в своей сети: адрес в наборе, таблица панели пересоздаётся (delete + create) дважды, своя
-        таблица ставится заново — адрес на месте (окно Е5 закрыто), и запись через netlink с большим списком рядом
-        проходит без программы nft."""
-        script = f"""
-import subprocess, sys
-sys.path.insert(0, {ROOT!r})
-from app import nftgen, nftset
-from tests.test_v126_l import _gen_dom
-def nft(*a, inp=None):
-    return subprocess.run(["nft", *a], input=inp, capture_output=True, text=True)
-assert nft("-f", "-", inp=nftgen.dom_ruleset("awg0")).returncode == 0
-assert nft("-f", "-", inp=_gen_dom()).returncode == 0
-assert nftset.write(nftgen.DOM_TABLE, nftgen.DOM_SET, [("192.0.2.77", 1800)]) == ""
-for _ in range(2):
-    r = nft("-f", "-", inp=_gen_dom()); assert r.returncode == 0, r.stderr
-r = nft("-f", "-", inp=nftgen.dom_ruleset("awg0")); assert r.returncode == 0, r.stderr
-print("192.0.2.77" in nft("list", "set", "ip", nftgen.DOM_TABLE, nftgen.DOM_SET).stdout)
-"""
-        r = subprocess.run(["unshare", "-n", sys.executable, "-c", script], capture_output=True, text=True, timeout=60,
-                           cwd=ROOT)
-        self.assertEqual(r.stdout.strip(), "True", r.stderr)
-
-
-class DomTableEngineTest(unittest.TestCase):
-    """Движок: своя таблица ставится, пока фильтр выбран (и в окне «полчаса перехвата» — записи в набор тогда проходят,
-    Л9.10), раз на цель; заново — когда таблицу панели сбросили (тогда DNS возвращает адреса, SIGUSR1); фильтр
-    выключили — таблицы нет; DNS на сервере пишет в неё и через netlink."""
-
-    def setUp(self):
-        from tests import test_v121f
-        self.o = test_v121f.ReconcileOrderTest("test_pass_sets_ip_rules")
-        self.o.setUp()
-        self.addCleanup(self.o.doCleanups)
-        self.e, self.t = self.o.e, self.o.t
-        self.cmds = []
-        ns = self.o.ns
-        self.set_present = True
-
-        def keep(cmd, **kw):
-            self.cmds.append(list(cmd))
-            if cmd[:3] == ["nft", "list", "set"]:
-                return subprocess.CompletedProcess(cmd, 0 if self.set_present else 1, "", "")
-            return ns(cmd, **kw)
-        self.t.ns.side_effect = keep
-        self.dns = mock.Mock()
-        self.dns.proc.poll.return_value = None
-
-    def applied(self):
-        return [c for c in self.cmds if c[:2] == ["nft", "-f"] and c[2].endswith("dom.nft")]
-
-    def deleted(self):
-        return [c for c in self.cmds if c[:4] == ["nft", "delete", "table", "ip"] and c[4] == nftgen.DOM_TABLE]
-
-    def st(self, on=True):
-        self.e.store.mutate(lambda st: st["settings"].update(panel_dns=on, dom_filter=on))
-        return self.e.store.snapshot()
-
-    def test_once_per_target_and_again_after_a_reset(self):
-        st = self.st()
-        self.e._sync_dom_table(self.t, st)
-        self.e._sync_dom_table(self.t, st)
-        self.assertEqual(len(self.applied()), 1)
-        self.e.dns = self.dns
-        self.set_present = False                                  # правила сбросили целиком — набора нет
-        self.e._sync_dom_table(self.t, st, force=True)
-        self.assertEqual(len(self.applied()), 2)
-        self.dns.proc.send_signal.assert_called_once()
-
-    def test_main_table_rebuild_sends_no_resync(self):
-        st = self.st()
-        self.e.dns = self.dns
-        self.e._sync_dom_table(self.t, st)
-        self.e._sync_dom_table(self.t, st, force=True)            # таблица панели пересоздана, набор на месте
-        self.dns.proc.send_signal.assert_not_called()
-
-    def test_off_deletes_it(self):
-        self.e._sync_dom_table(self.t, self.st())
-        self.e._sync_dom_table(self.t, self.st(False))
-        self.assertEqual(len(self.deleted()), 1)
-
-    def test_pass_puts_it_before_dns(self):
-        self.st()
-        order = []
-        with mock.patch.object(self.e, "_sync_dom_table", side_effect=lambda *a, **k: order.append("dom")), \
-                mock.patch.object(self.e, "_sync_dns", side_effect=lambda *a, **k: order.append("dns")):
-            self.o.reconcile(self.t)
-        self.assertLess(order.index("dom"), order.index("dns"))
-
-    def test_dns_writes_into_it_with_netlink(self):
-        st = self.st()
-        self.assertEqual(self.e.dns_domains(st, True)["set"] or [nftgen.DOM_TABLE, nftgen.DOM_SET],
-                         [nftgen.DOM_TABLE, nftgen.DOM_SET])
-        with open(os.path.join(ROOT, "app", "engine", "dns.py"), encoding="utf-8") as f:
-            self.assertIn('"set_nl": True', f.read())
-
-    def test_teardown_deletes_it(self):
-        self.e.target = self.t
-        with mock.patch.object(self.e, "_drop_hold"), mock.patch.object(self.e, "_clear_shaping"), \
-                mock.patch.object(self.e, "_input_rule"):
-            self.e.teardown()
-        self.assertEqual(len(self.deleted()), 1)
-
-
-class NetlinkBatchTest(unittest.TestCase):
-    """app/nftset.py: пакет транзакции — BEGIN, add со сроком 1 с, delete, add со сроком, END; сообщения по PER_MSG адресов;
-    ответ ждётся на каждое сообщение с элементами."""
-
-    def test_layout(self):
-        import struct as st
-        from app import nftset
-        items = [(f"10.0.{i // 256}.{i % 256}", 1800) for i in range(nftset.PER_MSG + 5)]
-        data, want = nftset.batch("awgr_dom", "dom4", items)
-        types, p = [], 0
-        while p < len(data):
-            ln, t, fl, seq, _pid = st.unpack_from("=IHHII", data, p)
-            types.append((t, bool(fl & nftset.NLM_F_ACK)))
-            p += ln
-        new = (nftset.NFNL_SUBSYS_NFTABLES << 8) | nftset.NFT_MSG_NEWSETELEM
-        dele = (nftset.NFNL_SUBSYS_NFTABLES << 8) | nftset.NFT_MSG_DELSETELEM
-        self.assertEqual(types[0], (nftset.NFNL_MSG_BATCH_BEGIN, False))
-        self.assertEqual(types[-1], (nftset.NFNL_MSG_BATCH_END, False))
-        self.assertEqual([t for t, _a in types[1:-1]], [new, dele, new, new, dele, new])
-        self.assertEqual(len(want), 6)
-        self.assertTrue(all(a for _t, a in types[1:-1]))
 
 
 # ------------------------------------------------- Л10.01 контейнер приложения AmneziaVPN после перезагрузки
@@ -863,8 +592,8 @@ class AppAutostartTest(unittest.TestCase):
     def test_discover_starts_it_first(self):
         with open(os.path.join(ROOT, "app", "system.py"), encoding="utf-8") as f:
             src = f.read()
-        body = src[src.index("def discover()"):src.index("# ===", src.index("def discover()"))]
-        self.assertLess(body.index("start_app_container()"), body.index("find_amnezia_container()"))
+        body = src[src.index("def discover("):src.index("# ===", src.index("def discover("))]
+        self.assertLess(body.index("start_app_container("), body.index("find_amnezia_container()"))
 
 
 class AppAutostartEngineTest(unittest.TestCase):
@@ -921,7 +650,7 @@ class AppAutostartEngineTest(unittest.TestCase):
         self.assertIn('app_autostart_back "$DIR"', un)
         head = src[:src.index("# Started from a pipe")]
         self.assertIn("app_autostart_back()", head)
-        upd = src[src.index('if [ "$_update" = 1 ]; then'):src.index("_args=()")]
+        upd = src[src.index('fetch_code "$_new" || exit 1'):src.index("_args=()")]
         self.assertIn('app_autostart_back "$_target"', upd)
         self.assertIn("1.26.0", upd)
 
@@ -994,11 +723,12 @@ class DockerNetsTest(unittest.TestCase):
 
     def test_setting_saved_and_restored(self):
         with open(os.path.join(ROOT, "app", "api", "backup.py"), encoding="utf-8") as f:
-            self.assertIn('("panel_dns", "dom_filter", "docker_visible")', f.read())
+            self.assertIn('("panel_dns", "docker_visible")', f.read())
         with open(os.path.join(ROOT, "app", "users.py"), encoding="utf-8") as f:
             src = f.read()
         self.assertIn('"docker_visible": bool(s.get("docker_visible"))', src)
-        self.assertIn('for k in ("panel_dns", "dom_filter", "docker_visible"):', src)
+        # 1.27.0: галочка — у каждого протокола, одной проверкой полей протокола (users._section_patch, С10)
+        self.assertIn('for k in ("docker_visible", "client_to_client"):', src)
 
 
 # ------------------------------------------------- Л6.03 «Найти» Chat ID по коду подтверждения
@@ -1086,7 +816,7 @@ class ReleaseSbomTest(unittest.TestCase):
         from tests.test_v117 import job
         with open(os.path.join(ROOT, ".github", "workflows", "release.yml"), encoding="utf-8") as f:
             cls.text = f.read()
-        cls.draft, cls.sbom, cls.sign = (job(cls.text, n) for n in ("draft", "sbom", "sbom-sign"))
+        cls.draft, cls.sbom, cls.sign, cls.ready = (job(cls.text, n) for n in ("draft", "sbom", "sbom-sign", "ready"))
 
     def test_no_foreign_code_by_tag(self):
         wf = os.path.join(ROOT, ".github", "workflows")
@@ -1126,9 +856,10 @@ class ReleaseSbomTest(unittest.TestCase):
                                 r"          persist-credentials: false\n", name)
 
     def test_stale_lists_removed_on_refresh(self):
-        self.assertIn('gh release delete-asset "$TAG" "$f" -y', self.draft)
+        # один образ на всё (1.27.0, этап 2.5): один список состава
+        self.assertIn('gh release delete-asset "$TAG" sbom-panel.spdx.json -y', self.ready)
         self.assertIn("ok: ${{ steps.scan.outputs.ok }}", self.sbom)
-        for k in ("state", "tag", "repo", "panel", "server"):
+        for k in ("state", "tag", "repo", "panel"):
             self.assertRegex(self.draft, rf"\n      {k}: \$\{{\{{ steps\.\w+\.outputs\.\w+ \}}\}}\n")
 
 
@@ -1233,9 +964,9 @@ def _sniffer(rules, client_policy=None, net="10.8.1.0/24"):
     s = sniproxy.Sniffer.__new__(sniproxy.Sniffer)
     s.stats = {"conns": 0, "active": 0, "matched": 0, "errors": 0, "no_name": 0, "by_list": {}}
     s.qflows, s.qdone, s.queue = {}, {}, FakeQueue()
-    s.lists = {"dq": {"quic.test"}, "bl": {"listed.test"}}
+    s.lists, s.nets = {"dq": {"quic.test"}, "bl": {"listed.test"}}, {}
     s.net = ipaddress.ip_network(net)
-    s.bytes, s.buckets = {}, {}
+    s.bytes, s.live, s.exits = {}, set(), sniproxy.Exits(s)
     s.cfg = {"client_policy": client_policy or {},
              "quic": {"queue": 1, "pass": config.QUIC_PASS_MARK, "block": config.MARK_BLOCK},
              "policies": {"p_global": {"mark": 0, "rules": rules}, "p_1": {"rules": []}}}
@@ -1243,7 +974,7 @@ def _sniffer(rules, client_policy=None, net="10.8.1.0/24"):
 
 
 def _client(s, peer="10.8.1.2", name="listed.test", dip="192.0.2.1"):
-    """Одно перенаправленное соединение через Sniffer.client: (peek вызван, open_upstream вызван)."""
+    """Одно перенаправленное соединение через Sniffer.client: (peek вызван, соединялся с сайтом)."""
     import socket as so
     sock = mock.Mock()
     sock.getpeername.return_value = (peer, 5)
@@ -1255,7 +986,7 @@ def _client(s, peer="10.8.1.2", name="listed.test", dip="192.0.2.1"):
         peeked.append(port)
         return b"x", name
     with mock.patch.object(sniproxy, "peek_name", peek), \
-            mock.patch.object(s, "open_upstream", side_effect=OSError("stop")) as up:
+            mock.patch.object(sniproxy, "direct_socket", side_effect=OSError("stop")) as up:
         asyncio.run(s.client(sock))
     return bool(peeked), up.called
 
@@ -1358,10 +1089,10 @@ class QuicAssemblerLimitsTest(unittest.TestCase):
 
 
 class SniTargetsTest(unittest.TestCase):
-    """Л2.24: выход SOCKS5, у адреса «Подключаться с адреса» которого нет номера, — блок, а не подключение с адреса
-    системы. Л2.22: настройки посредника (пароли прокси) — только для root."""
+    """Л2.24: выход SOCKS5, у адреса «Подключаться с адреса» которого нет номера, — отказ, а не подключение с адреса
+    системы: такого выхода у программы выходов нет, и взять соединение ей некуда. Л2.22: настройки посредника — только для root."""
 
-    def test_socks_exit_without_address_number_blocks(self):
+    def test_socks_exit_without_address_number_has_no_way(self):
         from app.engine import Engine
         e = Engine.__new__(Engine)
         u = {"id": "u1", "num": 3, "config": "socks5://bob:pw@198.51.100.20:1080"}
@@ -1370,10 +1101,8 @@ class SniTargetsTest(unittest.TestCase):
                                                                    "user": "bob", "password": "pw"})
         e.resolve = lambda out, st: 3
         st = {"upstreams": [u]}
-        with mock.patch.object(Engine, "exit_mark", side_effect=KeyError("addr")):
-            self.assertEqual(Engine._sni_target(e, st, "up:u1"), {"block": True})
-        with mock.patch.object(Engine, "exit_mark", return_value=0x2101):
-            self.assertEqual(Engine._sni_target(e, st, "up:u1")["socks"]["mark"], 0x2101)
+        self.assertEqual(Engine._sni_target(e, st, "up:u1"), {"exit": "u1", "acct": "u1"})
+        self.assertEqual(e._sox_exits(st), {})                  # не запущен (адрес без номера) — программа о нём не знает
 
     def test_config_root_only(self):
         h = HandlerCannotStartTest("test_alive_but_never_reached_its_loop")
@@ -1383,7 +1112,7 @@ class SniTargetsTest(unittest.TestCase):
         self.assertEqual(os.stat(h.sni_mod.SNI_CONF).st_mode & 0o777, 0o600)
 
 
-# ------------------------------------------------- тесты области: DNS на сервере и «фильтр по DNS»
+# ------------------------------------------------- тесты области: DNS на сервере
 from app import dnsaddr  # noqa: E402
 from tests.test_v115 import a_reply, q_msg  # noqa: E402
 
@@ -1496,19 +1225,6 @@ class DnsInputTest(unittest.TestCase):
                 dnsaddr.parse(raw)
 
 
-class DomFilterNeedsDnsTest(unittest.TestCase):
-    """Л2.08: «фильтр по DNS» выключается, пока DNS на сервере не работает: иначе перехватывать по набору было бы нечем —
-    набор не пополняется, и сайты из правил по доменам шли бы мимо посредника."""
-
-    def test_off_while_dns_is_down(self):
-        from app.engine import Engine
-        e = Engine.__new__(Engine)
-        e.dom_filter = lambda st: True
-        for state, on in (("on", True), ("starting", False), ("error", False), (None, False)):
-            e.dns_state = {"state": state} if state else None
-            self.assertEqual(e.dom_filter_on({}), on, state)
-
-
 # ------------------------------------------------- тесты области: адреса сервера («Напрямую — адрес»)
 class AddrPathCheckTest(unittest.TestCase):
     """Л1.04: исходящий адрес «работает» только после проверки своим путём (метка адреса из сети сервера AWG): проверка
@@ -1589,7 +1305,7 @@ class AddrQuicAndBalanceRulesetTest(unittest.TestCase):
         txt = nftgen.generate("awg0", {}, [], g, {}, 10443, addrs={})
         self.assertIn("chain oq_a3 {\n\t\treject with tcp reset\n\t}", txt)
         txt = nftgen.generate("awg0", {}, [], g, {}, 10443, addrs={3: {"ip": A, "dev": "eth0", "gw": "", "nat": "snat"}})
-        self.assertIn(f"chain oq_a3 {{\n\t\tmeta mark set {nftgen.addr_mark(3):#x} accept", txt)
+        self.assertIn(f"chain oq_a3 {{\n\t\tmeta mark set {nftgen.addr_mark(3):#x} ct mark set {nftgen.addr_mark(3):#x} accept", txt)
 
     def test_balance_only_running_exits(self):
         from app import nftgen
@@ -1768,7 +1484,7 @@ class ExitHealthTest(unittest.TestCase):
     """Л3.07: здоровье выходов. AWG — «работает», пока рукопожатие моложе rekey_after + 70 с (между сменами ключей
     здоровый выход не моргает на резерв); SOCKS5 сразу после запуска — «подключается» (блок), а не «не отвечает»
     (резерв, с «Напрямую» — мимо выхода); проверка SOCKS5 — из сети сервера AWG и с меткой адреса «Подключаться с
-    адреса», как сам hev."""
+    адреса», как сама программа выходов."""
 
     def awg_state(self, age):
         from tests.test_v121f import StartingExitTest
@@ -1789,12 +1505,13 @@ class ExitHealthTest(unittest.TestCase):
 
     def socks_engine(self):
         e = Engine.__new__(Engine)
-        e.health, e._socks_res, e._socks_busy, e._parsed = {}, {}, set(), {}
+        e.health, e._socks_res, e._socks_busy, e._parsed, e._rr_busy = {}, {}, set(), {}, set()
         e.events, e.trigger = [], lambda: None
         e.event = lambda level, msg: e.events.append((level, msg.key))
         u = {"id": "u1", "name": "P", "config": "socks5://198.51.100.9:1080"}
-        r = UpRT(3, "h", "k")
+        r = UpRT(3, "h", "k", "socks5")
         r.socks_ip, r.mark = "198.51.100.9", 0x2101
+        e._sox_ports = {("u1", None): 10500}
         return e, u, r
 
     def test_socks_just_started_is_connecting(self):
@@ -1802,7 +1519,7 @@ class ExitHealthTest(unittest.TestCase):
         e._socks_busy.add("u1")                                       # проверка ещё идёт, ответа нет
         r.started = time.time()
         with mock.patch.object(config, "DRY_RUN", False):
-            e._socks_health(None, u, r, time.time(), links={r.iface: {}})
+            e._socks_health(None, u, r, time.time(), SOX)
         self.assertEqual(e.health["u1"]["state"], "connecting")
 
     def test_socks_check_from_server_network_with_mark(self):
@@ -1813,7 +1530,7 @@ class ExitHealthTest(unittest.TestCase):
                 mock.patch.object(socks, "check_in", lambda tg, conf, ip: seen.append((tg, conf.get("mark"), ip)) or
                                   {"ok": True, "ms": 5, "at": time.time(), "error": None}), \
                 mock.patch.object(socks, "check", side_effect=AssertionError("из сети панели")):
-            e._socks_health(t, u, r, time.time(), links={r.iface: {}})
+            e._socks_health(t, u, r, time.time(), SOX)
         self.assertEqual(seen, [(t, 0x2101, "198.51.100.9")])
 
 
@@ -1828,7 +1545,7 @@ class ExitTunnelMarkTest(unittest.TestCase):
         e.rt, e.event = {}, lambda *a, **kw: None
         e.exit_engine = lambda: "go"
         got = []
-        e._setconf = lambda t, ifn, conf: got.append(conf)
+        e._setconf = lambda t, ifn, conf, tool: got.append(conf)
         t = mock.Mock(key="k")
         t.ns.return_value = mock.Mock(returncode=0, stdout="", stderr="")
         u = {"id": "u1", "num": 1, "name": "NL", "config": UP}

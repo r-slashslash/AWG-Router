@@ -53,6 +53,7 @@ def api_release_version() -> str:
         with srcnet.urlopen(req, 20) as r:
             data = json.loads(r.read(2 << 20).decode("utf-8", "replace"))
     except urllib.error.HTTPError as e:
+        e.close()
         if e.code == 404:
             raise NoRelease() from None
         raise

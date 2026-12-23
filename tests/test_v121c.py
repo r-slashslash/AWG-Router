@@ -1,10 +1,9 @@
 """1.21.0, проверка ветки: QUIC «пропустить» живёт и после ответа сервера, DNS клиента со своей политикой без
 правил по доменам, команда nft набора адресов не держит цикл событий DNS и после пересборки таблицы идёт сразу, пульс прошлого sniproxy.py не
-убивает новый, предел кусков CRYPTO, стек сигналов hev под musl 1.2.6, неверные типы фильтра по DNS и периода копий.
+убивает новый, предел кусков CRYPTO, неверные типы фильтра по DNS и периода копий.
 
 python3 -m unittest discover tests
 """
-import asyncio
 import json
 import os
 import shutil
@@ -22,7 +21,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from app import config, dnsproxy, engine, lists, nftgen, quic  # noqa: E402
 from app.store import Store  # noqa: E402
-from app.web import HTTPError  # noqa: E402
 from app import panel  # noqa: E402
 from app.api import backup, exits, routing, server  # noqa: E402
 
@@ -134,8 +132,8 @@ class DnsOwnPolicyTest(unittest.TestCase):
         with mock.patch.object(e, "_policies", return_value=(
                 {"rules": [], "default": "direct", "domain": [([self.lid], "up:" + self.uid)]},
                 {ip: {"rules": [], "default": num, "domain": []}})), \
-                mock.patch.object(e, "resolve", side_effect=lambda o, s: num if o == "up:" + self.uid else o):
-            d = e.dns_domains(st, with_set=False)
+                mock.patch.object(e, "resolve", side_effect=lambda o, s, **k: num if o == "up:" + self.uid else o):
+            d = e.dns_domains(st)
         self.assertIn(ip, d["clients"])
         self.assertNotIn(d["clients"][ip], d["policies"])
         tmp = tempfile.mkdtemp()
@@ -152,59 +150,8 @@ class DnsOwnPolicyTest(unittest.TestCase):
         self.assertEqual(p.domain_route("10.8.1.2", "www.youtube.com.")[0]["mark"], nftgen.mark_for(num))
 
 
-# ------------------------------------------------------------------ DNS: nft add element в потоке
-class DnsFlushThreadTest(unittest.TestCase):
-    def test_flush_does_not_block_loop(self):
-        tmp = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, tmp)
-        conf = os.path.join(tmp, "dns.json")
-        with open(conf, "w") as f:
-            json.dump({"listen": "127.0.0.1", "default": {"mark": 0, "tcp": False}, "routes": {},
-                       "dom": {"lists": {}, "policies": {}, "clients": {}, "set": ["awgr", "dom4"]}}, f)
-        p = dnsproxy.Proxy(conf)
-        calls = []
-
-        def slow(cmd, **kw):          # nft ждёт блокировку таблицы, пока панель её пересобирает
-            time.sleep(0.5)
-            calls.append((cmd, kw.get("input")))
-            return subprocess.CompletedProcess(cmd, 0, "", "")
-
-        async def go():
-            p.pending = {"142.250.1.1": 1800}
-            with mock.patch.object(dnsproxy.subprocess, "run", side_effect=slow):
-                t0 = time.monotonic()
-                fut = p.flush()
-                await asyncio.sleep(0.01)
-                lag = time.monotonic() - t0
-                await fut
-            return lag
-        lag = asyncio.run(go())
-        self.assertLess(lag, 0.3)
-        self.assertEqual(calls[0][0], ["nft", "-f", "-"])                 # одна транзакция (Е2 проверки исправлений П31)
-        self.assertIn("add element ip awgr dom4 { 142.250.1.1 timeout 1800s }", calls[0][1])
-
-
-    def test_resync_without_delay(self):
-        """Таблица пересоздана — набор пуст, и соединения к сайтам из правил идут мимо обработчика: живые
-        адреса возвращаются сразу, а не через SET_FLUSH."""
-        tmp = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, tmp)
-        conf = os.path.join(tmp, "dns.json")
-        with open(conf, "w") as f:
-            json.dump({"listen": "127.0.0.1", "default": {"mark": 0, "tcp": False}, "routes": {},
-                       "dom": {"lists": {}, "policies": {}, "clients": {}, "set": ["awgr", "dom4"]}}, f)
-        p = dnsproxy.Proxy(conf)
-        calls = []
-
-        async def go():
-            p.live = {"142.250.1.1": time.time() + 1000}
-            with mock.patch.object(dnsproxy.subprocess, "run", side_effect=lambda c, **k: calls.append(k.get("input"))
-                                   or subprocess.CompletedProcess(c, 0, "", "")):
-                p.resync()
-                await asyncio.sleep(min(0.1, dnsproxy.SET_FLUSH / 3))
-        asyncio.run(go())
-        self.assertEqual(len(calls), 1)
-        self.assertIn("142.250.1.1 timeout", calls[0])
+# ------------------------------------------------------------------ DNS: nft add element в потоке — запись набора
+# «фильтра по DNS» убрана в 1.27.0 (этап 2.3, часть 2) вместе с фильтром
 
 
 # ------------------------------------------------------------------ пульс прошлого sniproxy.py
@@ -233,9 +180,10 @@ class SniStaleBeatTest(unittest.TestCase):
                 mock.patch.object(subprocess, "Popen", return_value=proc):
             self.assertEqual(e._sync_sni(t, st), config.SNI_PROXY_PORT)
             self.assertFalse(os.path.exists(engine.sni.SNI_BEAT))
-            e.sni.started = time.time() - engine.sni.SNI_HANG - 5
+            at = e.sni.started
+            e.sni.started, e.sni._beat = at - engine.sni.SNI_HANG - 5, (None, at - engine.sni.SNI_HANG - 5)
             self.assertFalse(e._sni_hung())                  # первого пульса ещё нет — ждём SNI_HANG × 4
-            e.sni.started = time.time() - engine.sni.SNI_HANG * 4 - 5
+            e.sni._beat = (None, at - engine.sni.SNI_HANG * 4 - 5)
             self.assertTrue(e._sni_hung())
         e.sni = None
 
@@ -250,32 +198,20 @@ class AssemblerPartsTest(unittest.TestCase):
         self.assertEqual(a.parts[0], b"\x01\x00\x00\x02ab")
 
 
-# ------------------------------------------------------------------ hev и стек сигналов musl 1.2.6
-class HevSigstackTest(unittest.TestCase):
-    def test_dockerfile_enlarges_signal_stack(self):
-        """musl 1.2.6 (alpine 3.24) отказывает в sigaltstack меньше sysconf(_SC_MINSIGSTKSZ) — на Intel с AMX
-        это ~13 КБ, а hev-task-system берёт SIGSTKSZ (8 КБ) и молча завершается (код 254). Сборка меняет
-        размер и падает, если замена не нашла обоих мест."""
-        with open(os.path.join(os.path.dirname(__file__), "..", "Dockerfile"), encoding="utf-8") as f:
-            stage = f.read().split(" AS hev\n")[1].split("\nFROM ")[0]
-        self.assertIn("hev-task-stack-detector.c", stage)
-        self.assertIn("sed -i 's/SIGSTKSZ/(64 * 1024)/g'", stage)
-        self.assertIn("-eq 2", stage)
-        self.assertLess(stage.index("sed -i"), stage.index("make -C /src"))
-
-
 # ------------------------------------------------------------------ неверные типы
 class BadTypesTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         panel.engine.reconcile()                              # демо-сервер AWG: без него put_server — srv.no_server
 
-    def test_dom_filter_not_bool(self):
-        for v in ("false", 0, 1, None, [], {}):
-            with self.assertRaises(HTTPError) as cm:
-                server.put_server(Req({"dom_filter": v}))
-            self.assertEqual((cm.exception.code, getattr(cm.exception.detail, "key", None)), (400, "err.bad_value"), v)
-        self.assertFalse(panel.store.snapshot()["settings"].get("dom_filter"))
+    def test_removed_dns_fields_ignored(self):
+        """«Фильтр по DNS» и запасной DNS для «Напрямую» убраны в 1.27.0: их поля от старой страницы в браузере
+        (открыта до обновления) не сохраняются и не ломают сохранение (неизвестное поле — ошибка: test_v127_ch7)."""
+        for v in (True, "false", None, [], {}):
+            server.put_server(Req({"dom_filter": v, "fallback_dns_on": v, "fallback_dns": v}))
+        s = panel.store.snapshot()["settings"]
+        for k in ("dom_filter", "fallback_dns_on", "fallback_dns"):
+            self.assertNotIn(k, s)
 
     def test_backup_period_list_in_backup(self):
         st = panel.store.snapshot()

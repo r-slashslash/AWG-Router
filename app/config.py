@@ -41,9 +41,52 @@ AWG_DIR = os.environ.get("AWG_DIR", "/opt/amnezia/awg")
 AWG_IFACE = os.environ.get("AWG_IFACE", "").strip()
 
 DOCKER_SOCK = os.environ.get("DOCKER_SOCK", "/var/run/docker.sock")
+# Файл сокета у панели смонтирован поштучно (docker-compose.yml): Docker пересоздал его на хосте (обновление пакета, перезапуск
+# docker.socket), а контейнеры пережили это (live-restore) — у панели остался мёртвый. Живой — через корень PID 1 (pid: host)
+DOCKER_SOCK_MOUNT = "/var/run/docker.sock"
+DOCKER_SOCK_HOST = "/proc/1/root/run/docker.sock"
+
+# Режим контейнера с 1.27.0 (вариант Б, этап 2.1): всё, что решает, куда идёт трафик клиентов (правила, выходы, DNS на
+# сервере, посредник, очереди скорости, учёт, сети исходящих адресов), — в своём контейнере-маршрутизаторе; контейнер
+# AmneziaWG — вход: сервер, его порт и страж. Связь — внутренняя сеть Docker вида macvlan (routernet.py).
+ROUTER_NAME = os.environ.get("AWGR_ROUTER_NAME", "awg-router-net").strip() or "awg-router-net"
+# образ маршрутизатора и входа WireGuard (в нём nft, ip, iptables и скрипты запуска router.sh и start.sh) под своим именем:
+# приложение AmneziaVPN называет свой образ тоже amnezia-awg2 и пересоздаёт свой контейнер по этому имени — с нашим образом
+# под ним оно запустило бы наш start.sh вместо своего (установщик ставит тег awg-router-net, свой контейнер — и amnezia-awg2).
+# Этап 2.5 — один образ на всё: это тот же образ, что у панели и входа SOCKS5 (SOCKS_IMAGE), под своим тегом — его ставит
+# установщик, когда маршрутизатору и серверам пора на новый образ; у образа нет своей точки входа — её называет каждое тело
+# создания (routernet.router_body, wginput.create_body)
+ROUTER_IMAGE = os.environ.get("AWGR_ROUTER_IMAGE", "awg-router-net").strip() or "awg-router-net"
+LINK_NAME = os.environ.get("AWGR_LINK_NAME", "awgr-link").strip() or "awgr-link"
+# Вход обычного WireGuard (1.27.0, этап 2.2): свой контейнер рядом с контейнером AmneziaWG, его создаёт и ведёт панель
+# (wginput.py). Имя окончательное (журнал 2026-12-06): рядом с awg-router (панель) и awg-router-net (маршрутизатор).
+# Интерфейс сервера — awgw0, а не wg0: на хосте (режим хоста, этап 2.2, часть 3) wg0 часто уже чей-то
+WG_NAME = os.environ.get("AWGR_WG_NAME", "awg-router-wg").strip() or "awg-router-wg"
+WG_IFACE = "awgw0"
+# папка сервера WireGuard внутри его контейнера (на хосте — <папка установки>/awg-server/wg); AWGR_WG_HOST_DIR — путь на
+# хосте задан явно (тесты; без него — по метке Compose панели, selfupdate.host_dir)
+WG_DIR = "/opt/amnezia/wg"
+WG_HOST_DIR = os.environ.get("AWGR_WG_HOST_DIR", "").strip()
+# Вход SOCKS5 (1.27.0, этап 2.4; С23): свой контейнер из образа панели (программа входа — app.socksinput), его создаёт и ведёт
+# панель (socksbox.py). Папка на хосте — <папка установки>/awg-server/socks (AWGR_SOCKS_HOST_DIR — явно: тесты); в контейнер
+# — только её подпапка run (SOCKS_DIR): файл настроек программы, сокет управления, журнал, файл стража
+SOCKS_NAME = os.environ.get("AWGR_SOCKS_NAME", "awg-router-socks").strip() or "awg-router-socks"
+SOCKS_DIR = "/opt/awgr-socks"
+SOCKS_HOST_DIR = os.environ.get("AWGR_SOCKS_HOST_DIR", "").strip()
+# образ входа — образ панели (тег, который ставит установщик; новый образ при обновлении — вход пересоздаётся); с этапа 2.5 —
+# один образ на всё, ROUTER_IMAGE — его же другой тег
+SOCKS_IMAGE = os.environ.get("AWGR_SOCKS_IMAGE", "awg-router:latest").strip() or "awg-router:latest"
+# пользователь, под которым работает программа входа после стража (socksstart): без прав root и без возможностей ядра — на
+# открытом порту; свой номер, а не nobody: сокет управления и предел каналов ядра (pipe-user-pages) — только её
+SOCKS_UID = 39_180
+# режим хоста (этап 2.4, часть 3в2): «кабель» входа SOCKS5 к хосту — пара veth от панели; конец на хосте — интерфейс клиентов
+# этого входа (правила панели «от клиентов», учёт, очереди скорости). Имя — awg<буква>…: иначе shaping.ifb_of не даст ему ifb
+# отдачи (awgqs0); не awgr* — так называются туннели выходов
+SOCKS_IFACE = "awgs0"
 
 # userspace (amneziawg-go, по умолчанию) или kernel (модуль amneziawg на хосте)
-# туннели к выходам: auto — тем же, чем сервер (модуль ядра или amneziawg-go); go / kernel — принудительно
+# туннели к выходам: auto — выходы AmneziaWG тем же, чем сервер (модуль ядра или amneziawg-go), выходы WireGuard — на
+# WireGuard ядра; go — все на amneziawg-go, kernel — все в ядре, не глядя на сервер
 EXIT_ENGINE = os.environ.get("EXIT_ENGINE", "auto").strip().lower()
 if EXIT_ENGINE not in ("auto", "go", "kernel"):
     EXIT_ENGINE = "auto"
@@ -71,6 +114,9 @@ IFACE_PREFIX = "awgr"          # awgr1, awgr2 ...
 TABLE_BASE = 2000              # таблица маршрутизации = 2000 + N
 MARK_BASE = 0x2000             # fwmark = 0x2000 + N
 RULE_PRIO_BASE = 20000         # приоритет ip rule = 20000 + N
+# «к подсетям клиентов — основная таблица»: раньше правил выходов, пока есть выход SOCKS5 (engine/sox.py): в его таблице всё —
+# «этот сервер», и обратная проверка адреса клиента (ядро делает её с меткой пакета: src_valid_mark) отбрасывала бы всё подряд
+RULE_PRIO_CLIENTS = 19990
 MARK_BLOCK = 0xB10C
 NFT_TABLE = "awgr"
 MAX_UPSTREAMS = 200
@@ -85,19 +131,17 @@ ADDR_MAX = 16
 # Правила по доменам (sniproxy.py): порт на адресе сервера в туннеле, куда
 # nftables перенаправляет TCP 80/443 клиентов с такими правилами
 SNI_PROXY_PORT = int(os.environ.get("SNI_PROXY_PORT", "10443"))
+# Свои выходы SOCKS5 (socksout.py): порты программы на 127.0.0.1 в сети цели — у каждого выхода свой и ещё по одному на пару
+# «выход, ограничение скорости правила». Занят другой программой (режим хоста) — берётся следующий
+SOX_PORTS = range(10500, 12500)
 SNIFF_MARK = 0xD000            # пакет клиента → в sniproxy.py
 SNIFF_OUT_BASE = 0xD100        # соединения sniproxy.py: метка = база + номер политики клиента
+DIRECT_CT_MARK = 0x2000        # метка в conntrack у такого соединения «напрямую» (MARK_BASE: выхода с номером 0 не бывает)
 # QUIC по имени (sniproxy.py, очередь ядра): номер очереди и метки вердикта
 QUIC_QUEUE = 2310
 QUIC_PASS_MARK = 0xE100        # сайт не из правил: дальше обычные правила политики
 QUIC_DIRECT_MARK = 0xE101      # сайт из правила «напрямую»: метка без ip rule — основная таблица
 QUIC_CT_BIT = 0x40000000       # в ct mark: решение по имени уже принято, остальные пакеты берут его
-# «Фильтр по DNS» (1.26.0, Л8.09): набор адресов сайтов из правил по доменам живёт в своей маленькой таблице
-# (nftgen.DOM_TABLE), а не в таблице панели со всеми списками сетей — запись адреса там ~12 мс при любых списках. Её
-# цепочка ставит этот бит пакетам клиентов к адресам набора (TCP 80/443, UDP 443), правила панели смотрят на бит.
-# Только на пакетах с интерфейса клиентов; снимается до маршрутизации (o_direct, перенаправленные), c_forward
-# отвергает пакет, на котором он остался: ip rule выходов сравнивает метку целиком
-DOM_BIT = 0x80000000
 # Учёт трафика по правилам (1.24.0): номер правила в политике клиента — метка соединения в conntrack (ct label N:
 # бит N), «По умолчанию» — RULE_DEFAULT_SLOT. QUIC, разобранный по имени, несёт номер правила+1 в битах
 # QUIC_SLOT_MASK метки вердикта: цепочка q_lab ставит по нему метку соединения и снимает эти биты до маршрутизации
@@ -118,7 +162,7 @@ RULE_LIM_MAX = 63                # j = 0…62
 RULE_LIM_ANY = 127
 RULE_LIM_MASK = 0x00FF0000
 RULE_LIM_SHIFT = 16
-# Сокет посредника без своей метки (к клиенту, к прокси SOCKS5, «напрямую») с номером ограничения: младшие 16 бит —
+# Сокет посредника без своей метки (к клиенту, «напрямую») с номером ограничения: младшие 16 бит —
 # эта служебная метка, а не 0. Цепочки вывода (rl_lab) и защита c_guard_post смотрят только на метки панели (выход,
 # политика, эта): на сервере «на хосте» те же биты 0x00FF0000 занимают чужие программы — Tailscale (0x40000, 0x80000)
 RULE_LIM_TAG = 0xE1F0

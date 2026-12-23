@@ -45,6 +45,7 @@
      }
     }
    },
+   "dial": {},
    "keys": {
     "IIu+wkvPUccNsuXpJjixv6dgTk72Sm9nGuaS5LbyZTs=": "TR1ZKHv/J3eC60KrLtCpd+n9XrhJjUlPVRoW3f+90gc=",
     "TRpHnP7i9J2EEvG6EIcakUS8CbuAfsXfJcjiilKKMXY=": "7O0DH3UhrADi34qt/uztq1agg/tlMCEwqg6MJ2sbCvY=",
@@ -201,7 +202,7 @@
     ],
     "client_keepalive": "25",
     "client_mtu": 1380,
-    "dom_filter": true,
+    "client_to_client": true,
     "list_update_hours": 12,
     "on_stop": "restore",
     "panel_dns": true,
@@ -234,6 +235,12 @@
      "lang": "ru",
      "token": "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
      "via": "up:u34fe9c"
+    },
+    "wg": {
+     "shaping": {
+      "down": 200.0,
+      "up": 100.0
+     }
     }
    },
    "shares": {
@@ -253,7 +260,10 @@
    "upgraded": [
     "rule_names",
     "client_bot",
-    "bot_switch"
+    "bot_switch",
+    "wg_settings",
+    "dns_gone",
+    "dns_shared"
    ],
    "upstreams": [
     {
@@ -345,6 +355,7 @@
      }
     }
    },
+   "dial": {},
    "keys": {
     "IIu+wkvPUccNsuXpJjixv6dgTk72Sm9nGuaS5LbyZTs=": "TR1ZKHv/J3eC60KrLtCpd+n9XrhJjUlPVRoW3f+90gc=",
     "TRpHnP7i9J2EEvG6EIcakUS8CbuAfsXfJcjiilKKMXY=": "7O0DH3UhrADi34qt/uztq1agg/tlMCEwqg6MJ2sbCvY=",
@@ -501,7 +512,7 @@
     ],
     "client_keepalive": "25",
     "client_mtu": 1380,
-    "dom_filter": true,
+    "client_to_client": true,
     "list_update_hours": 12,
     "on_stop": "restore",
     "panel_dns": true,
@@ -534,6 +545,12 @@
      "lang": "ru",
      "token": "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
      "via": "up:u34fe9c"
+    },
+    "wg": {
+     "shaping": {
+      "down": 200.0,
+      "up": 100.0
+     }
     }
    },
    "shares": {
@@ -553,7 +570,10 @@
    "upgraded": [
     "rule_names",
     "client_bot",
-    "bot_switch"
+    "bot_switch",
+    "wg_settings",
+    "dns_gone",
+    "dns_shared"
    ],
    "upstreams": [
     {
@@ -958,6 +978,7 @@
     }
    }
   },
+  "dial": {},
   "keys": {
    "IIu+wkvPUccNsuXpJjixv6dgTk72Sm9nGuaS5LbyZTs=": "TR1ZKHv/J3eC60KrLtCpd+n9XrhJjUlPVRoW3f+90gc=",
    "TRpHnP7i9J2EEvG6EIcakUS8CbuAfsXfJcjiilKKMXY=": "7O0DH3UhrADi34qt/uztq1agg/tlMCEwqg6MJ2sbCvY=",
@@ -1170,7 +1191,6 @@
    "client_host": "198.51.100.21",
    "client_keepalive": "25",
    "client_mtu": 1380,
-   "dom_filter": true,
    "extra_hosts": [
     "198.51.100.20"
    ],
@@ -1207,6 +1227,16 @@
     "lang": "ru",
     "token": "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
     "via": "up:u34fe9c"
+   },
+   "wg": {
+    "client_host": "198.51.100.21",
+    "extra_hosts": [
+     "198.51.100.20"
+    ],
+    "shaping": {
+     "down": 200.0,
+     "up": 100.0
+    }
    }
   },
   "shares": {
@@ -1226,7 +1256,10 @@
   "upgraded": [
    "rule_names",
    "client_bot",
-   "bot_switch"
+   "bot_switch",
+   "wg_settings",
+   "dns_gone",
+   "dns_shared"
   ],
   "upstreams": [
    {

@@ -6,8 +6,8 @@ import hashlib
 import json
 import time
 
-from .. import (awgconf, checks, config, countries, hostnet, limits, lists, notify,
-                selfupdate, totp)
+from .. import (awgconf, checks, config, hostnet, limits, lists, notify, protos,
+                selfupdate, system, totp, users)
 from ..checks import field
 from ..i18n import Msg
 from ..panel import (app, engine, notifier, panel_origin, panel_url, store, tls, updates)
@@ -25,6 +25,7 @@ def _upstream_view(st: dict, u: dict, bal_members: set | None = None, bal_counts
     try:
         pc = engine.parsed(u)
         info = {"endpoint": pc.endpoint, "address": pc.address, "mtu": pc.mtu,
+                "listen_port": pc.listen_port or None,
                 "version": pc.version, "kind": pc.kind, "own_list": u.get("own_list"),
                 "socks_user": pc.socks.get("user") if pc.kind == "socks5" else None,
                 "quic": bool(u.get("quic")) if pc.kind == "socks5" else True,
@@ -36,15 +37,33 @@ def _upstream_view(st: dict, u: dict, bal_members: set | None = None, bal_counts
             "iface": f"{config.IFACE_PREFIX}{u['num']}", "enabled": u.get("enabled", True),
             "fallback": u.get("fallback", "direct"), "created": u.get("created"),
             "bind": u.get("bind") or "",                # «Подключаться с адреса» (1.25.0): пусто — основной
+            "spare": u.get("spare") or "",              # «Запасной адрес сервера» (#70); идёт ли по нему сейчас — в health
+            "inside": engine.exit_inside(u),            # сервер во внутренней сети: исходящий адрес ни при чём (#70)
             **info, "health": engine.health.get(u["id"], {"state": "down"}), "effective": eff,
             "refs": Store.outbound_refs(st, "up:" + u["id"]),
             "quota": u.get("quota"), "quota_action": engine.quota_target(u) or "notify",
             "over_quota": bool(u.get("quota")) and engine.traffic.out_used(u["id"]) >= u["quota"],
             "traffic": engine.traffic.out_view(u["id"]),
             "rate_down": u.get("rate_down"), "rate_up": u.get("rate_up"),
+            "width_down": u.get("width_down"), "width_up": u.get("width_up"),
             # сейчас, байт/с: [от клиентов, к клиентам]
             "speed": [round(x) for x in engine.balancer.rate(u["id"])],
             "balance": u["id"] in bal_members, "bal_clients": bal_counts.get(u["id"], 0)}
+
+
+# что не работает (Engine.server_problem) → строка шапки
+SERVER_PROBLEMS = {"hand": Msg("srv.awg_stopped"), "awg": Msg("srv.no_awg"), "wg": Msg("srv.no_wg"),
+                   "socks": Msg("srv.no_socks"), "dns": Msg("srv.no_dns")}
+
+
+def _bal_protos(st: dict, members: dict[str, set]) -> dict[str, dict]:
+    """Балансировка «По умолчанию» каждого протокола (Р16): {протокол: {"members": рабочие выходы, "clients": {выход: сколько его
+    клиентов на нём}}} — у протокола без своей записи выходы общие с AmneziaWG, а клиенты — его."""
+    out = {p: {"members": sorted(members[p if p in members else "awg"]), "clients": {}} for p in protos.PROTOS}
+    for pk, uid in engine.bal.items():
+        n = out[engine.proto_of(pk)]["clients"]
+        n[uid] = n.get(uid, 0) + 1
+    return out
 
 
 def _counts(plan: dict) -> dict[str, int]:
@@ -89,10 +108,23 @@ def get_state(req):
     return {**out, **vol}
 
 
+def _dial_view(st: dict, c: dict) -> dict | None:
+    """Сервер звонит клиенту сам (сторона B обратного выхода, этап 3.1, часть 6б; строка в окне клиента и пометка в боте — этап 3.2):
+    to — как вписано, at — куда звонит сейчас (None — имя ещё не разобрано), called — последнее рукопожатие («дозвонился N с назад»;
+    None — ни разу с запуска сервера)."""
+    v = (st.get("dial") or {}).get(c["public_key"])
+    if not v:
+        return None
+    host, port = awgconf.split_endpoint(v)
+    ip = engine.name_ip(host, wake=False, ask=False)
+    return {"to": v, "at": awgconf.hostport(ip, port) if ip else None, "called": (c.get("live") or {}).get("handshake") or None}
+
+
 def _state_view() -> dict:
     st = store.snapshot()
     t = engine.target
-    bal_members = {m["id"] for m in engine.balance_members(st)}
+    bal_protos = {p: {m["id"] for m in engine.balance_members(st, p)} for p, _ in protos.routes(st)}
+    bal_members = set().union(*bal_protos.values())     # рабочие выходы балансировок «По умолчанию» — всех протоколов
     bal_counts = {}
     for uid in engine.bal.values():
         bal_counts[uid] = bal_counts.get(uid, 0) + 1
@@ -116,7 +148,8 @@ def _state_view() -> dict:
             "bot_url": f"https://t.me/{bot_name}?start={share_of[c['public_key']]}"
                        if bot_name and c["public_key"] in share_of else None,
             "cps": clients.cps_view(st.get("cps", {}).get(c["public_key"])),
-            "host": (st.get("chost") or {}).get(c["public_key"]),
+            "host": engine.srv.own_host(st, c["public_key"], c.get("proto") or "awg"),
+            "dial": _dial_view(st, c),
             "policy": {"outbound": cp.get("outbound", "inherit"),
                        "rules_mode": cp.get("rules_mode", "inherit"),
                        "rules": cp.get("rules") or [], "note": cp.get("note", "")},
@@ -126,25 +159,42 @@ def _state_view() -> dict:
             **({"rule_traffic": engine.traffic.client_rules(c["public_key"])}
                if cp.get("rules_mode") == "custom" else {}),
             "balanced": pol["balanced"] and out != pol["default"],
-            "effective": engine.resolve(out, st),
+            "effective": engine.resolve(out, st, proto=pol["proto"]),
         })
     rows.sort(key=lambda c: tuple(int(x) for x in (c.get("ip") or "255.255.255.255").split(".")))
     return {
         "demo": config.DRY_RUN,
-        "target": {"container": t.container, "kind": t.kind, "pid": t.pid, "iface": t.iface,
-                   "conf": t.conf_path, "exists": t.exists} if t else None,
+        # «Где работает» — сервер AmneziaWG (в режиме контейнера с 1.27.0 — вход, а не маршрутизатор)
+        # выключенный выключателем (этап 2.3, часть 1б) — off: true, kind — чем он был бы включённым
+        "target": {"container": srv.container, "kind": getattr(srv, "base_kind", srv.kind), "pid": srv.pid,
+                   "iface": srv.iface, "conf": srv.conf_path,
+                   # контейнера нет, а WireGuard и SOCKS5 работают (Ч2а2.01): клиенты и «Сервер» — на месте, в шапке — target_error
+                   "exists": srv.exists or bool(getattr(srv, "missing", False)),
+                   "off": isinstance(srv, system.AwgOff),
+                   # остановлен командой Docker при включённом выключателе (этап 2.3, часть 1г) — «Где работает», часть 4
+                   "hand": bool(getattr(srv, "hand", False))} if (srv := users.server_of(t)) else None,
         "panel": {"url": panel_url(), "access": "ssh" if config.PANEL_HOST.startswith("127.") else "public",
                   "tls": tls.status(), "mode": config.AWG_MODE, "ip": engine.srv.public_host(st)},
         "target_error": engine.target_error,
+        # серверы протоколов (Ч2б2.14): что работает сейчас — вкладка «Сервер» по этому узнаёт, что её шапка устарела; что не
+        # работает дольше 20 с — шапка панели; все выключены — «Все серверы выключены», а не «Работает»
+        "servers": dict(engine.servers), "all_off": engine.all_servers_off(),
+        "server_problem": SERVER_PROBLEMS.get(engine.server_problem()),
         "engine": {"last_apply": engine.last_apply, "last_reconcile": engine.last_reconcile,
                    "last_error": engine.last_error, "ruleset_size": len(engine.ruleset)},
         "phase": engine.phase(),
-        "routing": st["routing"],
-        "hosts": {"default": engine.srv.client_host(st), "choices": engine.srv.host_choices(st)},
+        # включённые протоколы (этап 3.1, часть 2а): по строке «По умолчанию» на каждый, кнопки «Для клиентов»
+        "protos_on": [p for p in protos.PROTOS if protos.is_on(st, p)],
+        # protos — свои «По умолчанию» остальных протоколов (этап 3.1, Р16); нет в списке — туда же, куда AmneziaWG
+        "routing": {**st["routing"], "protos": {p: r for p, r in protos.routes(st) if p != "awg"}},
+        "hosts": {"default": engine.srv.client_host(st), "choices": engine.srv.host_choices(st),
+                  # у каждого протокола свои (С10): окно клиента WireGuard выбирает из своих (этап 3.2)
+                  "by_proto": {p: {"default": engine.srv.client_host(st, None, p),
+                                   "choices": engine.srv.host_choices(st, p)} for p in protos.PROTOS}},
         "addrs": engine.addrs_view(st),         # исходящие и входящие адреса сервера (1.25.0)
         "global_effective": engine.resolve(engine.default_out(st, None), st),
+        "proto_effective": {p: engine.resolve(engine.default_out(st, "@" + p), st, proto=p) for p in protos.PROTOS},
         "settings": {**st["settings"], "telegram": notify.public_view(notify.cfg_of(st))},
-        "country_presets": countries.view(),     # «Применить для …» и выбор страны в правиле
         "security": {"totp": bool(totp.load()), "session_hours": auth.SESSION_TTL // 3600,
                      "password_custom": bool(auth.custom_password())},
         "version": {**updates.status(), "update": selfupdate.status()},
@@ -155,12 +205,13 @@ def _state_view() -> dict:
         # бот сейчас идёт запасным путём: выбранный не отвечает (notify.Paths, 1.23.0)
         "tg_path": notify.paths.view(notify.cfg_of(st)["via"]),
         "upstreams": [_upstream_view(st, u, bal_members, bal_counts) for u in st["upstreams"]],
-        "balance": {"members": sorted(bal_members), "new": engine.bal_new},
+        "balance": {"members": sorted(bal_members), "new": engine.bal_new, "protos": _bal_protos(st, bal_protos)},
         "shaping": engine.shape_state and {k: v for k, v in engine.shape_state.items() if k != "sig"},
         "direct_traffic": engine.traffic.out_view("direct"),
         "server_traffic": engine.traffic.server_view(),
         "awg_engine": {"module": engine.module_info(), "server": engine.server_engine,
-                       "exits_now": engine.exit_engine(st), "fallback": engine.kernel_fallback,
+                       "exits_now": engine.exit_engine(st), "exits_wg": engine.wg_exits_engine(),
+                       "fallback": engine.kernel_fallback,
                        "forced": None if config.EXIT_ENGINE == "auto" else config.EXIT_ENGINE,
                        "old": engine.module_warn, "min": KERNEL_MIN, **server.engine_offer(t)},
         "acct": {"state": engine.acct_state, "error": engine.acct_error},
@@ -194,7 +245,7 @@ def put_settings(req):
             else:
                 s.pop("panel_name", None)
         if "shaping" in body:
-            if v := checks.shaping_limits(body["shaping"]):
+            if v := checks.shaping_limits(body["shaping"], strict=True):
                 s["shaping"] = v
             else:
                 s.pop("shaping", None)

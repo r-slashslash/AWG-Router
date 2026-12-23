@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from .. import (awgconf, checks, lists)
+from .. import (awgconf, checks, lists, protos)
 from ..checks import bad, field
 from ..engine import Engine
 from ..i18n import Msg
@@ -46,10 +46,17 @@ def apply_exit_routing(st: dict, uid: str, r: dict, name: str) -> tuple[str | No
         dl = [x for x in dl if x != own]
         drop = own
     st["routing"]["rules"] = checks.rules(st, merge_exit_rules(st, out, dl, nl, name))
-    if r.get("default") is True:
-        st["routing"]["default"] = out
-    elif r.get("default") is False and st["routing"]["default"] == out:
-        st["routing"]["default"] = "direct"
+    d = r.get("default")
+    if isinstance(d, list):             # «По умолчанию для клиентов» (этап 3.1): отмеченные протоколы из включённых
+        if any(p not in protos.PROTOS for p in d):
+            bad("err.bad_rules")
+        routing.set_defaults(st, out, d, [p for p in protos.PROTOS if protos.is_on(st, p)])
+    # галочка (включён один протокол; страница, открытая до обновления) — у всех включённых, тем же смыслом: при балансировке нажатая
+    # её выключает, а не подменяет молча её резерв (Щ4.03). Своя запись выключенного остаётся: на экране её нет, и снятая галочка
+    # молча увела бы его клиентов «Напрямую»
+    elif isinstance(d, bool):
+        shown = [p for p in protos.PROTOS if protos.is_on(st, p)]
+        routing.set_defaults(st, out, (shown or ["awg"]) if d else [], shown)
     if drop and not Store.list_refs(st, drop):
         st["lists"] = [x for x in st["lists"] if x["id"] != drop]
         u.pop("own_list", None)
@@ -82,7 +89,8 @@ def merge_exit_rules(st: dict, out: str, dl: list[str], nl: list[str], name: str
         if not add:
             continue
         is_dom = add[0] in dom
-        host = next((r for r in keep if mine(r) and (r["lists"][0] in dom) == is_dom), None)
+        # не в правило «только для …»: список, отмеченный в окне выхода, — для всех клиентов
+        host = next((r for r in keep if mine(r) and not r.get("protos") and (r["lists"][0] in dom) == is_dom), None)
         if host:
             host["lists"] = host["lists"] + add
         else:
@@ -102,6 +110,18 @@ def _after_exit_routing(lists_changed: tuple) -> None:
         routing.refresh_now_or_bg(refresh)           # свои сайты выхода со ссылками скачиваются в фоне
 
 
+def _reverse_port(pc: awgconf.UpstreamConf, current: int | None = None) -> None:
+    """Порт обратного выхода (PR #71; этап 3.1, часть 6а) — той же проверкой, что порты серверов (wginput.port_problem): не порт DNS,
+    не порт сервера протокола (и выключенного) и не порт другого обратного выхода (EXIT_PORTS), не занятый на хосте."""
+    if not (pc.kind == "awg" and pc.listen_port and not pc.endpoint):
+        return
+    from .. import wginput
+    from ..users import ServerManager
+    m = wginput.port_problem(pc.listen_port, current, used=wginput.udp_ports_in_use(), others=ServerManager(engine).proto_ports())
+    if m:
+        bad(m, field="config")
+
+
 @app.post("/api/upstreams")
 def add_upstream(req):
     body = req.json()
@@ -111,6 +131,7 @@ def add_upstream(req):
     with field("quic"):
         quic = checks.quic(body["quic"]) if "quic" in body else None
     pc = checks.exit_config(body.get("config", ""), strict=True)
+    _reverse_port(pc)
     with field("name"):
         name = checks.name(body.get("name"))
 
@@ -126,15 +147,20 @@ def add_upstream(req):
         if quic and pc.kind == "socks5":
             u["quic"] = True
         with field("bind"):                     # «Подключаться с адреса» (1.25.0); пусто — основной
-            if b := checks.bind(st, body.get("bind")):
+            if (b := checks.bind(st, body.get("bind"))) and not engine.reverse(u):
                 u["bind"] = b
+        with field("spare"):                    # «Запасной адрес сервера» (#70)
+            if s := checks.spare(body.get("spare"), pc):
+                u["spare"] = s
         st["upstreams"].append(u)
-        if body.get("make_default") and st["routing"]["default"] in ("direct", "block"):
-            st["routing"]["default"] = "up:" + u["id"]
+        for _, rec in protos.routes(st) if body.get("make_default") else ():
+            if rec["default"] in ("direct", "block"):
+                rec["default"] = "up:" + u["id"]
         with field("routing"):
             ch = apply_exit_routing(st, u["id"], body["routing"], name) if body.get("routing") else (None, None)
         return u["id"], ch
     (uid, ch), changed = routing.mutate_paths(fn)
+    engine.exit_ports_known(store.snapshot())
     _after_exit_routing(ch)
     engine.trigger()
     return {"id": uid, **routing.reconnect(changed)}
@@ -149,11 +175,12 @@ def get_upstream_config(req, uid):
 
 
 def _exit_rates(body: dict) -> dict:
-    """Ограничения скорости выхода — каждое со своим полем формы."""
+    """Ограничения скорости выхода и ширина его канала (#89: только для балансировки) — каждое со своим полем формы."""
     out = {}
-    for k in ("rate_down", "rate_up"):
-        with field(k):
-            out.update(checks.rates({k: body[k]}) if k in body else {})
+    for k in checks.EXIT_RATES:
+        if k in body:
+            with field(k):
+                out[k] = checks.rate(body[k])
     return out
 
 
@@ -167,6 +194,15 @@ def edit_upstream(req, uid):
     rates = _exit_rates(body)
     with field("quic"):
         quic = checks.quic(body["quic"]) if "quic" in body else None
+    pc = None
+    if body.get("config"):              # порт обратного выхода — до записи и не под замком состояния: проверка читает файлы серверов
+        pc = checks.exit_config(body["config"], strict=True)
+        u0 = Store.upstream(store.snapshot(), uid)
+        try:
+            was = (engine.parsed(u0).listen_port or None) if u0 else None
+        except awgconf.ConfigError:
+            was = None
+        _reverse_port(pc, was)
 
     def fn(st):
         u = Store.upstream(st, uid)
@@ -189,8 +225,7 @@ def edit_upstream(req, uid):
                     u["bind"] = b
                 else:
                     u.pop("bind", None)
-        if body.get("config"):
-            pc = checks.exit_config(body["config"], strict=True)
+        if pc:
             # тип выхода не меняется: у AWG и SOCKS5 разные туннели, проверки и поля — это новый выход
             try:
                 old_kind = engine.parsed(u).kind
@@ -199,6 +234,15 @@ def edit_upstream(req, uid):
             if old_kind and pc.kind != old_kind:
                 bad("err.exit_kind_change", field="config")
             u["config"] = pc.raw
+        if "spare" in body:
+            with field("spare"):
+                if s := checks.spare(body["spare"], engine.parsed(u)):
+                    u["spare"] = s
+                else:
+                    u.pop("spare", None)
+        if engine.reverse(u):               # конфиг стал обратным: ни запасного адреса, ни адреса подключения у него нет
+            u.pop("spare", None)
+            u.pop("bind", None)
         if "quota_gb" in body:
             with field("quota_action"):
                 action = checks.quota_action(st, body.get("quota_action"), uid)
@@ -224,6 +268,7 @@ def edit_upstream(req, uid):
                 return apply_exit_routing(st, uid, body["routing"], u["name"])
         return None, None
     ch, changed = routing.mutate_paths(fn)
+    engine.exit_ports_known(store.snapshot())
     _after_exit_routing(ch)
     engine.trigger()
     return {"ok": True, **routing.reconnect(changed)}
@@ -249,9 +294,10 @@ def del_upstream(req, uid):
                 bad("err.bad_outbound")
             Store.replace_outbound(st, target, new, u.get("fallback"))
         st["upstreams"] = [x for x in st["upstreams"] if x["id"] != uid]
-        bal = st["routing"].get("balance")
-        if bal and uid in (bal.get("skip") or []):
-            bal["skip"] = [x for x in bal["skip"] if x != uid]
+        for _, rec in protos.routes(st):
+            bal = rec.get("balance")
+            if bal and uid in (bal.get("skip") or []):
+                bal["skip"] = [x for x in bal["skip"] if x != uid]
         own = u.get("own_list")
         if own:
             # свои сайты выхода уходят вместе с ним, а не на замену: список назван по выходу и

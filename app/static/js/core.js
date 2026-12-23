@@ -223,6 +223,8 @@ function schedulePoll() {
 
 const LINE_COLORS = 8;
 function upstreamById(id) { return S.upstreams.find((u) => u.id === id); }
+/** адрес сервера выхода: из конфига, а пока идёт по запасному — тот */
+function exitServer(u) { const h = u.health || {}; return (u.enabled && h.spare && h.endpoint) || u.endpoint || ""; }
 function upstreamByNum(n) { return S.upstreams.find((u) => u.num === n); }
 function lineVar(u) { return `var(--l${((u.num - 1) % LINE_COLORS) + 1})`; }
 function listObj(id) { return S && S.lists.find((x) => x.id === id); }
@@ -232,31 +234,37 @@ function listName(id) {
   if (l.name) return l.name;
   return l.kind === "country" ? countryName(l.source) : (l.source || l.id);
 }
-function exitName(v) {
-  if (isDirect(v)) return directName(v);          // «Напрямую» или «Напрямую — адрес» (1.25.0)
+/** ps здесь и ниже — чьих клиентов касается место (протоколы; нет — всех включённых): «Напрямую» у протокола — со своего
+    основного адреса (этап 3.1, Ч2б.03; addrs.js, mainOf) */
+function exitName(v, ps) {
+  if (isDirect(v)) return directName(v, ps);      // «Напрямую» или «Напрямую — адрес» (1.25.0)
   if (v === "block") return t("out.block");
   const u = typeof v === "string" && v.startsWith("up:") ? upstreamById(v.slice(3)) : null;
   return u ? u.name : t("out.deleted");
 }
 
+/** правило действует на клиентов протокола (этап 3.1, Р14): «для кого» не выбрано — на всех */
+const ruleFor = (r, p) => !r.protos || r.protos.includes(p);
 /** Свои правила клиента начинаются с копии общих — без месячного лимита и ограничения скорости (1.24.0): у общего
-    правила они на всех его клиентов вместе, а у копии были бы свои, отдельные — клиент выпал бы из общего предела */
-function copyRules(rules) {
-  return structuredClone(rules).map((r) => {
-    for (const k of ["quota", "quota_gb", "quota_action", "quota_hit", "quota_warned", "rate_down", "rate_up"]) delete r[k];
+    правила они на всех его клиентов вместе, а у копии были бы свои, отдельные — клиент выпал бы из общего предела.
+    proto — протокол клиента: только те правила, что на него действовали (этап 3.1), и без «для кого» — клиент один */
+function copyRules(rules, proto = "awg") {
+  return structuredClone(rules).filter((r) => ruleFor(r, proto)).map((r) => {
+    for (const k of ["quota", "quota_gb", "quota_action", "quota_hit", "quota_warned", "rate_down", "rate_up", "protos"]) delete r[k];
     return r;
   });
 }
 /** чип выхода по значению из настроек: direct | block | up:<id> */
 /** выход правила: с балансировкой (1.24.0) — «⚖ выход · выход», иначе — как outChip */
-function ruleOutChip(r) {
+function ruleOutChip(r, ps = r.protos) {
   const ids = (r && r.balance) || [];
-  if (!ids.length) return outChip(r.outbound);
+  if (!ids.length) return outChip(r.outbound, "", ps);
   const names = ids.map((id) => { const u = upstreamById(id); return u ? `<bdi>${esc(u.name)}</bdi>` : ""; }).filter(Boolean);
-  return `<span class="line bal-chip" title="${esc(t("bal.option"))}"><span aria-hidden="true">⚖</span> ${names.join(" · ") || esc(t("out.deleted"))}</span>`;
+  return balChip(names.join(" · ") || esc(t("out.deleted")));
 }
-function outChip(v, extra = "") {
-  if (isDirect(v)) return `<span class="line direct">${esc(directName(v))}${extra}</span>`;
+const balChip = (html) => `<span class="line bal-chip" title="${esc(t("bal.option"))}"><span aria-hidden="true">⚖</span> ${html}</span>`;
+function outChip(v, extra = "", ps = undefined) {
+  if (isDirect(v)) { const name = esc(directName(v, ps)); return `<span class="line direct" title="${name}"><bdi>${name}</bdi>${extra}</span>`; }
   if (v === "block") return `<span class="line block">${esc(t("out.block"))}${extra}</span>`;
   if (typeof v === "string" && v.startsWith("up:")) {
     const u = upstreamById(v.slice(3));
@@ -265,31 +273,58 @@ function outChip(v, extra = "") {
   }
   return `<span class="line">${esc(v)}</span>`;
 }
-/** чип фактического выхода (после резерва): direct | block | номер туннеля */
-function effChip(eff, wanted) {
+/** чип фактического выхода (после резерва): direct | block | номер туннеля; proto — чей клиент (этап 3.1) */
+function effChip(eff, wanted, proto = "awg") {
+  const ps = [proto];
   // фактический «direct» — с адреса системы; основной исходящий адрес — другой (1.25.0): это «Напрямую — адрес системы»
-  if (eff === "direct" && (S.addrs || {}).main) eff = "direct@system";
+  if (eff === "direct" && mainOf(ps)) eff = "direct@system";
   const val = isDirect(eff) || eff === "block" ? eff : "up:" + (upstreamByNum(eff) || {}).id;
-  if (wanted && !sameOut(wanted, val)) {
+  if (wanted && !sameOut(wanted, val, ps)) {
     const w = wanted.startsWith("up:") ? (upstreamById(wanted.slice(3)) || {}).name : null;
-    const html = outChip(val, w ? ` <span class="sub">${th("out.instead", { name: `<bdi>${esc(w)}</bdi>` })}</span>` : "");
+    const html = outChip(val, w ? ` <span class="sub" title="${esc(w)}">${th("out.instead", { name: `<bdi>${esc(w)}</bdi>` })}</span>` : "", ps);
     return html.replace('class="line', 'class="line fallback');
   }
-  return outChip(val);
+  return outChip(val, "", ps);
 }
-function outOptions(selected, { inherit = null, exclude = null, block = true } = {}) {
+function outOptions(selected, { inherit = null, exclude = null, block = true, ps = undefined } = {}) {
   const opts = [];
   if (inherit !== null) opts.push(["inherit", inherit]);
   // «Напрямую» — у каждого исходящего адреса своё, основной первым (1.25.0); неработающий — серый
-  opts.push(...directOptions(selected));
+  opts.push(...directOptions(selected, ps));
   for (const u of S.upstreams) if ("up:" + u.id !== exclude) opts.push(["up:" + u.id, u.name]);   // просто имя выхода: «Выход: Германия»
   if (block) opts.push(["block", t("out.block")]);
   const sel = opts.some(([v]) => v === selected) ? selected : isDirect(selected) ? "direct" : selected;
   return opts.map(([v, l, off]) => `<option value="${esc(v)}" ${v === sel ? "selected" : ""} ${off ? "disabled" : ""}>${esc(l)}</option>`).join("");
 }
 /* балансировка и ограничение скорости */
-function balOn() { return !!(S.routing.balance && S.routing.balance.on); }
-function balMembers() { return (S.balance && S.balance.members) || []; }
+/** имена протоколов (protos.TITLE панели): «Сервер», «Клиенты», «Выходы» */
+const PROTO_TITLE = { awg: "AmneziaWG", wg: "WireGuard", socks: "SOCKS5" };
+const PROTO_ALL = Object.keys(PROTO_TITLE);
+const protoNames = (ps) => ps.map((p) => PROTO_TITLE[p] || p).join(sep("list"));
+/* «По умолчанию» по протоколам (1.27.0, этап 3.1; владелец 2026-12-19): у каждого включённого — своя строка; включён один или
+   ни одного — одна, без имени, как раньше */
+const shownProtos = () => (S.protos_on && S.protos_on.length ? S.protos_on : ["awg"]);
+/** своя запись «По умолчанию» протокола; нет её — идёт туда же, куда AmneziaWG */
+const ownRoute = (p) => (p === "awg" ? S.routing : (S.routing.protos || {})[p] || null);
+/** «По умолчанию» протокола, каким оно действует */
+function defOf(p) {
+  const r = ownRoute(p) || S.routing, b = r.balance || {};
+  return { default: r.default, balance: { on: !!b.on, skip: b.skip || [] } };
+}
+/** балансировка «По умолчанию» протокола: рабочие выходы и сколько его клиентов на каждом */
+const balOf = (p) => ((S.balance || {}).protos || {})[p] || { members: [], clients: {} };
+/** сколько клиентов на выходе по балансировкам «По умолчанию» всех строк; ни в одной его нет — null */
+function balCount(u) {
+  const ps = shownProtos().filter((p) => defOf(p).balance.on && balOf(p).members.includes(u.id));
+  return ps.length ? ps.reduce((n, p) => n + (balOf(p).clients[u.id] || 0), 0) : null;
+}
+/** пометка правила «только …» (Р15) */
+const onlyTag = (r) => (r.protos ? `<span class="tag tag-proto">${esc(t("rl.only", { protos: protoNames(r.protos) }))}</span>` : "");
+/** кнопки протоколов с галочками: «Для клиентов» в окне правила, «По умолчанию для клиентов» в окне выхода */
+function protoPicks(id, ps, on, field = "") {
+  return `<div class="picks" id="${id}"${field ? ` data-field="${field}"` : ""}>${ps.map((p) => `<label class="pick"><input type="checkbox" data-pp="${p}" ${on.includes(p) ? "checked" : ""}><span>${esc(PROTO_TITLE[p])}</span></label>`).join("")}</div>`;
+}
+const picked = (box) => $$("[data-pp]", box).filter((x) => x.checked).map((x) => x.dataset.pp);
 /** байт/с → Мбит/с для показа */
 function fmtMbps(bps) {
   const m = (bps || 0) * 8 / 1e6;
@@ -351,11 +386,13 @@ function ruleWhat(r) {
 }
 /** строки правил политики: слева — что ловит правило (его списки), справа — выход. Выключенное правило —
  *  серое и зачёркнутое, со своим номером */
-/** Список правил словами. tr = "c" — с местами для трафика клиента по правилам (окно клиента, 1.24.0) */
-function rulesSummary(rules, tr = "") {
-  if (!rules.length) return `<p class="muted small" style="margin:0">${esc(t("ov.no_rules"))}</p>`;
+/** Список правил словами. tr = "c" — с местами для трафика клиента по правилам (окно клиента, 1.24.0). proto — только
+    правила, что действуют на клиентов протокола (окно клиента, этап 3.1): номера — как на «Маршрутизации», без пометок */
+function rulesSummary(rules, tr = "", proto = null) {
+  if (!rules.some((r) => !proto || ruleFor(r, proto))) return `<p class="muted small" style="margin:0">${esc(t("ov.no_rules"))}</p>`;
   return `<ol class="summary rule-sum">${rules.map((r, i) => {
-    const n = r.lists.length;
+    if (proto && !ruleFor(r, proto)) return "";
+    const n = r.lists.length, tag = proto ? "" : onlyTag(r);
     const cls = [r.enabled === false ? "off" : "", n > 1 ? "many" : "", n > 2 ? "three" : "", openRules.has(r.id) ? "open" : ""]
       .filter(Boolean).join(" ");
     const name = ruleOwnName(r);
@@ -366,8 +403,8 @@ function rulesSummary(rules, tr = "") {
       .filter(([, ls]) => ls.length)
       .map(([k, ls]) => `<div class="small warn-text rule-warn">⚠ ${th(k, { lists: names(ls) })}</div>`).join("");
     return `<li class="${cls}"${r.enabled === false ? ` title="${esc(t("rl.off"))}"` : ""}>
-      <span class="rule-n">${esc(fmtNum(i + 1))}.</span>${name ? `<div class="rule-name"><bdi>${esc(name)}</bdi></div>` : ""}
-      <div class="rule-row"><span class="rule-what">${ruleWhat(r)}</span><span class="rule-dash" aria-hidden="true">—</span>${ruleOutChip(r)}${r.balance && r.balance.length && tr === "c" ? `<span class="small muted nowrap" data-rbal-c="${esc(r.id)}"></span>` : ""}${tr === "c" ? `<span class="small muted rule-tr" data-rtr-c="${esc(r.id)}"></span>` : ""}</div>${warn}</li>`;
+      <span class="rule-n">${esc(fmtNum(i + 1))}.</span>${name || tag ? `<div class="rule-name">${name ? `<bdi>${esc(name)}</bdi>` : ""}${tag}</div>` : ""}
+      <div class="rule-row"><span class="rule-what">${ruleWhat(r)}</span><span class="rule-dash" aria-hidden="true">—</span>${ruleOutChip(r, proto ? [proto] : r.protos)}${r.balance && r.balance.length && tr === "c" ? `<span class="small muted nowrap" data-rbal-c="${esc(r.id)}"></span>` : ""}${tr === "c" ? `<span class="small muted rule-tr" data-rtr-c="${esc(r.id)}"></span>` : ""}</div>${warn}</li>`;
   }).join("")}</ol>`;
 }
 /* Телефон: выход правила не влез в строку рядом со списками — показываем один список и «+N» (не влез и тогда —
@@ -413,7 +450,7 @@ function langSelect(id) {
 }
 function bindLang(id) {
   const el = $("#" + id);
-  if (el) el.onchange = () => { setLang(el.value, true); applyStaticTexts(); if (S) { renderStatus(); render(); } };
+  if (el) el.onchange = () => { setLang(el.value, true); applyStaticTexts(); if (S) { renderStatus(); renderKeep(); } };
 }
 /* кнопка «день/ночь» в шапке: солнце — включить светлую тему, луна — тёмную */
 /* значки рисуются сами, а не символами шрифта: «☀» и «☾» в шрифтах Android стоят ниже середины строки */
@@ -522,14 +559,12 @@ function typedFields(skip) {
 /** сохранили один блок вкладки — перерисовать её, вернув набранное в других блоках: на «Системе» «Сохранить» в
     «Настройках» стирало несохранённое в Telegram и наоборот (глубокая проверка 1.23.0) */
 async function refreshKeep(btn) {
-  const keep = typedFields(btn && (btn.closest(".panel") || btn.parentElement));
-  await refresh();
-  for (const [id, v] of keep) {
-    const el = $("#" + id);
-    if (el) { if (typeof v === "boolean") el.checked = v; else el.value = v; }
-  }
+  await refresh(false, btn && (btn.closest(".panel") || btn.parentElement));
 }
-async function refresh(auto = false) {
+/** Состояние с сервера и вкладка заново. auto — опрос. Набранное и не сохранённое остаётся на всех путях (Ч6.08: «Отправить
+    копию сейчас», «Сменить пароль», вход по коду, сертификат стирали поля «Системы»; перезапуск сервера — поля «Сервера»),
+    кроме блока saved — его только что сохранили */
+async function refresh(auto = false, saved = null) {
   const seq = ++stateSeq;
   let same = false;
   try {
@@ -574,16 +609,20 @@ async function refresh(auto = false) {
   }
   if (followUpdate()) return;
   renderStatus();
-  if (same) { if (tab === "clients") fillSpeeds(); return; }
+  if (same) {
+    if (tab === "clients") fillSpeeds();
+    if (tab === "server" && !anyModal()) srvFollow();
+    return;
+  }
   // на вкладке «Маршрутизация» опрос обновляет только строки правил: список скачивается (их предупреждения) или правила
   // поменяли в другой вкладке — иначе нажатие на старой строке сохранило бы прежний набор (проверка 1.23.0). Пока
   // строки сохраняются (inert), не трогаем: ответ опроса мог уйти до сохранения
   const busy = S.lists.some((l) => l.busy);
   const g = tab === "routing" && $("#g-rules");
   if (auto && g && !g.inert && !anyModal() && (busy || listsBusy || JSON.stringify(S.routing.rules) !== rulesDrawn)) drawRoutingRules();
-  // «Сервер» опрос тоже не перерисовывает, кроме блока «Движок AmneziaWG» (после смены движка он менялся только с
-  // перезагрузкой страницы)
-  if (auto && tab === "server" && !anyModal()) { drawEngine(); drawAddrStatus(); }     // и состояния адресов (1.25.0)
+  // «Сервер» опрос тоже не перерисовывает, кроме полос сверху, блока «Движок AmneziaWG» (после смены движка он менялся только с
+  // перезагрузкой страницы), состояний адресов (1.25.0) и шапки сервера, когда она устарела (Ч2б2.13)
+  if (auto && tab === "server" && !anyModal()) { drawBanners(); drawEngine(); drawAddrStatus(); srvFollow(); }
   // трафик по правилам (1.24.0) — только цифры в готовых местах строк
   if (auto && tab === "routing" && !anyModal()) { fillRuleTraffic(); drawClientRules(); drawServerAddrs(); }
   listsBusy = busy;
@@ -595,7 +634,7 @@ async function refresh(auto = false) {
   if (auto && a && $("#main").contains(a) && ["INPUT", "SELECT", "TEXTAREA"].includes(a.tagName)
       && Date.now() - lastTyping < 15000) return;
   const t0 = performance.now();
-  render();
+  if (auto) render(); else renderKeep(saved);
   renderCost = performance.now() - t0;
 }
 
@@ -627,7 +666,7 @@ if (typeof ResizeObserver === "function") {
 $("#tabs").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-tab]");
   if (!b) return;
-  if (!leaveOk()) return;
+  if (srvHold(b.dataset.tab) || !leaveOk()) return;
   if (askDone) askDone(false);                  // вопрос в полосе сверху — о кнопке прежней вкладки (А6)
   if (tab === "routing") routingDraft = null;
   tab = b.dataset.tab;
@@ -680,7 +719,8 @@ function renderStatus() {
   $("#status").innerHTML = `<span class="state${problem ? " state-bad" : ""}" id="state" title="${esc(hint || "")}"><span class="dot ${kind === "busy" ? "warn" : kind}"></span><b>${esc(label)}</b></span>`
     + sysmonHtml()   // порядок: статус → ресурсы сервера → клиенты
     + (tg ? `<span>${esc(t("n.clients", { n: S.clients.length }) + sep("phrase") + t("status.online", { n: online }))}</span>` : "");
-  if (problem) $("#state").onclick = () => window.scrollTo({ top: 0, behavior: "smooth" });
+  // подробности ошибки — полосой сверху; о сервере, который лежит, говорит вкладка «Сервер»
+  if (problem) $("#state").onclick = () => statusProblem() ? window.scrollTo({ top: 0, behavior: "smooth" }) : goTab("server");
   // новая версия: метка в строке состояния (видна и на телефоне) и точка на вкладке «Система»
   const v = S.version || {};
   const chip = !updatingTo && v.available ? t("status.update", { version: v.latest }) : "";   // во время обновления говорит сам статус
@@ -691,12 +731,12 @@ function renderStatus() {
   $$("#tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === tab));
 }
 
-/** Шапка: [вид, надпись, подсказка]; вид ok — зелёный, busy — жёлтый (переходное), bad — красный.
+/** Шапка: [вид, надпись, подсказка]; вид ok — зелёный, busy — жёлтый (переходное), bad — красный, off — серый (выключены все).
  *  Переходное состояние важнее ошибки, которую оно и вызывает (сервер перезапускается — интерфейса нет),
  *  ошибка важнее «Запуска…» (первый проход упал — это уже ошибка). */
 function headerState() {
   if (pollFails >= OFFLINE_AFTER) {
-    return updatingTo ? ["busy", t("status.updating_s")] : ["bad", t("status.offline"), t("status.offline_hint")];
+    return updatingTo ? ["busy", t("status.updating_s")] : ["bad", t("status.offline")];
   }
   const u = updState(), ae = S.awg_engine || {};
   if (updatingTo || u.state === "running") return ["busy", t("status.updating_s")];
@@ -704,7 +744,10 @@ function headerState() {
   if (S.phase === "server_restart") return ["busy", t("status.server_restart")];
   const problem = statusProblem();
   if (problem) return ["bad", t("status.err"), problem];
-  if (S.phase === "starting") return ["busy", t("status.starting"), t("status.starting_hint")];
+  if (S.phase === "starting") return ["busy", t("status.starting")];
+  // включённый сервер (или DNS на сервере) не работает дольше 20 с — какой (Ч2б2.14: до того шапка оставалась зелёной)
+  if (S.server_problem) return ["bad", tm(S.server_problem), tm(S.server_problem)];
+  if (S.all_off) return ["off", t("srv.all_off").replace(/[.。]$/, "")];
   return ["ok", t("status.ok")];
 }
 
@@ -732,7 +775,8 @@ function render(force = false) {
   const keepSearch = sEl ? sEl.value : null;
   // поиск печатают, пока идёт опрос: перерисовка не должна уводить курсор из поля
   const keepCaret = sEl && document.activeElement === sEl ? [sEl.selectionStart, sEl.selectionEnd] : null;
-  const html = banners() + views.get(tab)();
+  bannersShown = banners();
+  const html = bannersShown + views.get(tab)();
   if (!force && tab === "clients" && patchClients(html)) { fillSpeeds(); return; }
   if (tab === "clients" && clientParts) clientParts.banner = html.slice(0, html.length - clientParts.html.length);
   clientsShown = tab === "clients" ? clientParts : null;
@@ -770,10 +814,21 @@ function tabsShow() {
   row.classList.toggle("fade-end", x < max - 2);
 }
 
+let bannersShown = "";
+/** Полосы сверху заново, не трогая вкладку под ними: конец установки модуля, пока на «Сервере» набирают (Ч2б2.02) */
+function drawBanners() {
+  const h = banners();
+  if (h === bannersShown) return;
+  bannersShown = h;
+  $$("#main > .banner").forEach((el) => el.remove());
+  $("#main").insertAdjacentHTML("afterbegin", h);
+  $$("#main > .banner [data-goto]").forEach((b) => b.onclick = () => goTab(b.dataset.goto));
+  $$("#main > .banner [data-eng]").forEach((b) => b.onclick = () => engAction(b.dataset.eng, b));
+}
 function banners() {
   let h = "";
   const code = (s) => `<span class="mono">${esc(s)}</span>`;
-  if (updatingTo) h += `<div class="banner info"><b>${esc(updatingTo === CLI_UPDATE ? t("sy.updating_cli") : t("sy.updating", { version: updatingTo }))}</b> <span id="upd-line" class="small">${esc(updLine || t("sy.updating_wait"))}</span></div>`;
+  if (updatingTo) h += `<div class="banner info"><b>${esc(updatingTo === CLI_UPDATE ? t("sy.updating_cli") : t("sy.updating", { version: updatingTo }))}</b> <span id="upd-line" class="small">${esc(updLine || "")}</span></div>`;
   if (S.demo) h += `<div class="banner info"><b>${esc(t("banner.demo_title"))}</b> ${th("banner.demo", { flag: code("DRY_RUN=1") })}</div>`;
   if (!S.target) h += `<div class="banner bad"><b>${esc(t("banner.no_target_title"))}</b> ${esc(tm(S.target_error))}<br><span class="small">${th("banner.no_target_hint", { a: code("pid: host"), b: code("privileged: true") })}</span></div>`;
   else if (serverMissing() && tab !== "server") h += `<div class="banner info"><b>${esc(t("srv.missing"))}</b> <button class="btn sm" data-goto="server">${esc(t("srv.create_title"))}</button></div>`;
@@ -807,6 +862,7 @@ function tlsProblem() {
   return null;
 }
 const bind = {};
+const kept = {};          // вкладка → что сделать, когда перерисованным полям вернули набранное (renderKeep)
 
 function stateBadge(u) {
   const h = u.health || {};
@@ -876,11 +932,14 @@ $("#modal").addEventListener("close", () => {
 });
 /** перерисовать вкладку после окна, вернув набранное и не сохранённое в её полях: токен бота, название сервера,
     «Обновлять списки каждые» стирались после «Сменить пароль», окна правила и т. п. (проверка 1.25.0, П61) */
-function renderKeep() {
-  const keep = typedFields();
+function renderKeep(skip = null) {
+  const keep = typedFields(skip);
   render();
   for (const [id, v] of keep) {
     const el = $("#" + id);
     if (el) { if (typeof v === "boolean") el.checked = v; else el.value = v; }
   }
+  // что вкладка рисует по набранному: полоса и оранжевые строки «Сервера», подсказки и кнопки «Системы»
+  const back = new Map(Object.entries(kept)).get(tab);
+  if (back && keep.length) back();
 }

@@ -11,6 +11,7 @@ import sys
 from .. import awgconf, config, nftgen, srcaddr, system
 from ..i18n import Msg
 from ..store import Store
+from ..users import client_dns
 from .common import APP_DIR
 
 PROBE = os.path.join(APP_DIR, "probe.py")
@@ -57,26 +58,28 @@ class DiagMixin:
         """Адрес имени для «Проверки маршрута» — тем путём, которым пойдёт DNS клиента: через его выход
         по умолчанию (запрос к 1.1.1.1 / 8.8.8.8 с меткой выхода), а не резолвером хоста. Местный DNS в РФ,
         КНР и Иране подменяет ответы для закрытых сайтов, и проверка показывала бы путь к чужому адресу.
+        Путь — тот же, что у DNS на сервере (dns_path): у «По умолчанию — Блокировать» — как правила вели бы трафик к
+        серверам DNS (#65), у каждого сервера свой (этап 2.3, часть 2в): пути — по порядку серверов, следующий — если
+        предыдущий не дал адреса (dns_paths), как dnsproxy.py спрашивает следующий сервер.
         → (IPv4, выход: "direct" | "up:<id>"). Блок или нет сервера — исключение (вызывающий берёт резолвер хоста)."""
         st = self.store.snapshot()
-        out = self.default_out(st, pk)
-        eff = self.resolve(out, st)
         t = self.target
-        if config.DRY_RUN or eff == "block" or not t or not t.exists:
+        if config.DRY_RUN or not t or not t.exists:
             raise system.SysError(Msg("tr.no_dns_path"))
-        mark, via = 0, "direct"
-        if isinstance(eff, nftgen.Addr):
-            mark, via = nftgen.addr_mark(eff.k), str(eff)       # «Напрямую — адрес» (1.25.0)
-        elif isinstance(eff, int):
-            if eff not in {r.num for r in self.rt.values()}:
-                raise system.SysError(Msg("tr.no_dns_path"))
-            mark = nftgen.mark_for(eff)
-            u = next((x for x in st["upstreams"] if x["num"] == eff), None)
-            via = "up:" + u["id"] if u else "direct"
-        ips = self.dns_via_mark(t, mark, host)
-        if not ips:
-            raise system.SysError(Msg("tr.no_dns_path"))
-        return ips[0], via
+        eff = self.resolve(self.default_out(st, pk), st, proto=self.proto_of(pk))
+        # серверы DNS — общие (один DNS на все протоколы, этап 2.4, часть 2б): их спрашивает DNS на сервере
+        paths = self.dns_paths(st, pk, eff, self._dns_route_fn(st), client_dns(st["settings"]))
+        for path, e in paths:
+            via = "direct"
+            if isinstance(e, nftgen.Addr):
+                via = str(e)                                    # «Напрямую — адрес» (1.25.0)
+            elif isinstance(e, int):
+                u = next((x for x in st["upstreams"] if x["num"] == e), None)
+                via = "up:" + u["id"] if u else "direct"
+            ips = self.dns_via_mark(t, int(path["mark"]), host)
+            if ips:
+                return ips[0], via
+        raise system.SysError(Msg("tr.no_dns_path"))
 
     @staticmethod
     def dns_via_mark(t, mark: int, host: str) -> list[str]:
@@ -138,7 +141,7 @@ class DiagMixin:
         return res
 
     def trace(self, pk: str | None, ip: str, name: str | None = None) -> dict:
-        """Куда пойдёт трафик клиента до ip. name — домен, по которому его нашли: правила со
+        """Куда пойдёт трафик клиента до ip. pk — ключ клиента или «@wg» — любой клиент протокола (Р17; None — AmneziaWG). name — домен, по которому его нашли: правила со
         списками доменов (HTTPS/HTTP) проверяются по нему первыми — так же, как в sniproxy.py."""
         st = self.store.snapshot()
         dl = self.domain_lists(st)
@@ -154,11 +157,14 @@ class DiagMixin:
                 return {"result": "direct", "effective": "direct",
                         "steps": [Msg("tr.local", ip=ip, net=net)]}
         pol = self.policy_for(st, pk)
+        proto = self.proto_of(pk)
+        pk, _ = self.who(pk)                    # «любой клиент» — новый: выход балансировки — для нового клиента
+        who = pk or "@" + proto
         steps.append(Msg("tr.client_rules" if pk and st["clients"].get(pk, {}).get("rules_mode")
                          == "custom" else "tr.global_rules"))
         def out_of(r: dict) -> str:
             """Выход правила для клиента; с балансировкой (1.24.0) — шаг «балансировка в правиле: выход …»."""
-            out, _ = self.rule_out(st, r, pk, pol.get("own", False))
+            out, _ = self.rule_out(st, r, who, pol.get("own", False))
             if r.get("balance"):
                 steps.append(Msg("tr.rule_balance" if pk else "tr.rule_balance_new",
                                  exit=(Store.upstream(st, out[3:]) or {}).get("name", out) if out.startswith("up:")
@@ -171,7 +177,7 @@ class DiagMixin:
                 if dom:
                     steps.append(Msg("tr.match_domain", list=lid, domain=dom))
                     out = out_of(r)
-                    return {"result": out, "effective": self.resolve(out, st), "steps": steps,
+                    return {"result": out, "effective": self.resolve(out, st, proto=proto), "steps": steps,
                             "rule": r.get("comment") or r["id"], "domain": dom}
         for r in pol["rules"]:
             for lid in r["lists"]:
@@ -181,9 +187,9 @@ class DiagMixin:
                 if hit:
                     steps.append(Msg("tr.match", list=lid, net=hit))
                     out = out_of(r)
-                    return {"result": out, "effective": self.resolve(out, st), "steps": steps,
+                    return {"result": out, "effective": self.resolve(out, st, proto=proto), "steps": steps,
                             "rule": r.get("comment") or r["id"]}
-        out = self.default_out(st, pk, pol)
+        out = self.default_out(st, who, pol)
         if out != pol["default"]:
             steps.append(Msg("tr.balance" if pk else "tr.balance_new",
                              exit=(Store.upstream(st, out[3:]) or {}).get("name", out)))
@@ -191,4 +197,4 @@ class DiagMixin:
             steps.append(Msg("tr.default_client" if pk and st["clients"].get(pk, {}).get(
                 "outbound", "inherit") != "inherit" else "tr.balance_down" if pol.get("balanced")
                 else "tr.default"))
-        return {"result": out, "effective": self.resolve(out, st), "steps": steps}
+        return {"result": out, "effective": self.resolve(out, st, proto=proto), "steps": steps}

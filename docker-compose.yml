@@ -5,7 +5,8 @@ services:
     container_name: awg-router
     restart: unless-stopped
     # Host network: the panel listens on its own port and on port 80 (Let's Encrypt
-    # validation) and manages AWG on the host; it enters the Amnezia container via nsenter.
+    # validation) and manages the servers on the host; in container mode it enters the networks of
+    # the router container and of the servers' containers via nsenter.
     network_mode: host
     pid: host
     privileged: true
@@ -13,6 +14,13 @@ services:
     volumes:
       - ./data:/data
       - /var/run/docker.sock:/var/run/docker.sock
+    # The panel's own health check (1.27.0, stage 2.5: not in the image — every container made from the one image would
+    # inherit it, the servers', the router's and the SOCKS5 input's too)
+    healthcheck:
+      test: ["CMD", "python3", "-m", "app.health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 120s
     logging:
       driver: json-file
       options:

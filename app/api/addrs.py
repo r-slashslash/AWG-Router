@@ -6,7 +6,7 @@
 адрес перед ним; снятая — снова основной адрес."""
 from __future__ import annotations
 
-from .. import checks, srcaddr
+from .. import checks, protos, srcaddr
 from ..checks import bad
 from ..i18n import Msg
 from ..panel import app, engine, store
@@ -22,13 +22,16 @@ def _known(st: dict, a) -> str:
 
 @app.get("/api/addr-places")
 def addr_places(req):
-    """Для окна исходящего адреса: места «Напрямую» (ключ, подпись, адрес сейчас) и выходы (адрес подключения, где
-    стоят). Адрес system — адрес системы (в браузере — его IP)."""
+    """Для окна исходящего адреса: места «Напрямую» (ключ, подпись, адрес сейчас; mains — просто «Напрямую» у протоколов с
+    разными основными адресами) и выходы (адрес подключения, где стоят). Адрес system — адрес системы (в браузере — его IP). К
+    серверу во внутренней сети (inside, #70) выход подключается с него, что бы ни стояло в «Подключаться с адреса»; обратного
+    выхода здесь нет — он никуда не подключается (Щ4.01)."""
     st = store.snapshot()
-    return {"direct": [{"key": k, "label": label, "addr": srcaddr.addr_of(st, o[f])}
+    return {"direct": [{"key": k, "label": label, "addr": srcaddr.addr_of(st, o[f], srcaddr.place_proto(st, k, engine.proto_of)),
+                        "mains": len(srcaddr.place_addrs(st, k, o[f], engine.proto_of)) > 1}
                        for k, o, f, label in srcaddr.places(st)],
-            "exits": [{"id": u["id"], "name": u["name"], "addr": srcaddr.bind_of(st, u),
-                       "refs": Store.outbound_refs(st, "up:" + u["id"])[:4]} for u in st["upstreams"]],
+            "exits": [{"id": u["id"], "name": u["name"], "addr": engine.exit_addr(st, u), "inside": engine.exit_inside(u),
+                       "refs": Store.outbound_refs(st, "up:" + u["id"])[:4]} for u in st["upstreams"] if not engine.reverse(u)],
             "main": srcaddr.main(st) or srcaddr.SYSTEM}
 
 
@@ -44,11 +47,17 @@ def put_addr_out(req):
     def fn(st):
         a = _known(st, body.get("addr"))
         for k, o, f, _ in srcaddr.places(st):
+            p = srcaddr.place_proto(st, k, engine.proto_of)
+            if k in keys and srcaddr.addr_of(st, o[f], p) == a:
+                continue        # уже с него: просто «Напрямую» общего правила не становится выбранным адресом — у клиентов
+                                # WireGuard со своим основным он сменился бы сам собой
             if k in keys:
-                o[f] = srcaddr.fold(st, srcaddr.PFX + a)
-            elif srcaddr.addr_of(st, o[f]) == a:
+                o[f] = srcaddr.fold(st, srcaddr.PFX + a, srcaddr.place_protos(st, k, engine.proto_of))
+            elif srcaddr.addr_of(st, o[f], p) == a:
                 o[f] = srcaddr.DIRECT                       # снятая галочка — основной адрес
         for u in st["upstreams"]:
+            if engine.exit_inside(u) or engine.reverse(u):
+                continue        # исходящий адрес ему ни при чём
             if u["id"] in ids:
                 if b := checks.bind(st, a):
                     u["bind"] = b
@@ -72,16 +81,24 @@ def put_addr_in(req):
         bad("err.bad_value")
     st0 = store.snapshot()
     host = str(body.get("host") or "")
-    main = engine.srv.client_host(st0)
-    if host != main and host not in engine.srv.host_choices(st0):
+    # у каждого протокола свой входящий адрес и свои дополнительные (С10): основной и выбор — по протоколу клиента
+    mains = {p: engine.srv.client_host(st0, None, p) for p in protos.PROTOS}
+    choices = {p: engine.srv.host_choices(st0, p) for p in protos.PROTOS}
+    if not any(host == mains[p] or host in choices[p] for p in protos.PROTOS):
         bad("srv.bad_client_host")
-    known = {c["public_key"]: c.get("name") or c["public_key"][:8] for c in engine.clients}
+    known = {c["public_key"]: (c.get("name") or c["public_key"][:8], c.get("proto") or "awg") for c in engine.clients}
+    for pk in pks:
+        p = known.get(pk, (None, "awg"))[1]
+        if pk in known and host != mains.get(p) and host not in choices.get(p, ()):
+            bad("srv.bad_client_host")          # адрес другого протокола: у сервера этого клиента его нет
 
     def fn(st):
         m = st.setdefault("chost", {})
         moved = []
-        for pk, name in known.items():
-            before = m.get(pk) or main
+        for pk, (name, p) in known.items():
+            main = mains.get(p) or mains["awg"]
+            own = m.get(pk) if m.get(pk) in choices.get(p, ()) else None       # действующий (users.own_host, Ч5.01)
+            before = own or main
             if pk in pks:
                 if host == main:
                     m.pop(pk, None)

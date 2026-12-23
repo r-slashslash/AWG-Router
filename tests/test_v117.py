@@ -36,7 +36,7 @@ def func(name: str) -> str:
 
 def image_section() -> str:
     """Часть install.sh, которая решает: скачать образ панели или собрать."""
-    m = re.search(r"^OLD_IMAGE_ID=.*?(?=^# -+ AmneziaWG in a container)", install_sh(), re.S | re.M)
+    m = re.search(r"^panel_image\(\) \{.*?(?=^# -+ the router \(container mode)", install_sh(), re.S | re.M)
     assert m
     return m.group(0)
 
@@ -71,7 +71,7 @@ class InstallerImagesTest(unittest.TestCase):
         os.chmod(os.path.join(bindir, "docker"), 0o755)
         self.log = os.path.join(self.tmp, "docker.log")
         self.env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "DOCKER_LOG": self.log,
-                    "PULL": "ok"}
+                    "PULL": "ok", "AWGR_PULL_PAUSE": "0"}
         for k in ("AWGR_BUILD", "AWGR_PULL_TIMEOUT"):
             self.env.pop(k, None)
 
@@ -126,11 +126,12 @@ class InstallerImagesTest(unittest.TestCase):
         self.assertEqual(calls, [f"docker pull {PANEL}", f"docker tag {PANEL} awg-router:latest"])
 
     def test_failed_pull_is_not_tagged(self):
-        for mode in ("fail", "nomatch"):
+        """Обрыв связи — до трёх попыток (решения Ч, Ч4а.08), «такого образа нет» — одна."""
+        for mode, tries in (("fail", 3), ("nomatch", 1)):
             with self.subTest(mode=mode):
                 rc, calls, log = self.pull(PULL=mode)
                 self.assertNotEqual(rc, 0)
-                self.assertEqual(calls, [f"docker pull {PANEL}"])
+                self.assertEqual(calls, [f"docker pull {PANEL}"] * tries)
                 self.assertTrue(log.strip())
 
     def test_registry_that_hangs(self):
@@ -167,7 +168,7 @@ class InstallerImagesTest(unittest.TestCase):
         self.images(f"PANEL_IMAGE={PANEL}\n")
         r, calls = self.run_section(PULL="fail")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(calls, ["pull", "build"])
+        self.assertEqual(calls, ["pull", "pull", "pull", "build"])
         self.assertIn("WARN Could not download the ready image (Error response from daemon", r.stdout)
         self.assertIn("STEP Building the panel", r.stdout)
 
@@ -175,7 +176,7 @@ class InstallerImagesTest(unittest.TestCase):
         """1.17.1: сборка без IMAGES не молчит — иначе обновление «висит» на apk без объяснений (#8)."""
         r, calls = self.run_section()
         self.assertEqual(calls, ["build"])
-        self.assertIn("WARN This download has no ready image of the panel (no IMAGES file", r.stdout)
+        self.assertIn("WARN This download has no ready image of the panel — building it here", r.stdout)
         self.assertIn("dl-cdn.alpinelinux.org", r.stdout)
 
     def test_asked_to_build_is_quiet(self):
@@ -198,6 +199,7 @@ class StaleImagesTest(unittest.TestCase):
     """IMAGES прежнего релиза не должен пережить его: у архива ветки файла нет, образ собирается."""
 
     def test_branch_update_removes_old_images(self):
+        """Скачанное распаковано рядом (решения Ч, Ч4а.02) — прежний IMAGES уходит, когда оно встаёт на место."""
         h = test_v1106.FetchCodeTest("test_release_first")
         h.setUp()
         self.addCleanup(h.doCleanups)
@@ -205,7 +207,8 @@ class StaleImagesTest(unittest.TestCase):
         os.makedirs(dest)
         with open(os.path.join(dest, "IMAGES"), "w") as f:
             f.write(f"PANEL_IMAGE={PANEL}\n")
-        script = f'REPO=o/r; BRANCH=dev; AWGR_SRC_URL=""\n{h.func}\nfetch_code "{dest}"'
+        script = (f'REPO=o/r; BRANCH=dev; AWGR_SRC_URL=""\n{h.func}\n{func("put_code")}\n'
+                  f'fetch_code "{dest}/.new-1" && put_code "{dest}/.new-1" "{dest}"')
         open(h.env["CURL_LOG"], "w").close()
         r = subprocess.run(["bash", "-uo", "pipefail", "-c", script],
                            env={**h.env, "CODES": "", "SUM": h.sum}, capture_output=True, text=True)
@@ -243,31 +246,34 @@ class WorkflowImagesTest(unittest.TestCase):
         self.assertIn("context: .\n", panel)
         plat = re.search(r"platforms: (\S+)", panel).group(1)
         self.assertEqual(set(plat.split(",")), {"linux/amd64", "linux/arm64"})
-        server = self.steps["AmneziaWG server image (amd64, arm64)"]
-        self.assertIn("context: awg-server\n", server)
-        self.assertIn("platforms: linux/amd64,linux/arm64\n", server)
-        for b in (panel, server):
-            self.assertIn("push: ${{ steps.v.outputs.state != 'published' }}", b)
+        self.assertIn("push: ${{ steps.v.outputs.state != 'published' }}", panel)
+        # один образ на всё (1.27.0, этап 2.5): ни второй сборки, ни метки server-<версия>
+        builds = [n for n, b in self.steps.items() if "docker/build-push-action@" in b]
+        self.assertEqual(builds, ["Panel image (amd64, arm64)"])
+        self.assertNotIn("server-${{", self.text)
 
     def test_check_run_publishes_nothing(self):
         """Ручной запуск check собирает образы, но не пушит их и не трогает архив и черновик."""
         self.assertIn("      check:\n", self.text)
-        for name in ("Panel image (amd64, arm64)", "AmneziaWG server image (amd64, arm64)"):
-            self.assertIn("|| inputs.check", self.steps[name])
-        for name in ("Anyone can pull the images", "Build the archive", "Create or refresh the draft",
-                     "Release notes (4 languages)"):
+        self.assertIn("|| inputs.check", self.steps["Panel image (amd64, arm64)"])
+        for name in ("Anyone can pull the image", "Build the archive", "Release notes (4 languages)"):
             self.assertIn("if: steps.v.outputs.state != 'published'\n", self.steps[name])
             self.assertNotIn("inputs.check", self.steps[name])
+        for name in ("try", "ready"):              # проверка архива и сам черновик — свои задания (1.27.0, решения Ч, часть 4б)
+            j = job(self.text, name)
+            self.assertIn("\n    if: github.event_name != 'release' && needs.draft.outputs.state != 'published'\n", j)
+            self.assertNotIn("inputs.check", j)
 
     def test_archive_after_images_and_carries_them(self):
         names = list(self.steps)
-        self.assertLess(names.index("AmneziaWG server image (amd64, arm64)"), names.index("Build the archive"))
-        self.assertLess(names.index("Build the archive"), names.index("Create or refresh the draft"))
+        self.assertLess(names.index("Panel image (amd64, arm64)"), names.index("Build the archive"))
+        self.assertNotIn("Create or refresh the draft", names)         # черновик — после проверки архива: задание ready
+        self.assertIn("- name: Create or refresh the draft\n", job(self.text, "ready"))
         run = self.steps["Build the archive"]
         self.assertIn("--add-file=", run)
         self.assertIn("awg-router/IMAGES", run)
-        for key in ("PANEL_IMAGE=", "SERVER_IMAGE="):
-            self.assertIn(key, run)
+        self.assertIn("PANEL_IMAGE=", run)
+        self.assertNotIn("SERVER_IMAGE", run)                         # один образ на всё: одна строка
 
     def test_same_reference_format_as_installer(self):
         """Workflow не должен записать ссылку, которую install.sh отбросит."""
@@ -310,9 +316,8 @@ class WorkflowImagesTest(unittest.TestCase):
             self.assertIn("workflow_call:", f.read())
 
     def test_dockerfiles_name_the_repository(self):
-        for p in ("Dockerfile", os.path.join("awg-server", "Dockerfile")):
-            with open(os.path.join(ROOT, p), encoding="utf-8") as f:
-                self.assertIn("org.opencontainers.image.source", f.read(), p)
+        with open(os.path.join(ROOT, "Dockerfile"), encoding="utf-8") as f:
+            self.assertIn("org.opencontainers.image.source", f.read())
 
 
 if __name__ == "__main__":

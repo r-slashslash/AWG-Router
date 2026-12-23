@@ -45,8 +45,16 @@ def _host(cmd: list[str], timeout: int = 30):
                       timeout=timeout, check=False)
 
 
+_dir: str | None = None          # папка установки по ответу Docker: у работающей панели она не меняется (host_dir)
+
+
 def host_dir() -> str:
-    """Каталог установки на хосте: из метки Compose или из источника тома /data."""
+    """Каталог установки на хосте: из метки Compose или из источника тома /data. Удачный ответ помнится: другая папка — другой
+    контейнер панели. Иначе Docker, который молчит (а контейнеры живут), каждый проход отнимал у правил подсети WireGuard и
+    SOCKS5 — их файлы лежат в этой папке: WireGuard закрывался, а пользователи SOCKS5 шли мимо выходов (Ч6.01)."""
+    global _dir
+    if _dir:
+        return _dir
     try:
         c = system.docker_get(f"/containers/{CONTAINER}/json") or {}
     except OSError:
@@ -58,6 +66,7 @@ def host_dir() -> str:
                 d = os.path.dirname(m["Source"].rstrip("/"))
     if not d or not DIR_RE.match(d) or ".." in d:
         raise UpdateError(Msg("err.update_dir"))
+    _dir = d
     return d
 
 
@@ -95,13 +104,37 @@ def log_lines(n: int = 30, path: str | None = None) -> list[str]:
     return out[-n:]
 
 
+# замок установщика на хосте (install.sh, install_lock): номер его процесса. Через корень PID 1 — у панели pid: host
+INSTALL_LOCK = "/proc/1/root/run/awg-router-install.lock"
+
+
+def _installer_alive() -> bool | None:
+    """Жив ли установщик по замку: номер процесса в замке — работающий bash (как install_lock в install.sh). Замка нет или
+    он не читается — None (не знаем: решает отметка, как раньше)."""
+    try:
+        with open(INSTALL_LOCK) as f:
+            pid = f.read().strip()
+    except OSError:
+        return None
+    if not pid.isdigit():
+        return None
+    try:
+        return os.path.basename(os.readlink(f"/proc/{pid}/exe")) == "bash"
+    except OSError:
+        return False                      # процесса нет (или уже не прочитать): установщика нет
+
+
 def installer_running() -> bool:
     try:
         age = time.time() - os.path.getmtime(INSTALLING)
     except OSError:
         return False
     up = hostnet.uptime()                 # отметка старше загрузки системы — установщик оборвался выключением
-    return age < STALE and (up is None or age < up)
+    if not (age < STALE and (up is None or age < up)):
+        return False
+    # отметка свежая, а установщика нет (убит: нехватка памяти, kill) — не ждать 45 минут: панель возвращает вход,
+    # оставленный оборванным обновлением, сразу (проверка Ф, Ф2-09)
+    return _installer_alive() is not False
 
 
 def status() -> dict:

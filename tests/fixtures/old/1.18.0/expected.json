@@ -43,6 +43,7 @@
      }
     }
    },
+   "dial": {},
    "keys": {
     "YjB+PhjcaoW2c1+1tfzWoFMbsv5bTaUZOS/nVR9Akew=": "wjs2226DZxtj9Rdc2los3k9IYryMzkFppSEmPu+3BQY=",
     "gqGgnIvC+ZWBLlFzCxZzQ18RfWmB09Gdp0ytH2L0MF8=": "XUNxhVbnC5qSup2ukRR474nDw4U5MtLEwsupIftIs1M=",
@@ -207,6 +208,7 @@
     ],
     "client_keepalive": "25",
     "client_mtu": 1380,
+    "client_to_client": true,
     "list_update_hours": 12,
     "on_stop": "restore",
     "panel_dns": true,
@@ -250,7 +252,10 @@
    "upgraded": [
     "rule_names",
     "client_bot",
-    "bot_switch"
+    "bot_switch",
+    "wg_settings",
+    "dns_gone",
+    "dns_shared"
    ],
    "upstreams": [
     {
@@ -339,6 +344,7 @@
      }
     }
    },
+   "dial": {},
    "keys": {
     "YjB+PhjcaoW2c1+1tfzWoFMbsv5bTaUZOS/nVR9Akew=": "wjs2226DZxtj9Rdc2los3k9IYryMzkFppSEmPu+3BQY=",
     "gqGgnIvC+ZWBLlFzCxZzQ18RfWmB09Gdp0ytH2L0MF8=": "XUNxhVbnC5qSup2ukRR474nDw4U5MtLEwsupIftIs1M=",
@@ -503,6 +509,7 @@
     ],
     "client_keepalive": "25",
     "client_mtu": 1380,
+    "client_to_client": true,
     "list_update_hours": 12,
     "on_stop": "restore",
     "panel_dns": true,
@@ -531,7 +538,8 @@
      "lang": "ru",
      "token": "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
      "via": "up:uc1dd86"
-    }
+    },
+    "wg": {}
    },
    "shares": {
     "UFexERcT-uzUMLEaBZG34Uxe": {
@@ -546,7 +554,10 @@
    "upgraded": [
     "rule_names",
     "client_bot",
-    "bot_switch"
+    "bot_switch",
+    "wg_settings",
+    "dns_gone",
+    "dns_shared"
    ],
    "upstreams": [
     {
@@ -957,6 +968,7 @@
     }
    }
   },
+  "dial": {},
   "keys": {
    "YjB+PhjcaoW2c1+1tfzWoFMbsv5bTaUZOS/nVR9Akew=": "wjs2226DZxtj9Rdc2los3k9IYryMzkFppSEmPu+3BQY=",
    "gqGgnIvC+ZWBLlFzCxZzQ18RfWmB09Gdp0ytH2L0MF8=": "XUNxhVbnC5qSup2ukRR474nDw4U5MtLEwsupIftIs1M=",
@@ -1201,6 +1213,9 @@
     "lang": "ru",
     "token": "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
     "via": "up:uc1dd86"
+   },
+   "wg": {
+    "client_host": "198.51.100.21"
    }
   },
   "shares": {
@@ -1216,7 +1231,10 @@
   "upgraded": [
    "rule_names",
    "client_bot",
-   "bot_switch"
+   "bot_switch",
+   "wg_settings",
+   "dns_gone",
+   "dns_shared"
   ],
   "upstreams": [
    {

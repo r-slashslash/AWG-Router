@@ -182,7 +182,7 @@ class ClientBotTest(unittest.TestCase):
 
     def test_bad_and_renewed_invitation(self):
         self.send(msg("/start " + "z" * 24, chat="5006"))
-        self.assertIn("didn't work", self.to("5006")[-1]["text"])
+        self.assertIn("outdated", self.to("5006")[-1]["text"])
         self.send(msg("hello", chat="5007", uid=2))
         self.assertIn("<code>5007</code>", self.to("5007")[-1]["text"])  # номер чата — для владельца
         self.send(msg("/start " + self.tok, chat="5008", uid=3))
@@ -482,13 +482,6 @@ class ThemeTest(unittest.TestCase):
         self.assertRegex(css, r'td\[data-m="right"\] \{[^}]*justify-self: end; text-align: end;')
 
 
-class HevTest(unittest.TestCase):
-    def test_log_to_stderr(self):
-        """Новые hev по умолчанию не пишут никуда, а причину отказа панель берёт из его вывода."""
-        self.assertIn("  log-file: stderr", socks.hev_config("awgr1", 1, "192.0.2.1", {"port": 1080}))
-        self.assertRegex(read("Dockerfile"), r"ARG HEV_SHA=[0-9a-f]{40}\n")
-
-
 # ======================================================================== приглашения у старых установок
 class ClientReminderTest(unittest.TestCase):
     """Напоминания клиенту в его чат с ботом (1.22.0): срок скоро, 90% лимита, отключён, снова включён — по тому,
@@ -541,7 +534,8 @@ class ClientReminderTest(unittest.TestCase):
         self.assertTrue(self.flush("ev.client_quota", "ev.client_quota_reset"))
         out = self.sent()
         self.assertEqual(len(out), 1)
-        self.assertIn("напишите тому, кто выдал вам доступ", out[0][1])
+        self.assertIn("израсходован лимит трафика", out[0][1])          # лимит на всё время,
+        self.assertNotIn("следующего месяца", out[0][1])                   # а не помесячный
         # второй круг проверки: срок продлили на месяц, лимит подняли — «скоро закончится» и «90%» уже не к месту
         self.tg.calls.clear()
         self.bot._reminded.clear()
@@ -659,9 +653,9 @@ echo "docker $*" >> "$DOCKER_LOG"
 case "$1" in
   pull) exit "${PULL_RC:-0}" ;;
   update|stop) [ -n "${MARK:-}" ] && echo "mark at $1: $(cat "$MARK" 2>/dev/null)" >> "$DOCKER_LOG"; exit 0 ;;
-  tag|rm|start) exit 0 ;;
+  tag|rm|start|compose) exit 0 ;;
   rename) exit "${RENAME_RC:-0}" ;;
-  run) exit "${RUN_RC:-0}" ;;
+  run|create) exit "${RUN_RC:-0}" ;;
   build) exit 0 ;;
   exec) exit "${UP_RC:-0}" ;;
   image) case "$2" in
@@ -705,8 +699,9 @@ class RefreshOwnServerTest(unittest.TestCase):
         os.makedirs(os.path.join(self.tmp, "awg-server", "data"))
         with open(os.path.join(self.tmp, "awg-server", "data", "awg0.conf"), "w") as f:
             f.write("[Interface]\nListenPort = 41234\n")
+        # один образ на всё (1.27.0, этап 2.5): в IMAGES только образ панели, он же — свой контейнер и маршрутизатор
         with open(os.path.join(self.tmp, "IMAGES"), "w") as f:
-            f.write("SERVER_IMAGE=ghcr.io/r-slashslash/awg-router@sha256:" + "a" * 64 + "\n")
+            f.write("PANEL_IMAGE=ghcr.io/r-slashslash/awg-router@sha256:" + "a" * 64 + "\n")
         os.makedirs(os.path.join(self.tmp, "data"))
         self.log = os.path.join(self.tmp, "docker.log")
         self.mark = os.path.join(self.tmp, "data", "port-change.json")
@@ -718,16 +713,18 @@ class RefreshOwnServerTest(unittest.TestCase):
         a = self.sh.index(name + "() {")
         return self.sh[a:self.sh.index("\n}\n", a) + 3]
 
-    def run_sh(self, **env):
+    def run_sh(self, steps="panel_image\nserver_image\nrefresh_own_server\n", **env):
         open(self.log, "w").close()
         script = textwrap.dedent(f"""\
-            DIR="{self.tmp}"; SRV_DATA="$DIR/awg-server/data"; SRV_NAME=amnezia-awg2
+            DIR="{self.tmp}"; SRV_DATA="$DIR/awg-server/data"; SRV_NAME=amnezia-awg2; ROUTER=awg-router-net
+            IMAGE=awg-router:latest; LOG="$DIR/data/build.log"
             AWG_MODE=container; INSTALL_AWG=""; AMN=amnezia-awg2
             step() {{ echo "STEP $1"; }}; ok() {{ echo "OK $1"; }}; warn() {{ echo "WARN $1"; }}
-            buildx_ver() {{ :; }}
+            die() {{ echo "DIE $1"; exit 1; }}; buildx_ver() {{ :; }}
             """) + "".join(self.fn(n) for n in ("our_container", "image_ref", "no_ready_image", "docker_arch", "pull_image",
-                                                 "build_image", "last_line", "saved_port", "run_server_container",
-                                                 "refresh_own_server")) + "refresh_own_server\n"
+                                                 "build_image", "last_line", "with_spinner", "saved_port", "panel_image",
+                                                 "server_image", "router_up", "run_server_container",
+                                                 "refresh_own_server")) + steps
         r = subprocess.run(["bash", "-uo", "pipefail", "-c", script], env={**self.env, **env},
                            capture_output=True, text=True, timeout=30)
         with open(self.log) as f:
@@ -735,8 +732,17 @@ class RefreshOwnServerTest(unittest.TestCase):
 
     def test_new_image_recreates_container(self):
         out, log = self.run_sh()
+        # одно скачивание — образ панели; маршрутизатор и свой контейнер — его же имена (этап 2.5)
+        self.assertEqual(log.count("docker pull "), 1)
         self.assertIn("docker pull ghcr.io/r-slashslash/awg-router@sha256:" + "a" * 64, log)
+        self.assertIn("docker tag ghcr.io/r-slashslash/awg-router@sha256:" + "a" * 64 + " awg-router:latest", log)
+        self.assertIn("docker tag awg-router:latest awg-router-net", log)
+        self.assertIn("docker tag awg-router-net amnezia-awg2", log)
+        self.assertNotIn("docker build", log)
         self.assertRegex(log, r"docker rename amnezia-awg2 amnezia-awg2-prev-\d{8}-\d{6}")
+        # своя точка входа и без проверки здоровья: у образа панели точка входа — панель
+        self.assertRegex(log, r"docker create --name amnezia-awg2 .*--entrypoint dumb-init --no-healthcheck .* "
+                              r"amnezia-awg2 /opt/amnezia/start.sh\n")
         self.assertIn("-p 41234:41234/udp", log)                            # тот же порт — конфиги клиентов те же
         self.assertIn(f"-v {self.tmp}/awg-server/data:/opt/amnezia/awg", log)
         self.assertRegex(log, r"docker rm -f amnezia-awg2-prev-")
@@ -751,6 +757,7 @@ class RefreshOwnServerTest(unittest.TestCase):
         out, log = self.run_sh(NEW_IMG="sha256:old")
         self.assertNotIn("docker stop", log)
         self.assertNotIn("docker run", log)
+        self.assertNotIn("docker create", log)
 
     def test_failure_brings_old_back(self):
         out, log = self.run_sh(UP_RC="1")
@@ -761,9 +768,14 @@ class RefreshOwnServerTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.mark))                       # возврат удался — отметка не нужна
 
     def test_amnezia_app_container_untouched(self):
+        """Контейнер приложения не трогается. Образ (один на всё, этап 2.5: и маршрутизатор) — под именем маршрутизатора,
+        никогда не amnezia-awg2: приложение пересоздаёт свой контейнер по этому имени."""
         out, log = self.run_sh(MOUNT="/opt/amnezia/awg")
-        self.assertNotIn("docker pull", log)
+        self.assertIn("docker tag awg-router:latest awg-router-net", log)
         self.assertNotIn("docker stop", log)
+        self.assertNotIn("docker create", log)
+        self.assertNotIn(" amnezia-awg2\n", log.replace("docker inspect -f {{range .Mounts}}{{println .Source}}{{end}} "
+                                                          "amnezia-awg2\n", ""))
 
     def test_called_on_update(self):
         a = self.sh.index("refresh_own_server() {")
@@ -1192,7 +1204,7 @@ class RuleDnsTest(unittest.TestCase):
 
     def test_engine_passes_own_dns(self):
         """Правило «сайты → напрямую, свой DNS» при «всё остальное — напрямую»: для nftables и sniproxy.py оно
-        ничего не меняет и выбрасывается, а dnsproxy.py получает его со своим DNS и без записи в набор."""
+        ничего не меняет и выбрасывается, а dnsproxy.py получает его со своим DNS."""
         from tests.test_v121 import DomainsAnyExitTest
         from app.api import routing as api_routing
         t = DomainsAnyExitTest("setUp")
@@ -1204,8 +1216,8 @@ class RuleDnsTest(unittest.TestCase):
         self.assertEqual(st["routing"]["rules"][0]["dns"], ["77.88.8.8"])
         gp, _ = panel.engine._policies(st)
         self.assertEqual(gp["domain"], [])                       # трафик не перехватывается
-        d = panel.engine.dns_domains(st, with_set=True)
-        self.assertEqual(d["policies"]["p_global"], [[[t.lid], {"mark": 0, "tcp": False}, ["77.88.8.8"], False]])
+        d = panel.engine.dns_domains(st)
+        self.assertEqual(d["policies"]["p_global"], [[[t.lid], {"mark": 0, "tcp": False}, ["77.88.8.8"]]])
 
     def _proxy(self, policies, clients=None):
         import json as _json
@@ -1223,14 +1235,15 @@ class RuleDnsTest(unittest.TestCase):
         return dnsproxy.Proxy(conf)
 
     def test_down_exit_keeps_names_off_plain_dns(self):
-        """Проверка 1.22.0 (Н2): выход правила подключается или лежит (пути нет) — свой DNS правила не
-        спрашивается. Иначе имена сайтов правила шли бы путём клиента («напрямую») обычным DNS без шифрования —
-        мимо выхода. Как до 1.22.0: общие серверы (DoH) путём клиента."""
-        p = self._proxy({"p_global": [[["ru"], None, ["1.1.1.1"], False]]})
-        self.assertEqual(p.domain_route("10.8.1.5", "mail.yandex.ru."), (None, (), False))
+        """Проверка 1.22.0 (Н2): выход правила подключается или лежит — свой DNS правила не спрашивается. Иначе имена
+        сайтов правила шли бы путём клиента («напрямую») обычным DNS без шифрования — мимо выхода. До 1.27.0 их спрашивали у
+        общих серверов путём клиента, теперь (False, Ч6.23) — отказ; у правила «Блокировать» (None) — общие серверы."""
+        for way in (None, False):
+            p = self._proxy({"p_global": [[["ru"], way, ["1.1.1.1"], False]]})
+            self.assertEqual(p.domain_route("10.8.1.5", "mail.yandex.ru."), (way, ()))
         up = {"mark": 0x1000, "tcp": False}
         p = self._proxy({"p_global": [[["ru"], up, ["1.1.1.1"], False]]})
-        self.assertEqual(p.domain_route("10.8.1.5", "mail.yandex.ru."), (up, ("1.1.1.1",), False))
+        self.assertEqual(p.domain_route("10.8.1.5", "mail.yandex.ru."), (up, ("1.1.1.1",)))
 
     def test_own_address_not_asked(self):
         """Проверка 1.22.0 (Н5): свой DNS — адрес, на котором слушает этот DNS (сервер в туннеле): он спрашивал
@@ -1346,89 +1359,36 @@ class ServerCountryTest(unittest.TestCase):
             self.assertEqual(waits, [eng.HOST_SLOW_WAIT])
         finally:
             e.stop_ev, e.public_v4, e.public_v4_state, e.public_cc = old
-        from app import countries
-        self.assertEqual(countries.preset("RU")["dns"], ("77.88.8.8", "77.88.8.1"))
-        # запасной DNS по стране сервера сам больше не включается (1.25.0, владелец 2026-11-26): галочка «Запасной DNS
-        # для «Напрямую»» и кнопки «Применить для …»
+        # запасной DNS по стране сервера сам больше не включается (1.25.0, владелец 2026-11-26; с 1.27.0 его нет вовсе)
         self.assertNotIn("public_cc", read("app", "engine", "dns.py"))
 
 
 class CountryPresetTest(unittest.TestCase):
-    """Готовые правила стран (1.22.0, решение владельца 2026-11-19): новая установка — без правил и списков;
-    «Применить для …» в «Обзоре», пока правил нет; выбор страны в правиле добавляет правило её доменов."""
-
-    def setUp(self):
-        st = panel.store.snapshot()
-        self._routing = {k: st["routing"][k] for k in ("default", "rules")}
-        self._lists = {l["id"] for l in st["lists"]}
-        p = mock.patch.object(lists, "_fetch", side_effect=OSError("offline"))
-        p.start()
-        self.addCleanup(p.stop)
-
-    def tearDown(self):
-        from app.api import routing
-        r = self._routing
-        panel.store.mutate(lambda st: st.update(routing={"default": r["default"], "rules": r["rules"]}))
-        for l in panel.store.snapshot()["lists"]:
-            if l["id"] not in self._lists:
-                routing.del_list(None, l["id"])
-
-    def test_new_install_is_empty(self):
-        d = tempfile.mkdtemp()
-        st = Store(os.path.join(d, "state.json")).snapshot()
-        self.assertEqual((st["routing"]["rules"], st["lists"], st["routing"]["default"]), ([], [], "direct"))
-
-    def test_lists_once_and_apply_adds_two_direct_rules(self):
-        from app.api import routing
-        panel.store.mutate(lambda st: st["routing"].update(rules=[]))
-        a = routing.country_preset(Req({"cc": "ru", "name": "Россия"}))
-        b = routing.country_preset(Req({"cc": "RU", "name": "Россия"}))
-        self.assertEqual((a["country"], a["domains"]), (b["country"], b["domains"]))   # второй раз — те же списки
-        self.assertEqual(b["made"], [])                            # новых нет (окно правила удаляет только новые)
-        self.assertEqual(a["country"], "ru")
-        st = panel.store.snapshot()
-        self.assertEqual([l["id"] for l in st["lists"]].count("ru"), 1)
-        dom = Store.lst(st, a["domains"])
-        self.assertEqual((dom["kind"], dom["name"]), ("domains", ".ru .su .рф"))      # не спутать со страной
-        self.assertEqual(panel.store.list_text(a["domains"]), ".ru\n.su\n.рф")
-        self.assertEqual(st["routing"]["rules"], [])              # без apply — правил нет
-        routing.country_preset(Req({"cc": "ru", "name": "Россия", "apply": True}))
-        rules = panel.store.snapshot()["routing"]["rules"]
-        self.assertEqual([(r["lists"], r["outbound"], r.get("dns")) for r in rules],
-                         [([a["domains"]], "direct", ["77.88.8.8", "77.88.8.1"]), (["ru"], "direct", None)])
-        routing.country_preset(Req({"cc": "ru", "apply": True}))   # второй раз (другая вкладка) — без повторов
-        self.assertEqual(panel.store.snapshot()["routing"]["rules"], rules)
-        self.assertEqual(code(lambda: routing.country_preset(Req({"cc": "de"}))), (400, "err.bad_value"))
+    """Готовые правила стран (1.22.0, решение владельца 2026-11-19): новая установка — без правил и списков. Кнопок
+    «Применить для …» с 1.27.0 нет (этап 2.4, часть 2е — tests/test_v127_presets.py); список страны в окне правила —
+    просто список."""
 
     def test_panel_code(self):
-        ov = read("app", "static", "js", "overview.js")
-        self.assertIn("if (S.routing.rules.length || !S.country_presets) return \"\";", ov)   # пока правил нет
-        self.assertIn('{ ru: ["ru", "cn", "ir"], zh: ["cn", "ru", "ir"], fa: ["ir", "ru", "cn"] }', ov)
-        self.assertIn('api("POST", "country-preset", { cc, apply: true })', ov)
         rt = read("app", "static", "js", "routing.js")
-        self.assertIn('await api("PUT", "server", { panel_dns: true });', rt)
-        # 1.26.0 (Л10.03): вопроса о новых конфигах у кнопок нет — DNS на сервере перехватывает и прежние конфиги
-        self.assertNotIn("panelDnsAsk", rt + ov)
-        self.assertNotIn("cp.dns_confirm", read("app", "static", "i18n.js"))
-        # 1.23.0 (владелец, 2026-11-20): готовые правила страны — только кнопки «Применить для …»; в окне правила список
-        # страны — просто список, правила её доменов он не добавляет
+        # 1.23.0 (владелец, 2026-11-20): в окне правила список страны — просто список, правила её доменов он не добавляет
         self.assertNotIn("countryPick", rt)
         self.assertNotIn("cascade", read("app", "static", "js", "server.js").replace("srv.panel_dns_cascade", ""))
-        self.assertIn('"country_presets": countries.view()', read("app", "api", "state.py"))
 
 
 class DirectFallbackTest(unittest.TestCase):
-    """Шифрованный DNS не проходит напрямую из страны сервера (Россия, Китай, Иран, 2026): путь «напрямую» спрашивает
-    местный DNS обычным DNS и DIRECT_RETRY не ждёт шифрованного; путь через выход — никогда (мимо выхода)."""
+    """Шифрованный DNS не проходит напрямую из страны сервера (Россия, Китай, Иран, 2026): «Сервер» говорит «Серверы DNS
+    не отвечают напрямую» (проверка пути в фоне), имена по-прежнему идут к общим серверам — первое с ответом убирает
+    строку. Без шифрования имена не уходят никуда, ни на каком пути. Запасной местный DNS для «Напрямую» (1.22.0–1.26.0)
+    убран в 1.27.0 (этап 2.3, часть 2) вместе с настройкой."""
 
-    def _proxy(self, fallback):
+    def _proxy(self):
         import json as _json
         from app import dnsproxy
         d = tempfile.mkdtemp()
         conf = os.path.join(d, "dns.json")
         with open(conf, "w") as f:
             _json.dump({"listen": "10.8.1.1", "port": 53, "clients": "10.8.1.0/24", "upstreams": ["1.1.1.1"],
-                        "encrypt": "doh", "direct_fallback": fallback, "default": {"mark": 0, "tcp": False},
+                        "encrypt": "doh", "default": {"mark": 0, "tcp": False},
                         "routes": {"10.8.1.7": {"mark": 0x1000, "tcp": False}}}, f)
         return dnsproxy.Proxy(conf)
 
@@ -1445,15 +1405,13 @@ class DirectFallbackTest(unittest.TestCase):
                 out.append(await p.resolve(query, dnsproxy.parse_query(query), ip))
                 p._waited = time.monotonic() - t0
             if wait_probe and p._direct_probe:
-                await p._direct_probe                 # фоновая проба шифрованного DNS
+                await p._direct_probe                 # проверка пути в фоне
             return out
         return asyncio.run(go())
 
-    def test_direct_asks_local_dns(self):
-        import socket
+    def test_blocked_is_said_and_nothing_goes_plain(self):
         from app import dnsproxy
-        from tests.test_v115 import a_reply
-        p = self._proxy(["77.88.8.8"])
+        p = self._proxy()
         enc, plain = [], []
 
         async def blocked(msg, server, mark, mode):
@@ -1462,27 +1420,22 @@ class DirectFallbackTest(unittest.TestCase):
 
         async def udp(msg, server, mark):
             plain.append((server, mark))
-            return a_reply(msg, ["203.0.113.7"])
+            return None
         p._enc, p._udp = blocked, udp
         out = self.run_q(p, ["google.com", "example.org"], wait_probe=True)
-        self.assertIn(socket.inet_aton("203.0.113.7"), out[0])
-        self.assertEqual(enc, [("1.1.1.1", 0, "google.com."),         # второе имя — сразу у местного
-                               ("1.1.1.1", 0, ".")])                  # а серверы DNS проверены в фоне — тоже молчат
-        self.assertEqual(plain, [("77.88.8.8", 0), ("77.88.8.8", 0)])
-        self.assertEqual(p.stats["direct_fallback"], 2)
+        self.assertEqual([r[3] & 0xF for r in out], [dnsproxy.RC_SERVFAIL] * 2)
+        self.assertEqual(enc, [("1.1.1.1", 0, "google.com."),         # имя без ответа
+                               ("1.1.1.1", 0, "."),                   # проверка пути в фоне — тоже молчат
+                               ("1.1.1.1", 0, "example.org.")])       # следующее — снова к общим, без новой проверки
+        self.assertEqual(plain, [])                                   # без шифрования — никуда
         self.assertGreater(p.direct_fail_at, p.direct_ok_at)
-        self.assertTrue(p.direct_down)
-        p.direct_retry_at = 0                                         # прошло DIRECT_RETRY — снова шифрованный (в фоне)
-        self.run_q(p, ["example.net"], wait_probe=True)
-        self.assertEqual(len(enc), 3)
-        self.assertEqual(plain[-1], ("77.88.8.8", 0))                 # клиенту ответил местный, не дожидаясь пробы
 
-    def test_client_never_waits_for_the_retry(self):
-        """Проверка 1.22.0, второй круг: DoH из России «зависает» до таймаута. Проба шифрованного раз в DIRECT_RETRY
-        шла с запросом клиента — и раз в две минуты имена «напрямую» стояли ~10 с. Теперь проба — в фоне."""
+    def test_client_never_waits_for_the_check(self):
+        """Проверка 1.22.0, второй круг: DoH из России «зависает» до срока. Проверка пути идёт в фоне — клиент её не ждёт;
+        шифрованный снова отвечает — первое имя с ответом убирает «не отвечают»."""
         import asyncio
         from tests.test_v115 import a_reply
-        p = self._proxy(["77.88.8.8"])
+        p = self._proxy()
         state = {"enc_ok": False}
 
         async def enc(msg, server, mark, mode):
@@ -1490,47 +1443,37 @@ class DirectFallbackTest(unittest.TestCase):
             if state["enc_ok"]:
                 return a_reply(msg, ["198.51.100.1"])
             raise asyncio.TimeoutError()
-
-        async def udp(msg, server, mark):
-            return a_reply(msg, ["203.0.113.7"])
-        p._enc, p._udp = enc, udp
-        self.run_q(p, ["a.example"], wait_probe=True)                 # первый раз — ждёт и уходит к местному
-        self.assertTrue(p.direct_down)                                # проверка в фоне: серверы правда молчат
-        p.direct_retry_at, state["enc_ok"] = 0, True
+        p._enc = enc
         t0 = time.monotonic()
-        self.run_q(p, ["b.example"], wait_probe=True)
-        self.assertLess(p._waited, 0.2)                               # клиент ответ получил сразу
-        self.assertGreater(time.monotonic() - t0, 0.25)               # а проба отработала в фоне
-        self.assertFalse(p.direct_down)                               # шифрованный снова отвечает
-        self.assertGreater(p.direct_ok_at, p.direct_fail_at)
+        self.run_q(p, ["a.example"], wait_probe=True)
+        self.assertLess(p._waited, 0.45)                              # клиент ждал только своё имя
+        self.assertGreater(time.monotonic() - t0, 0.55)               # а проверка отработала в фоне
+        self.assertGreater(p.direct_fail_at, p.direct_ok_at)
+        state["enc_ok"] = True
+        self.run_q(p, ["b.example"])
+        self.assertGreater(p.direct_ok_at, p.direct_fail_at)          # шифрованный снова отвечает
 
     def test_servfail_is_an_answer(self):
-        """SERVFAIL общего сервера — сломан сам сайт, а не шифрованный DNS: местный не включается и предупреждения нет."""
+        """SERVFAIL общего сервера — сломан сам сайт, а не шифрованный DNS: предупреждения нет."""
         from app import dnsproxy
         from tests.test_v115 import a_reply
-        p = self._proxy(["77.88.8.8"])
-        plain = []
+        p = self._proxy()
 
         async def enc(msg, server, mark, mode):
             return a_reply(msg, [], rcode=dnsproxy.RC_SERVFAIL)
-
-        async def udp(msg, server, mark):
-            plain.append(server)
-            return a_reply(msg, ["203.0.113.7"])
-        p._enc, p._udp = enc, udp
+        p._enc = enc
         out = self.run_q(p, ["broken.example"])
         self.assertEqual(out[0][3] & 0xF, dnsproxy.RC_SERVFAIL)
-        self.assertEqual(plain, [])
-        self.assertFalse(p.direct_down)
         self.assertGreater(p.direct_ok_at, p.direct_fail_at)
         self.assertEqual(p.stats["errors"], 1)
 
-    def test_rule_without_path_never_falls_back(self):
+    def test_rule_without_path_never_goes_plain(self):
         """Имя из правила по доменам, у которого выход подключается, лежит или «блок» (путь None), у клиента
-        «напрямую»: к местному DNS открытым текстом оно не уходит — сайт должен идти через выход."""
+        «напрямую»: открытым текстом оно не уходит никуда (и свой DNS правила не спрашивается) — сайт должен идти через
+        выход."""
         import json as _json
         from app import dnsproxy
-        for rule in ([["l1"], None], [["l1"], None, ["8.8.4.4"], False]):
+        for rule in ([["l1"], None], [["l1"], None, ["8.8.4.4"]]):
             d = tempfile.mkdtemp()
             lst = os.path.join(d, "l1.txt")
             with open(lst, "w") as f:
@@ -1538,9 +1481,9 @@ class DirectFallbackTest(unittest.TestCase):
             conf = os.path.join(d, "dns.json")
             with open(conf, "w") as f:
                 _json.dump({"listen": "10.8.1.1", "port": 53, "clients": "10.8.1.0/24", "upstreams": ["1.1.1.1"],
-                            "encrypt": "doh", "direct_fallback": ["77.88.8.8"], "default": {"mark": 0, "tcp": False},
+                            "encrypt": "doh", "default": {"mark": 0, "tcp": False},
                             "routes": {}, "dom": {"lists": {"l1": lst}, "policies": {"p_global": [rule]},
-                                                  "clients": {}, "set": None}}, f)
+                                                  "clients": {}}}, f)
             p = dnsproxy.Proxy(conf)
             plain = []
 
@@ -1553,9 +1496,7 @@ class DirectFallbackTest(unittest.TestCase):
             p._enc, p._udp = blocked, udp
             out = self.run_q(p, ["www.youtube.com", "example.org"])
             self.assertEqual(out[0][3] & 0xF, dnsproxy.RC_SERVFAIL, rule)
-            # к запасному — только второе имя, оно не из правила (П25 полной проверки 1.25.0: сверялся только список
-            # серверов, и тест проходил, когда к запасному уходило имя правила); «.» — проверка самого запасного (П31)
-            self.assertEqual([x for x in plain if x[1]], [("77.88.8.8", "example.org")], rule)
+            self.assertEqual(plain, [], rule)
 
     def test_direct_down_shown_on_the_server_tab(self):
         import json as _json
@@ -1567,40 +1508,37 @@ class DirectFallbackTest(unittest.TestCase):
         e.dns = types.SimpleNamespace(proc=types.SimpleNamespace(pid=4242))
         path = os.path.join(tempfile.mkdtemp(), "dns-stats.json")
         now = time.time()
-        for ok_at, fail_at, fb, want in ((now - 60, now - 5, ["77.88.8.8"], True),
-                                         (now - 60, now - 5, [], True),
-                                         (now - 1, now - 5, ["77.88.8.8"], None),          # снова отвечает
-                                         (0, now - 1000, ["77.88.8.8"], None)):            # давно — не тревожим
+        for ok_at, fail_at, want in ((now - 60, now - 5, True),
+                                     (now - 1, now - 5, None),          # снова отвечает
+                                     (0, now - 1000, None)):            # давно — не тревожим
             with open(path, "w") as f:
-                _json.dump({"pid": 4242, "at": now, "direct_ok_at": ok_at, "direct_fail_at": fail_at,
-                            "fallback": fb}, f)
+                _json.dump({"pid": 4242, "at": now, "direct_ok_at": ok_at, "direct_fail_at": fail_at}, f)
             with mock.patch.object(edns, "DNS_STATS", path), mock.patch.object(config, "DRY_RUN", False):
                 self.assertEqual(e.dns_view().get("direct_down"), want)
-        # 1.25.0: «Серверы DNS не отвечают напрямую» — и без шифрования (запасной работает при любом)
+        # 1.25.0: «Серверы DNS не отвечают напрямую» — и без шифрования
         with open(path, "w") as f:
-            _json.dump({"pid": 4242, "at": now, "direct_ok_at": now - 60, "direct_fail_at": now - 5, "fallback": [],
+            _json.dump({"pid": 4242, "at": now, "direct_ok_at": now - 60, "direct_fail_at": now - 5,
                         "encrypt": "plain"}, f)
         with mock.patch.object(edns, "DNS_STATS", path), mock.patch.object(config, "DRY_RUN", False):
             self.assertTrue(e.dns_view().get("direct_down"))
 
     def test_new_servers_forget_the_old_failure(self):
-        """Другие серверы DNS или шифрование (SIGHUP): прежнее «шифрованный не отвечает» к ним не относится."""
+        """Другие серверы DNS или шифрование (SIGHUP): прежнее «не отвечают» к ним не относится."""
         import json as _json
-        p = self._proxy(["77.88.8.8"])
-        p._direct_seen(False, True)
-        self.assertTrue(p.direct_down)
+        p = self._proxy()
+        p._direct_seen(False)
+        self.assertGreater(p.direct_fail_at, p.direct_ok_at)
         with open(p.conf_path) as f:
             cfg = _json.load(f)
         cfg["upstreams"] = ["9.9.9.9"]
         with open(p.conf_path, "w") as f:
             _json.dump(cfg, f)
         p.load()
-        self.assertFalse(p.direct_down)
-        self.assertEqual((p.direct_ok_at, p.direct_fail_at, p.direct_retry_at), (0.0, 0.0, 0.0))
+        self.assertEqual((p.direct_ok_at, p.direct_fail_at), (0.0, 0.0))
 
-    def test_exit_path_never_falls_back(self):
+    def test_exit_path_never_goes_plain(self):
         from app import dnsproxy
-        p = self._proxy(["77.88.8.8"])
+        p = self._proxy()
         plain = []
 
         async def blocked(msg, server, mark, mode):
@@ -1613,13 +1551,10 @@ class DirectFallbackTest(unittest.TestCase):
         out = self.run_q(p, ["google.com"], ip="10.8.1.7")              # клиент идёт через выход
         self.assertEqual(out[0][3] & 0xF, dnsproxy.RC_SERVFAIL)
         self.assertEqual(plain, [])
-        p = self._proxy([])                                             # без запасного DNS — только ошибка
-        p._enc, p._udp = blocked, udp
-        self.assertEqual(self.run_q(p, ["google.com"])[0][3] & 0xF, dnsproxy.RC_SERVFAIL)
-        self.assertEqual(plain, [])
+        self.assertNotIn(0x1000, p.__dict__.get("dpaths", {}))        # у выхода нет «не отвечают напрямую»
         self.assertIn('v["direct_down"]', read("app", "engine", "dns.py"))
         self.assertIn('t("srv.pdns_direct_down"', read("app", "static", "js", "server.js"))
-        self.assertIn('t("srv.pdns_fb_used")', read("app", "static", "js", "server.js"))
+        self.assertNotIn("srv.pdns_fb_", read("app", "static", "js", "server.js"))
 
 
 class RecoverRenamedTest(unittest.TestCase):

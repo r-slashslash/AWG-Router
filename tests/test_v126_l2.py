@@ -43,13 +43,24 @@ class InstallerLockTest(unittest.TestCase):
         self.env.pop("AWGR_LOCKED", None)
 
     def bash(self, body, **kw):
-        return subprocess.Popen(["bash", "-uo", "pipefail", "-c", f'INSTALL_LOCK="{self.lock}"\n' + self.fn + body],
-                                env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **kw)
+        p = subprocess.Popen(["bash", "-uo", "pipefail", "-c", f'INSTALL_LOCK="{self.lock}"\n' + self.fn + body],
+                             env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **kw)
+        self.addCleanup(self.reap, p)
+        return p
+
+    @staticmethod
+    def reap(p):
+        """Процесс теста — дождаться и закрыть его трубы (запуск с -W always::ResourceWarning чистый)."""
+        if p.poll() is None:
+            p.kill()
+        p.communicate(timeout=10)
 
     def wait_lock(self):
         for _ in range(100):
-            if os.path.exists(self.lock) and open(self.lock).read().strip():
-                return
+            if os.path.exists(self.lock):
+                with open(self.lock) as f:
+                    if f.read().strip():
+                        return
             time.sleep(0.05)
         self.fail("the first installer did not take the lock")
 
@@ -86,7 +97,7 @@ class InstallerLockTest(unittest.TestCase):
         """Без systemd служба, запущенная прошлым установщиком (dockerd), держит унаследованный замок: это не
         установщик — обновление идёт."""
         holder = subprocess.Popen(["flock", self.lock, "sleep", "5"])
-        self.addCleanup(holder.kill)
+        self.addCleanup(self.reap, holder)
         time.sleep(0.3)
         with open(self.lock, "w") as f:
             f.write("999999\n")                                     # номер давно завершившегося установщика
@@ -98,7 +109,7 @@ class InstallerLockTest(unittest.TestCase):
         """Замок — до fetch_code в блоке скачивания и до любых изменений при запуске из папки."""
         a = self.sh.index("# Started from a pipe (curl | bash)")
         block = self.sh[a:self.sh.index("\n}\n", a)]
-        self.assertLess(block.index("install_lock"), block.index('fetch_code "$_target"'))
+        self.assertLess(block.index("install_lock"), block.index('fetch_code "$_new"'))
         main = self.sh.index('[ "$(id -u)" = 0 ] || die "Run as root')
         self.assertLess(main, self.sh.index("install_lock\n", main))
         self.assertLess(self.sh.index("install_lock\n", main), self.sh.index('if [ "$KERNEL_ONLY" = 1 ]'))
@@ -203,8 +214,11 @@ class UninstallMainTest(unittest.TestCase):
     def run_main(self, discover):
         import contextlib
         import io
+        import signal
         from unittest import mock
         from app import uninstall
+        h = signal.getsignal(signal.SIGHUP)                 # main() ставит SIGHUP в «пропускать» (1.27.0, Ф2-04)
+        self.addCleanup(signal.signal, signal.SIGHUP, h)
         eng = mock.Mock()
         eng.remove_own_addrs.return_value = ["198.51.100.7"]
         out = io.StringIO()
@@ -212,6 +226,7 @@ class UninstallMainTest(unittest.TestCase):
                 mock.patch.object(uninstall, "Engine", return_value=eng), \
                 mock.patch.object(uninstall, "Store"), \
                 mock.patch.object(uninstall.system, "discover", side_effect=discover), \
+                mock.patch.object(uninstall.routernet, "present", return_value=False), \
                 contextlib.redirect_stdout(out):
             rc = uninstall.main()
         return rc, out.getvalue(), web, eng
@@ -303,6 +318,10 @@ class PortMarkTest(unittest.TestCase):
             def write_file(self, p, text, mode=0o600):
                 self.files[p] = text
 
+            def write_files(self, files):
+                for x in files:
+                    self.write_file(*x)
+
             def change_port(self, a, b, old):
                 raise system.SysError(system.Msg("srv.port_mark", error="[Errno 28] No space left on device"))
         sm = users.ServerManager.__new__(users.ServerManager)
@@ -345,7 +364,7 @@ class PortCutBeforeStopTest(unittest.TestCase):
                 mock.patch.object(system, "docker_containers", lambda: ["amnezia-awg2"]), \
                 mock.patch.object(system, "docker_get", get), mock.patch.object(system, "docker_api", api), \
                 mock.patch.object(system, "_app_saved", lambda: app_saved or {}), \
-                mock.patch.object(system, "start_app_container", lambda: None), \
+                mock.patch.object(system, "start_app_container", lambda **kw: None), \
                 mock.patch.object(selfupdate, "installer_running", lambda: installing), \
                 mock.patch.object(system, "_container_target", lambda n: n):
             self.assertEqual(system.discover(), "amnezia-awg2")
@@ -479,6 +498,10 @@ class RestartRollbackTest(unittest.TestCase):
             def write_file(self, p, text, mode=0o600):
                 self.files[p] = text
 
+            def write_files(self, files):
+                for x in files:
+                    self.write_file(*x)
+
             def restart(self):
                 self.restarts.append(self.files["/c/awg0.conf"])
 
@@ -558,6 +581,10 @@ class SaveConfigTest(unittest.TestCase):
             def write_file(self, p, text, mode=0o600):
                 self.files[p] = text
 
+            def write_files(self, files):
+                for x in files:
+                    self.write_file(*x)
+
             def restart(self):
                 pass
 
@@ -585,8 +612,8 @@ class SaveConfigTest(unittest.TestCase):
         sc = awgserver.parse(self.CONF.replace("true", "false"))
         self.assertFalse(awgserver.drop_save_config(sc))
         src = read("app", "api", "backup.py")
-        self.assertIn('if t.kind == "host" and awgserver.drop_save_config(sc):', src)
-        self.assertLess(src.index("awgserver.drop_save_config(sc)"), src.index("t.write_file(t.conf_path, sc.render())"))
+        self.assertIn('if kind == "host" and awgserver.drop_save_config(sc):', src)   # kind — и выключенного (1.27.0)
+        self.assertLess(src.index("awgserver.drop_save_config(sc)"), src.index("t.write_files([(t.conf_path, sc.render(), 0o600)"))
 
 
 class HostNatAfterFlushTest(unittest.TestCase):
@@ -659,9 +686,11 @@ class HostNatAfterFlushTest(unittest.TestCase):
     def test_only_after_a_flush_on_the_host(self):
         src = read("app", "engine", "__init__.py")
         a = src.index("flushed = not present and bool(self.applied_hash)")
-        call = src.index('if t.kind == "host" and (flushed or (fresh and t.is_up() and not getattr(t, "starting", '
-                         'bool)())):\n                    self._host_nat_back(t)')
-        self.assertLess(src.index('t.ns(["nft", "-f", path], timeout=60)', a), call)      # после удачного применения
+        # с этапа 2.3 (часть 1б) — и только у включённого AmneziaWG
+        call = src.index('if t.kind == "host" and not system.awg_is_off(t) and \\\n                        (flushed or '
+                         '(fresh and t.is_up() and not getattr(t, "starting", bool)())):\n                    '
+                         'self._host_nat_back(t)')
+        self.assertLess(src.index('self._put_rules(t, st, path, text)', a), call)      # после удачного применения
         self.assertLess(call, src.index("self._save_hold(t, st)", call))
 
 
@@ -1059,7 +1088,9 @@ class SocksUdpTest(unittest.TestCase):
         e.event = lambda level, msg: e.events.append(msg.key)
         self.e, self.tunnels = e, tunnels
         self.u = {"id": "u1", "name": "P", "config": "socks5://198.51.100.9:1080"}
-        self.r = UpRT(5, "h", "k")
+        e.store = mock.Mock(snapshot=lambda: {"upstreams": [self.u]})
+        self.r = UpRT(5, "h", "k", "socks5")
+        e._sox_ports = {("u1", None): 10500}
         self.r.socks_ip, self.r.started = "198.51.100.9", 0
         self.udp, self.probes = [], []
         self.now = 1000.0
@@ -1079,7 +1110,7 @@ class SocksUdpTest(unittest.TestCase):
     def step(self, at, *udp):
         self.now = at
         self.udp = list(udp)
-        self.e._socks_health(self.t, self.u, self.r, at, links={self.r.iface: {}})
+        self.e._socks_health(self.t, self.u, self.r, at, {"exits": {"u1": {}}, "ports": [10500]})
         self.assertEqual(self.udp, [], "проверок UDP меньше, чем ждали")
         return self.e.health["u1"]
 
@@ -1108,6 +1139,7 @@ class SocksUdpTest(unittest.TestCase):
 
     def test_card_line(self):
         js = read("app", "static", "js", "exits.js")
+        # «DNS на сервере» выключен (один на все протоколы, этап 2.4, часть 2б) — подсказка о нём
         self.assertIn('h.udp === false) st += `<div class="small warn-text">${esc(t(S.settings.panel_dns ? "ex.no_udp" '
                       ': "ex.no_udp_dns"))}</div>`', js)
 
@@ -1428,28 +1460,33 @@ def _js(name: str) -> str:
 
 class ServerFormDiffTest(unittest.TestCase):
     """Л4.06: «Сохранить» на вкладке «Сервер» отправляло все поля — сохранение из давно открытой вкладки молча
-    возвращало то, что поменяли на другом устройстве (DNS на сервере, запасной DNS, адреса, порт с перезапуском).
-    Теперь — только изменённое здесь, связанные поля вместе. Кусок обработчика выполняется в node на поддельной форме."""
+    возвращало то, что поменяли на другом устройстве (DNS на сервере, адреса, порт с перезапуском).
+    Теперь — только изменённое здесь, связанные поля вместе. Кусок обработчика выполняется в node на поддельной форме.
+    1.27.0, этап 2.3, часть 4: у каждого протокола свои поля — у AmneziaWG вверху тела, как были, у WireGuard в своём блоке
+    ({"wg": {…}}), выключатель — awg_on / on. Этап 2.4, часть 2б: DNS — общий (блок над выбором протокола, Р30) — вверху
+    тела при любом протоколе."""
 
-    START, END = "    const typed = (sel) =>", "    if (!SRV.subnet_locked && typed(\"#s-addr\")) body.address = addr;"
+    START = "    const dns = {};"
+    END = "      : { confirm: !!srvAddrAsk, ...dns, ...(Object.keys(f).length || !Object.keys(dns).length ? { [P]: f } : {}) };"
 
     def _body(self, edits: dict, checks: dict | None = None, port: int = 51820, addr: str = "10.8.0.1/24",
-              changed: dict | None = None) -> dict:
+              changed: dict | None = None, proto: str = "awg") -> dict:
         import json
         from tests.test_v125_fix import _node
         js = _js("server.js")
         i, j = js.index(self.START), js.index(self.END) + len(self.END)
         orig = {"#s-in": "vpn.example.com", "#s-extra": "", "#s-out-main": "", "#s-out": "", "#s-dns": "1.1.1.1",
-                "#s-pdns-enc": "", "#s-fb-in": "8.8.8.8", "#s-mtu": "1376", "#s-ka": "25", "#s-port": "51820",
-                "#s-addr": "10.8.0.1/24"}
-        srv = {"panel_dns": True, "dom_filter": False, "docker_visible": False, "fallback_dns_on": True, "port": 51820,
-               "subnet_locked": False}
-        boxes = {"#s-pdns": True, "#s-domf": False, "#s-dock": False, "#s-fb": True, **(checks or {})}
+                "#s-pdns-enc": "", "#s-mtu": "1376", "#s-ka": "25", "#s-port": "51820",
+                "#s-addr": "10.8.0.1/24", "#sh-down": "", "#sh-up": "20"}
+        view = {"panel_dns": True, "docker_visible": False, "client_to_client": False, "port": 51820,
+                "subnet_locked": False}
+        boxes = {"#s-pdns": True, "#s-dock": False, "#s-c2c": False, "#s-on": True, **(checks or {})}
         code = f"""
           const ORIG = {json.dumps(orig)}, VAL = Object.assign({{}}, ORIG, {json.dumps(edits)}), BOX = {json.dumps(boxes)};
           const $ = (sel) => sel in BOX ? {{ checked: BOX[sel] }}
             : sel in VAL ? {{ value: VAL[sel], dataset: {{ orig: ORIG[sel] }} }} : null;
-          const SRV = {json.dumps(srv)}, srvAddrAsk = false, port = {port}, addr = {json.dumps(addr)};
+          const P = {json.dumps(proto)}, awg = P === "awg", V = {json.dumps(view)}, SRV = V, srvOn = () => true;
+          const srvAddrAsk = false, port = {port}, addr = {json.dumps(addr)};
           const changed = {json.dumps(changed or {})};
           {js[i:j]}
           process.stdout.write(JSON.stringify(body));"""
@@ -1457,6 +1494,7 @@ class ServerFormDiffTest(unittest.TestCase):
 
     def test_nothing_changed_sends_nothing(self):
         self.assertEqual(self._body({}), {"confirm": False})
+        self.assertEqual(self._body({}, proto="wg"), {"confirm": False, "wg": {}})
 
     def test_only_what_changed_here(self):
         self.assertEqual(self._body({"#s-mtu": "1280"}), {"confirm": False, "client_mtu": 1280})
@@ -1466,19 +1504,44 @@ class ServerFormDiffTest(unittest.TestCase):
         b = self._body({"#s-addr": "10.9.0.1/24"}, addr="10.9.0.1/24")
         self.assertEqual(b, {"confirm": False, "address": "10.9.0.1/24"})
         self.assertEqual(self._body({}, changed={"Jc": 5}), {"confirm": False, "params": {"Jc": 5}})
+        # «Клиенты видят друг друга» и выключатель (этап 2.3, часть 4): у AmneziaWG — awg_on, у других — on в их блоке
+        self.assertEqual(self._body({}, checks={"#s-c2c": True}), {"confirm": False, "client_to_client": True})
+        self.assertEqual(self._body({}, checks={"#s-on": False}), {"confirm": False, "awg_on": False})
+        self.assertEqual(self._body({}, checks={"#s-on": False}, proto="wg"), {"confirm": False, "wg": {"on": False}})
+
+    def test_other_protocol_in_its_block(self):
+        # поля WireGuard — в его блоке: у AmneziaWG вверху тела они записали бы его настройки (С10)
+        self.assertEqual(self._body({"#s-mtu": "1280", "#s-ka": "30"}, proto="wg"),
+                         {"confirm": False, "wg": {"client_mtu": 1280, "client_keepalive": "30"}})
+        self.assertEqual(self._body({}, port=6185, proto="wg"), {"confirm": False, "wg": {"port": 6185}})
+        # DNS — общий (этап 2.4, часть 2б): вверху тела и при выбранном WireGuard — в его блоке он записался бы мимо
+        b = self._body({}, checks={"#s-pdns": False}, proto="wg")
+        self.assertEqual(b, {"confirm": False, "panel_dns": False})
+        b = self._body({"#s-mtu": "1280"}, checks={"#s-pdns": False}, proto="wg")
+        self.assertEqual(b, {"confirm": False, "panel_dns": False, "wg": {"client_mtu": 1280}})
+
+    def test_dns_fields_one_by_one(self):
+        # решения Ч, Ч2б2.03: все три вместе возвращали серверы DNS, которые поменяли с другого устройства, — у всех клиентов
+        for edit, checks, want in (({"#s-pdns-enc": "dot"}, {}, {"panel_dns_enc": "dot"}), ({"#s-dns": "9.9.9.9"}, {}, {"client_dns": "9.9.9.9"}),
+                                   ({}, {"#s-pdns": False}, {"panel_dns": False})):
+            self.assertEqual(self._body(edit, checks=checks), {"confirm": False, **want})
+
+    def test_speed_goes_with_the_rest(self):
+        # решения Ч, Ч2б2.01: «Настройки сохранены», а предела скорости нет — он ждал своей кнопки; обе стороны — вместе: без
+        # одной сервер снял бы её
+        sh = {"shaping": {"down": "50", "up": "20"}}
+        self.assertEqual(self._body({"#sh-down": "50", "#s-mtu": "1300"}), {"confirm": False, "client_mtu": 1300, **sh})
+        self.assertEqual(self._body({"#sh-down": "50", "#s-mtu": "1300"}, proto="wg"), {"confirm": False, "wg": {"client_mtu": 1300, **sh}})
+        self.assertEqual(self._body({"#sh-up": ""}), {"confirm": False, "shaping": {"down": None, "up": None}})
 
     def test_related_fields_go_together(self):
-        b = self._body({"#s-fb-in": "9.9.9.9"})
-        self.assertEqual(b, {"confirm": False, "fallback_dns_on": True, "fallback_dns": "9.9.9.9"})
-        b = self._body({}, checks={"#s-pdns": False})
-        self.assertEqual(b, {"confirm": False, "client_dns": "1.1.1.1", "panel_dns": False, "panel_dns_enc": ""})
         b = self._body({"#s-extra": "b.example.com"})
         self.assertEqual(b, {"confirm": False, "client_host": "vpn.example.com", "extra_hosts": "b.example.com"})
 
     def test_locked_subnet_never_sent(self):
         import re
         js = _js("server.js")
-        self.assertTrue(re.search(r"!SRV\.subnet_locked && typed\(\"#s-addr\"\)", js))
+        self.assertTrue(re.search(r"!V\.subnet_locked && typed\(\"#s-addr\"\)", js))
 
 
 class QrWithoutLibraryTest(unittest.TestCase):
@@ -1493,30 +1556,8 @@ class QrWithoutLibraryTest(unittest.TestCase):
         self.assertEqual(out, '""')
 
 
-class RuleNameCacheTest(unittest.TestCase):
-    """Л2.02: общие серверы замёрзли, обычный клиент спросил имя первым и получил ответ запасного — он лёг в кэш; клиент,
-    у которого это имя в правиле без пути, получал его из кэша (а спросив первым — SERVFAIL). Теперь — SERVFAIL в любом
-    порядке: кэш различает «можно к запасному» и «нельзя», как уже различало объединение одновременных запросов."""
-
-    def test_rule_name_after_normal_client(self):
-        from tests.test_v115 import q_msg
-        from tests.test_v125_p31 import Net, proxy, run, who
-        from tests.test_v125_p31d import resolve
-        net = Net()
-        net.mode["1.1.1.1"] = "freeze"
-        p = proxy(net)
-        p.dom["clients"] = {"10.8.1.8": "p_other"}
-
-        async def go():
-            normal = await resolve(p, q_msg("www.youtube.com", qid=1), "10.8.1.8")
-            rule = await resolve(p, q_msg("www.youtube.com", qid=2))
-            again = await resolve(p, q_msg("www.youtube.com", qid=3), "10.8.1.8")
-            return normal, rule, again
-        normal, rule, again = run(go)
-        self.assertEqual(who(normal), "fb")
-        self.assertEqual(who(rule), "SF")
-        self.assertEqual(who(again), "fb")                    # обычному — по-прежнему из кэша
-        self.assertEqual(p.stats.get("cached"), 1)
+# Л2.02 (кэш различал «можно к запасному» и «нельзя») — запасной DNS для «Напрямую» убран в 1.27.0 (этап 2.3, часть 2),
+# тест ушёл вместе с ним: имя правила без пути и то же имя у обычного клиента теперь спрашиваются одинаково
 
 
 class RouteCheckMemoryTest(unittest.TestCase):

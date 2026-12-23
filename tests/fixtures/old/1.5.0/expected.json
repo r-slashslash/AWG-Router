@@ -43,6 +43,7 @@
      "preset": "icloud"
     }
    },
+   "dial": {},
    "keys": {
     "Vu+2xxSYjRWg5WRpwk1eccnosOs/mJVjrEaHh0qEuAs=": "O4A34AhFXAi+4vfzltAREbeEi2EvUtRigBkKGF+aELU=",
     "dsr/QY0jdRr4dex7eX86ObqqqA6xBA97RG3DX4Xflzs=": "tCof8E/s3xzrOKTtz6t5IYaJ/scdUMsBSgnEG/oOLbE=",
@@ -167,6 +168,7 @@
     ],
     "client_keepalive": "25",
     "client_mtu": 1380,
+    "client_to_client": true,
     "list_update_hours": 12,
     "on_stop": "restore",
     "telegram": {
@@ -208,7 +210,10 @@
    "upgraded": [
     "rule_names",
     "client_bot",
-    "bot_switch"
+    "bot_switch",
+    "wg_settings",
+    "dns_gone",
+    "dns_shared"
    ],
    "upstreams": [
     {
@@ -283,6 +288,7 @@
      "preset": "icloud"
     }
    },
+   "dial": {},
    "keys": {
     "Vu+2xxSYjRWg5WRpwk1eccnosOs/mJVjrEaHh0qEuAs=": "O4A34AhFXAi+4vfzltAREbeEi2EvUtRigBkKGF+aELU=",
     "dsr/QY0jdRr4dex7eX86ObqqqA6xBA97RG3DX4Xflzs=": "tCof8E/s3xzrOKTtz6t5IYaJ/scdUMsBSgnEG/oOLbE=",
@@ -407,6 +413,7 @@
     ],
     "client_keepalive": "25",
     "client_mtu": 1380,
+    "client_to_client": true,
     "list_update_hours": 12,
     "on_stop": "restore",
     "telegram": {
@@ -433,7 +440,8 @@
      "lang": "ru",
      "token": "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
      "via": "direct"
-    }
+    },
+    "wg": {}
    },
    "shares": {
     "0fLowNW_99hpoku37rG7Iq8o": {
@@ -448,7 +456,10 @@
    "upgraded": [
     "rule_names",
     "client_bot",
-    "bot_switch"
+    "bot_switch",
+    "wg_settings",
+    "dns_gone",
+    "dns_shared"
    ],
    "upstreams": [
     {
@@ -800,6 +811,7 @@
     "preset": "icloud"
    }
   },
+  "dial": {},
   "keys": {
    "Vu+2xxSYjRWg5WRpwk1eccnosOs/mJVjrEaHh0qEuAs=": "O4A34AhFXAi+4vfzltAREbeEi2EvUtRigBkKGF+aELU=",
    "dsr/QY0jdRr4dex7eX86ObqqqA6xBA97RG3DX4Xflzs=": "tCof8E/s3xzrOKTtz6t5IYaJ/scdUMsBSgnEG/oOLbE=",
@@ -991,6 +1003,12 @@
     },
     "lang": "ru",
     "token": "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+   },
+   "wg": {
+    "client_host": "vpn.example.com",
+    "extra_hosts": [
+     "vpn.example.com"
+    ]
    }
   },
   "shares": {
@@ -1006,7 +1024,10 @@
   "upgraded": [
    "rule_names",
    "client_bot",
-   "bot_switch"
+   "bot_switch",
+   "wg_settings",
+   "dns_gone",
+   "dns_shared"
   ],
   "upstreams": [
    {

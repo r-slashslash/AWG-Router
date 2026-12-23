@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import secrets
 import time
 from types import SimpleNamespace
 
 from .. import (checks, config, hostnet, notify,
-                selfupdate, tgbot)
+                protos, selfupdate, tgbot)
 from ..checks import bad
 from ..i18n import Msg, msg_of
 from ..panel import (app, engine, notifier, panel_url, store, tls, updates,
@@ -146,13 +147,15 @@ _codes: dict[str, tuple[str, float]] = {}       # номер бота (из то
 
 # --------------------------------------------------- управление из Telegram
 def set_default_outbound(out: str) -> None:
-    """«Сделать основным» в боте: выход по умолчанию для всех — балансировка выключается. У клиентов,
-    чей путь сменился, соединения закроются — как при сохранении «Маршрутизации» в панели."""
+    """«Сделать основным» в боте: выход по умолчанию для всех — у всех протоколов (выбор «для чьих клиентов» — этап 3.2);
+    балансировка выключается."""
     def fn(st):
-        st["routing"]["default"] = checks.outbound(st, out)
-        if (st["routing"].get("balance") or {}).get("on"):
-            st["routing"]["balance"]["on"] = False
-    routing.mutate_paths(fn)
+        new = checks.outbound(st, out)
+        for _, rec in protos.routes(st):
+            rec["default"] = new
+            if (rec.get("balance") or {}).get("on"):
+                rec["balance"]["on"] = False
+    routing.mutate_paths(fn)            # открытое прежним выходом — оборвать, как из окна «Маршрутизация» (Щ2.05)
     engine.trigger()
 
 
@@ -167,7 +170,11 @@ def _bot_status() -> dict:
     st = store.snapshot()
     t = engine.target
     ts = tls.status()
-    return {"host": notifier.host_fn(st), "server_ok": bool(t and t.exists and not engine.target_error),
+    # то же, что шапка панели (Ч2б2.14): нет цели — «сервер AmneziaWG недоступен», включённый сервер лежит — какой, выключены
+    # все — «Все серверы выключены»
+    bad = "awg" if not (t and t.exists) or engine.target_error else engine.server_problem()
+    return {"host": notifier.host_fn(st), "server_ok": not bad and not engine.all_servers_off(),
+            "server_bad": {"hand": "awg"}.get(bad, bad), "all_off": engine.all_servers_off(),
             "month_bytes": sum(engine.traffic.used(c["public_key"], "month") for c in engine.clients),
             "server_traffic": engine.traffic.server_view(),
             "version": updates.status(),
@@ -175,7 +182,7 @@ def _bot_status() -> dict:
 
 
 def _bot_host_info() -> dict:
-    """Экран бота «Сервер › Состояние»: версия AWG, адреса, время работы и память хоста."""
+    """Экран бота «Сервер › Состояние»: версия AWG, адреса, время работы, память, ядра и нагрузка CPU хоста."""
     awg, v4, v6 = "", None, []
     try:
         sv = engine.srv.server_view()
@@ -188,7 +195,8 @@ def _bot_host_info() -> dict:
     return {"awg": awg, "v4": v4 or engine.public_v4, "v4_state": engine.public_v4_state,
             "engine": {"server": engine.server_engine, "version": m.get("version") if m.get("loaded") else None},
             "v6": v6[0] if v6 else None, "dns": engine.dns_view(),
-            "uptime": hostnet.uptime(), "memory": hostnet.memory()}
+            "uptime": hostnet.uptime(), "memory": hostnet.memory(),
+            "cores": os.cpu_count(), "load": hostnet.loadavg()}
 
 
 def _bot_backup(c: dict) -> None:

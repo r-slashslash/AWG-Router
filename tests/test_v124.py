@@ -27,7 +27,7 @@ STATUS = {"ok": True, "version": "1.24.0", "latest": None, "awg": "3.1", "engine
           "v4": "203.0.113.5", "v4_state": "ok", "v6": None,
           "dns": {"state": "on", "listen": "10.8.1.1", "encrypt": "doh", "queries": 12345, "cached": 8210},
           "uptime": 12 * 86400 + 4 * 3600, "memory": (("412", "u_mb"), ("961", "u_mb")), "online": 2, "total": 4,
-          "month": ("12,3", "u_gb")}
+          "month": ("12,3", "u_gb"), "cores": 2, "load": "0,14 · 0,11 · 0,09"}   # 1.27.0: ядра и нагрузка CPU
 
 
 def decode(png: bytes):
@@ -120,7 +120,7 @@ class CardTest(unittest.TestCase):
             w, h, _ = self.menu(lang)
             self.assertEqual((w, h), (1280, 800), lang)
             w, h, _ = self.status(lang)
-            self.assertEqual((w, h), (1280, 1150), lang)
+            self.assertEqual((w, h), (1280, 1334), lang)   # 1.27.0: +2 строки (ядра, нагрузка CPU)
 
     def test_fast_enough_for_one_vcpu(self):
         t = time.perf_counter()
@@ -256,7 +256,7 @@ class BotPictureTest(unittest.TestCase):
         p = self.tg.last("editMessageMedia")
         self.assertEqual(p["message_id"], str(mid))
         self.assertEqual(json.loads(p["media"])["media"], "attach://card")
-        self.assertEqual(decode(p["file"])[:2], (1280, 1150))
+        self.assertEqual(decode(p["file"])[:2], (1280, 1334))
         self.assertEqual(self.bot._st["pic"], "status")
         self.assertEqual(self.bot._panel_msgs, [mid])
         self.press("sv")
@@ -289,7 +289,7 @@ class BotPictureTest(unittest.TestCase):
     def test_status_command_sends_picture(self):
         self.upd(msg("/status", uid=40))
         p = self.tg.last("sendPhoto")
-        self.assertEqual(decode(p["file"])[:2], (1280, 1150))
+        self.assertEqual(decode(p["file"])[:2], (1280, 1334))
         self.assertEqual(self.bot._st["pic"], "status")
         self.assertEqual(self.bot._panel_msgs, [self.tg.next_id])
 
@@ -311,7 +311,7 @@ class BotPictureTest(unittest.TestCase):
         with mock.patch.object(notify, "_post", tg):
             self.press("st")
         p = self.tg.last("sendPhoto")
-        self.assertEqual(decode(p["file"])[:2], (1280, 1150))
+        self.assertEqual(decode(p["file"])[:2], (1280, 1334))
 
 
 class MenuInfoTest(unittest.TestCase):

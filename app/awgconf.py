@@ -19,11 +19,13 @@ QUICK_ONLY_KEYS = {"address", "dns", "mtu", "table", "preup", "postup",
 
 # Настройки локального интерфейса, которые в чужом конфиге выхода опасны:
 # FwMark может совпасть с метками маршрутизации панели (0x2000+N) и зациклить трафик,
-# ListenPort — занять порт сервера. Отбрасываем: порт туннеля выбирается случайно.
+# ListenPort — занять порт сервера. Сохраняем только для обратного выхода без Endpoint.
 LOCAL_ONLY_KEYS = {"fwmark", "listenport"}
 # ключи [Peer], которые знает awg setconf; [Interface] — awgserver.AWG_PARAMS и PrivateKey, FwMark, ListenPort (сверено с
 # src/config.c amneziawg-tools v3.1.20260812; новая версия AmneziaWG — сверить снова, DEVELOPMENT.md)
 PEER_KEYS = {"publickey", "presharedkey", "allowedips", "endpoint", "persistentkeepalive", "advancedsecurity"}
+# из них — те, что знает и `wg setconf` обычного WireGuard (src/config.c wireguard-tools v1.0.20260223)
+WG_PEER_KEYS = PEER_KEYS - {"advancedsecurity"}
 
 KEY_RE = re.compile(r"^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw480]=\Z")
 
@@ -79,9 +81,11 @@ class UpstreamConf:
     version: str = ""
     kind: str = "awg"              # "awg" | "socks5"
     socks: dict = field(default_factory=dict)   # host, port, user, password
+    plain: bool = False            # обычный WireGuard: весь setconf понимает `wg` — такой выход идёт на WireGuard ядра
+    listen_port: int = 0
 
 
-SOCKS_MTU = 8500                   # как советует hev-socks5-tunnel: TCP он завершает сам
+SOCKS_MTU = 8500                   # TCP кончается на самом сервере (socksout.py): MTU туннеля здесь нет
 _SOCKS_URL = re.compile(r"^socks(?:5h?|5)?://", re.I)
 _HOST_PORT_USER_PASS = re.compile(r"^([A-Za-z0-9.-]+):(\d{1,5}):([^:\s]+):(\S+)\Z")
 _HOSTNAME = re.compile(r"^(?=.{1,253}\Z)(?!-)[A-Za-z0-9-]{1,63}(?<!-)(?:\.(?!-)[A-Za-z0-9-]{1,63}(?<!-))*\Z")
@@ -265,6 +269,11 @@ def _range_max(v: str, default: int) -> int:
     return max(nums) if nums else default
 
 
+def rekey_after(params: dict) -> int:
+    """RekeyAfterTime из параметров [Interface] (AmneziaWG 3.1 задаёт его сам, бывает диапазоном — берётся верх), иначе 120 с."""
+    return _range_max(next((str(v) for k, v in params.items() if k.lower() == "rekeyaftertime"), ""), 120)
+
+
 def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
     """strict — сохранение из окна выхода: строка, которой awg setconf не знает, — ошибка. Проход и восстановление
     копии разбирают как раньше (сохранённое не перепроверяется: копия с такой строкой не отказывается целиком)."""
@@ -298,7 +307,15 @@ def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
     if not KEY_RE.match(plow.get("publickey", "")):
         raise ConfigError(Msg("cfg.bad_pubkey"))
     endpoint = plow.get("endpoint", "")
-    if not endpoint or ":" not in endpoint:
+    listen_port = 0
+    if not endpoint:
+        port = ilow.get("listenport", "")
+        if not port:
+            raise ConfigError(Msg("cfg.no_endpoint"))
+        if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
+            raise ConfigError(Msg("srv.bad_port"))
+        listen_port = int(port)
+    elif ":" not in endpoint:
         raise ConfigError(Msg("cfg.no_endpoint"))
 
     address = None
@@ -330,6 +347,8 @@ def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
         out.append(f"{k} = {v}")
         if k.lower() != "privatekey":
             params[k] = v
+    if listen_port:
+        out.append(f"ListenPort = {listen_port}")
     out.append("")
     out.append("[Peer]")
     has_keepalive = False
@@ -348,6 +367,8 @@ def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
         out.append(f"{k} = {v}")
     if not has_keepalive:
         out.append("PersistentKeepalive = 25")
+    if listen_port and not plow.get("allowedips"):
+        out.append("AllowedIPs = 0.0.0.0/0")
     setconf = "\n".join(out) + "\n"
 
     return UpstreamConf(
@@ -357,16 +378,75 @@ def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
         mtu=mtu,
         endpoint=endpoint,
         peer_public_key=plow["publickey"],
-        rekey_after=_range_max(ilow.get("rekeyaftertime", ""), 120),
+        rekey_after=rekey_after(ilow),
         params=params,
         version=protocol_version(ilow),
+        plain=_is_plain(params, peer),
+        listen_port=listen_port,
     )
+
+
+def _is_plain(params: dict, peer: list[tuple[str, str]]) -> bool:
+    """Весь ли конфиг выхода понимает обычный WireGuard (1.27.0, этап 3.1, часть 4; Р25): в [Interface] кроме ключа ничего, в
+    [Peer] — только ключи `wg`, keepalive — одно число (диапазон «22-30» — это AWG 3). Строка, которой не знает и он
+    (сохранена до 1.26.0), — не обычный: такой выход идёт прежним путём и говорит то же, что говорил."""
+    if params:
+        return False
+    for k, v in peer:
+        kl = k.lower()
+        if v and kl not in WG_PEER_KEYS:
+            return False
+        if kl == "persistentkeepalive" and v and v.lower() != "off" and not (v.isascii() and v.isdigit() and int(v) < 65536):
+            return False
+    return True
 
 
 def split_endpoint(endpoint: str) -> tuple[str, str]:
     """«host:port» или «[v6]:port» → (host, port). Порт остаётся строкой, как в конфиге."""
     host, _, port = endpoint.strip().rpartition(":")
     return host.strip("[]"), port
+
+
+def hostport(ip: str, port) -> str:
+    """Обратно: адрес и порт → «ip:port» или «[v6]:port» (так же его показывают `wg` и `awg`)."""
+    return f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
+
+
+SPARE_NAME = re.compile(r"(?=.{1,253}\Z)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z]([a-z0-9-]{0,61}[a-z0-9])?\.?", re.I)
+
+
+def spare_endpoint(v: str, port: str) -> tuple[str, str]:
+    """«Запасной адрес сервера»: IP или имя, можно с портом → (адрес, порт); без порта — port, как в Endpoint. IPv6 с портом — в скобках."""
+    v = v.strip()
+    m = re.fullmatch(r"\[([0-9a-f:.]+)\](?::(\d{1,5}))?", v, re.I)
+    if m:
+        host, own = m[1], m[2]
+    elif v.count(":") > 1:
+        host, own = v, None
+    else:
+        host, sep, own = v.partition(":")
+        own = own if sep else None
+    try:
+        good = bool(ipaddress.ip_address(host)) and (":" in host) == bool(m or v.count(":") > 1)
+    except ValueError:
+        good = bool(SPARE_NAME.fullmatch(host)) and not m
+    if not good or own is not None and not (own.isascii() and own.isdigit() and 1 <= int(own) <= 65535):
+        raise ConfigError(Msg("ex.bad_spare"))
+    return host, str(int(own)) if own else port
+
+
+def dial_endpoint(v: str) -> tuple[str, str]:
+    """Адрес клиента, которому сервер звонит сам (сторона B обратного выхода, PR #71; этап 3.1, часть 6б): IP или имя **и порт** — порт
+    клиент слушает (ListenPort его конфига), своего у сервера для него нет. Тот же разбор, что у «Запасного адреса» (IPv6 с портом — в
+    скобках); адрес «никуда» (0.0.0.0, групповой) — отказ."""
+    try:
+        host, port = spare_endpoint(v, "")
+        ip = ipaddress.ip_address(host) if not SPARE_NAME.fullmatch(host) else None
+    except (ConfigError, ValueError):
+        raise ConfigError(Msg("cl.bad_dial")) from None
+    if not port or ip is not None and (ip.is_unspecified or ip.is_multicast):
+        raise ConfigError(Msg("cl.bad_dial"))
+    return host, port
 
 
 def _lookup(host: str, out: list) -> None:
@@ -433,7 +513,7 @@ def setconf_for(pc: UpstreamConf, ip: str) -> str:
     host, port = split_endpoint(pc.endpoint)
     if ip == host:
         return pc.setconf
-    addr = f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
+    addr = hostport(ip, port)
     out = []
     for line in pc.setconf.split("\n"):
         if line.split("=", 1)[0].strip().lower() == "endpoint" and "=" in line:

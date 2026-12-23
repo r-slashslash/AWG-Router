@@ -6,9 +6,11 @@ import os
 import secrets
 import time
 
-from .. import (awgconf, checks, config, cps, limits)
+from .. import (awgconf, checks, config, cps, limits, protos)
 from ..checks import bad
 from ..panel import (STATIC, app, engine, share_url, store, user_errors)
+from ..i18n import MsgError
+from ..users import UserError
 from ..web import Page
 from . import routing
 
@@ -304,27 +306,92 @@ def _client_name(v) -> str:
 def add_user(req):
     body = req.json()
     host = _client_host_value(body.get("host"))           # проверка до создания: отказ — без клиента
-    pk = user_errors(lambda: engine.srv.add_client(_client_name(body.get("name"))))
+    # протокол клиента (этап 2.2): "wg" — на сервере обычного WireGuard, "socks" — пользователь входа SOCKS5 (этап 2.4,
+    # часть 3б2, С33); нет поля — AmneziaWG, как раньше. Выбор в окне «Новый клиент» — этап 3.2 (Р9, Р28)
+    proto = body.get("proto") or "awg"
+    if proto not in protos.PROTOS:
+        bad("err.bad_value", field="proto")
+    if host and host not in engine.srv.host_choices(store.snapshot(), proto):
+        bad("err.bad_value", field="host")          # адрес другого протокола: у этого сервера его в выборе нет (С10)
+    # свои логин и пароль пользователя SOCKS5 (С28; этап 2.4, часть 4): одна проверка — checks; нет — случайные (Р28)
+    login = password = None
+    for k in ("login", "password"):
+        if body.get(k) is not None and proto != "socks":
+            bad("err.bad_value", field=k)
+    # сервер звонит клиенту сам (сторона B обратного выхода, этап 3.1, часть 6б; галочка в «Добавить клиента» — этап 3.2): проверка до
+    # создания, у пользователя SOCKS5 — нет (это не VPN)
+    with checks.field("dial"):
+        dial = checks.dial(body.get("dial"), engine.srv.dial_v6_ok())
+    if dial and proto not in protos.CONFIGS:
+        bad("err.bad_value", field="dial")
+    if body.get("login") is not None:
+        with checks.field("login"):
+            login = checks.socks_login(body["login"])
+    if body.get("password") is not None:
+        with checks.field("password"):
+            password = checks.socks_password(body["password"])
+    try:
+        pk = engine.srv.add_client(_client_name(body.get("name")), proto, login, password)
+    except (UserError, MsgError) as e:
+        # отказ самого сервера — техническая строка, а не Msg: своего key у неё нет
+        bad(e.msg, field="login" if getattr(e.msg, "key", None) == "err.socks_login_taken" else None)
     if host:
         store.mutate(lambda st: st.setdefault("chost", {}).__setitem__(pk, host))
+    if dial:
+        _dial_now(pk, dial)
     engine.trigger()
+    if proto == "socks":
+        # логин и пароль — в ответе (окно клиента SOCKS5 с ними — этап 3.2): адрес, порт, логин, пароль, ссылки
+        got = user_errors(lambda: engine.srv.client_config(pk))
+        return {"public_key": pk, **{k: got.get(k) for k in ("server", "port", "login", "password", "link", "url")}}
     return {"public_key": pk}
 
 
-def _client_host_value(value) -> str:
-    """Свой адрес сервера в конфиге клиента: пусто — как у всех, иначе один из host_choices (#37)."""
+@app.post("/api/socks-password/{pk:path}")    # не «/users/{pk}/password»: номер пользователя с «/» — :path
+def socks_password(req, pk):
+    """«Новый пароль» пользователя SOCKS5 (этап 2.4, часть 3б2; кнопка — этап 3.2): прежний перестаёт работать сразу —
+    программа входа обрывает соединения только его. Тело {"password": …} — свой (С28, часть 4), без него — случайный.
+    → {"login", "password"}."""
+    key = _pk(pk)
+    body = req.json()
+    pw = None
+    if isinstance(body, dict) and body.get("password") is not None:
+        with checks.field("password"):
+            pw = checks.socks_password(body["password"])
+    return user_errors(lambda: engine.srv.socks_password(key, pw))
+
+
+@app.put("/api/socks-login/{pk:path}")
+def socks_login(req, pk):
+    """Свой логин пользователя SOCKS5 (С28; поле в «Управлении» окна клиента — этап 3.2): латиница, цифры, «.», «_», «-», до
+    32 знаков, у двух — не одинаковый. Соединения с прежним логином обрываются. → {"login", "password"}."""
+    key = _pk(pk)
+    body = req.json()
+    with checks.field("login"):
+        login = checks.socks_login(body.get("login") if isinstance(body, dict) else None)
+    try:
+        return engine.srv.socks_login(key, login)
+    except (UserError, MsgError) as e:
+        bad(e.msg, field="login" if getattr(e.msg, "key", None) == "err.socks_login_taken" else None)
+
+
+def _client_host_value(value, proto: str | None = None) -> str:
+    """Свой адрес сервера в конфиге клиента: пусто — как у всех, иначе один из адресов его протокола (host_choices,
+    #37; у каждого протокола свои, С10). proto None — любого протокола (протокол ещё не проверен)."""
     if value is None or value == "":
         return ""
-    return checks.client_host(value, engine.srv.host_choices(store.snapshot()))
+    st = store.snapshot()
+    return checks.client_host(value, engine.srv.host_choices(st, proto) if proto else engine.srv.all_host_choices(st))
 
 
 @app.put("/api/hosts/{pk:path}")
 def put_client_host(req, pk):
     """host: "" — как у всех, иначе адрес из «Сервер → Дополнительные адреса» (или основной)."""
     _pk(pk)
-    if not any(c["public_key"] == pk for c in engine.clients):
+    c = next((c for c in engine.clients if c["public_key"] == pk), None)
+    if c is None:
         bad("err.not_found", 404)
-    host = _client_host_value(req.json().get("host"))
+    host = _client_host_value(req.json().get("host"), c.get("proto") or "awg")
 
     def fn(st):
         m = st.setdefault("chost", {})
@@ -336,6 +403,41 @@ def put_client_host(req, pk):
     return {"ok": True, "host": host or None}
 
 
+@app.put("/api/dial/{pk:path}")
+def put_dial(req, pk):
+    """Сервер сам звонит клиенту (сторона B обратного выхода, PR #71; этап 3.1, часть 6б; галочка и поле в окне клиента — этап 3.2):
+    {"dial": "IP или имя и порт"} — в конфиге его сервера Endpoint и PersistentKeepalive = 25 без перезапуска, а в конфиге клиента —
+    ListenPort и нет Endpoint (клиенту нужен новый конфиг); "" — снять. Только клиент AmneziaWG и WireGuard."""
+    _pk(pk)
+    c = next((c for c in engine.clients if c["public_key"] == pk), None)
+    if c is None:
+        bad("err.not_found", 404)
+    body = req.json()
+    with checks.field("dial"):
+        dial = checks.dial(body.get("dial") if isinstance(body, dict) else None, engine.srv.dial_v6_ok())
+        if (c.get("proto") or "awg") not in protos.CONFIGS and dial:
+            bad("err.bad_value")
+    _dial_now(pk, dial)
+    return {"ok": True, "dial": dial or None}
+
+
+def _dial_now(pk: str, dial: str) -> None:
+    """Запись и сразу — конфиг сервера (адрес — сразу, имя — когда разберётся: проход по ответу). Снятое — "" до прохода, который уберёт
+    строки панели из конфига (ServerManager.sync_dials)."""
+    def fn(st):
+        m = st.setdefault("dial", {})
+        if dial:
+            m[pk] = dial
+        elif m.get(pk):
+            m[pk] = ""
+    store.mutate(fn)
+    try:
+        engine.srv.sync_dials(store.snapshot())
+    except Exception:  # noqa: BLE001 — не вышло сейчас (сервер перезапускается) — сделает проход
+        pass
+    engine.trigger()
+
+
 @app.put("/api/users/{pk:path}")
 def edit_user(req, pk):
     body = req.json()
@@ -343,6 +445,12 @@ def edit_user(req, pk):
     if body.get("name") is not None:
         name = _client_name(body["name"])
         user_errors(lambda: engine.srv.update_client(pk, name=name))
+
+        def keep(st):           # и в записи его пути: оттуда имя берут «где используется» и вопросы об адресах (Ч5.02)
+            if pk in st["clients"]:
+                st["clients"][pk]["name"] = name
+        if store.peek(lambda st: pk in st["clients"]):
+            store.mutate(keep)
     if body.get("enabled") is not None:
         set_client_enabled(pk, checks.flag(body["enabled"]))
     engine.trigger()

@@ -1,12 +1,5 @@
-"""1.27.0: смена выхода клиента из Telegram (кнопка «Выход» на карточке клиента).
-
-Серверная часть — та же, что за «Сохранить» окна клиента в панели: запись st["clients"][pk],
-правило уборки (наследование без своих правил и заметки — записи нет), сброс соединений
-при смене пути (routing.mutate_paths). Бот — экран выбора и кнопка на карточке; Telegram
-подменён (FakeTG), панель в демо-режиме (DRY_RUN).
-
-python3 -m unittest discover tests
-"""
+"""1.27.0: «Сервер › Состояние» бота — ядра CPU и средняя нагрузка за 1, 5 и 15 минут (app/tgbot.py — текст,
+app/tgcard.py — картинка; в вебе то же — подсказка строки состояния, app/static/js/core.js)."""
 import os
 import sys
 import tempfile
@@ -16,220 +9,104 @@ from unittest import mock
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
 os.environ.setdefault("DRY_RUN", "1")
 os.environ.setdefault("PANEL_PASSWORD", "test-password")
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from app import notify, tgbot  # noqa: E402
-from app import panel  # noqa: E402
-from app import web  # noqa: E402
-from app.api import clients, exits, routing, telegram  # noqa: E402
-from tests.test_v19 import FakeTG, cfg, button  # noqa: E402
+from app import tgbot, tgcard  # noqa: E402
+from tests.test_v124 import STATUS, count, decode, ink, row_box  # noqa: E402
 
-UP = ("[Interface]\nAddress = 10.9.0.{n}/32\nPrivateKey = yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=\n\n"
-      "[Peer]\nPublicKey = HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=\nAllowedIPs = 0.0.0.0/0\n"
-      "Endpoint = 198.51.100.{n}:51820\n")
+TOP = tgcard.PAD_Y + tgcard.HEAD          # первая строка «Состояния»
+CARD = {**STATUS, "cores": 2, "load": "0.14 · 0.11 · 0.09"}   # нагрузку боту показывает tgbot.fmt_load
 
 
-class Req:
-    def __init__(self, body=None):
-        self.body = body or {}
+class BotStatusTextTest(unittest.TestCase):
+    """Текст «Состояния» (картинка не собралась): две строки до RAM — ядра и нагрузка 1, 5, 15."""
 
-    def json(self, limit=None):
-        return self.body
+    def screen(self, lang="ru", **host):
+        b = tgbot.Bot.__new__(tgbot.Bot)
+        b.ops = mock.Mock(version="1.27.0")
+        b.ops.status.return_value = {"host": "203.0.113.5", "server_ok": True, "version": {}}
+        b.ops.host_info.return_value = {"awg": "3.1", "uptime": 60, "memory": None, **host}
+        b.ops.clients.return_value = []
+        b._show = mock.Mock()
+        b._back_server = lambda c: []
+        with mock.patch.object(tgcard, "status", side_effect=tgcard.CardError("test")):
+            b.show_status({"lang": lang}, None)
+        return b._show.call_args.args[1]
 
+    def test_cores_and_load(self):
+        t = self.screen(cores=2, load=[0.14, 0.11, 0.09])
+        self.assertIn("Ядер CPU: 2", t)
+        self.assertIn("0,14 · 0,11 · 0,09", t)      # в ru запятая, как у размеров (size_parts)
+        t = self.screen(lang="en", cores=16, load=[1.006, 0.75, 0.5])
+        self.assertIn("CPU cores: 16", t)
+        self.assertIn("1.01 · 0.75 · 0.50", t)      # не-ru: точка; два знака после неё, как в вебе
 
-# ------------------------------------------------------------------- серверная часть
-class SetClientOutTest(unittest.TestCase):
-    """clients.set_client_out: запись клиента, правило уборки, проверки, балансировка."""
-
-    def setUp(self):
-        panel.engine.reconcile()
-        self.pk = panel.engine.clients[0]["public_key"]
-        self.old = panel.store.snapshot()["clients"].get(self.pk)
-
-    def tearDown(self):
-        panel.store.mutate(lambda s: s["clients"].pop(self.pk, None)
-                           if self.old is None else s["clients"].update({self.pk: self.old}))
-
-    def rec(self):
-        return panel.store.snapshot()["clients"].get(self.pk)
-
-    def test_creates_and_updates_record(self):
-        name = next(c.get("name") for c in panel.engine.clients if c["public_key"] == self.pk)
-        self.assertFalse(self.rec())                       # записи нет: выход «как у всех»
-        clients.set_client_out(self.pk, "block")
-        self.assertEqual(self.rec(), {"outbound": "block", "rules_mode": "inherit",
-                                      "rules": [], "note": "", "name": name})
-        clients.set_client_out(self.pk, "direct")
-        self.assertEqual(self.rec()["outbound"], "direct")
-
-    def test_inherit_removes_empty_record(self):
-        clients.set_client_out(self.pk, "block")
-        self.assertTrue(self.rec())
-        clients.set_client_out(self.pk, "inherit")
-        self.assertFalse(self.rec())                      # правило уборки, как у put_client
-
-    def test_inherit_keeps_note(self):
-        clients.put_client(Req({"outbound": "block", "note": "vip"}), self.pk)
-        clients.set_client_out(self.pk, "inherit")
-        rec = self.rec()
-        self.assertEqual((rec["outbound"], rec["note"]), ("inherit", "vip"))
-
-    def test_custom_rules_untouched(self):
-        rules = [{"id": "r_1", "lists": ["l_1"], "outbound": "direct", "enabled": True, "comment": ""}]
-        panel.store.mutate(lambda s: s["clients"].update({self.pk: {
-            "outbound": "direct", "rules_mode": "custom", "rules": rules, "note": "n", "name": "X"}}))
-        clients.set_client_out(self.pk, "block")
-        rec = self.rec()
-        self.assertEqual(rec["rules"], rules)             # свои правила не перепроверяются и не меняются
-        self.assertEqual(rec["rules_mode"], "custom")
-        clients.set_client_out(self.pk, "inherit")        # свои правила держат запись
-        self.assertEqual(self.rec()["outbound"], "inherit")
-
-    def test_unknown_exit(self):
-        with self.assertRaises(web.HTTPError) as cm:
-            clients.set_client_out(self.pk, "up:uZZZZZZ")
-        self.assertEqual((cm.exception.code, getattr(cm.exception.detail, "key", cm.exception.detail)),
-                         (400, "err.unknown_outbound"))
-        self.assertFalse(self.rec())                      # отказ — состояние не тронуто
-
-    def test_no_client(self):
-        with self.assertRaises(web.HTTPError) as cm:
-            clients.set_client_out("Z" * 43 + "=", "direct")
-        self.assertEqual((cm.exception.code, getattr(cm.exception.detail, "key", cm.exception.detail)),
-                         (404, "err.not_found"))
-
-    def test_changed_flag(self):
-        pk = next((c["public_key"] for c in panel.engine.clients if c.get("ip")), None)
-        if not pk:
-            self.skipTest("в демо нет подключённых клиентов")
-        self.assertFalse(clients.set_client_out(pk, "direct"))     # тот же путь (по умолчанию direct)
-        self.assertTrue(clients.set_client_out(pk, "block"))       # путь сменился — соединения закроются
-        self.assertFalse(clients.set_client_out(pk, "block"))      # тот же выход — ничего не меняется
-
-    def test_own_exit_not_balanced(self):
-        st = panel.store.snapshot()
-        routing.put_routing(Req({"default": "direct", "rules": st["routing"]["rules"], "balance": {"on": True}}))
-        self.addCleanup(lambda: panel.store.mutate(lambda s: s["routing"].pop("balance", None)))
-        clients.set_client_out(self.pk, "block")
-        st = panel.store.snapshot()
-        self.assertFalse(panel.engine.policy_for(st, self.pk)["balanced"])
-        self.assertEqual(panel.engine.default_out(st, self.pk), "block")
+    def test_missing_is_dash(self):
+        """Сервер не сообщил (контейнер без /proc/loadavg) — прочерк, а не ошибка."""
+        t = self.screen(cores=None, load=None)
+        self.assertIn("Ядер CPU: —", t)
+        self.assertIn("(1, 5, 15 мин): —", t)
 
 
-# ------------------------------------------------------------------- бот
-class BotOutTest(unittest.TestCase):
-    """Кнопка «Выход» на карточке, экран выбора и действие: Telegram подменён."""
+class StatusCardTest(unittest.TestCase):
+    def card(self, lang="en", **kw):
+        return decode(tgcard.status(tgbot.TEXTS[lang], lang, {**CARD, **kw}))
 
-    @classmethod
-    def setUpClass(cls):
-        panel.engine.reconcile()
-        cls.pk = panel.engine.clients[0]["public_key"]
-        cls.uid = exits.add_upstream(Req({"name": "E21", "config": UP.format(n=21)}))["id"]
-        panel.engine.reconcile()
+    def test_sizes_in_every_language(self):
+        for lang in tgcard.LANGS:
+            self.assertEqual(self.card(lang)[:2], (1280, 1334), lang)
 
-    @classmethod
-    def tearDownClass(cls):
-        exits.del_upstream(Req({"replace": "direct"}), cls.uid)
-        panel.engine.reconcile()
+    def test_rows_before_ram(self):
+        """Ядра и нагрузка — до RAM (как uptime и RAM: значки синие, значение у правого края)."""
+        _, _, rows = self.card()
+        icon = lambda i: row_box(i, tgcard.PAD_X, tgcard.PAD_X + 40, TOP)
+        self.assertGreater(count(rows, tgcard.BLUE, icon(7)), 30)   # ядра — строка 7, до RAM (8)
+        self.assertGreater(count(rows, tgcard.BLUE, icon(8)), 30)
+        self.assertGreater(ink(rows, row_box(7, tgcard.W - 200, tgcard.W - tgcard.PAD_X, TOP)), 20)   # «2»
+        self.assertGreater(ink(rows, row_box(8, tgcard.W - 700, tgcard.W - tgcard.PAD_X, TOP)), 150)  # «0.14 · 0.11 · 0.09»
 
-    def setUp(self):
-        self.tg = FakeTG()
-        p = mock.patch.object(notify, "_post", self.tg)
-        p.start()
-        self.addCleanup(p.stop)
-        tgbot.STATE = os.path.join(tempfile.mkdtemp(), "tgbot.json")
-        self.bot = tgbot.Bot(panel.store, telegram.bot_ops)
-        self.c = cfg()
-        old = panel.store.snapshot()["clients"].get(self.pk)
-        self.addCleanup(lambda: panel.store.mutate(
-            lambda s: s["clients"].pop(self.pk, None) if old is None else s["clients"].update({self.pk: old})))
-
-    def run_updates(self, *ups):
-        self.tg.updates = list(ups)
-        self.bot.poll_once(self.c, timeout=0)
-
-    def cbs(self):
-        return [b["callback_data"] for row in self.tg.screen()["reply_markup"]["inline_keyboard"] for b in row]
-
-    def rec(self):
-        return panel.store.snapshot()["clients"].get(self.pk)
-
-    def test_picker_screen(self):
-        self.run_updates(button("co:" + self.pk))
-        text = self.tg.screen()["text"]
-        self.assertIn("Exit for", text)
-        self.assertIn("Exit:", text)
-        for want in (f"cs:inherit:{self.pk}", f"cs:direct:{self.pk}", f"cs:up:{self.uid}:{self.pk}",
-                     f"cs:block:{self.pk}", f"c:{self.pk}"):
-            self.assertIn(want, self.cbs())
-        self.assertTrue(all(len(d.encode()) <= 64 for d in self.cbs()))      # предел Telegram
-
-    def test_star_on_raw_record_under_balance(self):
-        """⭐ — по записи в state, а не по фактическому выходу: под балансировкой фактический —
-        выбор балансировщика, а ⭐ стоит на «Как у всех» (иначе она бы съехала на выход)."""
-        st = panel.store.snapshot()
-        routing.put_routing(Req({"default": "direct", "rules": st["routing"]["rules"], "balance": {"on": True}}))
-        self.addCleanup(lambda: panel.store.mutate(lambda s: s["routing"].pop("balance", None)))
-        panel.engine.bal[self.pk] = self.uid          # кого выбрала балансировка
-        self.addCleanup(lambda: panel.engine.bal.pop(self.pk, None))
-        self.run_updates(button("co:" + self.pk))
-        rows = self.tg.screen()["reply_markup"]["inline_keyboard"]
-        inherit = next(b for row in rows for b in row if b["callback_data"] == f"cs:inherit:{self.pk}")
-        chosen = next(b for row in rows for b in row if b["callback_data"] == f"cs:up:{self.uid}:{self.pk}")
-        self.assertTrue(inherit["text"].endswith("⭐"))
-        self.assertNotIn("⭐", chosen["text"])
-        self.assertIn("(load balancing)", self.tg.screen()["text"])     # строка «Выход:» — выбор балансировщика
-
-    def test_set_block(self):
-        self.run_updates(button(f"cs:block:{self.pk}"))
-        self.assertEqual(self.rec()["outbound"], "block")
-        self.assertIn("— blocked", self.tg.last("answerCallbackQuery")["text"])
-        self.assertTrue(any(e["msg"].key == "tg.act_client_out_block" for e in panel.engine.events))
-        self.assertIn("Exit: blocked", self.tg.screen()["text"])            # карточка перерисована
-
-    def test_set_inherit(self):
-        clients.set_client_out(self.pk, "block")
-        self.run_updates(button(f"cs:inherit:{self.pk}"))
-        self.assertFalse(self.rec())
-        self.assertTrue(any(e["msg"].key == "tg.act_client_out_inherit" for e in panel.engine.events))
-
-    def test_set_exit(self):
-        self.run_updates(button(f"cs:up:{self.uid}:{self.pk}"))
-        self.assertEqual(self.rec()["outbound"], "up:" + self.uid)
-        ev = next(e for e in panel.engine.events if e["msg"].key == "tg.act_client_out")
-        self.assertEqual(ev["msg"].p["out"], "E21")
-
-    def test_gone_exit(self):
-        self.run_updates(button(f"cs:up:uZZZZZZ:{self.pk}"))
-        self.assertIn("no longer exists", self.tg.last("answerCallbackQuery")["text"])
-        self.assertFalse(self.rec())
-
-    def test_gone_client(self):
-        self.run_updates(button("cs:block:" + "Z" * 43 + "="))
-        self.assertIn("no longer exists", self.tg.last("answerCallbackQuery")["text"])
-
-    def test_gone_client_opens_picker(self):
-        """Клиента удалили, пока экран выбора открыт: кнопка «Выход» на карточке — «клиента нет»."""
-        self.run_updates(button("co:" + "Z" * 43 + "="))
-        self.assertIn("no longer exists", self.tg.last("answerCallbackQuery")["text"])
-
-    def test_direct_at_stays_panel_only(self):
-        """«Напрямую — адрес» — выбор панели: кнопка бота с таким значением не проходит."""
-        self.run_updates(button(f"cs:direct@system:{self.pk}"))
-        self.assertIn("no longer exists", self.tg.last("answerCallbackQuery")["text"])
-        self.assertFalse(self.rec())
+    def test_missing_values(self):
+        self.card(cores=None, load=None)            # «—», не ошибка
+        self.card(lang="fa", load="—")
+        self.card(lang="zh", cores=None)
 
 
-class I18nKeysTest(unittest.TestCase):
-    def test_journal_keys(self):
-        """Новые ключи журнала есть на всех четырёх языках i18n.js."""
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app", "static", "i18n.js"),
-                  encoding="utf-8") as f:
-            src = f.read()
-        for key in ("tg.act_client_out", "tg.act_client_out_inherit",
-                    "tg.act_client_out_direct", "tg.act_client_out_block"):
-            self.assertEqual(src.count(f'"{key}":'), 4, key)
+class OwnLookTest(unittest.TestCase):
+    """Доработка PR #72: у «Ядер CPU» свой значок (не как у «Движка»), подпись нагрузки на картинке называет минуты,
+    три числа справа налево (fa) идут, как в тексте бота и в подсказке веб-панели — 1 мин с правого края."""
+
+    def test_cores_icon_is_not_the_engine_one(self):
+        _, _, rows = decode(tgcard.status(tgbot.TEXTS["en"], "en", CARD))
+        box = lambda i: row_box(i, tgcard.PAD_X, tgcard.PAD_X + 44, TOP)
+        pix = lambda b: [rows[y][b[0] * 3:b[2] * 3] for y in range(b[1], b[3])]
+        self.assertNotEqual(pix(box(2)), pix(box(7)))           # «Движок» — строка 2, «Ядра CPU» — 7
+
+    def test_text_lines_have_their_own_emoji(self):
+        for lang in tgcard.LANGS:
+            tx = tgbot.TEXTS[lang]
+            engine = tx["st_engine_go"].split()[0]
+            heads = {tx["st_cores"].split()[0], tx["st_load"].split()[0]}
+            self.assertNotIn(engine, heads, lang)
+            self.assertEqual(len(heads), 2, lang)
+
+    def test_label_names_the_minutes(self):
+        for lang in tgcard.LANGS:
+            self.assertTrue(any(m in tgbot.TEXTS[lang]["ps_load"] for m in ("15", "۱۵")), lang)
+
+    def test_load_numbers_are_pieces(self):
+        """Каждое число и разделитель — свой кусок: справа налево Painter ставит куски от правого края (как у DNS)."""
+        seen = {}
+        real = tgcard.Painter.row
+
+        def row(painter, y, icon, label, value, *a, **kw):
+            seen[icon] = [pc for s in value for pc in s.pieces]
+            return real(painter, y, icon, label, value, *a, **kw)
+        with mock.patch.object(tgcard.Painter, "row", row):
+            tgcard.status(tgbot.TEXTS["fa"], "fa", {**CARD, "load": "0.14 · 0.11 · 0.09"})
+        self.assertEqual(seen["pulse"], [("a", "0.14"), ("a", " · "), ("a", "0.11"), ("a", " · "), ("a", "0.09")])
+        with mock.patch.object(tgcard.Painter, "row", row):
+            tgcard.status(tgbot.TEXTS["fa"], "fa", {**CARD, "load": "—"})
+        self.assertEqual(seen["pulse"], [("a", "—")])
 
 
 if __name__ == "__main__":

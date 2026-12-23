@@ -278,7 +278,7 @@ class EngineSmallTest(unittest.TestCase):
         saved = (dict(e.rt), dict(e._up_fail), dict(e.health))
         self.addCleanup(lambda: setattr(e, "rt", saved[0]) or setattr(e, "_up_fail", saved[1])
                         or setattr(e, "health", saved[2]))
-        st = {"upstreams": [{"id": f"u{i}", "name": f"E{i}", "num": i + 1, "config": conf(f"n{i}.example.net:51820")}
+        st = {"upstreams": [{"id": f"u{i}", "name": f"E{i}", "num": i + 1, "config": conf(f"n{i}.example.net:51820", awg=True)}
                             for i in range(3)]}
         e.rt, e._up_fail = {}, {}
         with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(e, "_links", return_value=set()), \

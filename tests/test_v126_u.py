@@ -40,8 +40,10 @@ class GateOnPanelRestartTest(AppFixture):
 
     def target(self, own=False):
         t = system.ContainerTarget("amnezia-awg2", 4242, "awg0", "/opt/amnezia/awg/awg0.conf", "x")
-        files = {"/opt/amnezia/start.sh": "nft -f awgr-hold-awg0.nft" if own else "awg-quick up awg0",
-                 "/opt/amnezia/awg/awgr-hold-awg0.nft": "table ip awgr {}" if own else None}
+        # свой — с 1.27.0 тот, чей start.sh ставит стража из файла рядом с конфигом (проверка Ф, Ф2-01: свой на образе до
+        # 1.27.0 с правилами «до панели» — как поставленный не панелью)
+        files = {"/opt/amnezia/start.sh": "nft -f awgr-guard-awg0.nft" if own else "awg-quick up awg0",
+                 "/opt/amnezia/awg/awgr-guard-awg0.nft": "# awgr-guard iface=awg0" if own else None}
         t.read_file = lambda p: files.get(p)
         return t
 
@@ -58,7 +60,7 @@ class GateOnPanelRestartTest(AppFixture):
             docker = [x for x in self.order if x[0] == "docker"][-1]
             self.assertIn(("nft", "nft -f"), self.order, how)
             self.assertLess(self.order.index(("nft", "nft -f")), self.order.index(docker), how)
-            self.assertIn("37810 timeout", self.runs[0][1])
+            self.assertIn("ports { 37810 }", next(x for _, x in self.runs if x))
 
     def test_own_container_puts_its_rules_up_itself(self):
         t = self.target(own=True)
@@ -90,14 +92,14 @@ class GateOnPanelRestartTest(AppFixture):
                 mock.patch.object(system, "extra_networks", return_value={}):
             with self.assertRaises(system.SysError):
                 system.recreate_with_port("amnezia-awg2", "/opt/amnezia/awg", "awg0", 37810, 37811, "c", gate=True)
-        acts = [a for a in self.order if a[0] == "nft" or a[1].startswith(("start", "restart"))]
+        acts = [a for a in self.order if a[1] == "nft -f" or a[1].startswith(("start", "restart"))]
         self.assertEqual(acts[:4], [("nft", "nft -f"), ("docker", "start"), ("nft", "nft -f"), ("docker", "restart?t=3")])
 
     def test_recovery_after_a_cut_port_change(self):
         self.c.update(running=False, status="created")
         self.order.clear()
         self.assertEqual(system._start_created("amnezia-awg2"), "amnezia-awg2")
-        self.assertEqual([a for a in self.order if a[1] != "update"][:2], [("nft", "nft -f"), ("docker", "start")])
+        self.assertEqual([a for a in self.order if a[1] not in ("update", "nft list")][:2], [("nft", "nft -f"), ("docker", "start")])
 
 
 # ------------------------------------------------- У6: опубликованный порт Docker у клиента через выход
@@ -143,7 +145,7 @@ class DockerPublishedViaExitTest(unittest.TestCase):
         s = sniproxy.Sniffer(p)
         got = {}
         for dip, to in (("203.0.113.5", {"mark": 0x2001}), ("198.51.100.7", {"mark": 0x2001}),
-                        ("203.0.113.5", {"socks": {"ip": "192.0.2.9", "port": 1080}})):
+                        ("203.0.113.5", {"exit": "u1"})):
             sock = mock.MagicMock()
             sock.getpeername.return_value = ("10.8.1.2", 50000)
             sock.getsockname.return_value = ("10.8.1.1", 10443)
@@ -151,13 +153,13 @@ class DockerPublishedViaExitTest(unittest.TestCase):
             up = mock.AsyncMock(side_effect=OSError("stop"))
             with mock.patch.object(sniproxy, "peek_name", mock.AsyncMock(return_value=(b"x", "cloud.example"))), \
                     mock.patch.object(s, "decide_rule", return_value=(to, "yt", 0)), \
-                    mock.patch.object(s, "open_upstream", up), \
+                    mock.patch.object(sniproxy, "direct_socket", up), \
                     mock.patch.object(sniproxy, "own_addrs", return_value=frozenset({"203.0.113.5"})):
                 asyncio.run(s.client(sock))
-            got[(dip, "socks" in to)] = up.await_args.args[0]
-        self.assertEqual(got[("203.0.113.5", False)].get("mark"), 0)
-        self.assertFalse(got[("203.0.113.5", True)].get("socks"))
-        self.assertEqual(got[("198.51.100.7", False)].get("mark"), 0x2001)         # чужой адрес — по правилам
+            got[(dip, "exit" in to)] = up.await_args.args[2]
+        self.assertEqual(got[("203.0.113.5", False)], 0)
+        self.assertEqual(got[("203.0.113.5", True)], 0)                             # и не программе выходов
+        self.assertEqual(got[("198.51.100.7", False)], 0x2001)         # чужой адрес — по правилам
 
     def test_own_addresses_from_the_kernel_table(self):
         d = tempfile.mkdtemp()
@@ -185,7 +187,7 @@ class AutostartLockTest(unittest.TestCase):
         os.makedirs(data)
         dk = FakeDocker(**{"amnezia-awg2": {"policy": "always", "running": True, "status": "running"}})
         src = read("install.sh")
-        upd = src[src.index('if [ "$_update" = 1 ]; then'):src.index("_args=()")]
+        upd = src[src.index('fetch_code "$_new" || exit 1'):src.index("_args=()")]
         line = next(x for x in upd.splitlines() if '"$_target/data/installing"' in x).strip()
         entered, go = threading.Event(), threading.Event()
         real_off = system.app_autostart_off
@@ -385,18 +387,6 @@ class FindQuickTest(unittest.TestCase):
 
 
 # ------------------------------------------------- У8: защиты исправлений Т, которые не ловил ни один тест
-class GateDeadlineTest(unittest.TestCase):
-    """Срок ворот: упади панель между закрытием и открытием — столько VPN не работает ни у кого (поломка U04)."""
-
-    def test_at_most_30_seconds(self):
-        self.assertLessEqual(system.GATE_SECS, 30)
-        runs = []
-        with mock.patch.object(system, "run", lambda cmd, **kw: runs.append(kw.get("input"))), \
-                mock.patch.dict(system._gate, {"on": False}):
-            system.gate_close([51820])
-        self.assertIn(f"51820 timeout {system.GATE_SECS}s", runs[0])
-
-
 class DockerLogWindowTest(AppFixture):
     """Журнал Docker — с секунды запуска по «сейчас»: `docker stop` в первую секунду после запуска и только что сделанный
     должны быть видны (поломки U06, U07; поддельный Docker теперь отдаёт события только между since и until)."""

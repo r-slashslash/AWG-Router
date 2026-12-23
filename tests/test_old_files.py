@@ -90,6 +90,8 @@ class OldFilesTest(unittest.TestCase):
         self.assertIn("1.22.0", vs)            # выпуск, с которого обновляются на 1.23.0
         self.assertIn("1.23.1", vs)            # выпуск, с которого обновляются на 1.24.0
         self.assertIn("1.24.0", vs)            # выпуск, с которого обновляются на 1.25.0
+        self.assertIn("1.25.0", vs)            # выпуск, с которого обновляются на 1.26.0
+        self.assertIn("1.26.0", vs)            # выпуск, с которого обновляются на 1.27.0 (копия С10, С16)
         for v in vs:
             self.assertTrue(os.path.exists(os.path.join(FIX, v, "expected.json")), v)
             if v != "1.0.0":
@@ -153,10 +155,12 @@ class OldFilesTest(unittest.TestCase):
         conf0 = {n: t.read_file(f"{t.dir}/{n}") for n in (os.path.basename(t.conf_path),) + backup.SERVER_FILES}
         try:
             for v in (versions()[1], versions()[-1]):
-                with self.subTest(v=v), mock.patch.object(panel.engine, "refresh_lists"):
+                # в старых копиях есть токен бота: событие «Запасной DNS … убран» (часть 6 «Решений Ч») уходило настоящему Telegram
+                with self.subTest(v=v), mock.patch.object(panel.engine, "refresh_lists"), \
+                        mock.patch.object(panel.engine, "notifier"):
                     b = read_json(v, "backup.json")
-                    self.assertEqual(backup.restore_backup(R({"backup": b, "server": True})),
-                                     {"ok": True, "restarted": True})
+                    self.assertEqual({**backup.restore_backup(R({"backup": b, "server": True})), "reconnect": None},
+                                     {"ok": True, "restarted": True, "reconnect": None})      # путь клиентов могла и сменить
                     exp = read_json(v, "expected.json")["backup"]
                     self.assertEqual(panel.store.snapshot()["upstreams"], exp["restored"]["upstreams"])
                     self.assertEqual(panel.store.snapshot(texts=True)["lists"], exp["restored"]["lists"])

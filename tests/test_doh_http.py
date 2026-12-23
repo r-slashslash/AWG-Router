@@ -185,7 +185,15 @@ class Proc:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
                 s.settimeout(20)
                 s.sendto(q_msg(f"x{i}." + name if i else name), ("127.0.0.1", self.port))
-                out.append(s.recv(4096))
+                try:
+                    out.append(s.recv(4096))
+                except TimeoutError:
+                    # один раз за сотни прогонов на машине GitHub (2026-12-19) ответа не было вовсе, и журнал молчал: сказать,
+                    # жива ли программа и что она писала (порт занят?)
+                    code = self.proc.poll()
+                    self.proc.terminate()
+                    raise AssertionError(f"no answer in 20 s on port {self.port}; exit code {code}; "
+                                         f"{self.proc.stdout.read()[-2000:]!r}") from None
         return out
 
     def close(self):
@@ -216,18 +224,26 @@ class PlainServer:
 
 
 class DirectProc(Proc):
-    """dnsproxy.py отдельным процессом с путём «напрямую»: общий сервер upstream (шифрование encrypt), запасной DNS
-    fallback — как у людей с галочкой «Запасной DNS для «Напрямую»». Все серверы — на одном порту port."""
+    """dnsproxy.py отдельным процессом с путём «напрямую»: общий сервер upstream (шифрование encrypt); rule — свой DNS
+    правила по доменам «example» (все имена тестов) этим же путём. Все серверы — на одном порту port."""
 
-    def __init__(self, upstream: str, encrypt: str, fallback: list, ca: str, port: int, libssl: str | None = None):
+    def __init__(self, upstream: str, encrypt: str, ca: str, port: int, libssl: str | None = None,
+                 rule: list | None = None):
         from tests.test_v115 import free_port
         d = tempfile.mkdtemp()
         self.port = free_port()
         conf = os.path.join(d, "dns.json")
+        cfg = {"listen": "127.0.0.1", "port": self.port, "clients": "127.0.0.0/8", "upstreams": [upstream],
+               "encrypt": encrypt, "default": {"mark": 0, "tcp": False}, "routes": {}, "ca_file": ca,
+               "upstream_port": port, "libssl": libssl}
+        if rule:
+            lst = os.path.join(d, "l1.txt")
+            with open(lst, "w") as f:
+                f.write("example\n")
+            cfg["dom"] = {"lists": {"l1": lst}, "policies": {"p_global": [[["l1"], {"mark": 0, "tcp": False}, rule]]},
+                          "clients": {}}
         with open(conf, "w") as f:
-            json.dump({"listen": "127.0.0.1", "port": self.port, "clients": "127.0.0.0/8", "upstreams": [upstream],
-                       "encrypt": encrypt, "direct_fallback": fallback, "default": {"mark": 0, "tcp": False},
-                       "routes": {}, "ca_file": ca, "upstream_port": port, "libssl": libssl}, f)
+            json.dump(cfg, f)
         self.proc = subprocess.Popen([sys.executable, "-I", os.path.join(os.path.dirname(dnsproxy.__file__),
                                                                          "dnsproxy.py"), conf],
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -239,46 +255,44 @@ class DirectProc(Proc):
                 time.sleep(0.1)
 
     def who(self, name: str) -> tuple[str, float]:
-        """→ (кто ответил: shared — общий сервер, fb — запасной, SF — SERVFAIL; секунды)."""
+        """→ (кто ответил: shared — сервер DNS теста, SF — SERVFAIL; секунды)."""
         t0 = time.monotonic()
         r = self.ask(name)[0]
         dt = time.monotonic() - t0
         if r[3] & 0xF == dnsproxy.RC_SERVFAIL:
             return "SF", dt
-        return ("shared" if socket.inet_aton("203.0.113.9") in r else
-                "fb" if socket.inet_aton("203.0.113.77") in r else f"rc{r[3] & 0xF}"), dt
+        return ("shared" if socket.inet_aton("203.0.113.9") in r else f"rc{r[3] & 0xF}"), dt
 
 
 class SlowNameRealTest(unittest.TestCase):
     """П31 полной проверки 1.25.0 на настоящих сокетах и настоящих сроках (ENC_TIMEOUT 5 с): сервер отвечает на всё,
-    кроме одного имени (ему — через 7 с), или «замерзает» после рукопожатия. Одно медленное имя не отправляет к
-    запасному следующие; замёрзший сервер — отправляет сразу. До исправления (6a8c54f) медленное имя отправляло к
-    запасному всех на 2 минуты, а у запасного — давало всем SERVFAIL."""
+    кроме одного имени (ему — через 7 с), или «замерзает» после рукопожатия. Одно медленное имя остаётся без ответа само,
+    следующие получают ответ сразу; у замёрзшего сервера каждое имя ждёт не дольше одного срока ответа (проверка пути
+    идёт в фоне). Запасной DNS для «Напрямую», к которому до 1.27.0 уходили имена, убран (этап 2.3, часть 2)."""
 
     @classmethod
     def setUpClass(cls):
         cls.d = tempfile.mkdtemp()
         cls.crt, key = cert(cls.d, ips=("127.0.0.1",))
         cls.srv = H2Server(cls.crt, key)
-        cls.fb = PlainServer("127.0.0.2", cls.srv.port, "203.0.113.77")
 
     @classmethod
     def tearDownClass(cls):
         cls.srv.close()
-        cls.fb.close()
 
     def setUp(self):
         self.srv.mode, self.srv.slow, self.srv.frozen = "ok", {}, False
 
     def _slow(self, encrypt):
         self.srv.slow = {"slow.example.": 7.0}
-        p = DirectProc("127.0.0.1", encrypt, ["127.0.0.2"], self.crt, self.srv.port)
+        p = DirectProc("127.0.0.1", encrypt, self.crt, self.srv.port)
         self.addCleanup(p.close)
         self.assertEqual(p.who("a.example")[0], "shared")
-        self.assertEqual(p.who("slow.example")[0], "fb")         # само имя — у запасного, как раньше
+        self.assertEqual(p.who("slow.example")[0], "SF")         # само имя — без ответа
         time.sleep(0.5)                                           # проверка пути (контрольный запрос) — меньше 0,5 с
         out = [p.who(f"n{i}.example") for i in range(3)]
         self.assertEqual([w for w, _ in out], ["shared"] * 3, encrypt)
+        self.assertLess(max(t for _, t in out), 0.5, encrypt)
 
     def test_h2_slow_name(self):
         self._slow("doh")
@@ -286,25 +300,23 @@ class SlowNameRealTest(unittest.TestCase):
     def test_dot_slow_name(self):
         self._slow("dot")
 
-    def test_h2_frozen_switches_at_once(self):
+    def test_h2_frozen_one_timeout_each(self):
         self.srv.frozen = True
-        p = DirectProc("127.0.0.1", "doh", ["127.0.0.2"], self.crt, self.srv.port)
+        p = DirectProc("127.0.0.1", "doh", self.crt, self.srv.port)
         self.addCleanup(p.close)
         first = p.who("a.example")
-        self.assertEqual(first[0], "fb")
+        self.assertEqual(first[0], "SF")
         self.assertLess(first[1], 6.0)                           # один срок ответа, как раньше
-        nxt = [p.who(f"n{i}.example") for i in range(3)]          # проверка идёт или не прошла — сразу у запасного
-        self.assertEqual([w for w, _ in nxt], ["fb"] * 3)
-        self.assertLess(max(t for _, t in nxt), 0.5)
-        time.sleep(getattr(dnsproxy, "CHECK_TIMEOUT", 5.0) + 0.5)    # проверка не прошла — «не отвечают»
-        later = p.who("later.example")
-        self.assertEqual(later[0], "fb")
-        self.assertLess(later[1], 0.5)
+        nxt = p.who("b.example")                                 # проверка пути идёт в фоне — имя её не ждёт
+        self.assertEqual(nxt[0], "SF")
+        self.assertLess(nxt[1], 6.0)
 
 
 class SlowNameH3RealTest(unittest.TestCase):
-    """Зеркальный случай П31 на настоящем QUIC: общие серверы недоступны, запасной — «h3://…». Одно имя без его ответа
-    не даёт всем SERVFAIL; замёрзший запасной пропускается сразу."""
+    """Зеркальный случай П31 на настоящем QUIC: общие серверы недоступны, свой DNS правила — «h3://…». Одно имя без его
+    ответа не даёт всем SERVFAIL; у замёрзшего сервиса правила каждое имя ждёт не дольше одного срока ответа. До 1.27.0
+    это проверялось на запасном DNS для «Напрямую» (убран в этапе 2.3, части 2; его «не отвечает» пропускал запасной
+    сразу — у записи своего DNS правила такого нет, она только уходит в конец очереди, П30)."""
 
     @classmethod
     def setUpClass(cls):
@@ -326,26 +338,25 @@ class SlowNameH3RealTest(unittest.TestCase):
 
     def _proc(self):
         # общий сервер 127.0.0.3: на этом порту по TCP никто не слушает — соединение сбрасывается (как RST)
-        p = DirectProc("127.0.0.3", "doh", ["h3://dns.test/dns-query#127.0.0.1"], self.crt, self.srv.port,
-                       os.environ.get("AWGR_TEST_LIBSSL"))
+        p = DirectProc("127.0.0.3", "doh", self.crt, self.srv.port, os.environ.get("AWGR_TEST_LIBSSL"),
+                       rule=["h3://dns.test/dns-query#127.0.0.1"])
         self.addCleanup(p.close)
         return p
 
-    def test_one_slow_name_at_the_fallback(self):
+    def test_one_slow_name_of_a_rule(self):
         self.srv.slow = {"slow.example.": 7.0}
         p = self._proc()
-        self.assertEqual(p.who("a.example")[0], "shared")        # ответ запасного (h3; H3Server — тем же адресом)
+        self.assertEqual(p.who("a.example")[0], "shared")        # ответ сервиса правила (H3Server — тем же адресом)
         self.assertEqual(p.who("slow.example")[0], "SF")
         time.sleep(0.5)
         self.assertEqual([p.who(f"n{i}.example")[0] for i in range(3)], ["shared"] * 3)
 
-    def test_frozen_fallback_skipped_at_once(self):
+    def test_frozen_rule_service_one_timeout_each(self):
         self.srv.frozen = True
         p = self._proc()
-        self.assertEqual(p.who("a.example")[0], "SF")
-        nxt = [p.who(f"n{i}.example") for i in range(3)]
-        self.assertEqual([w for w, _ in nxt], ["SF"] * 3)
-        self.assertLess(max(t for _, t in nxt), 0.5)
+        out = [p.who(f"n{i}.example") for i in range(2)]
+        self.assertEqual([w for w, _ in out], ["SF"] * 2)
+        self.assertLess(max(t for _, t in out), 6.0)
 
 
 class FramesTest(unittest.TestCase):
@@ -634,7 +645,10 @@ class DohFixTest(unittest.TestCase):
         self.assertLess(sorted(times)[10], 0.010, times)
 
     def test_dead_first_entry_is_asked_last(self):
-        """П30: первая запись своего DNS молчит — первое имя ждёт её, следующие сразу идут ко второй."""
+        """П30: первая запись своего DNS молчит — первое имя ждёт её, а после её проверки (вариант В, этап 2.3, часть 2д:
+        контрольный запрос к ней самой на новом соединении, начат через CHECK_EARLY ожидания) следующие сразу идут ко
+        второй."""
+        from app import dnsproxy
         self.srv.mode = "ok"
         silent = socket.socket()
         silent.bind(("127.0.0.2", self.srv.port))        # соединение принимает ядро, TLS не отвечает
@@ -643,7 +657,10 @@ class DohFixTest(unittest.TestCase):
         p = Proc(["https://dns.test/dns-query#127.0.0.2", "https://dns.test/dns-query#127.0.0.1"], self.crt,
                  self.srv.port)
         self.addCleanup(p.close)
+        t0 = time.monotonic()
         self.assertIn(socket.inet_aton("203.0.113.9"), p.ask("first.site.example")[0])
+        # проверка записи кончается через CHECK_EARLY + CHECK_TIMEOUT после начала первого имени
+        time.sleep(max(0.0, t0 + dnsproxy.CHECK_EARLY + dnsproxy.CHECK_TIMEOUT + 0.5 - time.monotonic()))
         t0 = time.monotonic()
         self.assertIn(socket.inet_aton("203.0.113.9"), p.ask("second.site.example")[0])
         self.assertLess(time.monotonic() - t0, 1.0)

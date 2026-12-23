@@ -10,11 +10,12 @@ Engine._sync_addr_routes), и MASQUERADE клиентов, как у серве�
 Проверки: «Напрямую — адрес» и «Напрямую» (адрес системы) рядом, правило по адресам на второй адрес; адрес пропал
 — блок, а не адрес системы; свои соединения сервера с меткой адреса (посредник, DNS на сервере, проверки) и с битами
 номера ограничения скорости (rl_lab); метка номера адреса без пути — никуда; чужая метка (0x40000, Tailscale) не
-мешает; выход AWG (amneziawg-go, FwMark) и SOCKS5 (hev-socks5-tunnel, mark) подключаются со второго адреса.
+мешает; выход AWG (amneziawg-go, FwMark) и SOCKS5 (socksout.py, mark) подключаются со второго адреса.
 
-Нужны root, nft, iproute2, pyroute2; для выходов — awg, amneziawg-go, hev-socks5-tunnel в PATH.
+Нужны root, nft, iproute2, pyroute2; для выхода AWG — awg, amneziawg-go в PATH.
 Запуск: sudo env PATH=<bin>:$PATH PYTHONPATH=<pyroute2>:. python3 tests/addrs_e2e.py
 """
+import json
 import os
 import subprocess
 import sys
@@ -24,7 +25,7 @@ import time
 from pyroute2 import IPRoute, NetNS, netns
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from app import awgconf, config, nftgen, socks  # noqa: E402
+from app import awgconf, config, nftgen  # noqa: E402
 from app.engine import Engine  # noqa: E402
 
 NS = ["acli", "asrv", "ainet"]
@@ -263,40 +264,45 @@ def manual_change(a):
 
 
 def exits():
-    """Выход AWG (FwMark) и SOCKS5 (mark у hev и у проверки прокси) подключаются со второго адреса."""
+    """Выход AWG (FwMark) и SOCKS5 (mark у программы и у проверки прокси) подключаются со второго адреса."""
     have = {b: subprocess.run(["sh", "-c", f"command -v {b}"], capture_output=True).returncode == 0
-            for b in ("awg", "amneziawg-go", "hev-socks5-tunnel")}
+            for b in ("awg", "amneziawg-go")}
     if have["awg"] and have["amneziawg-go"]:
         exit_awg()
+        exit_awg(kernel=True)
     else:
         print("-- выход AWG: нет awg / amneziawg-go в PATH — пропуск")
-    if have["hev-socks5-tunnel"]:
-        exit_socks()
-    else:
-        print("-- выход SOCKS5: нет hev-socks5-tunnel в PATH — пропуск")
+    exit_socks()
 
 
 def awg(*args, inp=None):
     return subprocess.run(["awg", *args], input=inp, capture_output=True, text=True, check=True).stdout.strip()
 
 
-def up_go(ns, ifn, conf, addr):
-    log = open(f"/tmp/{ifn}.log", "w")
-    procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{ns}", "--", "amneziawg-go", "-f", ifn],
-                                  stdout=log, stderr=log))
-    for _ in range(50):
-        if os.path.exists(f"/var/run/amneziawg/{ifn}.sock"):
-            break
-        time.sleep(0.1)
+def up_go(ns, ifn, conf, addr, kernel=False):
+    if kernel:
+        sh(ns, "ip", "link", "add", ifn, "type", "wireguard", check=True)
+    else:
+        if os.path.exists(f"/var/run/amneziawg/{ifn}.sock"):      # от прошлого туннеля с тем же именем
+            os.unlink(f"/var/run/amneziawg/{ifn}.sock")
+        log = open(f"/tmp/{ifn}.log", "w")
+        procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{ns}", "--", "amneziawg-go", "-f", ifn],
+                                      stdout=log, stderr=log))
+        for _ in range(50):
+            if os.path.exists(f"/var/run/amneziawg/{ifn}.sock"):
+                break
+            time.sleep(0.1)
     with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False) as f:
         f.write(conf)
-    sh(ns, "awg", "setconf", ifn, f.name, check=True)
+    sh(ns, "wg" if kernel else "awg", "setconf", ifn, f.name, check=True)
     sh(ns, "ip", "addr", "add", addr, "dev", ifn, check=True)
     sh(ns, "ip", "link", "set", ifn, "up", check=True)
 
 
-def exit_awg():
-    """Выход AWG: внешний сервер в inet; туннель панели awgr1 с FwMark второго адреса (как _start_up)."""
+def exit_awg(kernel=False):
+    """Выход AWG: внешний сервер в inet; туннель панели awgr1 с FwMark второго адреса (как _start_up). kernel — выход
+    WireGuard на WireGuard ядра (этап 3.1, часть 4)."""
+    what = "выход WireGuard (ядро)" if kernel else "выход AWG"
     spriv, spub = (k := awg("genkey")), awg("pubkey", inp=k + "\n")
     cpriv, cpub = (k := awg("genkey")), awg("pubkey", inp=k + "\n")
     up_go("ainet", "awgs", f"[Interface]\nPrivateKey = {spriv}\nListenPort = 51820\n\n"
@@ -306,7 +312,7 @@ def exit_awg():
                                   f"Endpoint = {GW}:51820\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 1\n",
                                   nftgen.addr_mark(1))
     check("setconf выхода с FwMark второго адреса", f"FwMark = {nftgen.addr_mark(1):#x}" in setconf)
-    up_go("asrv", "awgr1", setconf, "169.254.200.1/32")
+    up_go("asrv", "awgr1", setconf, "169.254.200.1/32", kernel)
     with NetNS("asrv") as ip:
         t = config.TABLE_BASE + 1
         ip.rule("add", fwmark=nftgen.mark_for(1), table=t, priority=config.RULE_PRIO_BASE + 1)
@@ -314,14 +320,16 @@ def exit_awg():
     apply({"rules": [], "default": 1}, ups=[{"num": 1, "snat": "10.99.0.2", "mtu": 1280}])
     time.sleep(2)
     ep = sh("ainet", "awg", "show", "awgs", "endpoints").stdout
-    check("выход AWG подключается со второго адреса (так его видит сервер выхода)", f"{SECOND}:" in ep, ep.strip())
-    expect("клиент через выход AWG (с адреса туннеля)", "SITE from 10.99.0.2")
+    check(f"{what} подключается со второго адреса (так его видит сервер выхода)", f"{SECOND}:" in ep, ep.strip())
+    expect(f"клиент через {what} (с адреса туннеля)", "SITE from 10.99.0.2")
     sh("asrv", "ip", "link", "del", "awgr1")
+    sh("asrv", "ip", "rule", "del", "priority", str(config.RULE_PRIO_BASE + 1))
     sh("ainet", "ip", "link", "del", "awgs")
+    time.sleep(1)
 
 
 def exit_socks():
-    """Выход SOCKS5: hev-socks5-tunnel с mark второго адреса (как _start_socks) и проверка прокси с той же меткой."""
+    """Выход SOCKS5: программа выходов с mark второго адреса (как engine/sox.py) и проверка прокси с той же меткой."""
     peers = tempfile.mktemp()
     bg("ainet", sys.executable, SERVERS, "socks", GW, "1080", env={"AWGR_PEERS": peers})
     time.sleep(0.5)
@@ -333,26 +341,21 @@ def exit_socks():
     with open(peers) as f:
         seen = f.read().split()
     check("проверка прокси подключается со второго адреса", seen[-1:] == [SECOND], " ".join(seen))
-    conf = tempfile.mktemp(suffix=".yml")
+    conf, port = tempfile.mktemp(suffix=".json"), config.SOX_PORTS[0]
     with open(conf, "w") as f:
-        f.write(socks.hev_config("awgr2", 2, GW, {"port": 1080}, mark=mark))
-    bg("asrv", "hev-socks5-tunnel", conf)
-    for _ in range(50):
-        if sh("asrv", "ip", "link", "show", "awgr2").returncode == 0:
-            break
-        time.sleep(0.1)
-    sh("asrv", "ip", "addr", "replace", "169.254.200.2/32", "dev", "awgr2")
-    sh("asrv", "ip", "link", "set", "awgr2", "up")
-    sh("asrv", "sysctl", "-qw", "net.ipv4.conf.awgr2.rp_filter=2")
-    with NetNS("asrv") as ip:
-        t = config.TABLE_BASE + 2
-        ip.rule("add", fwmark=nftgen.mark_for(2), table=t, priority=config.RULE_PRIO_BASE + 2)
-        ip.route("replace", dst="0.0.0.0/0", oif=ip.link_lookup(ifname="awgr2")[0], table=t)
-    apply({"rules": [], "default": 2}, ups=[{"num": 2, "snat": None, "mtu": 8500}])
+        json.dump({"version": 1, "exits": {"u2": {"ip": GW, "port": 1080, "mark": mark}}, "listen": [{"port": port, "exit": "u2"}]}, f)
+    bg("asrv", sys.executable, os.path.join(HERE, "..", "app", "socksout.py"), "--conf", conf)
+    time.sleep(1)
+    t = str(config.TABLE_BASE + 2)
+    for c in (["rule", "add", "to", "10.8.1.0/24", "lookup", "main", "priority", str(config.RULE_PRIO_CLIENTS)],
+              ["rule", "add", "fwmark", hex(nftgen.mark_for(2)), "lookup", t, "priority", str(config.RULE_PRIO_BASE + 2)],
+              ["route", "replace", "local", "default", "dev", "lo", "src", "127.0.0.1", "table", t]):
+        sh("asrv", "ip", *c, check=True)
+    apply({"rules": [], "default": 2}, ups=[{"num": 2, "snat": None, "mtu": 8500, "sox": {"port": port}}])
     expect("клиент через выход SOCKS5 (ответ пришёл через прокси)", f"SITE from {SITE}")    # прокси — у «сайта»
     with open(peers) as f:
         seen = f.read().split()
-    check("hev подключается к прокси со второго адреса", seen[-1:] == [SECOND], " ".join(seen[-3:]))
+    check("программа выходов подключается к прокси со второго адреса", seen[-1:] == [SECOND], " ".join(seen[-3:]))
 
 
 if __name__ == "__main__":

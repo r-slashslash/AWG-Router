@@ -3,19 +3,519 @@
 Panels compare their version with the latest GitHub release and show "update available" when
 it grows, so every user-visible change gets a new version.
 
-## 1.27.0 — 2026-12-09
+## 1.27.0 — unreleased
 
-- **The Telegram bot can change a client's exit.** The client's card gets an **Exit** button: "Same as everyone",
-  Direct, each exit and Block, with a ⭐ on the current choice. Picking one writes the same record as the client window
-  in the panel (one shared function, `clients.set_client_out`): the client's own rules and note stay as they are (not
-  re-validated, so a rule that would no longer pass the DNS-name check can't block an unrelated exit change), a client
-  whose path changed has its connections closed when the new rules are in (conntrack, `routing.mutate_paths` — the
-  panel's PUT /api/clients does the same), and a client with an own exit leaves load balancing, as in the panel. The
-  value is checked (`checks.outbound`): a crafted callback can't write a wrong exit. **Direct — one of the server's
-  addresses** stays a choice of the panel, like the bot's other exit actions; the bot's card shows it either way.
-  The journal gets a Telegram entry (`tg.act_client_out…`, all four languages). The bot's **Make default** now also
-  closes the connections of clients whose path changed, like saving Routing in the panel does (before, they kept going
-  the old way until the connections ended by themselves).
+In progress (branch `v1.27.0`): plain WireGuard and a SOCKS5 proxy next to AmneziaWG — their servers are in, in both
+modes, with settings, speed limits and backups of their own on the **Server** tab and the same DNS for clients as
+AmneziaWG, and rules and **Default** of their own. Exits: SOCKS5 ones on a program of the panel's own, ones with a WireGuard
+config on the kernel's own WireGuard, exits whose server calls in, a spare address of an exit's server, and load balancing
+that keeps clients on their exits. The clients of both servers in the panel and the bot (and the tick for a server that
+calls a client) come with the next stage; an own port for an additional incoming address comes later. The independent
+check of these servers, of DNS and of the installer (147 findings, 2026-12-16) and the narrow check of its fixes (37,
+2026-12-18) are worked into the items below. Most important first.
+
+- **Uninstall with "Remove them too" no longer lets clients past the exits.** `awg-router uninstall` took the panel's
+  rules off before it stopped the AmneziaWG server on the host, and for about a second and a half its clients went
+  straight to the internet with the server's address, past the exits (since 1.26.0). The server now stops first, and
+  the panel's rules go after it. An AmneziaWG switched off in the panel is no longer started on the way out when it is
+  being removed — in both modes, where it would have let its clients out the same way. An uninstall cut off after that
+  stop and run again with "Keep" starts the server on the host again. In container mode the panel's own AmneziaWG
+  container, when it is being removed, is stopped instead of restarted with its own NAT first — that let its clients
+  out the same way until the installer removed it.
+- **"Remove them too" removes everything.** With "Remove them too" for the AmneziaWG server, `awg-router uninstall`
+  also removes the copies of the server the installer set aside earlier — the host's server folder after a move or a
+  new server, the containers and files kept by moves and updates — and the keys of the panel's own container; the
+  server on the host goes for good instead of being set aside, with its key files and client names (another config
+  next to it stays), and so do the panel's own container's files a move to the host left behind. With "Remove them
+  too" for the panel's settings as well, it removes what the installer put into the system: the programs and the
+  service file the panel installed for a server on the host (also when the server went back to a container since), the
+  panel's ufw rules (TCP 80 only if the panel added it and nothing listens on it), and — only when no other AmneziaWG
+  is left on the server — the AmneziaWG kernel module with the Amnezia package source, its boot file and the reboot
+  after a kernel panic. What was there before the panel stays: a new install notes whether the module and the package
+  source were already on the server. Docker stays. The ufw rules the installer and the panel add are marked
+  `awg-router` now, so the ports a port change left open go too. In host mode every uninstall also takes the tunnels to
+  exits that a killed panel left in the kernel.
+- **A move of the AmneziaWG server from a container to the host no longer lets clients past the exits.** The server on
+  the host now starts with the panel's rules already in place — exits closed until the panel is up, Direct as in the
+  rules. Before, a server moved out of a container the panel didn't make started with no rules at all, and for the
+  seconds until the panel in host mode put its rules in, its clients went straight to the internet, past the exits and
+  past DNS on the server. The installer's lines about the move show the server's port and clients only, without Docker
+  Compose's own messages about the helper container it makes.
+- **The closed VPN port of an AmneziaWG container the panel didn't make no longer opens by itself.** The panel closes
+  that port while it starts the container and until its rules are in place; it used to open again after 30 seconds, so
+  when the panel stopped at that very moment the container's clients went straight to the internet, past the exits and
+  Block (since 1.26.0). Now only the panel's rules open it — on every way the panel starts, restarts or moves such a
+  container. The price: while the panel doesn't come back, this container's clients have no VPN.
+- **Names of a domain rule whose exit is down no longer leave the server directly.** While the exit of a domain rule
+  was connecting, down with the fallback Block or over its monthly limit with Block, its sites were closed, but DNS on
+  the server looked their names up the client's usual way — often straight from this server, where the hosting sees
+  them. Such names now get a refusal, as a client's own exit already did.
+- **`awg-router uninstall` no longer takes the server's keys without a word.** While Docker didn't work, the uninstall
+  didn't find the AmneziaWG server, asked nothing about it, and "Remove them too" for the panel's settings deleted the
+  keys of every client; it said "Done", and after Docker was repaired the "removed" panel started again. Now it stops
+  before the first question ("Nothing was changed"), and the question names the server's keys wherever they lie in the
+  panel's folder. A step of the removal that dies (no memory) is run again, and if it fails again the installer says
+  so instead of "Done"; the same command finishes the removal.
+- **An install by one command never takes a running server away and never opens the panel by a typo.**
+  `AWGR_MODE=host` next to a working AmneziaWG container used to stop it and make a new empty server with new keys;
+  now it stops before any change and names the answers — `AWGR_MOVE=yes` (the same keys and clients on the host) or
+  `AWGR_INSTALL=host` (a new server next to it). `AWGR_MOVE=yes` while the host already has a server is refused too,
+  instead of quietly taking the old one; with `AWGR_REPLACE=yes` the old one is set aside — also next to
+  `AWGR_MODE=container` on a new install, where it went on past the panel. The same command run again after the move
+  changes nothing, and `AWGR_MOVE=yes` with no container left to move stops instead of making a new, empty server.
+  Words are taken in any case (`AWGR_ACCESS=SSH` opened the panel to the whole internet, behind its password only), and
+  a word the installer doesn't know stops it with the list of the known ones.
+- **SOCKS5 exits are many times faster.** Connections through a SOCKS5 proxy are now carried by a program of the
+  panel's own instead of hev-socks5-tunnel, which kept no more than 64 KB of a connection on the way: the farther a
+  client was from the server, the slower every file and video — 13 Mbit/s at 40 ms, 4 Mbit/s at 120 ms, whatever the
+  line. Now a connection goes as fast as the line and the proxy allow: on a small test server with one core the same
+  download went from 12 to about 200 Mbit/s, and from 8 to 250 over a line that loses 0.5% of packets, as mobile ones
+  do. Sites open up to half a second sooner (the first byte there — 0.19 s instead of 0.68): the old program held its
+  own greeting to a proxy with a password back for 0.4 s at every connection, and the new one sends the login and the
+  request together to proxies that take it. An exit's speed limit is kept exactly and shared evenly — a call next to
+  downloads isn't delayed — and sites of domain rules are under the same limit. When a client or a rule moves from a
+  SOCKS5 exit to another way, its open connections are cut at once and the app reconnects, instead of hanging for
+  minutes. SOCKS5 exits no longer need IPv6 in the server's kernel. Nothing to set up: an update moves the exits you
+  have, a rollback to 1.26.0 brings the old program back. The price: about 22 MB of memory on a server with a SOCKS5
+  exit, and on a server with one core dozens of downloads at once get less in all (32 on that test server — about 115
+  Mbit/s instead of 200).
+- **Exits with a WireGuard config run on the WireGuard of the Linux kernel.** An exit whose config has no AmneziaWG
+  settings (most VPN services, Cloudflare WARP, a WireGuard server of your own) ran on the engine of the AmneziaWG
+  server, most often the `amneziawg-go` program. Its tunnel is now the kernel's own. With the server on amneziawg-go one
+  download through such an exit got 880 Mbit/s instead of 735 in host mode and 390 instead of 357 in container mode on
+  the same test machine, with 10–20% less CPU per gigabyte; with the server on the AmneziaWG kernel module the speed is
+  the same as before. These exits no longer depend on the AmneziaWG engine: switching it, or a kernel module that fails, doesn't interrupt them, they start without waiting
+  for the AmneziaWG server, and an `amneziawg-go` that hangs doesn't hide how they are. Where the kernel has no
+  WireGuard (OpenVZ, some LXC) they run as before. Nothing to set up: an update restarts each of them once, a rollback
+  to 1.26.0 brings the old engine back. **Server → AmneziaWG engine** names the two apart — **AmneziaWG exits** and
+  **WireGuard exits**. `EXIT_ENGINE=go` in `.env` still puts every exit on amneziawg-go.
+- **A spare address for the server of an exit** (#70). **Spare server address** in the window of an AmneziaWG or WireGuard
+  exit is a second way to the same server: an IP or a name, with a port of its own if it differs. When the main address
+  (the config's `Endpoint`) stops answering, the tunnel moves to the spare one without a restart — in about 2 seconds under
+  load, in about 7 when the exit is idle, — and open connections live on. The main address is asked every 3 minutes (a ping
+  past the tunnel, then a trial of 2 seconds) and less often if it keeps failing; a server that doesn't answer pings is tried
+  once an hour. While both are silent the panel tries them in turn every 10 seconds, and **If the server stops responding**
+  applies only then. The journal and Telegram say "switched to the spare one" and "is back on the server's main address". To a
+  spare address outside, the exit connects from the address in **Connect from address**. The price: one small DNS question
+  through such an exit every 5 seconds while it is idle (up to 5 MB a day). SOCKS5 exits have no spare address.
+- **Reverse exits** (#71, hehmonke). An AmneziaWG or WireGuard exit whose config has `ListenPort` and no `Endpoint` waits
+  for its server to connect: the exit's server calls this one (handy when this server can't reach it, but it can reach this
+  server). The port is opened on the server in both modes, also behind ufw; it can't be the port of a server of any protocol,
+  and the other way round, and a restored backup whose exit's port is taken here says so. Balancing, the fallback and **Block** work as with any exit; when its server doesn't connect for
+  about three minutes, the journal and Telegram say "the exit server isn't connecting — check it", once. After an update, a
+  panel restart or an edit of the exit, the tunnel knocks at the address its server last called from, so the exit is back
+  in seconds instead of the 2–3 minutes the server would take to call again by itself. A rollback to 1.26.0
+  doesn't know such exits: their clients, with load balancing too, wait instead of going direct (those of a switched-off one
+  go by its fallback, as before the rollback), and the port is closed by the rollback and by an uninstall.
+  The other side too: the server can call a client of its own, AmneziaWG or WireGuard — give the client's address or name
+  and port. The server gets `Endpoint` and `PersistentKeepalive = 25` for that client without a restart; a name is looked
+  up again every minute, and a new address takes over at once, still without a restart; when the server calls an address
+  where nobody answers any more, it goes back to the one given. The client's config then has `ListenPort` and no
+  `Endpoint` — the config of a reverse exit on the other panel, or of a router with a public address. The client is an
+  ordinary client for rules, limits and traffic.
+- **An exit stops or comes back — open connections don't go silent.** When an AmneziaWG or WireGuard exit stopped
+  answering, its fallback (another exit or Direct) took its clients over, but connections already open kept the address
+  of the old way and hung until the app gave up: a call, another VPN inside, a download — minutes. The same when the
+  exit came back. Now such connections are closed at once, and the apps connect again over the new way. Connections on their own way — other clients', other exits', sites with rules — aren't touched. With
+  the fallback **Block** there is nowhere to go, so connections wait and go on when the exit is back. With load
+  balancing only the connections of the exit that stopped are closed. The price: an app that only reads (a download
+  over TCP) notices by its own timeout, as with a way changed by hand.
+- **An exit that doesn't answer connects from a new port** (#75, #76). Some providers block not only the address of
+  the exit's server but the flow itself — the sender's address and port — and keep it blocked after the server is
+  reachable again, so the exit came back only after a restart by hand. An AmneziaWG or WireGuard exit that has been
+  silent for 3 minutes now takes a new source port, and again every 3 minutes; the tunnel isn't restarted. The journal
+  says so once per outage.
+- **A SOCKS5 exit is back about 15 seconds after its proxy**, not up to a minute: a proxy that is down is checked every
+  15 seconds. A proxy set by name is looked up again while it is down, so it is found at its new address.
+- **An exit in an internal network works with additional outgoing addresses** (#70). When the server of an exit has an
+  internal address (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, or a name that leads there) and an
+  outgoing address was chosen for it or is the main one, the panel sent the tunnel to the internet from that address, and
+  it never connected. Now it goes the way the server itself goes there; **Connect from address** doesn't apply to it, and
+  an outgoing address that stops working doesn't take it down. The exit window says so.
+- **The panel tells the truth about internal addresses** (#70). An outgoing address that didn't work was called "removed
+  from the system" even when the panel had never added it. An internal incoming address was checked through the internet
+  and called "not on the server", though clients of that network connected to it; now it is "present on the server". An
+  address moved from incoming to outgoing is checked from the start.
+- **Container mode: the panel's rules move into a router container of their own.** Everything that decides where
+  clients' traffic goes — the panel's rules, the exits' tunnels, DNS on the server, the domain rule handler, speed
+  limits and traffic counting — no longer runs inside the AmneziaWG container but in the router container
+  `awg-router-net`. The AmneziaWG container (the panel's own or one it didn't make) keeps only the server and hands
+  every packet of its clients to the router over an internal Docker network (`awgr-link`, with no way out of its own),
+  and the router lets clients through only after its rules are in place — without the router their traffic has nowhere
+  to go, never past the rules. Where the kernel can't make such a network (OpenVZ, some LXC) the panel joins the two
+  containers itself. This is what lets WireGuard and SOCKS5 stand next to AmneziaWG, each in its own container behind the
+  same router. The update moves everything once: clients reconnect after a short break (the panel's own AmneziaWG
+  container is made again; a device that waits for its own retry can take up to half a minute). After a server reboot,
+  while the panel is still starting, Direct works and exits stay blocked, as before. A rollback to an earlier release
+  first downloads that release's images (when they can't be downloaded now, nothing changes and the installer says
+  so), then moves everything back into the AmneziaWG container — also when that container is stopped (the rollback
+  starts it, behind the closed VPN port) and when the SSH session drops in the middle of it: run the same command
+  again; after a power loss in the middle the panel comes back by itself. `awg-router uninstall` removes the router,
+  its network, its volume and its image — also when the SSH session drops in the middle of it; a stopped AmneziaWG
+  container stays stopped and starts later as usual, and one not made by the panel that stayed down at the last reboot
+  only because the panel wasn't running then (stopped, broken, or an uninstall cut off by a power loss) is started by
+  the uninstall and by a switch to host mode, unless it was stopped with a Docker command — the way the panel itself
+  starts it. When the panel can't hand the clients of the AmneziaWG container to the router, their VPN stays closed
+  rather than going past the rules, and the panel says so — an event and a Telegram message. Host mode is unchanged.
+- **A plain WireGuard server next to AmneziaWG.** The panel makes a second server, plain WireGuard, in a container of
+  its own (`awg-router-wg`), on its own random port and its own client subnet next to AmneziaWG's; it runs on the
+  WireGuard of the Linux kernel, and where the kernel has none (OpenVZ, some LXC) on AmneziaWG without masking, which
+  plain WireGuard clients accept. Its clients go through the same router and the same rules as AmneziaWG's and never
+  past it: until the router takes them, the server's container refuses their traffic, and if that protection is gone
+  it stays closed rather than going its own way. Where the kernel can't make the internal network (OpenVZ, some LXC),
+  the panel joins it too: the router gets a bridge and every server's container its own link to it (a server that
+  already used the older single link reconnects its clients once). A changed port or a new image makes only this
+  container again — AmneziaWG clients don't notice. When its interface is gone (the kernel stopped the server's
+  process when memory ran out) the panel restarts that container, as it does with AmneziaWG. It can be switched off
+  (its container stops and no longer starts by itself, its port is closed; its keys and clients stay) and its port
+  changed on the **Server** tab (a port that is taken is refused at the field). A backup carries this server too — its
+  keys, port, subnet and clients — and **Restore from file** has a tick for it next to the AmneziaWG one; its port
+  from the backup is used where it's free on this server (otherwise its port here stays, and its clients need new
+  configs — the panel says so), and a backup whose subnet would overlap the other server's is refused before anything
+  changes. A backup made before 1.27.0 leaves this server and its clients as they are. A rollback to an earlier
+  release removes this server's container (the earlier release knows nothing of it; its keys and clients stay in
+  `awg-server/wg` for a return to 1.27.0), and so does `awg-router uninstall` (which asks about it together with the
+  AmneziaWG server). In host mode the same server runs as a service on the host (`awg-router-wg`) next to the
+  AmneziaWG service, with the same keys and clients — a switch to host mode keeps them, and client configs keep
+  working; the panel's rules cover both servers' clients, and clients of the two servers never see each other. The
+  service starts only after the panel's rules are in place (after a reboot it puts the panel's rules "before the
+  panel" in first, and without them it doesn't start at all, so its clients wait for the panel rather than going past
+  the exits); when off, its service is stopped and disabled. A rollback and `awg-router uninstall` remove the service
+  (its keys and clients stay), and so does a switch back to container mode with `awg-router reconfigure` — the panel
+  makes its container from the same keys, so client configs keep working. The server is off after a new install and on
+  after an update; it costs about 2 MB of memory. For now its clients are added through the API (`POST /api/users`
+  with `"proto": "wg"`); the client windows in the panel come with the next stages. DNS for its clients is the same as
+  for AmneziaWG's, as before 1.27.0: one set of DNS servers, DNS on the server and its encryption for every server,
+  and one DNS program answers the clients of both (in container mode in the router), with one copy of the domain lists
+  in memory. Switching one server off or on changes only whom the program answers: the other server's clients lose no
+  query and their names stay in its cache. A client config names its own server's address in the VPN.
+- **A SOCKS5 proxy next to AmneziaWG and WireGuard.** An app — Telegram, a program with proxy settings, a program on the
+  server itself — can use the server as a SOCKS5 proxy with a login and a password, and its traffic goes through the
+  same rules, exits, Block, limits and traffic counting as a VPN client's: every proxy user is a client of its own, with
+  its own rules and exit, and its name lookups go the same way (to DNS on the server when it is on). It is **off by
+  default**, so an update opens no port: **Server → SOCKS5 → The SOCKS5 server is on**. Its port (TCP and UDP, random,
+  never 1080), subnet, addresses and speed limit for all its users are its own. **Accept connections** has two ticks,
+  both on by default — **From the internet** and **From the local network** (the server itself, its Docker containers
+  and the private networks on its interfaces); with the local network only, the server's own firewall keeps the port
+  closed to the internet, with ufw or without it, and a connection from a side that was just unticked is cut at once.
+  The addresses you ban on the server (ufw, `iptables -I`, ipset, fail2ban) are banned from the proxy's port too, and a
+  port that another program holds is never opened for it. The tab says that SOCKS5 logins and passwords travel
+  unencrypted, whether the proxy is running and how many wrong passwords it got today and from how many addresses.
+  Password guessing is limited per address (8 wrong in 10 minutes close the address — for IPv6 its /64 — for 10 minutes;
+  32 per /48), without Telegram messages; the same wrong login and password sent again and again count once, so a device
+  with an old password doesn't lock out everyone behind the same address. Neither connections that never log in (up to
+  96 from one address) nor one login (up to 2048 connections) can fill the proxy for everyone else. UDP (calls in
+  Telegram) works, also behind a home router, on a server with several addresses and on a cloud server whose public
+  address isn't on its interface. When several logins are behind one address (a home, an office, a mobile network), each
+  gets a UDP port of its own, so no packet goes by a neighbour's rules: the first one uses the proxy's port, the others
+  the eight after it. If the hosting's firewall keeps those closed, the logins share the proxy's port and take turns. A
+  port of the eight that a VPN server needs is given to it at once. A removed, switched-off or
+  re-passworded user is cut at once, nobody else; when a user's exit changes, only the connections whose way changed are
+  cut. A name with several addresses is tried address by address, and a DNS server that answers with an error is passed
+  by. A connection the site breaks off ends as a broken one for the app too, after everything that came before the
+  break: a file cut short doesn't pass for a whole one. The proxy runs in a container of its own (`awg-router-socks`,
+  from the panel image, without root rights), and the panel opens its port only after the proxy's traffic is held to the
+  panel's rules — its users never go past them; in host mode the same, with the host as the router. Requests to IPv6
+  addresses are refused for now. The tab names the ports to open in the firewall when apps can't connect, and an event
+  and a Telegram message say when the server's firewall refuses the panel's rule. A backup carries its users with their
+  logins and passwords (**Restore from file** has a tick for it). A rollback to an earlier release and `awg-router
+  uninstall` remove its container and its port's firewall rules first (its users and port stay for a return; "Remove
+  them too" removes them as well). While it is on it costs about 26 MB of memory. For now users are added through the
+  API (`POST /api/users` with `"proto": "socks"`, a login and a password of your own or random ones; the answer has a
+  `tg://socks` link); the client window, the personal page and the bot come with the next stages.
+- **Default and rules of their own for every server.** With two or three servers on, **Routing** shows a **Default** row for
+  each of them — AmneziaWG, WireGuard, SOCKS5 — with its own exit or its own load balancing, its own "If all exits are
+  unavailable" and its own traffic of the month: phones on AmneziaWG can go through the Netherlands and routers on WireGuard
+  through Finland. Nothing changes at the update: a server that was never set apart goes the same way as AmneziaWG, also one
+  switched on later, and when one row changes, the others stay as they were on the screen. A shared rule has **For clients** —
+  all servers, or only some ("WireGuard only" stands next to the rule on **Routing** and **Overview**); a client's own rules
+  start as a copy of the ones that were for his server. The exit window asks whose default the exit is, the exit's card says
+  what goes through it and for whom ("Through this exit: …", load balancing included, instead of "Used by"), and **Route
+  check** answers for "Any WireGuard client". One server on — everything looks as before. After a rollback to 1.26.0, which has
+  one Default and rules for everyone, a rule not for AmneziaWG is switched off there, and works again after the next update.
+- **Load balancing that survives a restart and moves clients only when a channel is tight** (#89, aarpro). After a server
+  reboot every balanced client ended up on the exit that answered first and stayed there — 30, 0 and 0 clients on three
+  working exits; after a panel restart or update — 15, 15 and 0 (so it was before, too). Now the panel remembers who was on
+  which exit: for the second or two while the exits connect, clients use the one that answered, then everyone returns to
+  his own, so sites don't see a new address after every update; what was open through an exit that is still connecting waits
+  for it instead of going through another one, where the site broke it off. The same when the server lost its internet for a while. An
+  exit that was down while the others worked doesn't pull its former clients back. The exit window has **Width for
+  balancing** — download and upload, Mbit/s: it limits nothing and only tells load balancing how much the exit can carry; a
+  speed limit still counts as the width, too. When some of the balanced exits have a width and others don't, an orange line
+  names those without. A client is moved to another exit only when the panel sees a channel more than half busy for three minutes,
+  not to keep the numbers even (with no width known anywhere a channel counts as 100 Mbit/s): in a model of a busy server
+  moves drop from over a hundred a day to a few. A new client goes where there will be more room with its own traffic,
+  heavy clients are placed first, the traffic is the average of about five minutes, and load balancing of Default and of
+  rules see each other's choices at once (three rules could pick the same exit together).
+- **The Server tab per server.** At the top of **Server** you pick the protocol — AmneziaWG, WireGuard or SOCKS5 — and
+  below it are all of that server's settings and nothing of the others': its switch, where it runs and whether it is
+  running, what its client configs get as DNS, its incoming and outgoing addresses, port, subnet, MTU, keepalive (for
+  WireGuard one number, 25 by default), Docker visibility, whether its clients see each other and its speed limit;
+  AmneziaWG also has its masking and its engine; SOCKS5 has a set of its own (no MTU, keepalive or masking). Above the
+  protocol choice is the one block shared by every server, **DNS**: the DNS servers, DNS on the server, its encryption
+  and its state with the addresses that client configs of each server name. Changing the protocol with something
+  unsaved keeps you where you are and lights the save bar, as leaving the tab does. **The AmneziaWG server can be
+  switched off too** (**The AmneziaWG server is on**): its container or service stops and no longer starts by itself,
+  its port is closed, its clients and settings stay, and WireGuard and the exits keep working; when every server is
+  off, an orange line says no client can connect. A port, subnet or masking changed while it is off is saved and
+  applied when it is switched on — if the server doesn't come up with them, the panel puts the previous ones back and
+  says so. An AmneziaWG container stopped with a Docker command while its switch is on no longer takes WireGuard and
+  the exits down with it: the tab says to start it or switch AmneziaWG off. A rollback to a release before 1.27.0 and
+  `awg-router uninstall` switch AmneziaWG back on (the earlier release has no switch) and drop changes waiting for it.
+  An update leaves a switched-off AmneziaWG container stopped (before, the installer took it for a crashed one and
+  started it) and moves the panel's own one to the new image too, and so does a move to host mode — its service is
+  installed but not started; in host mode a service that hangs while it stops doesn't hold the panel: after 10 seconds
+  the panel takes the server off the network itself, and "on" is said only once the server is up; an AmneziaWG
+  container stopped with a Docker command stays stopped too, and the installer says how to start it. `docker system
+  prune` removes a stopped container: the panel goes on from the server's files on the disk — WireGuard, SOCKS5 and
+  the exits keep working, clients can be added — and `awg-router reconfigure` makes the container again.
+- **Speed limits per server.** AmneziaWG and plain WireGuard each have their own shared speed limit for all their
+  clients together, download and upload separately (**Server** → the protocol → its client speed limit), and one
+  server's limit never slows the other's clients down: in container mode the AmneziaWG limit used to hold WireGuard's
+  clients too, and on a server on the host WireGuard's clients had no speed limits at all. A client's own limit and an
+  exit's limit work as before — the strictest one wins. The update gives WireGuard a copy of AmneziaWG's limit, so the
+  two together can now take up to twice as much; the panel doesn't warn when the limits add up to more than the
+  server's channel.
+- **Direct leaves from the main address of the client's own server.** AmneziaWG, WireGuard and SOCKS5 each have a **Main
+  outgoing address** on **Server**, but Direct of every client went from AmneziaWG's, whatever the field of the other
+  servers said. Now Direct of a WireGuard client or a SOCKS5 user — in rules, as the Default, as an exit's fallback and
+  for DNS queries — goes from the main address of that server, and changing it moves only that server's clients. A rule
+  for everyone with an address chosen by hand keeps it. Where the main addresses differ, an exit choice meant for several
+  servers reads **Direct — main address**, and **Routing → Server addresses** says whose main address each one is. Where the
+  servers have the same main address, as after an update, nothing changes.
+- **DNS on the server works in Chrome and Firefox too.** Chrome in its default "automatic" mode switches to its own
+  DoH when one of the device's DNS servers is on its list of known ones — and the second DNS of every config with DNS
+  on the server was such a one (the first of the **DNS servers**: `1.1.1.1`, `8.8.8.8`, `9.9.9.9`…), so in Chrome the
+  servers and paths of DNS on the server didn't apply (its queries still went through the VPN). Now such a config
+  names only the server's address (twice: a client app may read a `DNS` line only when it has two addresses). Configs
+  issued earlier keep working; for DNS on the server to work in Chrome on a device, give it a new config — turning DNS
+  on the server on says so in orange under the tick. Firefox with DoH on by default asks for `use-application-dns.net`
+  first: DNS on the server now answers "no such name" itself, and Firefox leaves its DoH off. Where no panel runs and
+  clients go on working — with **Send everything direct** while the panel is stopped or updating (also after a reboot)
+  and on a server kept by `awg-router uninstall` — queries to the server's address go straight to the first of the
+  **DNS servers** (plain DNS), as the second address did before; for an AmneziaWG container the panel didn't make, the
+  uninstall says which DNS to put into its clients' configs.
+- **DNS on the server answers clients whose Default is Block** (#65). Such a client got a refusal (REFUSED) for every
+  name outside the domain rules, so a site that an address rule sent Direct (the own country's networks with
+  everything else blocked) did not open by name. Now each server of the **DNS servers** field, in order, is asked the
+  way the client's address rules would take traffic to that server itself: through an exit, Direct or Direct from an
+  address — `77.88.8.8` Direct and `8.8.8.8` through an exit, each its own way. A server the rules block (no rule, or a
+  Block rule) is not asked; when every server is blocked — all of them Direct from the server, from the main outgoing
+  address. A temporary block stays a refusal, as before, and the servers after it aren't asked: Default's exit
+  connecting or down with the fallback Block, Default balancing with every exit down, a server's rule whose exit is
+  connecting or down or whose monthly limit is used up with Block, the main outgoing address not working — names never
+  leave past an exit. **Route check** looks a name up the same way. Domain rules are not considered for the
+  DNS servers (a server is asked by its address).
+- **A silent DNS server no longer holds up every name.** When the first of the **DNS servers** stopped answering (its
+  encrypted DNS cut on the way while the second still answered), every new name waited up to 10 s for it before the
+  second was asked, and with many names some got no answer at all (Windows gives up after about 10 s). Now a server that
+  leaves a name unanswered is checked by itself in the background — one control query on a new connection, the same way
+  names go; if it doesn't answer that either, it is asked last on that way until it answers again (checked again every
+  30 s, first again at its first answer). One slow name changes nothing: the check passes and the order stays. A domain
+  rule's own DNS works the same way: before, an entry that missed any one name, even a slow one, went last for a minute.
+  The **Server** tab says which server doesn't answer, and which way, while it is asked last.
+- **DNS on the server keeps up with busy servers.** With encryption it asks a DNS server over up to 16 connections at
+  once instead of 4, so many new names a second no longer queue behind each other: from Russia to Quad9 over DoH, 50 new
+  names a second took 2.5 s each and a third of one CPU, and at 100 almost half got no answer; now each takes about
+  0.1 s. Connections are still opened only when needed.
+- **One client no longer takes DNS on the server away from everyone.** A phone or a computer that asks for many slow
+  names (a torrent client looking up addresses back to names, 30–60 a second) held every connection to the DNS
+  servers, and sites stopped opening for all the others. Places at a DNS server are now shared out by client: its
+  neighbours get their answers as if it weren't there. When the first of the **DNS servers** is alive but too slow to
+  take a name within half a second, the second one is asked. A DNS program that stopped is started again within a
+  second (it was up to a minute), one that hangs — in about 15 seconds, and **Server** says when 5% or more of the
+  names in the last 10 minutes got no answer. After an exit gets another server, the answers found through the old one
+  are forgotten at once, not after up to an hour.
+- **A small server no longer runs out of connections.** On 1 GB of memory the Linux kernel keeps at most 8192
+  connections for everyone; with a few dozen active devices new sites stopped opening and even SSH to the server
+  didn't connect. The panel raises the limit to 65,536 at every start (up to 20 MB of memory, only while the
+  connections are there); a higher value of your own stays, and nothing is written to the disk.
+- **Exits no longer stop when Docker doesn't answer.** In container mode one silent Docker request (10 seconds) made
+  the panel take the server for gone and stop the tunnels of every exit, and clients with an exit had no internet
+  until Docker was back. The tunnels and rules now stay as they are, and a program of DNS on the server or of the
+  domain rules that dies meanwhile is started again without Docker. When Docker is updated without stopping the
+  containers, the panel finds it again by itself.
+- **Less waiting after a stop or a failure.** With **Send everything direct** — and on a server kept by uninstall —
+  calls and other VPNs (UDP) that went through an exit go on at once; they used to stay silent until the app itself
+  paused, for over a minute. When the panel restarts while a site of a domain rule is still sending, the kernel's reset
+  for the connection that is gone goes back into the exit: it used to leave the server directly — an empty packet with
+  the tunnel's address — and the site never got it. And the program of domain rules, when it falls in the first minute after its start, is
+  started again at once: its sites didn't open for up to a minute.
+- **A used-up monthly limit stops what is already downloading.** The limit of a domain rule, and of an exit its sites
+  go through, held only new connections: a long download or a video went on through the exit until it ended, tens of
+  gigabytes past the limit. Now the open connections are closed at once, whatever comes after the limit — Block, Direct
+  or another exit; an app opens a new one, and it goes the new way.
+- **"Nothing was changed" after a rollback or an update that didn't go through is true now.** The code of the other
+  version was unpacked right into the panel's folder before the installer knew whether it could go on: after a refused
+  rollback the next `awg-router reconfigure` quietly installed the old version. The new code now waits next to the
+  folder and moves in last, when nothing can stop the run: no room on the disk, a lost connection or Ctrl+C leave the
+  panel as it was. The image is downloaded up to three times before a build on the server (a connection lost for a
+  moment sent it straight to the build), a failed build no longer leaves 1.4 GB behind, and in host mode an update no
+  longer starts a stopped AmneziaWG container it doesn't manage. The install command run over a newer panel is a full
+  rollback, with everything the older version doesn't know taken away first, and the `awg-router` command no longer
+  disappears after a rollback to 1.19.4 or older.
+- **Restore from file brings the AmneziaWG port back and says what it couldn't do.** The port from the backup is used
+  when it is free on this server — in container mode too, where it was silently left out, and for a server that is
+  switched off — so clients' configs keep working. After the restore a window says which ports or addresses are
+  different and who needs new configs (it was only in the events). When the disk fills up or the panel stops midway,
+  the panel says that the backup was restored only in part, instead of "nothing was saved"; restoring it again
+  finishes the job. A damaged settings file is said once when the panel starts from its previous copy.
+- **A server's move cut off midway no longer loses it.** A move from a container to the host interrupted by a power
+  loss and run again set up a new empty server instead of the one set aside (since 1.26.0); now the old one is found
+  and put back first, whatever command comes next. "A new server instead of this one" stops the old server last, when
+  the questions are answered and the image is there: a cancelled or failed replacement leaves it running. Another
+  tunnel of yours in `/etc/amnezia/amneziawg` stays in place, and your own `PostUp` commands, which don't move, are
+  named with the file they stay in.
+- **The speed limit of a rule with sites holds all their connections.** Since 1.24.0 it held only HTTP/3: ordinary
+  connections (TCP) to the sites of a domain rule went at full speed, whatever the rule said. Rules with countries,
+  networks and the limits of exits and clients worked.
+- **Open sites no longer hang after a rule is edited.** At a client with domain rules, every open web connection whose
+  site isn't in a list went silent when any of its rules was edited, when an exit of the rules went down, or when load
+  balancing moved the client: the app waited until it gave up by itself. Now such connections go on the way they were
+  opened, and only those whose way was really changed are closed — at once, so that the app reconnects.
+- **Another exit chosen in the bot, by a restored backup or by an edited list closes open connections too.** Only a change
+  on **Routing** and in the windows did; after the others, what was already open went on by the old way or hung.
+- **A download the site broke off no longer looks finished.** At a client with domain rules a connection reset by the
+  site or the proxy reached the app as an ordinary end, so a file without a stated size was saved incomplete without
+  an error. The app now gets everything that came and then the break, as it would without the panel.
+- **The panel and the bot say which server isn't running, and why.** The header and the bot's Status stayed on a green
+  "Running" while the AmneziaWG, WireGuard or SOCKS5 server was down: now they name it after 20 seconds, and say when
+  every server is off. When another program takes the AmneziaWG port first after a reboot, the panel says that the port
+  is taken, keeps the other servers and their exits working, lets you change the port on **Server**, and starts the
+  container by itself within a minute after the port is free. **Server** follows its servers by itself: "starting…" after **Save** until the server is up,
+  then every change of its state, without touching what you are typing. "The exit stopped working" in Telegram says
+  where its clients went — through which exit, directly, or that they have no internet because the fallback is Block;
+  a server that doesn't start comes with the reason, once, not every 10 seconds.
+- **The server of an AmneziaWG container the panel didn't make can move into the panel's own container.** The installer
+  offers it on a new install, with `awg-router reconfigure` and on an update from the console (recommended, the default
+  answer): the same keys, port, masking, subnet and clients, so client configs keep working and there is nothing new to
+  hand out; the old container is stopped and kept under another name (the installer prints the command to remove it).
+  If the new container doesn't come up, everything is put back and the old container starts again, behind the closed
+  VPN port until the panel's rules are in place. "No" is remembered and not asked on the next updates (`awg-router
+  reconfigure` asks again); an update from the panel's button moves nothing. Clients that use the DNS of that container
+  (AmneziaDNS) keep it: the panel's container joins its network, and later updates keep it there. A move cut off in the
+  middle (a power loss) puts itself right after the reboot: the panel comes back by itself and starts the server again.
+  After a rollback to a release before 1.27.0 the earlier release makes the container again without that network — the
+  rollback prints the one command that joins it back. Without a terminal: `AWGR_APP=move` or `keep`.
+- **Back from host mode to container mode, the AmneziaWG server comes along.** `awg-router reconfigure` in host mode
+  offers to move the server on the host into the panel's own container: the same keys, port, masking and clients (the
+  switched-off ones too), so client configs keep working. Before, the container came up with the files it had before
+  the switch to host mode — the port and the clients of that day, and a client removed since could connect again; a
+  new server chosen instead could come back the same way, though the question promised new keys. The service on the
+  host stops first and no longer starts at boot, its files are kept next to their folder
+  (`/etc/amnezia/amneziawg.moved-<time>`), and `awg-router reconfigure` → "Move this server to the host" takes the
+  server back with today's clients. If the container doesn't come up or the port is taken by another program,
+  everything is put back and the server on the host starts again; a move cut off in the middle (a power loss) is put
+  right by the next run of the installer. A server switched off in the panel moves switched off. When another
+  AmneziaWG container is chosen instead, the server on the host stops and no longer starts at boot — before, it kept
+  running on the rules the panel of host mode had left, with no limits and no switch, and after a reboot clients with
+  exits went straight out (since 1.26.0) — and its keys and clients stay in its folder (`awg-router reconfigure` →
+  "The AmneziaWG server on the host" brings it back). Either way the panel's rules and exit tunnels leave the host.
+  When the WireGuard subnet kept from host mode overlaps the container's AmneziaWG subnet, the installer says so and
+  where to change one of them. Without a terminal: `AWGR_MODE=container`. A web server on TCP with the same port
+  number as the AmneziaWG server (TCP 443 next to UDP 443) no longer stops the move.
+- **Clients of one server see each other only when it is allowed.** A switch in the server's settings decides whether
+  the clients of a server can open connections to each other by their VPN addresses (a shared folder, remote desktop
+  between two of your devices): off on a new install, on after an update — as before. In container mode the router
+  container had cut this off without a word; now it works again where the switch is on. Clients of AmneziaWG and of
+  plain WireGuard never see each other.
+- **A switch between container mode and host mode that stops midway is put back.** The installer wrote the new mode
+  before the switch was done, so when it stopped before the end (a power loss, a lost connection, the AmneziaWG image
+  not downloaded) the next run took the switch as done and set up a new AmneziaWG container next to the server still
+  running on the host. Now the next run of the installer — the same command, an update or an uninstall — goes back to
+  the mode before, or finishes the switch when the server had already moved; run the same command again to switch. A
+  switch from a container to the host cut off by a power loss puts itself right after the reboot: the panel comes back
+  and starts the container again. A server with clients that stands on the host meanwhile is never set aside: the
+  installer stops and names both ways out.
+- **Host mode: the VPN comes back after a reset of the iptables rules.** `iptables -F` (or a firewall script that does
+  the same) removes the forwarding and NAT that the servers' services set up when they start, while the panel's own
+  rules stay — with Docker's forwarding policy DROP no client got anywhere, Direct or through an exit, until the service
+  was restarted. The panel now checks them every minute and puts back what is missing, as it already did after
+  `nft flush ruleset`, and says so in its events. And when the server's program dies (no memory left), its rules go
+  before the server starts again, instead of one more set of them every time.
+- **Host mode on Debian 11 and 12: the server's own `nft` works while the panel runs.** Any `nft` command there, and a
+  firewall program that uses it, crashed as soon as the panel's rules were loaded: the older nftables of these systems
+  can't read some of the sets written by the newer nftables of the panel's image. Clients didn't notice. On the host the
+  panel now writes them in a form every nftables reads.
+- **The panel's own AmneziaWG container keeps its Docker autostart.** If the container crashed at the very moment the
+  panel was looking at it, the panel took it for a container it had not made, turned its Docker autostart off (such
+  containers it starts itself, after its rules) and on the next look forgot about it — after a server reboot or a
+  Docker restart the container then stayed stopped until someone started it by hand (since 1.26.0). A container that
+  can't be read at that moment is no longer judged, and a container the panel recognises as its own gets its autostart
+  back, also on a server where that had already happened.
+- **An update cut off while the panel's own AmneziaWG container is made again** (the installer killed — out of memory,
+  `kill`): the panel no longer waits up to 45 minutes to bring the container back — it sees that the installer is gone
+  and does it within about a minute. **Host mode with a kept AmneziaWG container the panel didn't make**: switching to
+  host mode (`awg-router reconfigure`) gives that container its own Docker autostart back — before, it stayed stopped
+  after the next reboot (since 1.26.0).
+- **Installer: one question about where the tunnels run, and every server off after a new install.** A new install
+  asks where the tunnels should run — in Docker containers or directly on the host — for both servers at once, and no
+  longer asks for the AmneziaWG port: the servers get random free ports. AmneziaWG, WireGuard and SOCKS5 are off after
+  a new install — no port of theirs is open until they are switched on on the **Server** tab; the installer says so in
+  one line. Each of them already has its port and client subnet there, which can be changed before it is switched on.
+  A server kept from an earlier install with its keys and clients (a kept config, a server on the host, a container
+  the panel didn't make, WireGuard's keys kept at an uninstall) keeps working. An update switches nothing on or off.
+  `AWGR_AWG_PORT` still sets the AmneziaWG port.
+- **One download instead of two.** An install and an update download one image — the panel's, which now also runs the
+  panel's own AmneziaWG container, the router and the WireGuard and SOCKS5 servers — instead of the panel's and a
+  separate AmneziaWG server image: one download from GitHub that can break off instead of two (47 MB instead of 52),
+  about 10 MB less on the disk, and one build on the server when the image can't be downloaded. After `awg-router
+  uninstall` with "Keep", the AmneziaWG container keeps that image under its name `amnezia-awg2`. A rollback to an
+  earlier release downloads its two images as before.
+- **A move of the AmneziaWG server from a container to the host opens its UDP port in ufw** when ufw is on (before, the
+  installer only asked to do it, and with ufw on clients couldn't connect until then).
+- **The bot's Status screen shows the server's CPU** (#72, OhSirius). **Server → Status** in Telegram has two new
+  rows after the server's uptime, before RAM: the number of CPU cores and the load average over 1, 5 and 15 minutes —
+  the same numbers the web panel's status line keeps in its tooltip. Both rows have icons of their own, and the load's
+  label names the minutes; right to left (Persian) the numbers read from the right edge, like the label. When the
+  picture can't be drawn, the text version has the same two lines. A server that reports neither shows a dash, as it
+  does for uptime and RAM.
+- lego (the program that gets the HTTPS certificate) 5.7.0 → 5.10.3, Docker Compose 5.6.1 → 5.8.1 and buildx 0.38.1 →
+  0.39.1 (#69, #78): fixes in lego (retries, the files of the webroot method) and new DNS providers, no security fixes;
+  the flags and the Cloudflare token the panel passes are the same, and the key stays EC256 (lego's own default is now
+  EC384; the panel names the type). Compose and buildx are pinned with the sha256 of every CPU as before; the install of
+  or the update to this release brings a server to them.
+- **Port and subnet of a server are checked the same way everywhere** — on **Server**, in **Create server**, in a
+  backup and by the installer: a port of another protocol is refused, and so is a subnet that can't work — one of this
+  server's Docker networks, the server's own address, a loopback or multicast network. A new AmneziaWG server next to
+  a WireGuard one kept from an earlier install takes a subnet of its own.
+- **A new exit no longer replaces "If all exits are unavailable".** With load balancing on, the window of a new AmneziaWG exit
+  ticked **All other traffic through this exit too** by itself; **Add** left the balancing as it was, but put the new exit in
+  the place of **Direct** there, without a word.
+- **What you typed on System is no longer lost.** Leaving the tab, closing the page, **Send a backup now**, a changed
+  password or the language used to drop it without a word; now the panel asks to save or discard it, as on **Server**.
+- **When the disk is full, a client is either added, removed or switched off completely, or not at all.** Before, the
+  panel answered with an error and dropped the client from the list while its access stayed.
+- **"Install the kernel module" on a server that hasn't been rebooted for a while.** Debian keeps kernel headers only for its
+  current kernels, so on a stock kernel the module failed with "a custom kernel?" (in 1.26.0 too). Now the installer and
+  **Server → AmneziaWG engine** tell the two real cases apart and give the command: a newer kernel is installed and waits for
+  a reboot (`reboot`), or the running kernel is outdated (`apt-get update && apt-get install -y linux-image-<kind>
+  linux-headers-<kind> && reboot`, with the kernel's own kind — `cloud-amd64`, `amd64`, `generic`, `aws` …). The installer
+  updates and reboots nothing by itself. With the module the headers of the kernel's kind are installed too, so the next
+  kernel update rebuilds the module by itself (checked on Debian 13: without them the module was gone after the reboot). And
+  **Install** after such an update no longer removes the module ("built but doesn't load"): it is rebuilt for the running
+  kernel.
+- **The kernel module installs even when some package source of the server doesn't answer.** An error of `apt-get
+  update` in a source that has nothing to do with AmneziaWG left the server on the slower engine; now only missing
+  packages stop it, and the installer names the source that doesn't answer.
+- Words that say what can't be seen: deleting a client says that it is for good; **Renew** of a client's link says
+  that the client leaves the bot; a backup for Telegram without a password — that the file with the keys is open to
+  everyone in the chat; under **Routing** — that domain rules come before address rules; the speed fields — that the
+  limit is for all clients together. Questions about addresses name clients by their current names, not by the
+  beginning of a key.
+- **Warnings at fields are orange again**: "Clients will need new configs" and the like had turned grey (the hint
+  style outranked them). They now stand right under the field or checkbox, before its hint, a little larger and
+  bolder: Server (port, subnet, MTU, keepalive, DNS servers, DNS on the server, masking, incoming address), the client
+  window (address in the config, masking), System (the panel's own address not working). In the incoming address
+  window the line shows under each client whose tick changed.
+- Removed: the DNS settings **Domain rules only for addresses from this DNS's answers** (with it, a browser with its
+  own DoH skipped the domain rules) and **Fallback DNS for "Direct"** — put the DNS of the server's country first in
+  **DNS servers** instead (for Russia `77.88.8.8`, for China `223.5.5.5`, for Iran `178.22.122.100` with **No
+  encryption**). Where the fallback was on, the panel says once after the update that it is gone — an event and a
+  Telegram message.
+- Removed: the **Apply for Russia / China / Iran** buttons on **Overview** and **Routing**. Country rules are made
+  like any other in the rule window — a domain list of the country's zones with its own DNS and a country list, both
+  **Direct** (the zones and each country's DNS are in the README); rules the buttons made earlier stay as they are.
 
 ## 1.26.0 — 2026-12-04
 

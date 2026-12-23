@@ -7,7 +7,13 @@
 #
 # Задания:
 # - github: машины GitHub, одноразовые; прошлая версия → последняя; сервер AWG в контейнере и на хосте.
+# - next: машины GitHub; последний выпуск → этот код → откат → снова этот код → «удалить всё», с настоящим клиентом и на обоих
+#   режимах: то, что получат люди, проверяется до выпуска (решения Ч, Ч4а.10 и Ч0.03 — задание github обновляет один
+#   опубликованный выпуск на другой и сломанной ветки не видит). Идёт и само — когда в ветке выпуска меняется то, чем
+#   ставят, обновляют, откатывают и удаляют. Тот же круг на готовом архиве выпуска — задание try в release.yml.
 # - restart: машины GitHub; панель из этого кода, перезапуск и «перезагрузка» сервера AWG (tests/e2e/restart.sh).
+# - onecore: машины GitHub с одним включённым ядром; новая установка из этого кода, протоколы включают — есть ли интернет у
+#   настоящего клиента (restart.sh, E2E_ONE; Щ4.08: на четырёх ядрах поломку видно раз из ста).
 # - russia: свой сервер в России (self-hosted runner с меткой russia) — настоящая фильтрация. Включается
 #   переменной репозитория RU_RUNNER=on (Settings → Secrets and variables → Actions → Variables), чтобы
 #   выключенный сервер не держал задание в очереди. Машина не одноразовая: cleanup.sh до и после.
@@ -24,6 +30,10 @@ on:
     types: [published]
   schedule:
     - cron: "17 3 * * 1"
+  push:                       # только задание next
+    branches: ["v[0-9]*"]
+    paths: [install.sh, Dockerfile, docker-compose.yml, app/leave.py, app/uninstall.py, app/linkup.py, app/movehost.py,
+            app/initserver.py, "tests/e2e/**", .github/workflows/e2e.yml]
   workflow_dispatch:
     inputs:
       from:
@@ -38,11 +48,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: e2e
+  group: e2e${{ github.event_name == 'push' && format('-{0}', github.ref) || '' }}
   cancel-in-progress: false
 
 jobs:
   github:
+    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -66,9 +77,36 @@ jobs:
           name: e2e-github-${{ matrix.mode }}
           path: ${{ runner.temp }}/e2e
 
+  next:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [container, host]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - name: The latest release → this code → back → forward → uninstall (AmneziaWG ${{ matrix.mode }})
+        env:
+          E2E_GH_TOKEN: ${{ github.token }}
+        run: |
+          git archive --format=tar.gz --prefix=awg-router/ -o "$RUNNER_TEMP/code.tgz" HEAD
+          ver=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' app/version.py)
+          sudo E2E_MODE=${{ matrix.mode }} E2E_BACK=1 E2E_TO_SRC="file://$RUNNER_TEMP/code.tgz" E2E_TO_VERSION="$ver" \
+            E2E_LOGS="$RUNNER_TEMP/e2e" E2E_GH_TOKEN="$E2E_GH_TOKEN" bash tests/e2e/upgrade.sh
+
+      - name: Logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: e2e-next-${{ matrix.mode }}
+          path: ${{ runner.temp }}/e2e
+
   # Перезапуск и «перезагрузка» сервера AWG с панелью, поставленной из этого кода (tests/e2e/restart.sh):
   # пока панель не поставила свои правила, клиенты выходов в блоке, а не мимо выходов. Образы собираются на машине.
   restart:
+    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -88,8 +126,26 @@ jobs:
           name: e2e-restart-${{ matrix.mode }}
           path: ${{ runner.temp }}/e2e
 
+  # Обычный VPS — одно ядро: новая установка и включение протоколов на нём (tests/e2e/restart.sh, E2E_ONE; решения Щ, Щ4.08)
+  onecore:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - name: A new install on one core, a real client
+        run: sudo E2E_ONE=1 E2E_LOGS="$RUNNER_TEMP/e2e" bash tests/e2e/restart.sh
+
+      - name: Logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: e2e-onecore
+          path: ${{ runner.temp }}/e2e
+
   russia:
-    if: vars.RU_RUNNER == 'on' && (github.event_name != 'workflow_dispatch' || inputs.russia)
+    if: vars.RU_RUNNER == 'on' && github.event_name != 'push' && (github.event_name != 'workflow_dispatch' || inputs.russia)
     runs-on: [self-hosted, russia]
     timeout-minutes: 45
     steps:

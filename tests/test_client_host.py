@@ -157,7 +157,7 @@ class InstallerTest(unittest.TestCase):
     def test_client_address_chosen_in_panel(self):
         """1.25.0: адрес в конфигах панель хранит сама («Входящий адрес сервера») — установщик его показывает."""
         _, out = self.run_part("203.0.113.5", domain="", client_host="198.51.100.20")
-        self.assertIn("Address in client configs: 198.51.100.20 (chosen in the panel: Server → Server incoming address)",
+        self.assertIn("Address in client configs: 198.51.100.20 (chosen in the panel)",
                       out)
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "data", "client-host")))
 
@@ -171,7 +171,7 @@ class InstallerTest(unittest.TestCase):
     def test_warns_when_panel_address_differs(self):
         _, out = self.run_part("203.0.113.5", domain="", panel_host="198.51.100.30")
         self.assertIn("WARN The panel address set in the panel is 198.51.100.30", out)
-        self.assertIn("System → Panel address", out)
+        self.assertNotIn("System →", out)                              # дороги по вкладкам нет
 
     def test_no_warning_when_panel_address_matches(self):
         _, out = self.run_part("", domain="vpn.example.com", panel_host="vpn.example.com")

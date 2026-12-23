@@ -3,7 +3,8 @@
 * `fit()` — подходит ли сервер (те же условия, что `kernel_fit` в install.sh): не контейнер OpenVZ/LXC,
   x86_64/aarch64, Ubuntu 22.04+ или Debian 12+.
 * Кнопка «Установить модуль» — `start()`: `install.sh --install-kernel` на хосте отдельной задачей systemd
-  (как обновление в selfupdate.py), журнал — data/kernel.log, последняя строка — `exit=<код>`.
+  (как обновление в selfupdate.py), журнал — data/kernel.log, последняя строка — `exit=<код>`; перед отказом — `why=…`, если
+  установщик знает причину (заголовков ядра нет: новое ядро ждёт перезагрузки или ядро устарело).
 * Своё состояние — data/engine.json, а не state.json: модуль принадлежит этому серверу, в резервную копию и
   восстановление он не входит. Поля: `seen` — версия модуля, на котором сервер работал (чтобы заметить, что
   модуль пропал, например после обновления ядра); `lost` — когда заметили; `disabled` — панель сама перевела
@@ -114,13 +115,21 @@ def fit() -> dict:
 
 
 # ------------------------------------------------------------------ установка кнопкой
+SERVICE = re.compile(r"^(?:exit=\d+|why=.*)\Z")
+# почему не нашлось заголовков ядра (install.sh, kernel_stale; доп. задача владельца 2026-12-21 05:07): новое ядро ждёт
+# перезагрузки или ядро устарело — тогда и команда, которой его обновить. Команда — только такого вида: её показывают человеку
+WHY_OLD = re.compile(r"why=old (apt-get update && apt-get install -y linux-image-((?:[0-9]+\.[0-9]+-)?[a-z][a-z0-9.+-]*) linux-headers-\2 && reboot)\Z")
+
+
 def status() -> dict:
-    """{state: idle|running|done|failed, started, exit} — как у обновления (selfupdate.status)."""
+    """{state: idle|running|done|failed, started, exit, why?, cmd?} — как у обновления (selfupdate.status). why — почему модуль
+    не встал, когда установщик это знает: "reboot" (новое ядро ждёт перезагрузки) или "old" (ядро устарело), cmd — команда."""
     s = load().get("job") or {}
     if not s.get("started"):
         return {"state": "idle"}
-    code = None
-    for ln in reversed(selfupdate.log_lines(5, LOG)):
+    code, why = None, None
+    lines = selfupdate.log_lines(12, LOG)
+    for ln in reversed(lines):
         m = re.match(r"^exit=(\d+)\Z", ln.strip())
         if m:
             code = int(m.group(1))
@@ -129,12 +138,23 @@ def status() -> dict:
         state = "running" if time.time() - s["started"] < STALE else "failed"
     else:
         state = "done" if code == 0 else "failed"
-    return {"state": state, "started": s["started"], "exit": code}
+    out = {"state": state, "started": s["started"], "exit": code}
+    if state == "failed":
+        for ln in reversed(lines):
+            ln = ln.strip()
+            if ln == "why=reboot":
+                why = {"why": "reboot", "cmd": "reboot"}
+            elif m := WHY_OLD.match(ln):
+                why = {"why": "old", "cmd": m.group(1)}
+            if why or ln.startswith("why="):
+                break
+        out.update(why or {})
+    return out
 
 
 def log_lines(n: int = 40) -> list[str]:
-    """Журнал установки для браузера — без служебной строки `exit=<код>`."""
-    return [ln for ln in selfupdate.log_lines(n + 1, LOG) if not re.match(r"^exit=\d+\Z", ln.strip())][-n:]
+    """Журнал установки для браузера — без служебных строк `exit=<код>` и `why=…`."""
+    return [ln for ln in selfupdate.log_lines(n + 12, LOG) if not SERVICE.match(ln.strip())][-n:]
 
 
 def start() -> dict:
@@ -160,7 +180,7 @@ def start() -> dict:
     update(job=job)
     with open(LOG, "w") as f:
         f.write("Kernel module from the panel\n")
-    script = (f'cd "{d}" && AWGR_YES=y bash "{d}/install.sh" --install-kernel >>"{d}/data/kernel.log" 2>&1; '
+    script = (f'cd "{d}" && AWGR_YES=y AWGR_WHY=1 bash "{d}/install.sh" --install-kernel >>"{d}/data/kernel.log" 2>&1; '
               f'echo "exit=$?" >>"{d}/data/kernel.log"')
     p = selfupdate._host(["systemd-run", "--unit", UNIT, "--collect", "--quiet",
                           "--description", "AWG Router kernel module", "/bin/bash", "-c", script])

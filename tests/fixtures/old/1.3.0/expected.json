@@ -29,6 +29,7 @@
     }
    },
    "cps": {},
+   "dial": {},
    "keys": {
     "0jGgsYU5EFsU7xGFpp0FHryKKQ8WD4ZDbXt8eW0sFHo=": "fJ+EUJWv70yvyslVywyz/Cr9AgNOqXVhpni8NS+1A7E=",
     "9G2+Z3nVzUIYxetvozenxyXWs5EwkFRQpFrt4f2u9yo=": "fvne0Xy3k6n8N/5lUdmjMoGUJA54+M/qrcE6eXS4lBU=",
@@ -153,6 +154,7 @@
     ],
     "client_keepalive": "25",
     "client_mtu": 1380,
+    "client_to_client": true,
     "list_update_hours": 12,
     "on_stop": "restore",
     "telegram": {
@@ -194,7 +196,10 @@
    "upgraded": [
     "rule_names",
     "client_bot",
-    "bot_switch"
+    "bot_switch",
+    "wg_settings",
+    "dns_gone",
+    "dns_shared"
    ],
    "upstreams": [
     {
@@ -255,6 +260,7 @@
     }
    },
    "cps": {},
+   "dial": {},
    "keys": {
     "0jGgsYU5EFsU7xGFpp0FHryKKQ8WD4ZDbXt8eW0sFHo=": "fJ+EUJWv70yvyslVywyz/Cr9AgNOqXVhpni8NS+1A7E=",
     "9G2+Z3nVzUIYxetvozenxyXWs5EwkFRQpFrt4f2u9yo=": "fvne0Xy3k6n8N/5lUdmjMoGUJA54+M/qrcE6eXS4lBU=",
@@ -379,6 +385,7 @@
     ],
     "client_keepalive": "25",
     "client_mtu": 1380,
+    "client_to_client": true,
     "list_update_hours": 12,
     "on_stop": "restore",
     "telegram": {
@@ -405,7 +412,8 @@
      "lang": "ru",
      "token": "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
      "via": "direct"
-    }
+    },
+    "wg": {}
    },
    "shares": {
     "0eEegmTLHcUaGapMzr-28xA3": {
@@ -420,7 +428,10 @@
    "upgraded": [
     "rule_names",
     "client_bot",
-    "bot_switch"
+    "bot_switch",
+    "wg_settings",
+    "dns_gone",
+    "dns_shared"
    ],
    "upstreams": [
     {
@@ -802,6 +813,7 @@
    }
   },
   "cps": {},
+  "dial": {},
   "keys": {
    "0jGgsYU5EFsU7xGFpp0FHryKKQ8WD4ZDbXt8eW0sFHo=": "fJ+EUJWv70yvyslVywyz/Cr9AgNOqXVhpni8NS+1A7E=",
    "9G2+Z3nVzUIYxetvozenxyXWs5EwkFRQpFrt4f2u9yo=": "fvne0Xy3k6n8N/5lUdmjMoGUJA54+M/qrcE6eXS4lBU=",
@@ -987,6 +999,12 @@
     },
     "lang": "ru",
     "token": "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+   },
+   "wg": {
+    "client_host": "vpn.example.com",
+    "extra_hosts": [
+     "vpn.example.com"
+    ]
    }
   },
   "shares": {
@@ -1002,7 +1020,10 @@
   "upgraded": [
    "rule_names",
    "client_bot",
-   "bot_switch"
+   "bot_switch",
+   "wg_settings",
+   "dns_gone",
+   "dns_shared"
   ],
   "upstreams": [
    {

@@ -483,6 +483,8 @@ class KernelInstallTest(unittest.TestCase):
             # файл модуля есть, только когда пакет поставлен (или задан FILEVER)
             "modinfo": '[ -n "${FILEVER:-}" ] && { echo "$FILEVER"; exit 0; }; [ -f "$AWGR_SYS/dkms" ] && echo "$NEWVER" || exit 1',
             "sysctl": 'case "$1" in -n) echo "${PANIC:-0}";; *) echo "sysctl $*" >> "$LOG";; esac',
+            # пакетов хоста тест не видит: на машинах GitHub стоит linux-image-azure, и «вид ядра» брался оттуда (этап 3.1, часть 6а)
+            "dpkg-query": 'exit 1',
         }
         for name, body in stubs.items():
             path = os.path.join(self.bin, name)
@@ -504,7 +506,7 @@ class KernelInstallTest(unittest.TestCase):
         e = {"PATH": self.bin + ":/usr/bin:/bin", "AWGR_SYS": self.sys, "AWGR_OS_RELEASE": osr, "LOG": self.log,
              "AWGR_MODLOAD": self.modload, "AWGR_MODBLOCK": os.path.join(self.tmp, "modprobe.d", "block.conf"),
              "AWGR_PANIC_CONF": os.path.join(self.tmp, "sysctl.d", "panic.conf"),
-             "NEWVER": newver, "VIRT": virt, "AWGR_YES": yes, **env}
+             "NEWVER": newver, "VIRT": virt, "AWGR_YES": yes, "AWGR_BOOT": os.path.join(self.tmp, "boot"), **env}
         p = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=e, timeout=30)
         calls = pathlib.Path(self.log).read_text() if os.path.exists(self.log) else ""
         return p.returncode, p.stdout, calls
@@ -663,7 +665,7 @@ class ExitEngineTest(unittest.TestCase):
         t = mock.Mock(pid=1, key="k")
         t.ns = ns
         from test_v115 import conf
-        pc = awgconf.parse_upstream(conf("203.0.113.7:51820"))
+        pc = awgconf.parse_upstream(conf("203.0.113.7:51820", awg=True))
         # без настоящих /var/run/amneziawg и журналов: тесты в CI идут не от root
         with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(subprocess, "Popen") as po, \
                 mock.patch.object(os.path, "exists", return_value=True), \
@@ -699,8 +701,8 @@ class ExitEngineTest(unittest.TestCase):
     def test_state_and_no_choice(self):
         panel.engine.reconcile()
         st = state.get_state(None)
-        self.assertEqual(sorted(st["awg_engine"]), ["choice", "disabled", "exits_now", "fallback", "fit", "fit_why", "forced",
-                                                    "install", "lost", "min", "module", "notice", "old", "server"])
+        self.assertEqual(sorted(st["awg_engine"]), ["choice", "disabled", "exits_now", "exits_wg", "fallback", "fit", "fit_why",
+                                                    "forced", "install", "lost", "min", "module", "notice", "old", "server"])
         self.assertIsNone(st["awg_engine"]["forced"])
         self.assertFalse(hasattr(main, "set_engine"))   # отдельного выбора для выходов нет; ручной — на весь сервер
         from test_api import good_state
@@ -730,7 +732,7 @@ class ReviewFixesTest(unittest.TestCase):
                 raise system.SysError("Invalid argument")
         t = mock.Mock(pid=1, key="k")
         t.ns.return_value = subprocess.CompletedProcess([], 0, "", "")
-        pc = awgconf.parse_upstream(conf("203.0.113.7:51820"))
+        pc = awgconf.parse_upstream(conf("203.0.113.7:51820", awg=True))
         err = None
         with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(subprocess, "Popen") as po, \
                 mock.patch.object(os.path, "exists", return_value=True), \

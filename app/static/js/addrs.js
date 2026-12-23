@@ -4,40 +4,53 @@
 
 /* ================================================================ общее */
 const isDirect = (v) => v === "direct" || (typeof v === "string" && v.startsWith("direct@"));
-/** исходящие адреса для выбора выхода: [{v, ip, state}], основной первым; пусто — адрес один (просто «Напрямую») */
-function directAddrs() {
-  const A = S.addrs || {}, sys = (A.system || {}).ip || "", main = A.main || "";
+/** основной исходящий адрес мест протоколов ps (нет — всех включённых): "" — адрес системы, null — у них он разный, и
+    «Напрямую» там у каждого своё (этап 3.1, Ч2б.03). Выключенный протокол не в счёт, как и у сервера (srcaddr.in_play) */
+function mainOf(ps) {
+  const A = S.addrs || {}, on = shownProtos();
+  const its = (ps || on).filter((p) => on.includes(p));
+  const seen = new Set((its.length ? its : [ps.includes("awg") ? "awg" : ps[0]]).map((p) => (A.mains || {})[p] || ""));
+  return seen.size > 1 ? null : [...seen][0];
+}
+/** чей основной исходящий адрес — key (IPv4 или system): включённые протоколы */
+const mainFor = (key) => shownProtos().filter((p) => (((S.addrs || {}).mains || {})[p] || "system") === key);
+/** исходящие адреса для выбора выхода: [{v, ip, state}], основной первым (ip null — у каждого протокола свой); пусто — адрес
+    один (просто «Напрямую») */
+function directAddrs(ps) {
+  const A = S.addrs || {}, sys = (A.system || {}).ip || "";
   const extra = (A.out || []).filter((x) => x.state !== "bad");
   if (!extra.length) return [];
+  const main = mainOf(ps);
   const st = (ip) => (extra.find((x) => x.ip === ip) || {}).state || "checking";
-  const out = [{ v: "direct", ip: main || sys, state: main ? st(main) : "ok" }];
-  if (main) out.push({ v: "direct@system", ip: sys, state: "ok" });
+  const out = [{ v: "direct", ip: main === null ? null : main || sys, state: main ? st(main) : "ok" }];
+  if (main !== "") out.push({ v: "direct@system", ip: sys, state: "ok" });
   for (const x of extra) if (x.ip !== main) out.push({ v: "direct@" + x.ip, ip: x.ip, state: x.state });
   return out;
 }
-/** адрес «Напрямую» (direct — основной, direct@system — адрес системы) → IP для показа */
-function addrOf(v) {
+/** адрес «Напрямую» (direct — основной, direct@system — адрес системы) → IP для показа; null — у каждого протокола свой */
+function addrOf(v, ps) {
   const A = S.addrs || {};
-  const a = !v || v === "direct" ? (A.main || "system") : v.slice(7);
-  return a === "system" ? ((A.system || {}).ip || "") : a;
+  const a = !v || v === "direct" ? mainOf(ps) : v.slice(7);
+  return a === "system" || a === "" ? ((A.system || {}).ip || "") : a;
 }
-/** «Напрямую» или, когда исходящих адресов два и больше, «Напрямую — 198.51.100.7» */
-function directName(v) {
-  if (!directAddrs().length && (v === "direct" || v === "direct@system")) return t("out.direct");
-  return t("out.direct_at", { addr: addrOf(v) || "?" });
+/** «Напрямую»; когда исходящих адресов два и больше — «Напрямую — 198.51.100.7» или «Напрямую — основной адрес» */
+function directName(v, ps) {
+  if (!directAddrs(ps).length && (v === "direct" || v === "direct@system")) return t("out.direct");
+  const ip = addrOf(v, ps);
+  return ip === null ? t("out.direct_main") : t("out.direct_at", { addr: ip || "?" });
 }
 /** один и тот же путь: «Напрямую» и «Напрямую — основной адрес» — одно и то же */
-function sameOut(a, b) {
-  return isDirect(a) && isDirect(b) ? addrOf(a) === addrOf(b) : a === b;
+function sameOut(a, b, ps) {
+  return isDirect(a) && isDirect(b) ? addrOf(a, ps) === addrOf(b, ps) : a === b;
 }
 /** пункты «Напрямую» для outOptions: основной первым; неработающий — серый, «не работает» */
-function directOptions(selected) {
-  const list = directAddrs();
+function directOptions(selected, ps) {
+  const list = directAddrs(ps);
   if (!list.length) return [["direct", t("out.direct"), false]];
-  const out = list.map((x) => [x.v, t("out.direct_at", { addr: x.ip || "?" }) + (x.state === "failed" ? " — " + t("out.addr_down") : ""),
-    x.state === "failed" && !sameOut(x.v, selected)]);
+  const out = list.map((x) => [x.v, directName(x.v, ps) + (x.state === "failed" ? " — " + t("out.addr_down") : ""),
+    x.state === "failed" && !sameOut(x.v, selected, ps)]);
   // выбран адрес, который так и не заработал (его нет в списке): показать его, а не молча «основной»
-  if (typeof selected === "string" && selected.startsWith("direct@") && !list.some((x) => sameOut(x.v, selected)))
+  if (typeof selected === "string" && selected.startsWith("direct@") && !list.some((x) => sameOut(x.v, selected, ps)))
     out.push([selected, t("out.direct_at", { addr: addrOf(selected) }) + " — " + t("out.addr_down"), false]);
   return out;
 }
@@ -45,8 +58,8 @@ function directOptions(selected) {
 function bindHintHtml(v) {
   if (typeof v !== "string" || !v.startsWith("up:") || !directAddrs().length) return "";
   const u = upstreamById(v.slice(3));
-  if (!u) return "";
-  const ip = addrOf(u.bind ? "direct@" + u.bind : "direct");
+  if (!u || u.inside) return "";                                       // сервер во внутренней сети: подключается через неё (#70)
+  const ip = addrOf(u.bind ? "direct@" + u.bind : "direct", ["awg"]);      // выходы подключаются с основного адреса AmneziaWG
   return th("addr.exit_from", { name: `<bdi>${esc(u.name)}</bdi>`, addr: `<bdi dir="ltr">${esc(ip)}</bdi>` });
 }
 /** «Сайты видят 203.0.113.5 · Германия» (lc — с маленькой буквы, внутри фразы) */
@@ -62,14 +75,14 @@ function inState(h) {
   const x = (A.in || []).find((o) => o.ip === h) || (A.out || []).find((o) => o.ip === h)
     || (h === (A.system || {}).ip || h === (A.system || {}).seen ? { state: "ok" } : null);
   if (!x || x.state === "checking") return { cls: "muted", key: "addr.checking" };
-  return x.state === "ok" ? { cls: "ok-text", key: "ra.in_ok", dot: "ok" } : { cls: "bad-text", key: "ra.in_bad", dot: "bad", error: x.error };
+  return x.state === "ok" || x.inside ? { cls: "ok-text", key: "ra.in_ok", dot: "ok" } : { cls: "bad-text", key: "ra.in_bad", dot: "bad", error: x.error };
 }
-/** «Открытые соединения переподключатся по новому пути» после сохранения, которое сменило путь */
+/** «Открытые соединения оборвутся» после сохранения, которое сменило путь */
 function reconnectToast(r) { if (r && r.reconnect) toast(t("toast.reconnect")); }
 
 /** «Подключаться с адреса» в окне выхода: основной первым (пусто), затем остальные исходящие адреса */
 function bindOptions(cur) {
-  return directAddrs().map((x, i) => {
+  return directAddrs(["awg"]).map((x, i) => {
     const v = i === 0 ? "" : x.v === "direct@system" ? "system" : x.ip;
     const sel = (cur || "") === v || (i === 0 && cur && addrOf("direct@" + cur) === x.ip);
     return `<option value="${esc(v)}" ${sel ? "selected" : ""} ${x.state === "failed" && !sel ? "disabled" : ""}>${esc(x.ip + (x.state === "failed" ? " — " + t("out.addr_down") : ""))}</option>`;
@@ -77,38 +90,47 @@ function bindOptions(cur) {
 }
 
 /* ================================================================ вкладка «Сервер» */
-/** входящие адреса для выбора: найденные IPv4 и IPv6, дополнительные и выбранный сейчас */
+/** входящие адреса для выбора: найденные IPv4 и IPv6 машины, дополнительные выбранного протокола и выбранный сейчас (у каждого
+    протокола свои списки, С10) */
 function inChoices() {
-  const A = SRV.addrs || {}, out = [];
+  const A = SRV.addrs || {}, V = srvView(), out = [];
   const add = (v) => { if (v && !out.includes(v)) out.push(v); };
   add(A.v4);
   (A.v6 || []).forEach(add);
-  (SRV.extra_hosts || []).forEach(add);
-  add(SRV.client_host);
+  (V.extra_hosts || []).forEach(add);
+  add(V.client_host);
   return out;
 }
 function inOptions() {
-  const cur = SRV.client_host || "";
+  const cur = srvView().client_host || "";
   return inChoices().map((v) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(v)}</option>`).join("");
 }
-/** исходящие адреса для выбора основного: адрес системы и дополнительные, которые работали */
+/** исходящие адреса для выбора основного: адрес системы и дополнительные выбранного протокола, которые работали (на машине —
+    адреса всех протоколов, S.addrs.out; основной у протокола — только из своего списка, srcaddr.out_hosts_of) */
 function outMainOptions() {
-  const A = S.addrs || {}, cur = SRV.out_main || "", sys = (A.system || {}).ip || "";
+  const A = S.addrs || {}, V = srvView(), cur = V.out_main || "", sys = (A.system || {}).ip || "", mine = V.out_hosts || [];
   const opts = [["", sys || "—"]];
-  for (const x of A.out || []) if (x.state !== "bad" || x.ip === cur) opts.push([x.ip, x.ip]);
+  for (const x of A.out || []) if ((x.state !== "bad" && mine.includes(x.ip)) || x.ip === cur) opts.push([x.ip, x.ip]);
   return opts.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`).join("");
+}
+/** IPv4 из частной сети — как srcaddr.PRIVATE_NETS */
+function privateIp(ip) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(ip || ""), a = m && +m[1], b = m && +m[2];
+  return !!m && (a === 10 || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b < 128));
 }
 /** строка «адрес — что с ним» под полем дополнительных адресов */
 function addrLine(x, out) {
   const ip = `<bdi dir="ltr">${esc(x.ip)}</bdi>`;
   const err = esc(x.error ? tm(x.error) : "—");
-  if (x.state === "ok") {
-    const s = out ? th("addr.st_works", { ip, sees: seesHtml(x.seen, x.cc, true) }) : th(x.ours ? "addr.st_added" : "addr.st_here", { ip });
+  if (x.state === "ok" || (!out && x.inside)) {
+    const s = out ? th("addr.st_works", { ip, sees: seesHtml(x.seen, x.cc, true) })
+      : th(x.ours ? "addr.st_added" : "addr.st_here", { ip }) + (x.inside ? ` · ${esc(t("addr.st_inside"))}` : "");
     return `<div class="small addr-st ok">✓ ${s}</div>`;
   }
   if (!out && (x.state === "failed" || x.state === "bad")) return `<div class="small addr-st bad">✕ ${th("addr.st_in_bad", { ip, error: err })}</div>`;
   if (x.state === "failed") return `<div class="small addr-st bad">✕ ${th("addr.st_failed", { ip, error: err })}</div>`;
-  if (x.state === "bad") return `<div class="small addr-st bad">✕ ${th("addr.st_bad", { ip, error: err })}</div>`;
+  if (x.state === "bad") return `<div class="small addr-st bad">✕ ${th(x.removed ? "addr.st_bad" : "addr.st_bad_here", { ip, error: err })}</div>${
+    privateIp(x.ip) ? `<div class="small addr-st muted">${esc(t("addr.out_inside_hint"))}</div>` : ""}`;
   return `<div class="small addr-st muted">… ${th("addr.st_checking", { ip })}</div>`;
 }
 /** состояния входящих (kind "in") или исходящих ("out") адресов — опрос обновляет их (drawAddrStatus) */
@@ -117,7 +139,7 @@ function addrStatusHtml(kind) {
   const lines = [];
   if (kind === "in") {
     // только дополнительные: IP — есть ли он на сервере (адрес и исходящий — его проверка), домен и IPv6 — как есть
-    for (const h of (SRV && SRV.extra_hosts) || []) {
+    for (const h of (SRV && srvView().extra_hosts) || []) {
       const x = (A.in || []).find((o) => o.ip === h) || (A.out || []).find((o) => o.ip === h);
       if (x) { lines.push(addrLine(x, false)); continue; }
       const ip = `<bdi dir="ltr">${esc(h)}</bdi>`;
@@ -125,7 +147,8 @@ function addrStatusHtml(kind) {
       lines.push(`<div class="small addr-st muted">${key === "addr.st_checking" ? "…" : "•"} ${th(key, { ip })}</div>`);
     }
   } else {
-    (A.out || []).forEach((x) => lines.push(addrLine(x, true)));
+    const mine = (SRV && srvView().out_hosts) || [];
+    (A.out || []).filter((x) => mine.includes(x.ip)).forEach((x) => lines.push(addrLine(x, true)));
   }
   return `<div id="addr-st-${kind}" class="addr-sts">${lines.join("")}</div>`;
 }
@@ -150,15 +173,18 @@ function outMainSees(v) {
   if (x.state === "failed") return `<span class="bad-text">${esc(t("ra.down"))}</span>`;
   return x.seen ? `<span class="ok-text">${seesHtml(x.seen, x.cc)}</span>` : "";
 }
+/** адреса выбранного протокола (С10: свои списки; в систему — адреса всех): ошибка у поля — srvField (wg.extra_hosts). Входящий
+    адрес SOCKS5 — в ссылке для Telegram и на личной странице: при его смене клиентам нужна новая ссылка, а не конфиг (Р26) */
 function srvAddrFields() {
+  const V = srvView();
   return `
-    <label class="field"><span>${esc(t("srv.in_host"))}</span><select data-field="client_host" id="s-in">${inOptions()}</select>
-      <span class="hint" id="s-in-hint">${clientHostHint(SRV.client_host)}</span>${needConfigs("w-in")}</label>
-    <label class="field"><span>${esc(t("srv.in_extra"))}</span><input type="text" data-field="extra_hosts" id="s-extra" dir="ltr" placeholder="203.0.113.20, vpn2.example.com" value="${esc((SRV.extra_hosts || []).join(", "))}">
+    <label class="field"><span>${esc(t("srv.in_host"))}</span><select data-field="${srvField("client_host")}" id="s-in">${inOptions()}</select>${needConfigs("w-in", srvProto === "socks" ? "srv.need_links" : undefined)}
+      <span class="hint" id="s-in-hint">${clientHostHint(V.client_host)}</span></label>
+    <label class="field"><span>${esc(t("srv.in_extra"))}</span><input type="text" data-field="${srvField("extra_hosts")}" id="s-extra" dir="ltr" value="${esc((V.extra_hosts || []).join(", "))}">
       <span class="hint">${esc(t("srv.in_extra_hint"))}</span>${addrStatusHtml("in")}</label>
-    <label class="field"><span>${esc(t("srv.out_host"))}</span><select data-field="out_main" id="s-out-main">${outMainOptions()}</select>
-      <span class="small" id="s-out-sees">${outMainSees(SRV.out_main || "")}</span><span class="hint">${esc(t("srv.out_host_hint"))}</span></label>
-    <label class="field"><span>${esc(t("srv.out_extra"))}</span><input type="text" data-field="out_hosts" id="s-out" dir="ltr" placeholder="198.51.100.7, 198.51.100.8" value="${esc((SRV.out_hosts || []).join(", "))}">
+    <label class="field"><span>${esc(t("srv.out_host"))}</span><select data-field="${srvField("out_main")}" id="s-out-main">${outMainOptions()}</select>
+      <span class="small" id="s-out-sees">${outMainSees(V.out_main || "")}</span></label>
+    <label class="field"><span>${esc(t("srv.out_extra"))}</span><input type="text" data-field="${srvField("out_hosts")}" id="s-out" dir="ltr" value="${esc((V.out_hosts || []).join(", "))}">
       <span class="hint">${esc(t("srv.out_extra_hint"))}</span>${addrStatusHtml("out")}</label>`;
 }
 /** Что сервер скажет перед сохранением адресов (в полосе «Сохранить»): что переедет на новый основной, что стоит на
@@ -193,7 +219,11 @@ function serverAddrsHtml() {
   }).join("");
   const outs = [{ ip: (A.system || {}).ip || "", key: "system", state: "ok", seen: (A.system || {}).seen, cc: (A.system || {}).cc },
     ...(A.out || []).filter((x) => x.state !== "bad").map((x) => ({ ...x, key: x.ip }))];
-  const mainKey = A.main || "system";
+  // основной — у протоколов он бывает разным (этап 3.1): тогда с именами тех, чей он
+  const mainPill = (key) => {
+    const ps = mainFor(key);
+    return ps.length ? ` <span class="pill">${esc(mainOf() === null ? t("ref.of_proto", { what: t("ra.main"), proto: protoNames(ps) }) : t("ra.main"))}</span>` : "";
+  };
   const outCards = (A.out || []).length ? outs.map((x) => {
     const u = (A.uses || {})[x.key] || { direct: [], direct_n: 0, exits: [] };
     const where = [];
@@ -202,12 +232,12 @@ function serverAddrsHtml() {
     if (A.own_src && x.key === A.own_src) where.push(t("ref.own_src"));
     const down = x.state === "failed";
     return `<button type="button" class="panel addr-card ${down ? "down" : ""}" data-addr-out="${esc(x.key)}">
-      <span class="addr-main"><span><b dir="ltr" class="mono">${esc(x.ip || "—")}</b>${x.key === mainKey ? ` <span class="pill">${esc(t("ra.main"))}</span>` : ""}</span>
+      <span class="addr-main"><span><b dir="ltr" class="mono">${esc(x.ip || "—")}</b>${mainPill(x.key)}</span>
         <span class="small ${down ? "bad-text" : x.state === "ok" ? "ok-text" : "muted"}"><span class="dot ${down ? "bad" : x.state === "ok" ? "ok" : ""}"></span>${down ? esc(t("ra.down")) : seesHtml(x.seen, x.cc) || esc(t("addr.checking"))}</span>
         ${where.length ? `<span class="small muted">${esc(where.join(" · "))}</span>` : ""}</span>${chev}</button>`;
   }).join("") : `<p class="muted small" style="margin:0">${esc(t("ra.out_none"))}</p>`;
   return `<section class="section" id="ra-sec">
-    <div class="section-head"><div><h2>${esc(t("ra.title"))}</h2><p class="muted small">${esc(t("ra.sub"))}</p></div></div>
+    <div class="section-head"><div><h2>${esc(t("ra.title"))}</h2></div></div>
     <div class="addr-grp small muted">${esc(t("ra.in"))}</div><div class="addr-cards">${inCards}</div>
     <div class="addr-grp small muted">${esc(t("ra.out"))}</div><div class="addr-cards">${outCards}</div>
   </section>`;
@@ -232,7 +262,7 @@ function openAddrIn(h) {
   const rows = S.clients.map((c) => {
     const cur = c.host || main, on = cur === h;
     return `<label class="check addr-row" data-q="${esc(((c.name || "") + " " + (c.ip || "")).toLowerCase())}"><input type="checkbox" data-pk="${esc(c.public_key)}" ${on ? "checked" : ""} ${isMain && on ? "disabled" : ""}>
-      <span><bdi>${esc(c.name || c.ip)}</bdi> <span class="muted small" dir="ltr">${esc(c.ip || "")}</span>${on ? "" : `<span class="small muted addr-now">${th("ra.now", { addr: `<bdi dir="ltr">${esc(cur)}</bdi>` })}</span>`}</span></label>`;
+      <span><bdi>${esc(c.name || c.ip)}</bdi> <span class="muted small" dir="ltr">${esc(c.ip || "")}</span>${on ? "" : `<span class="small muted addr-now">${th("ra.now", { addr: `<bdi dir="ltr">${esc(cur)}</bdi>` })}</span>`}<span class="field-warn" hidden>${esc(t("cl.need_config"))}</span></span></label>`;
   }).join("");
   const s = inState(h);
   const body = `<div class="addr-head"><b dir="ltr" class="mono">${esc(h)}</b>
@@ -240,11 +270,12 @@ function openAddrIn(h) {
     <p class="small muted">${th(isMain ? "ra.in_text_main" : "ra.in_text", { main: `<bdi dir="ltr">${esc(main)}</bdi>` })}</p>
     <label class="field"><span>${esc(t("ra.find"))}</span><input type="search" id="ra-q" placeholder="${esc(t("ra.find_ph"))}"></label>
     <div id="ra-rows">${rows || `<p class="muted small">${esc(t("cl.empty"))}</p>`}</div>
-    <p class="small warn-text" id="ra-note" hidden>${esc(t("ra.in_note"))}</p>
-    <p class="small muted">${esc(t("ra.in_same", { field: t("cl.host") }))}</p>`;
+    <p class="field-warn" id="ra-note" hidden>${esc(t("ra.in_note"))}</p>`;
   openModal(t("ra.in_title"), body, `<button class="btn ghost" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="ra-ok">${esc(t("btn.save"))}</button>`);
-  // кому меняется адрес — тем новый конфиг: строка, пока галочки не как были
+  // кому меняется адрес — тем новый конфиг: оранжевая строка сразу под галочкой клиента (видно в момент нажатия; 1.27.0,
+  // Р21) и общая внизу, пока галочки не как были
   $$("#ra-rows input[data-pk]").forEach((i) => i.onchange = () => {
+    i.closest(".addr-row").querySelector(".field-warn").hidden = i.checked === i.defaultChecked;
     $("#ra-note").hidden = !$$("#ra-rows input[data-pk]").some((x) => x.checked !== x.defaultChecked);
   });
   $("#ra-q").oninput = (e) => {
@@ -270,20 +301,24 @@ async function openAddrOut(key) {
   const x = key === "system" ? { ip: (A.system || {}).ip, ...(A.system || {}), state: "ok" } : (A.out || []).find((o) => o.ip === key) || { ip: key };
   const isMain = key === (P.main || "system");
   const ipOf = (a) => (a === "system" ? (A.system || {}).ip || "" : a);
-  const row = (attr, id, label, cur, onKey, extra = "") => {
+  const row = (attr, id, label, cur, onKey, extra = "", main = false, fixed = false) => {
     const on = cur === key;
-    const where = on ? th(onKey, { addr: `<bdi dir="ltr">${esc(ipOf(key))}</bdi>` }) : th("ra.now_from", { addr: `<bdi dir="ltr">${esc(ipOf(cur))}</bdi>` });
-    return `<label class="check addr-row"><input type="checkbox" ${attr}="${esc(id)}" ${on ? "checked" : ""} ${isMain && on ? "disabled" : ""}>
+    // «Напрямую» у клиентов разных протоколов — с разных адресов (этап 3.1): одним адресом место не подписать
+    const where = main ? esc(t("ra.from_main")) : on ? th(onKey, { addr: `<bdi dir="ltr">${esc(ipOf(key))}</bdi>` }) : th("ra.now_from", { addr: `<bdi dir="ltr">${esc(ipOf(cur))}</bdi>` });
+    return `<label class="check addr-row"><input type="checkbox" ${attr}="${esc(id)}" ${on ? "checked" : ""} ${fixed || (isMain && on) ? "disabled" : ""}>
       <span>${label}<span class="small muted addr-now">${where}${extra}</span></span></label>`;
   };
-  const direct = P.direct.map((p) => row("data-place", p.key, esc(tm(p.label)), p.addr, "ra.from")).join("");
+  const direct = P.direct.map((p) => row("data-place", p.key, esc(tm(p.label)), p.addr, "ra.from", "", p.mains)).join("");
   const exits = P.exits.map((u) => row("data-exit", u.id, `<bdi>${esc(u.name)}</bdi>`, u.addr, "ra.exit_from",
-    u.refs.length ? ` · ${esc(tm(u.refs))}` : "")).join("");
+    u.refs.length ? ` · ${esc(tm(u.refs))}` : "", false, u.inside)).join("");       // во внутреннюю сеть — всегда с адреса системы (#70)
   const down = x.state === "failed";
+  const ipHtml = (a) => `<bdi dir="ltr">${esc(ipOf(a))}</bdi>`;
+  const mainsHtml = mainOf() !== null ? ipHtml(P.main || "system") : ["system", ...(A.out || []).map((o) => o.ip)].filter((a) => mainFor(a).length)
+    .map((a) => `${ipHtml(a)} (${esc(protoNames(mainFor(a)))})`).join(esc(sep("list")));
   const body = `<div class="addr-head"><b dir="ltr" class="mono">${esc(x.ip || "—")}</b>
       <div class="small ${down ? "bad-text" : x.state === "ok" ? "ok-text" : "muted"}"><span class="dot ${down ? "bad" : x.state === "ok" ? "ok" : ""}"></span>${down ? esc(t("ra.down"))
         : x.state === "ok" ? th("ra.works", { sees: seesHtml(x.seen, x.cc, true) }) : esc(t("addr.checking"))}</div></div>
-    <p class="small muted">${th("ra.out_text", { main: `<bdi dir="ltr">${esc(ipOf(P.main || "system"))}</bdi>` })}</p>
+    <p class="small muted">${th("ra.out_text", { main: mainsHtml })}</p>
     <div class="addr-grp small muted">${esc(t("ra.g_direct"))}</div>
     <div id="ra-direct">${direct || `<p class="muted small">${esc(t("ra.none_direct"))}</p>`}</div>
     <div class="addr-grp small muted">${esc(t("ra.g_exits"))}</div>
@@ -310,11 +345,10 @@ function panelAddrFields() {
   const P = S.panel || {}, T = P.tls || {}, A = S.addrs || {};
   const host = (P.access !== "ssh" && T.host) || P.ip || "";
   const fell = A.own_src && A.own_now && A.own_now !== A.own_src;
-  return `<label class="field"><span>${esc(t("sy.panel_host"))}</span><input type="text" id="sy-host" data-field="tls_domain public_host" dir="ltr" autocomplete="off" spellcheck="false" value="${esc(host)}" data-orig="${esc(host)}" placeholder="203.0.113.10">
+  return `<label class="field"><span>${esc(t("sy.panel_host"))}</span><input type="text" id="sy-host" data-field="tls_domain public_host" dir="ltr" autocomplete="off" spellcheck="false" value="${esc(host)}" data-orig="${esc(host)}">
       <span class="hint">${esc(t("sy.panel_host_hint"))}</span></label>
     <label class="field"><span>${esc(t("sy.own_src"))}</span><select id="sy-own" data-field="own_src">${ownSrcOptions()}</select>
-      ${fell ? `<span class="hint warn-text">${th("sy.own_fell", { addr: `<bdi dir="ltr">${esc(A.own_now)}</bdi>` })}</span>` : ""}
-      <span class="hint">${esc(t("sy.own_src_hint"))}</span></label>
+      ${fell ? `<span class="field-warn" id="sy-own-fell">${th("sy.own_fell", { addr: `<bdi dir="ltr">${esc(A.own_now)}</bdi>` })}</span>` : ""}</label>
     <div class="actions" id="sy-addr-bar" hidden><button class="btn sm primary" id="sy-addr-save">${esc(t("btn.save"))}</button></div>`;
 }
 function bindPanelAddr() {
@@ -347,7 +381,7 @@ function bindPanelAddr() {
         }
       }
       toast(t("toast.settings_saved"));
-      refresh();
+      refreshKeep(btn);
     } catch (e) { toast(e.message, true); markField(e, $("#main")); btn.disabled = false; }
   };
   $("#sy-addr-save").onclick = () => save(false);

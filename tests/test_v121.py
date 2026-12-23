@@ -81,7 +81,7 @@ class DomainsAnyExitTest(unittest.TestCase):
         uid = self.awg()
         st = panel.store.snapshot()
         num = Store.upstream(st, uid)["num"]
-        with mock.patch.object(panel.engine, "resolve", side_effect=lambda o, s: num if o == "up:" + uid else o):
+        with mock.patch.object(panel.engine, "resolve", side_effect=lambda o, s, **k: num if o == "up:" + uid else o):
             to = panel.engine._sni_target(st, "up:" + uid)
         self.assertEqual(to, {"mark": nftgen.mark_for(num), "acct": uid})
 
@@ -90,11 +90,11 @@ class DomainsAnyExitTest(unittest.TestCase):
         self.rules("direct", ([self.lid], "up:" + uid))
         st = panel.store.snapshot()
         num = Store.upstream(st, uid)["num"]
-        with mock.patch.object(panel.engine, "resolve", side_effect=lambda o, s: num if o == "up:" + uid else o):
+        with mock.patch.object(panel.engine, "resolve", side_effect=lambda o, s, **k: num if o == "up:" + uid else o):
             gp, _ = panel.engine._policies(st)
         self.assertEqual(gp["domain"], [([self.lid], "up:" + uid)])
         # выход лёг и резерв — «напрямую», как и всё остальное: перехват не нужен до его возвращения
-        with mock.patch.object(panel.engine, "resolve", side_effect=lambda o, s: "direct" if o == "up:" + uid else o):
+        with mock.patch.object(panel.engine, "resolve", side_effect=lambda o, s, **k: "direct" if o == "up:" + uid else o):
             gp, _ = panel.engine._policies(st)
         self.assertEqual(gp["domain"], [])
 
@@ -149,7 +149,7 @@ import shutil  # noqa: E402
 import subprocess  # noqa: E402
 import textwrap  # noqa: E402
 
-from app import system  # noqa: E402
+from app import system, wginput  # noqa: E402
 from app import nftgen as _nftgen  # noqa: E402,F401
 from tests.test_v118 import func, install_sh, unsafe_block  # noqa: E402
 
@@ -178,16 +178,21 @@ class InstallerPortsTest(unittest.TestCase):
         return r
 
     def ports(self) -> str:
-        return (func("port_busy") + unsafe_block() + re.search(r"^AWG_AVOID=.*\n", install_sh(), re.M).group(0)
+        return (func("port_busy") + func("udp_busy") + unsafe_block() + re.search(r"^AWG_AVOID=.*\n", install_sh(), re.M).group(0)
                 + func("panel_port_problem") + func("awg_port_problem") + func("awg_random_problem")
                 + func("random_port"))
 
     def test_awg_port_any_but_dns(self):
         for p, want in (("1", ""), ("443", ""), ("1023", ""), ("65535", ""), ("53", "DNS on the server"),
-                        ("4000", "in use"), ("0", "from 1 to 65535"), ("x", "from 1 to 65535")):
+                        ("4000", "in use"), ("0", "from 1 to 65535"), ("x", "from 1 to 65535"),
+                        ("2222", "")):          # Н9 (этап 2.3, часть 6в): только TCP на номере — UDP-порт свободен
             with self.subTest(p=p):
                 out = self.bash(self.ports() + f'awg_port_problem "{p}"').stdout.strip()
                 self.assertIn(want, out) if want else self.assertEqual(out, "")
+
+    def test_panel_port_tcp_busy(self):
+        # Н9: панели (TCP) слушатель TCP на номере мешает, серверу AmneziaWG (UDP) — нет
+        self.assertIn("in use", self.bash(self.ports() + 'panel_port_problem 2222').stdout)
 
     def test_random_ports_are_four_digit_and_avoid_lists(self):
         body = self.ports() + 'for i in $(seq 1 300); do random_port 1000 9999 awg_random_problem; ' \
@@ -213,7 +218,7 @@ class InstallerPortsTest(unittest.TestCase):
         sh = re.search(r'^AWG_AVOID=" ([^"]*) "', install_sh(), re.M).group(1)
         self.assertEqual({int(x) for x in sh.split()}, set(system.AWG_AVOID))
         for _ in range(500):
-            p = system.random_udp_port()
+            p = wginput.pick_port(used=set())       # случайный порт нового сервера — одним выбором у всех протоколов
             self.assertTrue(1000 <= p <= 9999 and p not in system.AWG_AVOID)
 
     def test_sni_port_from_env(self):
@@ -376,7 +381,7 @@ import struct as _struct  # noqa: E402
 
 from app import config as _config, dnsproxy, nfqueue, quic, sniproxy  # noqa: E402
 from app import panel  # noqa: E402
-from app.api import backup, exits, routing, server, state  # noqa: E402
+from app.api import exits, routing, state  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # tests/panel_js.py
 import panel_js  # noqa: E402
 
@@ -595,17 +600,18 @@ class NftQuicTest(unittest.TestCase):
         self.assertIn("\t\tudp dport 443 goto o_block", t)
         self.assertNotIn("queue", t)
         self.assertNotIn("dom4", t)
-        self.assertNotIn(nftgen.DOM_MATCH, t.split("chain p_global {")[1].split("\n\t}")[0])
+        self.assertNotIn("0x80000000", t)                       # бит «фильтра по DNS» (до 1.27.0) — нигде
 
-    def test_quic_and_filter(self):
-        t = self.gen(quic=True, dom_filter=True)
+    def test_quic(self):
+        """С очередью QUIC — всем клиентам с правилами по доменам (фильтр по DNS, сужавший это до адресов из ответов
+        DNS, убран в 1.27.0)."""
+        t = self.gen(quic=True)
         self.assertIn(f"queue num {_config.QUIC_QUEUE} bypass", t)
-        # набор — в своей таблице (Л8.09): здесь проверка бита, который она ставит
-        self.assertIn(f"ip saddr != @q_skip {nftgen.DOM_MATCH}queue", t)
+        self.assertIn("ip saddr != @q_skip queue", t)
         self.assertIn("elements = { 10.8.1.5 }", t)                    # у клиента своя политика без доменов
-        self.assertIn(f"{nftgen.DOM_MATCH}udp dport 443 meta mark != {_config.QUIC_PASS_MARK:#x} goto o_block", t)
-        self.assertIn(f"{nftgen.DOM_MATCH}tcp dport {{ 80, 443 }} ct state new meta mark set", t)
-        self.assertNotIn("set dom4", t)
+        self.assertIn(f"\t\tudp dport 443 meta mark != {_config.QUIC_PASS_MARK:#x} goto o_block", t)
+        self.assertIn("\t\ttcp dport { 80, 443 } ct state new meta mark set", t)
+        self.assertNotIn("dom4", t)
         self.assertIn(f"ct mark set meta mark | {_config.QUIC_CT_BIT:#x} accept", t)
         pre = t.split("chain c_prerouting {")[1].split("\n\t}")[0]          # между ними — закрытое клиентам (Т1)
         self.assertLess(pre.index("ip daddr @local4 return"), pre.index("\t\tudp dport 443 meta mark"))
@@ -613,13 +619,13 @@ class NftQuicTest(unittest.TestCase):
 
     @unittest.skipUnless(os.geteuid() == 0 and shutil.which("nft") and shutil.which("unshare"), "нужны root и nft")
     def test_nft_accepts(self):
-        for kw in ({}, {"dom_filter": True}, {"quic": True, "dom_filter": True}, {"quic": True}):
+        for kw in ({}, {"quic": True}):
             text = self.gen(**kw).replace(f"queue num {_config.QUIC_QUEUE} bypass", "accept")  # nft_queue есть не везде
             r = subprocess.run(["unshare", "-n", "nft", "-c", "-f", "-"], input=text, capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, (kw, r.stderr))
 
 
-# ------------------------------------------------------------------ DNS через выход правила, фильтр по DNS
+# ------------------------------------------------------------------ DNS через выход правила
 def dns_answer(name, ips, ttl=60, cname=None):
     q = b"".join(bytes([len(x)]) + x.encode() for x in name.split(".")) + b"\0"
     msg = _struct.pack("!6H", 7, 0x8180, 1, len(ips) + (1 if cname else 0), 0, 0) + q + _struct.pack("!HH", 1, 1)
@@ -632,7 +638,7 @@ def dns_answer(name, ips, ttl=60, cname=None):
 
 
 class DnsDomainTest(unittest.TestCase):
-    def proxy(self, with_set=False):
+    def proxy(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         lp = os.path.join(d, "yt.domains")
@@ -643,21 +649,20 @@ class DnsDomainTest(unittest.TestCase):
             _json.dump({"listen": "127.0.0.1", "default": {"mark": 0, "tcp": False}, "routes": {},
                         "dom": {"lists": {"yt": lp}, "clients": {"10.8.1.9": "p_1"},
                                 "policies": {"p_global": [[["yt"], {"mark": 0x2003, "tcp": False}]],
-                                             "p_1": [[["yt"], None]]},
-                                "set": ["awgr", "dom4"] if with_set else None}}, f)
+                                             "p_1": [[["yt"], None]]}}}, f)
         return dnsproxy.Proxy(conf)
 
     def test_rule_route(self):
         p = self.proxy()
-        self.assertEqual(p.domain_route("10.8.1.2", "rr3---sn-x.googlevideo.com."), ({"mark": 0x2003, "tcp": False}, (), True))
+        self.assertEqual(p.domain_route("10.8.1.2", "rr3---sn-x.googlevideo.com."), ({"mark": 0x2003, "tcp": False}, ()))
         self.assertIsNone(p.domain_route("10.8.1.2", "example.com."))
-        self.assertEqual(p.domain_route("10.8.1.9", "youtube.com."), (None, (), True))   # блок / выход не работает
+        self.assertEqual(p.domain_route("10.8.1.9", "youtube.com."), (None, ()))   # блок / выход не работает
 
     def test_resolve_goes_through_rule_exit(self):
         p = self.proxy()
         seen = []
 
-        async def fake(query, q, route, servers=(), fallback=True):
+        async def fake(query, q, route, servers=(), ip=""):
             seen.append(route)
             return b"\0\0" + query[2:]
         p._resolve = fake
@@ -671,26 +676,6 @@ class DnsDomainTest(unittest.TestCase):
         a = dns_answer("youtube.com", ["142.250.1.1", "142.250.1.2"], ttl=20, cname="y.googlevideo.com")
         self.assertEqual(dnsproxy.answer_v4(a), [("142.250.1.1", 20), ("142.250.1.2", 20)])
 
-    def test_remember_and_resync(self):
-        p = self.proxy(with_set=True)
-        calls = []
-        loop = asyncio.new_event_loop()
-        self.addCleanup(loop.close)
-
-        async def go():
-            with mock.patch.object(dnsproxy.subprocess, "run", side_effect=lambda c, **k: calls.append((c, k.get("input")))
-                                   or subprocess.CompletedProcess(c, 0, "", "")):
-                p.remember(dns_answer("youtube.com", ["142.250.1.1"], ttl=20))
-                p.remember(dns_answer("youtube.com", ["142.250.1.1"], ttl=20))   # уже в наборе — не повторяем
-                await asyncio.sleep(dnsproxy.SET_FLUSH + 0.1)
-                p.resync()                                                        # таблица пересоздана
-                await asyncio.sleep(dnsproxy.SET_FLUSH + 0.1)
-        loop.run_until_complete(go())
-        self.assertEqual(len(calls), 2)
-        self.assertEqual(calls[0][0], ["nft", "-f", "-"])                        # одна транзакция на пачку (Е2)
-        self.assertIn(f"add element ip awgr dom4 {{ 142.250.1.1 timeout {dnsproxy.SET_MIN}s }}", calls[0][1])
-        self.assertIn("142.250.1.1 timeout", calls[1][1])
-
 
 class EngineDomainDnsTest(DomainsAnyExitTest):
     def test_dns_domains_and_quic_marks(self):
@@ -698,28 +683,15 @@ class EngineDomainDnsTest(DomainsAnyExitTest):
         self.rules("direct", ([self.lid], "up:" + uid), ([self.lid], "block"))
         st = panel.store.snapshot()
         num = Store.upstream(st, uid)["num"]
-        with mock.patch.object(panel.engine, "resolve", side_effect=lambda o, s: num if o == "up:" + uid else o):
-            d = panel.engine.dns_domains(st, with_set=False)
-            # «блок» (путь None) — и без набора: по нему dnsproxy.py не спрашивает такие имена у местного DNS
-            # «напрямую» (второй круг проверки 1.22.0)
+        with mock.patch.object(panel.engine, "resolve", side_effect=lambda o, s, **k: num if o == "up:" + uid else o):
+            d = panel.engine.dns_domains(st)
+            # «блок» (путь None): dnsproxy.py должен знать, что имя — из правила (записи HTTPS и SVCB — «нет»)
             self.assertEqual(d["policies"]["p_global"], [[[self.lid], {"mark": nftgen.mark_for(num), "tcp": False}],
                                                         [[self.lid], None]])
-            self.assertIsNone(d["set"])
-            d = panel.engine.dns_domains(st, with_set=True)
-            self.assertEqual(d["policies"]["p_global"][1], [[self.lid], None])     # блок — и в набор
-            self.assertEqual(d["set"], [nftgen.DOM_TABLE, nftgen.DOM_SET])
+            self.assertNotIn("set", d)
             self.assertEqual(panel.engine._quic_mark(st, "up:" + uid), nftgen.mark_for(num))
         self.assertEqual(panel.engine._quic_mark(st, "direct"), _config.QUIC_DIRECT_MARK)
         self.assertEqual(panel.engine._quic_mark(st, "block"), _config.MARK_BLOCK)
-
-    def test_dom_filter_setting(self):
-        server.put_server(Req({"dom_filter": True}))
-        self.addCleanup(panel.store.mutate, lambda st: st["settings"].pop("dom_filter", None))
-        st = panel.store.snapshot()
-        self.assertTrue(st["settings"]["dom_filter"])
-        self.assertTrue(server.get_server(None)["dom_filter"])
-        self.assertFalse(panel.engine.dom_filter(st))                  # без DNS на сервере фильтра нет
-        self.assertTrue(backup.clean_backup_state(panel.store.snapshot(texts=True))["settings"]["dom_filter"])
 
     def test_apply_falls_back_without_queue(self):
         """Ядро без nft_queue: набор правил с очередью не применился — применяется без неё, и QUIC у этих
@@ -740,7 +712,7 @@ class EngineDomainDnsTest(DomainsAnyExitTest):
         st = panel.store.snapshot()
         num = Store.upstream(st, uid)["num"]
         with mock.patch.object(e._fake, "ns", side_effect=ns), \
-                mock.patch.object(e, "resolve", side_effect=lambda o, s: num if o == "up:" + uid else o), \
+                mock.patch.object(e, "resolve", side_effect=lambda o, s, **k: num if o == "up:" + uid else o), \
                 mock.patch.object(e, "_sync_sni", return_value=_config.SNI_PROXY_PORT), \
                 mock.patch.object(e, "_watch_server", return_value=False):
             e._quic_nft, e.applied_hash = None, None

@@ -29,7 +29,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from .. import awgconf, config, nftgen, srcaddr, system
+from .. import awgconf, config, nftgen, protos, srcaddr, system
 from ..i18n import Msg
 from .common import APP_DIR, log
 
@@ -204,12 +204,13 @@ class AddrsMixin:
         конфигах — только если он оттуда же: иначе это адрес сервера (адрес системы, внешний адрес облака) или прежний
         IP, и добавлять его в систему нельзя — в облаках с внешним адресом снаружи (AWS, Oracle, Yandex Cloud) панель
         ставила его на интерфейс при каждом запуске и писала «не работает» (проверка 1.25.0, А2)."""
-        s = st.get("settings") or {}
         out = []
-        for h in s.get("extra_hosts") or []:
-            a = srcaddr.ipv4(h) if isinstance(h, str) else None
-            if a and a == h and srcaddr.usable(a) and a not in out:
-                out.append(a)
+        # у каждого протокола свои дополнительные входящие (1.27.0, С10); в систему — адреса всех списков
+        for p in protos.PROTOS:
+            for h in protos.get(st, p, "extra_hosts") or []:
+                a = srcaddr.ipv4(h) if isinstance(h, str) else None
+                if a and a == h and srcaddr.usable(a) and a not in out:
+                    out.append(a)
         return out
 
     def addr_rt(self) -> dict[str, dict]:
@@ -266,8 +267,9 @@ class AddrsMixin:
             r["boot"] = boot
             changed = True
         rt = self.addr_rt()
-        for ip in list(rt):
-            if ip not in out_ips and ip not in in_ips:
+        for ip, x in list(rt.items()):
+            # убран из списка; или был входящим, который на сервере без проверки (ниже), а теперь исходящий — проверить с начала
+            if (ip not in out_ips and ip not in in_ips) or (ip in out_ips and (x.get("face") or x.get("inside"))):
                 rt.pop(ip, None)
         for ip in [ip for ip in r["last"] if ip not in out_ips and ip not in in_ips]:
             r["last"].pop(ip)                   # адрес убрали из списка: его прежнее состояние больше не нужно
@@ -281,9 +283,16 @@ class AddrsMixin:
         faces_pending = (getattr(self, "public_v4", None) is None and getattr(self, "public_v4_state", None) != "failed") \
             or any((rt.get(a) or {}).get("state") in (None, "checking") for a in out_ips)
         self._addr_restore(out_ips + in_ips, host)
+        # внутренний адрес (сеть провайдера), который на сервере и без панели: в интернет с него не выйти, и проверка интернетом звала его
+        # «нет на сервере», а клиенты из этой сети через него работают (#70, Н10). Пропал — ставить его на интерфейс интернета незачем
+        self._addr_inside = {ip for ip in host if srcaddr.private(ip) and ip not in r["ours"]}
         want, held = [], set()
         for ip in out_ips + in_ips:
             st_ = (rt.get(ip) or {}).get("state")
+            if ip in in_ips and (ip in self._addr_inside or (ip not in host and (rt.get(ip) or {}).get("inside"))):
+                rt[ip] = {"state": "ok" if ip in host else "failed", "error": None if ip in host else Msg("addr.gone"),
+                          "at": time.time(), "inside": True}
+                continue
             if ip in in_ips and ip not in host and ip in faces:
                 rt[ip] = {"state": "ok", "seen": ip, "at": time.time(), "face": True}
                 continue
@@ -303,6 +312,7 @@ class AddrsMixin:
             want.append(ip)
         for ip in want:
             if ip in host:
+                (rt.get(ip) or {}).pop("removed", None)
                 if ip in r["ours"] and host[ip]["dev"] != r["ours"][ip]:
                     r["ours"].pop(ip)       # на другом интерфейсе — не наш
                     changed = True
@@ -329,6 +339,8 @@ class AddrsMixin:
             if ip not in keep:
                 self._addr_del(ip, dev)
                 r["ours"].pop(ip)
+                if ip in rt:
+                    rt[ip]["removed"] = True    # «убран из системы» — только про тот, который панель и правда убрала (#70, Н9)
                 changed = True
         if changed:
             self._addr_save()
@@ -480,7 +492,7 @@ class AddrsMixin:
             x["state"] = "bad"
             self._addr_last(ip, None)
             if not x.pop("retry", False):
-                self.event("warn", Msg("ev.addr_bad", addr=ip, error=err))
+                self.event("warn", Msg("ev.addr_bad" if ip in r["ours"] else "ev.addr_bad_here", addr=ip, error=err))
             self.addrs_wake()
             return
         if x.get("state") == "ok" and x["fails"] < ADDR_FAILS:
@@ -503,7 +515,7 @@ class AddrsMixin:
             self._sync_addr_routes(t, slots, {}, add_only=False)
             return
         infra: dict[int, dict] = {}
-        if t.kind == "container":
+        if t.kind in ("container", "router"):
             for k, n in self._sync_addr_nets(t, st).items():
                 infra[k] = {"ip": n["ip"], "dev": n["dev"], "gw": n["gw"], "nat": "masq"}
         else:
@@ -582,20 +594,26 @@ class AddrsMixin:
         def one(ip: str) -> dict:
             x = rt.get(ip) or {}
             return {"ip": ip, "state": x.get("state") or "checking", "seen": x.get("seen"), "cc": x.get("cc"),
-                    "error": x.get("error"), "ours": ip in own}
+                    "error": x.get("error"), "ours": ip in own, "removed": bool(x.get("removed")),
+                    "inside": ip in (getattr(self, "_addr_inside", None) or ())}
         uses: dict[str, dict] = {}
         if srcaddr.out_hosts(st):
-            for _, o, f, label in srcaddr.places(st):
-                u = uses.setdefault(srcaddr.addr_of(st, o[f]), {"direct": [], "direct_n": 0, "exits": []})
-                u["direct_n"] += 1
-                if len(u["direct"]) < 4:
-                    u["direct"].append(label)
+            for key, o, f, label in srcaddr.places(st):
+                # просто «Напрямую» в общем месте — с основного адреса каждого протокола: место стоит на всех этих адресах
+                for at in srcaddr.place_addrs(st, key, o[f], self.proto_of):
+                    u = uses.setdefault(at, {"direct": [], "direct_n": 0, "exits": []})
+                    u["direct_n"] += 1
+                    if len(u["direct"]) < 4:
+                        u["direct"].append(label)
             for x in st["upstreams"]:
-                uses.setdefault(srcaddr.bind_of(st, x), {"direct": [], "direct_n": 0, "exits": []})["exits"].append(
-                    x["name"])
+                if self.reverse(x):
+                    continue            # сам никуда не подключается: звонит его сервер (Щ4.01)
+                at = self.exit_addr(st, x)
+                uses.setdefault(at, {"direct": [], "direct_n": 0, "exits": []})["exits"].append(x["name"])
         return {"system": {"ip": self.system_v4(), "seen": getattr(self, "public_v4", None),
                            "cc": getattr(self, "public_cc", None)},
-                "main": srcaddr.main(st), "own_src": (st.get("settings") or {}).get("own_src") or "",
+                # основной — у каждого протокола свой (Ч2б.03): «Напрямую» в выборе выхода — адрес тех, чьё это место
+                "main": srcaddr.main(st), "mains": {p: srcaddr.main(st, p) for p in protos.PROTOS}, "own_src": (st.get("settings") or {}).get("own_src") or "",
                 "own_now": srcnet_source(self, st),
                 "out": [one(ip) for ip in srcaddr.out_hosts(st)],
                 "in": [one(ip) for ip in self.inbound_ips(st) if ip not in srcaddr.out_hosts(st)], "uses": uses}
@@ -609,7 +627,7 @@ class AddrsMixin:
         сам ставит правило подмены адреса отправителя), подключается без перезапуска контейнера. Подключение сменило
         маршрут по умолчанию контейнера (Docker выбрал нашу сеть основной) — отключить, адрес «не работает»: иначе всё
         «Напрямую» молча пошло бы с этого адреса. Ненужные сети панели отключаются и удаляются."""
-        if t.kind != "container" or config.DRY_RUN or not os.path.exists(config.DOCKER_SOCK):
+        if t.kind not in ("container", "router") or config.DRY_RUN or not os.path.exists(config.DOCKER_SOCK):
             return {}
         slots = {ip: k for ip, k in self.addr_slots(st).items() if self.addr_state(ip) != "bad"}
         key = (t.key, tuple(sorted(slots.items())))

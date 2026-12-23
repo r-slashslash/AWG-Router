@@ -5,8 +5,8 @@ import ipaddress
 import re
 import socket
 
-from .. import (awgconf, checks, countries, domains, lists)
-from ..checks import bad
+from .. import (awgconf, checks, domains, lists, protos, srcaddr)
+from ..checks import bad, field
 from ..i18n import Msg
 from ..panel import (app, engine, store)
 from ..store import TEXT_KINDS, Store, new_id
@@ -37,7 +37,7 @@ def forget_lists(gone: list[str]) -> None:
 def mutate_paths(fn):
     """store.mutate для ручных правок выхода или адреса (правила, «По умолчанию», клиент): соединения, чей путь от этого
     стал другим, оборвутся, когда встанут новые правила (Engine.note_change, 1.25.0). → (результат fn, есть ли такие —
-    тогда браузер скажет «Открытые соединения переподключатся по новому пути»)."""
+    тогда браузер скажет «Открытые соединения оборвутся»)."""
     old = store.snapshot()
     res = store.mutate(fn)
     return res, engine.note_change(old, store.snapshot())
@@ -63,11 +63,55 @@ def put_routing(req):
             st["routing"]["balance"] = bal
         if strict:
             st["routing"]["strict"] = True
+        put_routes(st, body.get("protos"))
+        # «Напрямую» с основного адреса — «direct»: основной у тех, кто этой записи следует (кто именно — видно только теперь)
+        st["routing"]["default"] = srcaddr.fold(st, st["routing"]["default"], protos.followers(st))
         return drop_unused_lists(st, before - rule_lists(st["routing"]["rules"]))
     gone, changed = mutate_paths(fn)
     forget_lists(gone)
     engine.trigger()
     return {"ok": True, **reconnect(changed)}
+
+
+def put_routes(st: dict, v) -> None:
+    """«По умолчанию» остальных протоколов (этап 3.1, Р16) из запроса: {протокол: {"default", "balance"?} | null — снова туда же,
+    куда AmneziaWG}. Протокол не назван — как есть. Ошибка — у поля default_<протокол>."""
+    if v is None:
+        return
+    if not isinstance(v, dict) or any(p not in protos.PROTOS or p == "awg" for p in v):
+        bad("err.bad_value")
+    for p, r in v.items():
+        if r is None:
+            protos.drop_route(st, p)
+            continue
+        with field(f"default_{p}"):
+            rec = checks.route(st, r, p)
+        protos.set_route(st, p, rec["default"], rec.get("balance"))
+
+
+def set_defaults(st: dict, out: str, on: list[str], shown) -> None:
+    """«По умолчанию» — выход out у протоколов on из показанных shown (окно выхода, бот); у показанного, но снятого, чьё «По
+    умолчанию» — этот выход, — «Напрямую». Запись AmneziaWG — и у тех, кто ей следует: показанный и не отмеченный получает свою
+    с прежним выходом, иначе сменился бы вместе с ней. Показан один (или ни одного) и своей записи у него нет — меняется запись
+    AmneziaWG: и у выключенных, которых отдельно не настраивали. Балансировка у отмеченного выключается (её выходы остаются)."""
+    if len(shown) < 2 and (not shown or protos.own_route(st, shown[0]) is None):
+        shown, on = ["awg"], ["awg"] if on else []
+    want = {}
+    for p in shown:
+        r = protos.route(st, p)
+        if p in on:
+            b = r.get("balance")
+            want[p] = (out, {**b, "on": False} if b else None)
+        elif r["default"] == out and not (r.get("balance") or {}).get("on"):
+            want[p] = ("direct", r.get("balance"))
+    if "awg" in want:
+        for p in protos.followers(st):
+            if p != "awg" and p in shown and want.get(p) != want["awg"]:
+                r = protos.route(st, p)
+                protos.set_route(st, p, *want.get(p, (r["default"], r.get("balance") and dict(r["balance"]))))
+    for p, (d, b) in want.items():
+        if p == "awg" or protos.own_route(st, p) is not None or want.get("awg") != (d, b):
+            protos.set_route(st, p, d, b)
 
 
 def keep_quota_marks(old_rules, rules: list[dict]) -> None:
@@ -90,8 +134,14 @@ def trace(req):
     return trace_target(body.get("client") or None, str(body.get("ip", "")).strip())
 
 
+def any_of(client: str) -> bool:
+    """«@wg» — «Любой клиент WireGuard» в «Проверке маршрута» (этап 3.1, Р17)."""
+    return client[:1] == "@" and client[1:] in protos.PROTOS
+
+
 def trace_target(client: str | None, ip: str) -> dict:
-    """Куда пойдёт трафик до IP или домена (из панели и из Telegram)."""
+    """Куда пойдёт трафик до IP или домена (из панели и из Telegram). client — ключ клиента, «@wg» — любой клиент протокола,
+    None — любой клиент AmneziaWG."""
     if ":" in ip:
         try:
             ipaddress.IPv6Address(ip.strip("[]").split("/", 1)[0])
@@ -104,7 +154,7 @@ def trace_target(client: str | None, ip: str) -> dict:
             # как разберёт имя DNS клиента — через его выход (resolve_name), а не DNS провайдера хоста
             if not checks.HOSTNAME_RE.fullmatch(ip.lower().rstrip(".")):
                 raise ValueError(ip)            # не имя в интернете (localhost и т. п.) — как раньше
-            resolved, via = engine.resolve_name(client if client and awgconf.KEY_RE.match(client) else None, ip)
+            resolved, via = engine.resolve_name(client if client and (awgconf.KEY_RE.match(client) or any_of(client)) else None, ip)
         except Exception:  # noqa: BLE001  — выхода нет, блок, демо: резолвер панели, как раньше
             try:
                 infos = socket.getaddrinfo(ip, None, socket.AF_INET)
@@ -157,6 +207,11 @@ def _needs_net(l: dict) -> bool:
     return l["kind"] == "domains" and bool(domains.split_source(l.get("source") or store.list_text(l["id"]))[0])
 
 
+def _sites(lid: str) -> tuple:
+    """Собранный список: что в нём сейчас."""
+    return lists.load_cidrs(lid), domains.load(lid)
+
+
 def refresh_now_or_bg(lid: str) -> dict | None:
     l = Store.lst(store.snapshot(), lid)
     if l and _needs_net(l):
@@ -202,61 +257,6 @@ def add_list(req):
     return {"id": lid, **(refresh_now_or_bg(lid) or {})}
 
 
-# что остаётся у правила страны при повторном «Применить для …»: имя, ограничения скорости, месячный лимит и его отметки
-KEEP_ON_APPLY = ("id", "comment", "quota", "quota_action", "quota_hit", "quota_warned", "rate_down", "rate_up")
-
-
-@app.post("/api/country-preset")
-def country_preset(req):
-    """Готовое правило страны (countries.PRESETS): список страны по адресам и список её доменов — готовые или новые;
-    с apply — ещё и два правила «Напрямую» в конце общих: по доменам со своим DNS страны и по адресам («Применить
-    для …»), и запасной DNS для «Напрямую» — DNS страны. Повторное нажатие (1.25.0, владелец 2026-11-27) снова делает
-    правила страны такими, как при первом. Без apply — только списки."""
-    body = req.json()
-    p = countries.preset(body.get("cc"))
-    if not p:
-        bad("err.bad_value")
-    cc = str(body["cc"]).lower()
-    want = domains.parse(countries.zones_text(cc))
-    st0 = store.snapshot()
-    same = next((l["id"] for l in st0["lists"] if l["kind"] == "domains"
-                 and domains.parse(domains.split_source(store.list_text(l["id"]))[1]) == want), None)
-    name = " ".join(p["zones"])[:40]          # «.ru .su .рф»: в выборе списка не спутать со страной «Россия»
-
-    def fn(st):
-        made = []
-        if not Store.lst(st, cc):
-            st["lists"].append({"id": cc, **checks.list_fields({"kind": "country", "source": cc})})
-            made.append(cc)
-        dom = same if same and Store.lst(st, same) else None
-        if not dom:
-            dom = new_id("l")
-            st["lists"].append({"id": dom, **checks.list_fields(
-                {"kind": "domains", "source": countries.zones_text(cc), "name": name})})
-            made.append(dom)
-        if body.get("apply"):
-            r = st["routing"]
-            # и повторное нажатие (владелец 2026-11-27): правила страны — снова такие, как делает кнопка: «Напрямую»,
-            # включены, у правила доменов — нынешний DNS страны, в конце общих (как при первом нажатии). Ограничения
-            # скорости, месячный лимит и имя, добавленные человеком, остаются; балансировка уходит — у «Напрямую» её нет.
-            # Другие правила с тем же единственным списком убираются: раньше в списке они перехватывали бы сайты страны
-            def country_rule(lists: list, extra: dict) -> dict:
-                old = next((x for x in r["rules"] if x["lists"] == lists), None) or {}
-                keep = {k: old[k] for k in KEEP_ON_APPLY if k in old}
-                return {"comment": "", **keep, "lists": lists, "outbound": "direct", "enabled": True, **extra}
-            mine = [country_rule([dom], {"dns": list(p["dns"])}), country_rule([cc], {})]
-            r["rules"] = checks.rules(st, [x for x in r["rules"] if x["lists"] not in ([dom], [cc])] + mine)
-            # и запасной DNS для «Напрямую» — DNS этой страны, включён (1.25.0, владелец 2026-11-26: заменяет вписанный)
-            st["settings"].update(fallback_dns=list(p["dns"]), fallback_dns_on=True)
-        return {"country": cc, "domains": dom, "made": made}
-    out, changed = mutate_paths(fn)
-    out = {**out, **reconnect(changed)}
-    for lid in out["made"]:          # новые списки — окно правила удалит их, если правило так и не сохранят
-        refresh_now_or_bg(lid)
-    engine.trigger()
-    return out
-
-
 @app.put("/api/lists/{lid}")
 def edit_list(req, lid):
     body = req.json()
@@ -275,7 +275,10 @@ def edit_list(req, lid):
             d["source"] = l["source"]  # страну у существующего списка не меняем
         l.update(d)
     store.mutate(fn)
-    return refresh_now_or_bg(lid)
+    was = _sites(lid)
+    out = refresh_now_or_bg(lid)
+    # сайты в списке правила сменились: открытые соединения к ним оборвёт проход (Engine._run_drops, Щ4.10)
+    return {**(out or {}), **reconnect(bool(Store.list_refs(store.snapshot(), lid)) and was != _sites(lid))}
 
 
 @app.delete("/api/lists/{lid}")
