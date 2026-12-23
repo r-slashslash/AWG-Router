@@ -1,0 +1,42 @@
+# ВРЕМЕННЫЙ стенд этапа 3.2, часть 3б (ветка audit-tmp-32d-kern): скорость клиента из двух устройств на старых ядрах — счётчик очереди у ядра
+# (tcread), «tc class change» на ходу, tests/shaping_e2e.py целиком. Удалить с веткой.
+name: audit-32d-kern
+on:
+  push:
+    branches: [audit-tmp-32d-kern]
+permissions:
+  contents: read
+jobs:
+  speed:
+    strategy:
+      fail-fast: false
+      matrix:
+        vm: [focal, bullseye, jammy, bookworm, noble, trixie]
+    name: speed ${{ matrix.vm }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Boot
+        run: bash audit/kern/boot.sh ${{ matrix.vm }}
+      - name: The panel's image as a folder, with the code and the tools
+        run: |
+          docker build -q -t s32d .
+          mkdir root; id=$(docker create s32d); docker export "$id" | sudo tar -x -C root; docker rm "$id" >/dev/null
+          python3 -m pip install -q --target py pyroute2==0.9.7
+          sudo mkdir -p root/w; sudo cp -r app tests py root/w/
+      - name: In the old system
+        run: |
+          S="ssh -i key -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ServerAliveInterval=15 root@127.0.0.1"
+          sudo tar -C root -cf - . | $S 'mkdir -p /r; tar -C /r -xf -'
+          $S bash -s <<'V'
+          . /etc/os-release; echo "$PRETTY_NAME, $(uname -r)"
+          case $ID in ubuntu) for i in 1 2 3; do apt-get -o DPkg::Lock::Timeout=300 update -qq && break; sleep 10; done
+            DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null 2>&1 || echo "no modules-extra";; esac
+          for m in veth ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall sch_netem sch_ingress; do modprobe $m 2>/dev/null || echo "no module $m"; done
+          mount --bind /dev /r/dev; mount -t proc proc /r/proc; mount -t sysfs sys /r/sys; mkdir -p /r/run /r/var/run/netns
+          rc=0
+          chroot /r sh -c 'cd /w && tc -V && python3 -V && python3 -m unittest -v tests.test_v127_s32d.KernelTest' 2>&1 | tail -15; [ ${PIPESTATUS[0]} = 0 ] || rc=1
+          chroot /r sh -c 'cd /w && PYTHONPATH=py:. python3 tests/shaping_e2e.py' 2>&1 | tail -90; [ ${PIPESTATUS[0]} = 0 ] || rc=1
+          exit $rc
+          V
