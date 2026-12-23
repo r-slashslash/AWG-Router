@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   page:     # страница и загрузка разом: остаётся ли загрузка в окне, с которым её застала теснота, — на ядрах, которые у людей
-    if: contains(github.event.head_commit.message, 'page:')
+    if: contains(github.event.head_commit.message, 'page:') || contains(github.event.head_commit.message, 'unit:')
     strategy:
       fail-fast: false
       matrix:
@@ -27,18 +27,19 @@ jobs:
           mkdir root; id=$(docker create eh-old); docker export "$id" | sudo tar -x -C root; docker rm "$id" >/dev/null
           H=root/home/claude; sudo mkdir -p $H/sb $H/wt $H/wt0 $H/st-r2-mem/audit/s31
           sudo gcc -O2 -static -o $H/sb/wire audit/eh/old/wire.c; sudo gcc -O2 -static -o $H/sb/nt audit/s31/nt.c
-          sudo cp -r app tests $H/wt/; git fetch -q --depth 1 origin f90dc64fab16af72e7215f9c3935c2cbdc54fe54; git archive FETCH_HEAD app | sudo tar -x -C $H/wt0
+          sudo cp -r app tests install.sh router.sh start.sh Dockerfile docker-compose*.yml CHANGELOG.md README*.md docs release-notes tools awg-server $H/wt/ || true; git fetch -q --depth 1 origin f90dc64fab16af72e7215f9c3935c2cbdc54fe54; git archive FETCH_HEAD app | sudo tar -x -C $H/wt0
           sudo cp audit/s31/newrun.py $H/st-r2-mem/audit/s31/; sudo cp audit/eh/old/mem1.py root/root/
       - name: In the old system
         run: |
           S="ssh -i key -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ServerAliveInterval=15 root@127.0.0.1"
           sudo tar -C root -cf - . | $S 'mkdir -p /r; tar -C /r -xf -'
-          $S bash -s <<'V'
+          $S ONLY=${{ contains(github.event.head_commit.message, 'unit:') && 'unit' || 'all' }} bash -s <<'V'
           . /etc/os-release; echo "$PRETTY_NAME, $(uname -r)"
           modprobe -a tun tcp_bbr nft_tproxy nft_socket veth || true
           mount --bind /dev /r/dev; mount -t proc proc /r/proc; mount -t sysfs sys /r/sys
           go() { chroot /r env PMS=$1 REP=${4:-8} python3 -c "import os; os.chdir('/home/claude'); os.execvp('python3', ['python3', '/root/mem1.py', '$2', '$3'])" 2>&1 | tail -1; }
           mkdir -p /r/usr/share; chroot /r env DATA_DIR=/tmp python3 -c "import os; os.chdir('/home/claude/wt'); os.execvp('python3', ['python3', '-m', 'unittest', '-v', 'tests.test_v127_s32a.WindowTest', 'tests.test_v127_s32a.SeenTest'])" 2>&1 | tail -12
+          [ "$ONLY" = unit ] && exit 0
           for r in 1 2 3; do for p in 20 75; do for c in wt wt0; do go $p $c with:30; done; done; done
           for r in 1 2; do for p in 20 75; do for c in wt wt0; do go $p $c late:40; done; done; done
           V
