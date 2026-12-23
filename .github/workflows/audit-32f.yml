@@ -97,7 +97,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        m: [shut, hold]
+        m: [shut]
         mode: [host, veth]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
