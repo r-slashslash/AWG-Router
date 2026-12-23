@@ -1140,10 +1140,13 @@ class Device:
             nx(self.ns, "ip", "link", "add", self.dev, "type", "wireguard")
         else:
             log = open(f"/tmp/{self.dev}.log", "w")
+            sock = f"/var/run/amneziawg/{self.dev}.sock"        # от прежнего устройства с тем же номером (убито силой): «готов» раньше времени
+            if os.path.exists(sock):
+                os.unlink(sock)
             self.procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{self.ns}", "--", "amneziawg-go", "-f", self.dev],
                                                stdout=log, stderr=log))
             for _ in range(50):
-                if os.path.exists(f"/var/run/amneziawg/{self.dev}.sock"):
+                if os.path.exists(sock):
                     break
                 time.sleep(0.1)
         with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False) as f:
