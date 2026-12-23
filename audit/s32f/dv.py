@@ -847,6 +847,39 @@ def restarts():
                 d.kick(False)
 
 
+def cold():
+    """Как после перезагрузки сервера: панели нет, правил панели нет, серверы запускаются сами — с файлом «до панели». Потом панель."""
+    devs = T.iv + T.bo + T.gl
+    for d in devs:
+        if d.proto != "socks":
+            d.kick()
+    t0 = time.time()
+    sh("docker", "stop", "-t", "15", "awg-router", timeout=60)
+    if MODE == "host":
+        sh("systemctl", "stop", "awg-quick@awg0", "awg-router-wg", timeout=120)
+        for x in ("ip awgr", "ip6 awgr6", "inet awgr_out"):
+            sh("nft", "delete", "table", *x.split(), check=False)
+        sh("systemctl", "start", "awg-quick@awg0", "awg-router-wg", timeout=120)
+        note(f"the table the servers put themselves: {sh('nft', 'list', 'chain', 'ip', 'awgr', 'c_prerouting', check=False).stdout.count('awgr-hold-rules')}")
+    else:
+        for c in ("awg-router-net", "amnezia-awg2", "awg-router-wg"):
+            sh("docker", "restart", "-t", "3", c, timeout=60)
+    t1 = time.time()
+    time.sleep(15)
+    hs = [d.hs() > t1 - 1 for d in devs if d.proto != "socks"]
+    v = bad(T.iv, W_(), t1) + bad(T.bo, W_(), t1) + bad(T.gl, W_(), t1)
+    res(not v, "the servers run without the panel and its rules: a client with an exit of its own or Block gets nowhere from any device",
+        f"handshakes {sum(hs)} of {len(hs)}; past {len(v)} {tally(v)[:300]}")
+    sh("docker", "start", "awg-router")
+    ok = settle(T.iv, E1, 150)
+    time.sleep(5)
+    v = bad(T.iv, E1, t0) + bad(T.bo, NONE, t0) + (bad(T.gl, GL, t0) if T.gl else [])
+    res(ok is not None and not v, "then the panel starts: every device by its client's rules, nothing past all that time", f"back in {ok}s, past {len(v)} {tally(v)[:300]}")
+    for d in devs:
+        if d.proto != "socks":
+            d.kick(False)
+
+
 def falls():
     """Своя балансировка: выход упал — оба устройства вместе на другом; лежат оба — «Блокировать»."""
     if not T.ve:
