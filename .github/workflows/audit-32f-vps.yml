@@ -59,7 +59,7 @@ jobs:
     outputs:
       free: ${{ steps.free.outcome }}
     env:
-      ST: sudo env PYTHONDONTWRITEBYTECODE=1 SMALL=1 CLI_KERNEL=1 N=4 THIN=40 DV_DIR=/opt/awgr25/dv DV_ARC=/opt/awgr25/arc MODE=${{ needs.images.outputs.mode }} LABEL=vps-${{ needs.images.outputs.mode }} PANEL_REF=${{ needs.images.outputs.panel }} bash e2e-src/audit/s32f/st.sh
+      ST: sudo env PYTHONDONTWRITEBYTECODE=1 SMALL=1 CLI_KERNEL=1 N=3 THIN=40 DV_DIR=/opt/awgr25/dv DV_ARC=/opt/awgr25/arc MODE=${{ needs.images.outputs.mode }} LABEL=vps-${{ needs.images.outputs.mode }} PANEL_REF=${{ needs.images.outputs.panel }} bash e2e-src/audit/s32f/st.sh
     steps:
       - name: Workspace owner
         run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"

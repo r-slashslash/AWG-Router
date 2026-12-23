@@ -123,7 +123,7 @@ def vpn(dns):
         q = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         q.setblocking(False)
         spray("d", 0.01 * FAST, lambda: q.sendto(query(dname()), (dns, 53)))
-        for _ in range(4):
+        for _ in range(4 if FAST == 1 else 1):       # на 1 ГБ десять потоков Python — уже много
             loop("t", 0.05 * FAST, lambda: get(SITE, "t", "site.test"))
             loop("h", 0.05 * FAST, lambda: get(RNAME, "h", "rule.t.test"))
     else:
@@ -212,7 +212,7 @@ def socks(addr, login, pw):
     def byname():
         n = dname()
         return get(n, "t", n)
-    n = 4 if FAST else 1
+    n = 4 if FAST == 1 else 1
     e = 0.05 * FAST or 0.4
     for _ in range(n):
         loop("t", e, lambda: get(SITE, "t", "site.test"))
