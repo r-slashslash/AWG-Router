@@ -322,6 +322,30 @@ class ServerMixin:
         except Exception as e:  # noqa: BLE001
             log.warning("closing forwarding: %s", e)
 
+    def shut(self, nets: dict[str, str | None]) -> None:
+        """Серверы этих протоколов сейчас получат других клиентов (восстановление копии: протокол → подсеть из неё), а правила с их
+        адресами поставит только следующий проход. До него клиент с «Блокировать» или своим выходом шёл по «По умолчанию» — мимо
+        (этап 3.2, часть 3г: пользователь SOCKS5 — 0,2–0,3 с). Поэтому сперва закрыть, потом менять; откроет проход своим набором —
+        его нужно заставить (applied_hash). Клиенты остальных протоколов ничего не замечают. Не закрылось — ошибка: не начинать."""
+        t = self.target
+        if config.DRY_RUN or t is None or not nets:
+            return
+        if t.kind == "host":
+            names = {"awg": t.iface, "wg": config.WG_IFACE, "socks": config.SOCKS_IFACE}
+            who = [f'iifname "{names[p]}"' for p in nets]
+        else:
+            now = {p: v for p, how, v in system.client_groups(t) if how == "net"}
+            ifs = nftgen.ifm(system.client_ifaces(t))
+            who = [f"iifname {ifs} ip saddr {{ {', '.join(sorted(n))} }}" for p, net in nets.items() if (n := {now.get(p), net} - {None})]
+        path = os.path.join(RUN_DIR, "shut.nft")
+        with open(path, "w") as f:
+            f.write(nftgen.shut_rules(who))
+        r = t.ns(["nft", "-f", path], check=False, timeout=30)
+        if r.returncode:
+            if t.ns(["nft", "list", "chain", "ip", config.NFT_TABLE, "c_prerouting"], check=False).returncode == 0:
+                raise system.SysError((r.stderr or r.stdout or "nft").strip()[-300:])
+            self._close_forward(t)          # набора панели нет вовсе — закрыты все
+
     def _sync_v6(self, t: system.Target) -> None:
         """IPv6 клиентов закрыт (пересмотр Б8 глубокой проверки 1.23.0, Г3; владелец 2026-11-21). Правила панели — только
         для IPv4, а сервер «на хосте», поставленный сторонним скриптом, раздаёт клиентам IPv6 и выпускает его в интернет

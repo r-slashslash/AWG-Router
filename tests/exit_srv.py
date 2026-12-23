@@ -8,7 +8,7 @@
 devices (этап 3.2, часть 3б): клиент из двух устройств на разных протоколах — один выход, одна балансировка, смена обрывает оба.
 
 new_devices (часть 3г): новое устройство клиента со своим выходом и заблокированного стучится, пока правил с его адресом ещё нет, — и другой
-протокол устройства: ни пакета мимо, прежний ключ не работает.
+протокол устройства, и устройство, которое вернула копия: ни пакета мимо, прежний ключ не работает.
 
 dial_clients (часть 6б): сервер панели сам звонит клиенту (сторона B обратного выхода) — устройству с конфигом, который выдала панель.
 
@@ -1468,6 +1468,45 @@ def new_devices(check, eng, passes, site_ns: str, site_gw: str) -> None:
                 drop(x)
                 eng.srv.delete_client(pk2)
                 keys.pop()
+
+        # ---- копия вернула устройство, которого на сервере уже не было: сервер знает его раньше правил с его адресом. Устройство стучится
+        # заново всё это время
+        from unittest import mock
+
+        from app.api import backup
+        R = lambda body: type("R", (), {"json": lambda self, *a: body})()  # noqa: E731
+        for kind in who:
+            z = past()
+            pk = eng.srv.add_devices([{"name": "Copy", "proto": "wg"}], to=who[kind])[0]
+            passes(1)
+            d = device(12, pk, "wg")
+            with mock.patch.multiple(backup, engine=eng, store=eng.store), mock.patch.multiple(backup.routing, engine=eng, store=eng.store), \
+                    mock.patch.object(eng, "refresh_lists"):
+                b = backup.make_backup()
+                eng.srv.delete_client(pk)
+                passes(2)
+                gone = get(d)
+                with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False) as f:
+                    f.write(d.pc.setconf)
+                procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{d.ns}", "--", "sh", "-c",
+                                               f"while :; do {d.tool} setconf {d.dev} {f.name}; sleep 1.5; done"]))
+                backup.restore_backup(R({"backup": b, "server": False, "server_wg": True}))
+                keys.append(pk)
+                time.sleep(4)
+                early = past() - z, get(d)
+                passes(3)
+            end = time.time() + 30
+            while time.time() < end:
+                got = get(d)
+                if got.startswith("NX") or kind == "block" and d.handshake():
+                    break
+                time.sleep(0.5)
+            check(f"восстановление копии, клиент {'со своим выходом' if kind == 'exit' else '«Блокировать»'}: вернувшееся устройство до правил с его адресом закрыто, "
+                  "после — по правилам клиента", gone.startswith("FAIL") and not early[0] and early[1].startswith("FAIL") and d.handshake() > 0
+                  and got.startswith("NX" if kind == "exit" else "FAIL") and past() == z, (gone, early, d.handshake(), got, past() - z))
+            drop(d)
+            eng.srv.delete_client(pk)
+            keys.pop()
     finally:
         for p in procs:
             p.kill()
