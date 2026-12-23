@@ -27,7 +27,7 @@ import time
 
 from app import awgconf, config, groups, lists, protos, users
 from app.engine import common, roads, spare, tunnels
-from app.store import Store
+from app.store import TEXT_KINDS, Store
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 X_SITE = "198.51.100.90"
@@ -1377,6 +1377,10 @@ def new_devices(check, eng, passes, site_ns: str, site_gw: str, again=None) -> N
     Восстановление копии: в маршрутизаторе — сервер AmneziaWG (его контейнер перезапускается сразу; вход WireGuard делает заново проход),
     на хосте — служба WireGuard. again — переподключить клиента стенда, чей сервер перезапускался."""
     was, said = eng.store.snapshot(), list(eng.events)
+    for x in was["lists"]:                      # тексты списков — в файлах, а они уходят вместе со списками (lay)
+        if x["kind"] in TEXT_KINDS:
+            x["source"] = eng.store.list_text(x["id"])
+            x.pop("text", None)
     exits, devs, procs, keys = [], [], [], []
 
     def past() -> int:
