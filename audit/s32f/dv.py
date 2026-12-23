@@ -1115,6 +1115,24 @@ def fresh():
             d.kick(False)
 
 
+def old26():
+    """Было ли это в 1.26.0: телефон удалён, копия его вернула — куда он ходит до правил с его адресом."""
+    for d in (T.iv[0], T.bo[0]):
+        d.kick()
+    rc = update(os.environ["FROM_URL"], "old26")
+    res(rc == 0 and settle(T.iv[:1], E1, 120) is not None, "1.26.0, the phone on its exit", rc)
+    b = api("GET", "backup")
+    for i in range(3):
+        for d in (T.iv[0], T.bo[0]):
+            api("DELETE", f"users/{q(d.key)}")
+        time.sleep(4)
+        t0 = time.time()
+        api("POST", "restore", {"backup": b, "server": True})
+        settle(T.iv[:1], E1, 60)
+        v = bad(T.iv[:1], E1, t0) + bad(T.bo[:1], NONE, t0)
+        note(f"1.26.0, restore {i + 1}: past {len(v)} {tally(v)[:300]}" + (f" from +{v[0][0] - t0:.2f}s to +{max(e[0] for e in v) - t0:.2f}s" if v else ""))
+
+
 def cross():
     """Копия 1.27.0 — в 1.26.0, потом вперёд; копия 1.26.0 — в 1.27.0. Последним: номера клиентов при этом теряются."""
     devs = T.iv[:2] + T.bo + T.gl[:2]
