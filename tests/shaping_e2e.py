@@ -27,6 +27,7 @@ from pyroute2 import IPRoute, NetNS, netns
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from app import config, nftgen, shaping  # noqa: E402
 from app import engine as eng_mod  # noqa: E402
+from app.engine.split import SplitMixin  # noqa: E402
 
 NS = ["cli", "amz", "inet", "up1", "up2"]
 TARGET = "8.8.8.8"
@@ -232,7 +233,7 @@ def engine():
     """Engine только с тем, что нужно _sync_shaping (без контейнера и state.json)."""
     os.makedirs(eng_mod.common.RUN_DIR, exist_ok=True)
 
-    class E:
+    class E(SplitMixin):
         _sync_shaping = eng_mod.Engine._sync_shaping
         _shape_failed = eng_mod.Engine._shape_failed
         _tc_batch = eng_mod.Engine._tc_batch
@@ -351,6 +352,74 @@ def protocols(e):
     return out
 
 
+def devices(e):
+    """Клиент из нескольких устройств (#88; этап 3.2, часть 3б): предел скорости один — на одном протоколе одной очередью, на разных —
+    разделом раз в секунду (engine/split.py); доли — настоящим tc class change, счёт — настоящим netlink."""
+    out, r = [], RouterLike()
+    hold = subprocess.Popen(["nsenter", "--net=/var/run/netns/amz", "--", "sleep", "600"])
+    r.pid = hold.pid
+    ivan = lambda *ks, **L: {**state(limits={"c_ivan": L}), "devices": {k: {"of": "c_ivan"} for k in ks}}  # noqa: E731
+    stop = threading.Event()
+
+    def watch():
+        while not stop.wait(1):
+            e._split_tick(r)
+
+    def pair(fn, a, b, secs):
+        res = {}
+        th = [threading.Thread(target=lambda s=s: res.__setitem__(s, fn(s, secs))) for s in (a, b)]
+        [t.start() for t in th]
+        [t.join() for t in th]
+        return res
+    get, put = lambda s, secs: down(s, secs)[1], lambda s, secs: upload(secs, src=s)
+    try:
+        shape(e, ivan("A", "B", rate_down=12), r)
+        out.append(near("устройства на одном протоколе, предел 12: качает одно", down("10.8.1.2")[1], 12))
+        res = pair(get, "10.8.1.2", "10.8.1.3", 4.0)
+        out.append(near(f"…качают оба ({res}) — вместе", sum(res.values()), 12, 0.7, 1.15))
+        shape(e, ivan("A", "C", rate_down=20, rate_up=10), r)
+        threading.Thread(target=watch, daemon=True).start()
+        sp = down("10.8.1.2", 6.0)[1]
+        out.append(near("устройства на разных протоколах, предел 20: качает одно — ему почти всё", sp, 20, 0.8))
+        res = pair(get, "10.8.1.2", "10.8.2.2", 8.0)
+        out.append(near(f"…качают оба ({res}) — вместе", sum(res.values()), 20, 0.8, 1.12))
+        out.append(check("…и ни одно не осталось без своей доли", min(res.values()) >= 20 * 0.3, str(res)))
+        sp = down("10.8.2.2", 6.0)[1]
+        out.append(near("…одно стихло — другому снова почти всё", sp, 20, 0.75))
+        res = pair(put, "10.8.1.2", "10.8.2.2", 8.0)
+        out.append(near(f"…отдают оба, предел 10 ({res}) — вместе", sum(res.values()), 10, 0.8, 1.15))
+        # общий лимит второго протокола меньше лимита клиента: остальное — первому, а не в запас
+        s = ivan("A", "C", rate_down=20)
+        s["settings"]["wg"] = {"shaping": {"down": 5}}
+        shape(e, s, r)
+        time.sleep(1)
+        res = pair(get, "10.8.1.2", "10.8.2.2", 8.0)
+        out.append(near(f"…второй протокол не даёт больше 5 ({res}) — вместе", sum(res.values()), 20, 0.75, 1.12))
+        # проход посреди загрузки: деревья те же — доли на месте
+        with_pass = []
+        th = threading.Thread(target=lambda: with_pass.append(pair(get, "10.8.1.2", "10.8.2.2", 8.0)))
+        shape(e, ivan("A", "C", rate_down=20), r)
+        th.start()
+        for _ in range(4):
+            time.sleep(1.7)
+            shape(e, ivan("A", "C", rate_down=20), r)
+        th.join()
+        out.append(near(f"…и проходы панели посреди загрузки ({with_pass[0]}) — вместе", sum(with_pass[0].values()), 20, 0.75, 1.12))
+        t0 = time.perf_counter()
+        for _ in range(100):
+            e._split_reader(r).stat("awg0", shaping.CLASS + shaping.CLIENT_MINOR)
+        print(f"    один взгляд на очередь — {(time.perf_counter() - t0) * 1e4:.0f} мкс")
+        out.append(check("счётчик очереди читается", e._split_reader(r).stat("awg0", shaping.CLASS + shaping.CLIENT_MINOR) is not None))
+        shape(e, ivan("A", "C"), r)
+        q = sh("amz", "tc", "qdisc", "show").stdout
+        out.append(check("предел сняли — очередей нет", f"htb {shaping.HANDLE}:" not in q and not e._splits and not e._split_now))
+        out.append(check("ошибок очередей не было", not e.events, str(e.events)))
+    finally:
+        stop.set()
+        hold.kill()
+    return out
+
+
 def main():
     procs = setup()
     results = []
@@ -394,6 +463,7 @@ def main():
         results.append(check("выключено: скорость снова полная", down()[1] > 100))
 
         results += protocols(e)
+        results += devices(e)
 
         # 1.24.0: ограничение скорости правила — общий «limit» nftables, отброс там, куда пакеты приходят
         rule_limit({0: (12, 5)})

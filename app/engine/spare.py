@@ -144,7 +144,7 @@ def net_dev(pid: int) -> dict[str, tuple[int, int]]:
     return out
 
 
-def sock_in(pid: int, kind: int, proto: int, mark: int) -> socket.socket | None:
+def sock_in(pid: int, kind: int, proto: int, mark: int, family: int = socket.AF_INET) -> socket.socket | None:
     """Сокет в сети процесса pid, пакеты — с меткой mark. Сеть у сокета та, в которой он создан; setns меняет сеть своего потока,
     поэтому поток — отдельный."""
     got: list[socket.socket] = []
@@ -157,7 +157,7 @@ def sock_in(pid: int, kind: int, proto: int, mark: int) -> socket.socket | None:
                 os.setns(fd, os.CLONE_NEWNET)
             finally:
                 os.close(fd)
-            s = socket.socket(socket.AF_INET, kind, proto)
+            s = socket.socket(family, kind, proto)
             s.setblocking(False)
             if mark:
                 s.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, mark)

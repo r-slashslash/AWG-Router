@@ -154,6 +154,7 @@ def proto_slots(st: dict, proto_of=None):
         name = c.get("name") or str(pk)[:8]
         ps = tuple(dict.fromkeys(proto_of(d) or "awg" for d in devs.get(pk) or (pk,))) if proto_of is not None else None
         yield c, "outbound", Msg("ref.client", client=name), ps
+        yield c, "balance_fb", Msg("ref.client", client=name), ps       # своя балансировка клиента (#93)
         for i, rule in enumerate(c.get("rules") or []):
             if isinstance(rule, dict):
                 yield from _rule_slots(rule, Store._rule_ref(rule, i, name), ps)
@@ -299,7 +300,7 @@ def _name(rule: dict):
 
 def places(st: dict) -> list[tuple[str, dict, str, Msg]]:
     """Места, где сейчас «Напрямую» (с любым адресом): (ключ места, объект, поле, подпись). Ключ — для окна
-    исходящего адреса («Маршрутизация» → «Адреса сервера»): default | default@<протокол> | rule:<id>:<поле> | client:<ключ> |
+    исходящего адреса («Маршрутизация» → «Адреса сервера»): default | default@<протокол> | rule:<id>:<поле> | client:<ключ> | client_fb:<ключ> |
     crule:<ключ>:<id>:<поле> | exit:<id>:<поле> | tg."""
     out = []
     kinds = {"outbound": "", "balance_fb": "_fb", "quota_action": "_q"}
@@ -320,6 +321,7 @@ def places(st: dict) -> list[tuple[str, dict, str, Msg]]:
     for pk, c in (st.get("clients") or {}).items():
         name = c.get("name") or str(pk)[:8]
         add(f"client:{pk}", c, "outbound", Msg("ra.p_client", client=name))
+        add(f"client_fb:{pk}", c, "balance_fb", Msg("ra.p_client_fb", client=name))
         if c.get("rules_mode") == "custom":
             for i, rule in enumerate(c.get("rules") or []):
                 for f, sfx in kinds.items():
@@ -347,8 +349,8 @@ def place_protos(st: dict, key: str, proto_of=None) -> list[str]:
     if kind == "rule":
         rule = next((x for x in (st.get("routing") or {}).get("rules") or () if str(x.get("id")) == rest.rpartition(":")[0]), {})
         return list(protos.rule_protos(rule))
-    if kind in ("client", "crule") and proto_of is not None:
-        who = rest if kind == "client" else rest.rpartition(":")[0].rpartition(":")[0]
+    if kind in ("client", "client_fb", "crule") and proto_of is not None:
+        who = rest if kind != "crule" else rest.rpartition(":")[0].rpartition(":")[0]
         return list(dict.fromkeys(proto_of(pk) or "awg" for pk in groups.members(st, who) or (who,)))
     return ["awg"] if kind == "tg" else list(protos.PROTOS)
 

@@ -175,16 +175,21 @@ class ExitReferencesTest(unittest.TestCase):
                     {"lists": ["cn"], "outbound": "direct", "quota_gb": 5, "quota_action": out}]}))
                 clients.put_client(R({"outbound": out, "rules_mode": "custom",
                                    "rules": [{"lists": ["cn"], "outbound": out}]}), pk)
+                # своя балансировка клиента (#93, 1.27.0): выход среди её выходов и её резерв
+                pk2 = panel.engine.clients[1]["public_key"]
+                clients.put_client(R({"balance": [x, y], "balance_fb": out}), pk2)
                 panel.store.mutate(lambda st: st["settings"].setdefault("telegram", {}).update(via=out))
                 # каждое место из outbound_refs: умолчание, правило, правило с балансировкой, правило с лимитом, резерв
-                # и квота Y, Telegram, клиент, его правило
-                self.assertEqual(len(Store.outbound_refs(panel.store.snapshot(), out)), 11)
+                # и квота Y, Telegram, клиент, его правило, клиент со своей балансировкой
+                self.assertEqual(len(Store.outbound_refs(panel.store.snapshot(), out)), 12)
                 exits.del_upstream(R({"replace": "direct"}), x)
                 st = panel.store.snapshot()
                 self.assertNotIn(f'"{out}"', json.dumps(st))
                 self.assertEqual({k: st["routing"]["rules"][1].get(k) for k in ("balance", "outbound", "balance_fb")},
                                  {"balance": [y], "outbound": "up:" + y, "balance_fb": "direct"})
                 self.assertEqual(st["routing"]["rules"][2]["quota_action"], "direct")
+                self.assertEqual({k: st["clients"][pk2].get(k) for k in ("balance", "outbound", "balance_fb")},
+                                 {"balance": [y], "outbound": "up:" + y, "balance_fb": "direct"})
                 # копия после удаления восстанавливается (до исправления: «Ошибка в копии: routing.rules»)
                 backup.clean_backup_state(backup.make_backup()["state"])
             finally:
@@ -243,6 +248,8 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                 exits.edit_upstream(R({"bind": "198.51.100.30"}), x)
                 clients.put_client(R({"outbound": "up:" + x, "rules_mode": "custom", "note": "n",
                                       "rules": [{"lists": ["ru"], "outbound": "direct@198.51.100.30"}]}), pk)
+                # своя балансировка клиента (#93, 1.27.0)
+                clients.put_client(R({"balance": [x, y], "balance_fb": "direct"}), panel.engine.clients[1]["public_key"])
                 clients.put_client_host(R({"host": "198.51.100.20"}), pk)
                 # сервер звонит клиенту сам (сторона B обратного выхода, 1.27.0, этап 3.1, часть 6б) — запись без прохода и конфига сервера
                 panel.store.mutate(lambda s: s.setdefault("dial", {}).__setitem__(pk, "home.example.net:4500"))
@@ -294,6 +301,8 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                 exits.del_upstream(R({"replace": "direct"}), x)
                 exits.del_upstream(R({"replace": "direct"}), y)
         self.assertEqual(next(u for u in new["upstreams"] if u["id"] == y)["spare"], "203.0.113.7:99")
+        self.assertIn({"outbound": "up:" + x, "balance": [x, y], "balance_fb": "direct"},
+                      [{k: c.get(k) for k in ("outbound", "balance", "balance_fb")} for c in new["clients"].values()])
 
         def walk(a, b, path=""):
             if isinstance(a, dict):

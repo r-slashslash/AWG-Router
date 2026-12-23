@@ -35,6 +35,7 @@ server itself; in host mode all of it is on the host.
 | Input checks, one per kind of thing | `app/checks.py`; the server's client settings in `users.py` (one check for every protocol's fields, `ServerManager._section_patch`) |
 | Settings per protocol (1.27.0) | `app/protos.py`: the protocols (AmneziaWG, WireGuard, SOCKS5 — one line each in `PROTOS`), where each one's settings live (AmneziaWG's right in `settings`, the others in `settings.<protocol>`), their switch and defaults (a new install switches all three off by a record — `store.NEW_INSTALL`, the file the installer writes where the panel has no settings yet), the one-time copy of AmneziaWG's settings to WireGuard on an update |
 | A client of several devices (1.27.0, stage 3.2) | `app/groups.py`: whose key it is (`of`, `rec`, `limit`), putting a client together and taking it apart, its traffic (`usage`), and its form on disk and in backups for 1.26.0 (`to_disk`, `from_disk`: every device is a client with a copy of the rules); the servers' files — `ServerManager.add_devices`, `join`, `detach`, `sync_devices` in `users.py` |
+| One exit and one speed limit for all of a client's devices, a client's own load balancing (1.27.0, stage 3.2) | `RoutesMixin._people` in `app/engine/routes.py` (load balancing leads clients, not devices; `data/balance.json` is kept by device keys), `app/clbal.py` (a client's own balancing: its fields and its form for 1.26.0), `app/shaping.py` (one queue for the devices of one protocol), `app/engine/split.py` (a limit shared once a second by queues of different protocols), `app/tcread.py` (one queue's counters straight from the kernel) |
 | Engine (`Engine`, one class in parts) | `app/engine/`: `__init__` (the pass, loops, events), `tunnels` (exits' tunnels, health, traffic, quotas), `sox` (the program of SOCKS5 exits: its settings and ports, start and watch, cutting connections whose path changed), `roads` (an exit's road: which network and source port its tunnel takes to its server, changed on the go; the connections an exit that stopped or came back leaves on the other way), `spare` (the spare address of an exit's server: the road moves to it and back without a restart), `routes` (routing decisions, nftables, ip rule), `sni` (domain rules, QUIC by name), `dns` (DNS on the server), `server` (AWG server, kernel module, rules "before the panel"), `addrs` (server addresses), `speed` (`tc`), `diag` (exit check, route check), `common` |
 | SOCKS5 exits of our own (1.27.0, stage 3.1) | `app/socksout.py` (one process for every such exit: TCP and UDP of clients to the proxies, speed limits, counters, its control socket), `app/engine/sox.py` (the engine's side), `nftgen.sox_chains` (the way in: an exit's mark → `local default dev lo` → tproxy to the exit's port), `app/tcpmem.py` (one ceiling of kernel TCP memory for all its connections; the domain handler and the SOCKS5 input have their own) |
 | Reverse exits (1.27.0, stage 3.1; PR #71) | `app/revexit.py` (side A — an exit whose config has `ListenPort` and no `Endpoint`, so its server calls in: its port in the one port check, the INPUT rule on the host — the tunnel's socket is in the host's network in both modes — how the previous release sees it, what leaves with the panel), `revexit.dial_back` with `engine/tunnels.py` (the tunnel knocks where its server last called from, `data/rexit-seen.json`); side B — the server calls a client of its own: `st["dial"]`, `ServerManager.sync_dials` (`Endpoint` and `PersistentKeepalive = 25` in the server's config without a restart), `Engine.name_ip` (a name looked up again every minute), `PUT /api/dial/<key>` |
@@ -181,6 +182,14 @@ exit over a panel restart; until every exit has answered the assignments are tem
 with load balancing (`balance`, 1.24.0) has its own `Balancer` per rule (per client and rule for a client's own
 rule): `Engine.rule_out` gives the exit it assigned, the rule's `balance_fb` when none works, Block while a ticked exit
 is still connecting, and the rule's `quota_action` once its monthly limit is used up.
+
+Load balancing leads clients, not devices (1.27.0, stage 3.2): inside a `Balancer` a client of several devices has the name
+`c_…` (`RoutesMixin._people`), and all its devices get one exit — also when they are on protocols with different Defaults:
+the first protocol's choice goes for the others if the exit is among theirs. The plans (`Engine.bal`, `rbal_plan`,
+`own_bal`) and `data/balance.json` are by device key, so the file stays right however many devices a client has later. A
+client's own balancing (`balance` and `balance_fb` in its record, `app/clbal.py`) is one more `Balancer` with the shared
+exit speeds; `outbound` is the first of its exits, on disk — the one 1.26.0 may lead the client through without going past
+the tunnel.
 
 Every protocol has its own general policy (1.27.0, stage 3.1): the shared rules meant for its clients (a rule's `protos`; no
 field — everyone) and its own Default with its own load balancing. AmneziaWG's Default stays in `routing`, the others'
@@ -359,6 +368,9 @@ listed sites follow the address rules — or, with `routing.strict`, the policie
 Each protocol has its own shared limit and its own clients (1.27.0): in the router one tree on the link with a branch per
 protocol, picked by the client's subnet; on the host a tree on each server's interface (`awg0`, `awgw0` and `awgs0`, the
 host end of the SOCKS5 input's cable) with its own `ifb` (`awgq0`, `awgqw0`, `awgqs0` — `shaping.ifb_of`). `Engine.shaping_plan` takes the protocols from `system.client_groups`.
+A client of several devices has one queue per protocol, with a filter for every address. Its limit over two or three
+protocols is split among those queues once a second by what each one is carrying (`app/engine/split.py`, `tc class change`,
+counters from `app/tcread.py`): the shares never add up to more than the limit; if the kernel doesn't answer, they are equal.
 
 ## Panel state
 

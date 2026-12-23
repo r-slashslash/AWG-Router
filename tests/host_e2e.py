@@ -51,7 +51,7 @@ import time
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="awgr-host-data-"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from app import awgconf, awgserver, config, dnsaway, lists, nftgen, protos, socksbox, system, users, wginput  # noqa: E402
+from app import awgconf, awgserver, config, dnsaway, groups, lists, nftgen, protos, socksbox, system, users, wginput  # noqa: E402
 from app.engine import Engine  # noqa: E402
 from app.engine import common as ecommon  # noqa: E402
 from app.store import Store  # noqa: E402
@@ -1051,6 +1051,7 @@ def wg_exit_host(eng, st, passes):
     exit_srv.road_changes(check, eng, passes, SITE_NS, S_DIRECT, {"awg": (AC_NS, "awgc"), "wg": (WC_NS, "wgc")}, HOST2)
     exit_srv.reverse_exits(check, eng, passes, SITE_NS, S_DIRECT, {"awg": (AC_NS, "awgc"), "wg": (WC_NS, "wgc")})
     exit_srv.dial_clients(check, eng, passes, SITE_NS, S_DIRECT)
+    exit_srv.devices(check, eng, passes, SITE_NS, S_DIRECT, {"awg": (AC_NS, "awgc"), "wg": (WC_NS, "wgc")}, HOST2)
     was = st.snapshot()
     up = lambda s: next(u for u in s["upstreams"] if u["id"] == "ue2e")  # noqa: E731
     try:
@@ -1132,6 +1133,7 @@ def speed_host(eng, st, passes, wpk, wip, aip):
     limits(awg={"up": 3}, wg={"up": 5})
     near("отдача AmneziaWG — его лимит 3 (ifb awgq0)", mbps(AC_NS, "up"), 3)
     near("отдача WireGuard — его лимит 5 (ifb awgqw0)", mbps(WC_NS, "up"), 5)
+    one_client(eng, st, passes, wpk, aip)
     limits(awg={"down": 6}, wg={"down": 8})
     # служба перезапущена — awgw0 новый, без очередей: следующий проход ставит дерево снова
     sh("systemctl", "restart", system.WG_UNIT, timeout=60, check=False)
@@ -1149,6 +1151,40 @@ def speed_host(eng, st, passes, wpk, wip, aip):
     check(f"…скорость WireGuard снова полная: {w} Мбит/с", w > 24, w)
     bad = [str(e["msg"]) for e in eng.events[n_ev:] if "shaping" in getattr(e["msg"], "key", "")]
     check("ошибок очередей не было", not bad, bad)
+
+
+def one_client(eng, st, passes, wpk, aip):
+    """Клиент из двух устройств (#88; этап 3.2, часть 3б): телефон на AmneziaWG и роутер на WireGuard — на хосте это разные интерфейсы и
+    очереди, а предел скорости у клиента один."""
+    was, apk = st.snapshot(), next(c["public_key"] for c in eng.clients if c.get("ip") == aip)
+
+    def join(s):
+        s["settings"].pop("shaping", None)
+        s["settings"].setdefault("wg", {}).pop("shaping", None)
+        s.get("limits", {}).pop(wpk, None)
+        cid = groups.make(s, apk, "Ivan", "Phone")
+        groups.add(s, cid, wpk, "Router")
+        s.setdefault("limits", {})[cid] = {"rate_down": 8, "rate_up": 6}
+    try:
+        st.mutate(join)
+        passes(2)
+        with exit_srv.Shares(eng):
+            near("клиент из двух устройств, предел 8: качает один роутер", mbps(WC_NS), 8, 0.6)
+            time.sleep(1)
+            res = {}
+            th = [threading.Thread(target=lambda n=n: res.__setitem__(n, mbps(n))) for n in (WC_NS, AC_NS)]
+            [x.start() for x in th]
+            [x.join() for x in th]
+            near(f"…качают оба ({res}) — вместе", round(sum(res.values()), 2), 8, 0.6, 1.2)
+            check("…и ни одно не осталось без своей доли", min(res.values(), default=0) >= 8 * 0.25, res)
+            res.clear()
+            th = [threading.Thread(target=lambda n=n: res.__setitem__(n, mbps(n, "up"))) for n in (WC_NS, AC_NS)]
+            [x.start() for x in th]
+            [x.join() for x in th]
+            near(f"…отдают оба, предел 6 ({res}) — вместе", round(sum(res.values()), 2), 6, 0.6, 1.25)
+    finally:
+        st.mutate(lambda s: (s.clear(), s.update(was)))
+        passes(2)
 
 
 def six(eng, passes, wip):

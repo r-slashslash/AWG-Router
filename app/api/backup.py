@@ -15,7 +15,7 @@ import subprocess
 import threading
 import time
 
-from .. import (awgconf, awgserver, checks, cps, dnsaddr, groups, notify, protos, revexit, routernet, socksbox, srcaddr,
+from .. import (awgconf, awgserver, checks, clbal, cps, dnsaddr, groups, notify, protos, revexit, routernet, socksbox, srcaddr,
                 system, users, wginput)
 from .. import store as store_mod
 from ..checks import bad
@@ -245,7 +245,7 @@ def clean_backup_state(new: dict) -> dict:
     with checks.any_address():          # «Напрямую — адрес»: какие адреса есть у сервера, решает restore_state
         try:
             # и свой DNS правила с DoH/DoT, и «для кого» правила (как на диске)
-            if srcaddr.pinned(new) or dnsaddr.on_disk(new) or protos.marked(new) or revexit.marked(new) or groups.marked(new):
+            if srcaddr.pinned(new) or dnsaddr.on_disk(new) or protos.marked(new) or revexit.marked(new) or groups.marked(new) or clbal.marked(new):
                 new = store_mod.from_disk(copy.deepcopy(new))
             else:
                 new = {k: v for k, v in new.items() if k != "devices"}      # без groups — не наше

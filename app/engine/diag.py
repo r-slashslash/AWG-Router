@@ -194,7 +194,6 @@ class DiagMixin:
             steps.append(Msg("tr.balance" if pk else "tr.balance_new",
                              exit=(Store.upstream(st, out[3:]) or {}).get("name", out)))
         else:
-            steps.append(Msg("tr.default_client" if pk and groups.rec(st, pk).get(
-                "outbound", "inherit") != "inherit" else "tr.balance_down" if pol.get("balanced")
-                else "tr.default"))
+            steps.append(Msg("tr.balance_down" if pol.get("balanced") else "tr.default_client" if pk and groups.rec(st, pk).get(
+                "outbound", "inherit") != "inherit" else "tr.default"))
         return {"result": out, "effective": self.resolve(out, st, proto=proto), "steps": steps}

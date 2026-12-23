@@ -258,7 +258,7 @@ bot_ops = SimpleNamespace(
     acct_ok=lambda: engine.acct_state == "ok",
     used=lambda pk, period: store.peek(lambda st: groups.used(st, engine.traffic, groups.of(st, pk), period)),
     client_out=lambda pk: engine.default_out(store.snapshot(), pk),
-    balanced=lambda pk: engine.policy_for(store.snapshot(), pk)["balanced"] and pk in engine.bal,
+    balanced=lambda pk: engine.policy_for(store.snapshot(), pk)["balanced"] and (pk in engine.bal or pk in engine.own_bal),
     set_enabled=clients.set_client_enabled,
     apply_limits=clients.apply_limits,
     add_client=lambda name: user_errors(lambda: engine.srv.add_client(name)),

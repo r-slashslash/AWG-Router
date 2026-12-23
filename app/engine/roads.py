@@ -240,9 +240,7 @@ class RoadsMixin:
         """Соединения посредника правил по доменам держат свой выход сами (nftgen, c_pin) и через упавший молчали бы: закрыть. Резерв
         «Блокировать» — ждут его, как и остальные, кроме балансировки: новые там идут через другие выходы. Программа выходов SOCKS5 свои
         закрывает сама (_sox_drops)."""
-        bal = {i for p, _ in protos.routes(st) for i in self.balance_ids(st, p)}
-        for rules in (st["routing"].get("rules") or [], *(c.get("rules") or [] for c in (st.get("clients") or {}).values())):
-            bal.update(i for r in rules for i in r.get("balance") or ())
+        bal = self.balanced_ids(st)
         ups = [u["id"] for u in st["upstreams"] if nftgen.mark_for(u["num"]) in left and (u["id"] in moved or u["id"] in bal)
                and u["id"] not in self.sox_runs()]
         if ups:

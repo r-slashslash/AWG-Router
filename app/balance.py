@@ -18,6 +18,9 @@
     почти забитому (FULL) — любой, если другой выход намного свободнее (FREE). С одного выхода — не чаще одного за STEP,
     одного клиента — не чаще раза в CLIENT_PAUSE. Перенос не рвёт открытые соединения (ct mark, nftgen.Sticky): через
     новый выход идут только новые.
+
+Клиент здесь — человек, а не устройство: у клиента из нескольких устройств (groups.py; 1.27.0, #88) имя — его номер «c_…», и выход у
+всех устройств один — сайты видят его с одного адреса. Кто чей, знает движок (routes._balance).
 """
 from __future__ import annotations
 
@@ -131,6 +134,15 @@ class Balancer:
         """Скорость выхода сейчас — для показа."""
         return list(self.exits.now.get(out, (0.0, 0.0)))
 
+    def rename(self, names: dict[str, str]) -> None:
+        """Клиента теперь зовут иначе (names: прежнее имя → новое): ключ стал устройством клиента «c_…» или номер — снова ключом. Среднее
+        его трафика и время последнего переноса — за ним; назначение переносит движок (_bal_seed)."""
+        for pk, out in [k for k in self.client_avg if k[0] in names]:
+            r, have = self.client_avg.pop((pk, out)), self.client_avg.get((names[pk], out), (0.0, 0.0))
+            self.client_avg[(names[pk], out)] = [r[0] + have[0], r[1] + have[1]]
+        for pk in [k for k in self.moved if k in names]:
+            self.moved[names[pk]] = max(self.moved.pop(pk), self.moved.get(names[pk], NEVER))
+
     # ------------------------------------------------------------ загрузка
     @staticmethod
     def capacities(members: list[dict]) -> dict[str, tuple[float, float]]:
@@ -181,7 +193,7 @@ class Balancer:
 
     def plan(self, members: list[dict], clients: list[str], now: float, pending=()) -> dict[str, str]:
         """members — [{"id", "up", "down", "width_up", "width_down"}] рабочих выходов балансировки (Мбит/с или None) в порядке списка;
-        clients — ключи клиентов «как у всех»; pending — её выходы, которые ещё подключаются. → {клиент: id выхода}."""
+        clients — клиенты «как у всех»; pending — её выходы, которые ещё подключаются. → {клиент: id выхода}."""
         ids, keep = {m["id"] for m in members}, set(clients)
         for d in (self.assign, self.wait, self.moved, self._lent):
             for pk in [pk for pk in d if pk not in keep]:

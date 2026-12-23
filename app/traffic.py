@@ -625,13 +625,16 @@ class Traffic:
             m = ((self.data.get(pk) or {}).get("by_rule") or {}).get(mk) or {}
             return {k: list(v) for k, v in m.items()}
 
-    def rule_top(self, rid: str, n: int = 5, mk: str | None = None) -> list[tuple[str, list[int]]]:
-        """Клиенты, больше всех потратившие по правилу за месяц: [(ключ, [rx, tx])], по убыванию."""
-        mk = mk or month_key()
+    def rule_top(self, rid: str, n: int = 5, mk: str | None = None, of=None) -> list[tuple[str, list[int]]]:
+        """Клиенты, больше всех потратившие по правилу за месяц: [(клиент, [rx, tx])], по убыванию. of(ключ) → чей он (у клиента из
+        устройств — номер: они вместе, и то, что потратили удалённые) или None — не считать; без of — каждый ключ сам по себе."""
+        mk, rows = mk or month_key(), {}
         with self.lock:
-            rows = [(pk, list(v)) for pk, d in self.data.items()
-                    if (v := (((d.get("by_rule") or {}).get(mk) or {}).get(rid))) and sum(v)]
-        return sorted(rows, key=lambda x: -sum(x[1]))[:n]
+            for pk, d in self.data.items():
+                v = ((d.get("by_rule") or {}).get(mk) or {}).get(rid)
+                if v and sum(v) and (who := of(pk) if of else pk):
+                    _add(rows, who, v)
+        return sorted(rows.items(), key=lambda x: -sum(x[1]))[:n]
 
     def mark_reported(self, mk: str) -> None:
         with self.lock:
