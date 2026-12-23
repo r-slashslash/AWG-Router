@@ -677,12 +677,20 @@ def _restore(body: dict, b: dict, new: dict) -> dict:
     if files:
         store.restoring(True)   # до первой записи; не записалась (нет места) — ничего и не тронуто
     try:
+        if files:
+            # новые клиенты серверов — раньше правил с их адресами: до прохода они закрыты (Engine.shut)
+            try:
+                engine.shut({p: _net(x) for p, x in (("awg", sc), ("wg", wg and wg["sc"]), ("socks", sx and sx["sc"])) if x is not None})
+            except (system.SysError, OSError, subprocess.SubprocessError) as e:
+                bad(msg_of(e), 500)
         # путь клиента сменился — обрыв (Щ2.05)
         replaced = _peers(cur, wg["old"] if wg is not None else None)
         moved, changed = routing.mutate_paths(lambda st: restore_state(st, new, replaced))
     except BaseException:
         if files:
             store.restoring(False)
+            engine.applied_hash = None      # закрытых откроет набор прохода
+            engine.trigger()
         raise
     restarted = False
     try:
