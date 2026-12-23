@@ -470,6 +470,21 @@ check of these servers, of DNS and of the installer (147 findings, 2026-12-16) a
   label names the minutes; right to left (Persian) the numbers read from the right edge, like the label. When the
   picture can't be drawn, the text version has the same two lines. A server that reports neither shows a dash, as it
   does for uptime and RAM.
+- **The Telegram bot can change a client's exit** (#77, OhSirius). The client's card has a **Change exit** button: as
+  everyone, Direct or any exit, with a ⭐ on the current choice. It writes the same record as the client window in the
+  panel: the client's own rules and note stay and aren't checked again (a rule that no longer passes a check can't get in
+  the way of another exit), a client with an exit of its own leaves load balancing, and what is open goes on by the new
+  way after a reconnect. **Block** and **Direct** from one of the server's addresses stay a choice of the panel; the bot
+  shows them as the current one. The card's buttons are in rows: config and link, exit, period and limit, off and delete.
+- **The bot tells the protocols apart.** **Server → Exits** is one list — AmneziaWG exits, then WireGuard, then SOCKS5 —
+  with the kind of each (AWG, WG, SOCKS) and, for a reverse exit, "reverse" and when its server last called; the exit's
+  card in the panel says the same. The first press of **Make default** changes nothing: it asks for whose clients —
+  each protocol that is on, or all — and shows what is the default now; protocols that are switched off keep theirs. The
+  load balancing this switches off, here or in the panel, comes back with one button as it was: the same exits and the
+  same exit for when all are down. **Server → Status** has a line for each server — its version, engine and port, or
+  "off", "stopped by a Docker command", "not running" — and who is online by protocol; DNS shows the addresses written in
+  client configs, not the router's address between containers. The old **Make default** button in earlier messages only
+  opens the exit's screen.
 - lego (the program that gets the HTTPS certificate) 5.7.0 → 5.10.3, Docker Compose 5.6.1 → 5.8.1 and buildx 0.38.1 →
   0.39.1 (#69, #78): fixes in lego (retries, the files of the webroot method) and new DNS providers, no security fixes;
   the flags and the Cloudflare token the panel passes are the same, and the key stays EC256 (lego's own default is now
