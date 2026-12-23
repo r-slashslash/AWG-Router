@@ -1415,6 +1415,7 @@ def new_devices(check, eng, passes, site_ns: str, site_gw: str) -> None:
         def lay(s):
             s["upstreams"].append({"id": "ux11", "name": "NX", "num": Store.free_num(s), "config": nx_.conf(), "enabled": True, "fallback": "block",
                                    "created": time.time(), "bind": ""})
+            s["lists"], s["clients"] = [], {}           # списки других сценариев копия не примет, а нужны они только им
             s["routing"].update(default="direct", rules=[])
             s["routing"].pop("balance", None)
             protos.set_route(s, "wg", "direct")
