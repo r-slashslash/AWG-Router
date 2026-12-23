@@ -51,6 +51,14 @@ def sh(*cmd, check=True, timeout=60, **kw):
     return r
 
 
+def no_sock(dev=r"d[wx]\d+"):
+    """Сокеты amneziawg-go прошлого прогона (убит силой): «готов» раньше времени."""
+    d = "/var/run/amneziawg"
+    for f in os.listdir(d) if os.path.isdir(d) else ():
+        if re.fullmatch(dev + r"\.sock", f):
+            os.unlink(f"{d}/{f}")
+
+
 def nx(ns, *cmd, **kw):
     return sh("ip", "netns", "exec", ns, *cmd, **kw)
 
@@ -196,6 +204,7 @@ class Dev:
         if kern:
             nx(self.ns, "ip", "link", "add", self.dev, "type", "amneziawg")
         else:
+            no_sock(self.dev)
             self.go = subprocess.Popen(["ip", "netns", "exec", self.ns, f"{W}/awg-go", "-f", self.dev], stdout=log, stderr=log)
             for _ in range(100):
                 if os.path.exists(f"/var/run/amneziawg/{self.dev}.sock"):
@@ -355,6 +364,7 @@ class Exit:
             k[w] = sh(f"{W}/awg", "genkey").stdout.strip()
             k[w + "p"] = sh(f"{W}/awg", "pubkey", input=k[w] + "\n").stdout.strip()
         self.k = k
+        no_sock(self.dev)
         p = subprocess.Popen(["ip", "netns", "exec", "de", f"{W}/awg-go", "-f", self.dev], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         procs.append(p)
         for _ in range(100):
@@ -1267,6 +1277,7 @@ def clean():
     for n in sh("ip", "netns", "list").stdout.split("\n"):
         if re.match(r"(ds|de|dc\d+)\b", n):
             sh("ip", "netns", "del", n.split()[0], check=False)
+    no_sock()
     if getattr(T, "sx", ""):
         time.sleep(3)
         sh("rmmod", "sch_netem", check=False)
