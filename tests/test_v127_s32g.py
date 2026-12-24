@@ -482,6 +482,21 @@ class TogetherTest(Off):
         self.assertEqual(self.names(), before)
         self.assertFalse(protos.is_on(self.st(), "wg"))
 
+    def test_a_taken_port_in_our_words(self):
+        """Docker о занятом порте — тремя строками с «HTTP 500»: человеку — «Порт N уже занят на этом сервере»."""
+        head = "HTTP 500 failed to set up container networking: driver failed programming external connectivity on endpoint awg-router-wg (2d1f): "
+        for text in (head + "failed to bind host port for 0.0.0.0:2899:172.18.0.3:2899/udp: address already in use",
+                     head + "Error starting userland proxy: listen udp4 0.0.0.0:2899: bind: address already in use",
+                     head + "Bind for 0.0.0.0:2899 failed: port is already allocated"):
+            self.fails["wg"] = text
+            self.log.clear()
+            with self.assertRaises(api.HTTPError) as c:
+                api.add_user(Req({"name": "Анна", "proto": "wg", "turn_on": ["wg"]}))
+            m = c.exception.detail
+            self.assertEqual((m.key, m.p["error"].key, m.p["error"].p), ("ev.wg_input_failed", "srv.port_busy", {"port": 2899}))
+        self.fails["wg"] = Msg("srv.port_busy", port=7)
+        self.assertEqual(self.key(api.add_user, Req({"name": "Анна", "proto": "wg", "turn_on": ["wg"]})), ("ev.wg_input_failed", "turn_on"))
+
     def test_no_reason_still_in_words(self):
         self.fails["wg"] = None
         self.assertEqual(self.key(api.add_user, Req({"name": "Анна", "proto": "wg", "turn_on": ["wg"]})), ("srv.no_wg", "turn_on"))
