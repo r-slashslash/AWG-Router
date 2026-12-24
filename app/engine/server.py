@@ -501,6 +501,26 @@ class ServerMixin:
             self.event("info", Msg("ev.wg_created" if proto == "wg" else "ev.socks_created", port=sc.port,
                                    net=str(sc.network.network) if sc.network else "?"))
 
+    def _off_server(self, proto: str, t: system.Target) -> None:
+        """Выключенный WireGuard или SOCKS5 — его файлы (t.off; этап 3.2, часть 4), как у выключенного AmneziaWG (system.AwgOff): его клиенты
+        видны в списке, конфиг им выдаётся, их добавляют, правят и удаляют, срок и лимит их отключают — всё на диске, включённый сервер
+        прочтёт. В правила, DNS, учёт и очереди они не попадают (Engine.led): подсети выключенного в правилах нет."""
+        from .. import socksbox, wginput
+        if not isinstance(getattr(t, "off", None), dict):
+            return
+        mod, known = wginput if proto == "wg" else socksbox, self.__dict__.setdefault("_off_hd", {})
+        hd = known.get(proto) or mod.host_dir()         # папка установки — вопрос Docker: один раз, а не каждый проход
+        if hd:
+            known[proto] = hd
+            if mod.read_conf(hd) is not None:
+                t.off[proto] = mod.files(hd)
+
+    def _on_server(self, proto: str, t: system.Target) -> None:
+        """Протокол включён: файлов «выключенного» у цели больше нет — и там, где включили между проходами (users.update_wg)."""
+        self.__dict__.setdefault("_off_seen", set()).discard(proto)
+        if isinstance(getattr(t, "off", None), dict):
+            t.off.pop(proto, None)
+
     def _sync_wg_input(self, t: system.Target, st: dict) -> None:
         """Вход WireGuard (этап 2.2, С21): его создаёт и ведёт панель — только когда маршрутизатор работает (этот проход
         его нашёл). Конфиг и файл стража — до контейнера, контейнер — к связи до запуска (wginput.ensure). Цель прохода
@@ -532,8 +552,9 @@ class ServerMixin:
             except Exception as e:  # noqa: BLE001 — остановить не вышло: его подсети и так нет в правилах маршрутизатора
                 self._wg_not_off(e)
             self._off_files("wg", t, st)            # новая установка: его файлы — сразу, без контейнера (часть 3в)
+            self._off_server("wg", t)
             return
-        self.__dict__.setdefault("_off_seen", set()).discard("wg")
+        self._on_server("wg", t)
         hd = wginput.host_dir()
         if self._wg_clash(t, t.client_net(), hd, wginput.stop):
             return
@@ -597,8 +618,9 @@ class ServerMixin:
             self._socks_gone()
             self._socks_fw_off()
             self._off_files("socks", t, st)         # новая установка: его файл — сразу, без контейнера (часть 3в)
+            self._off_server("socks", t)
             return
-        self.__dict__.setdefault("_off_seen", set()).discard("socks")
+        self._on_server("socks", t)
         hd = socksbox.host_dir()
         if host:
             awg_net = system._client_net(system.server_of(t))
@@ -1150,8 +1172,9 @@ class ServerMixin:
             except Exception as e:  # noqa: BLE001 — остановить не вышло: awgw0 и так закрыт в правилах панели
                 self._wg_not_off(e)
             self._off_files("wg", t, st)            # новая установка: его файлы — сразу, без службы (часть 3в)
+            self._off_server("wg", t)
             return
-        self.__dict__.setdefault("_off_seen", set()).discard("wg")
+        self._on_server("wg", t)
         hd = wginput.host_dir()
         if self._wg_clash(t, system._client_net(t), hd, wginput.stop_host):
             return

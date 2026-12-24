@@ -48,6 +48,8 @@ let clientProto = "";                           // кнопки над табл�
 const PROTO_SHORT = { awg: "AWG", wg: "WG", socks: "SOCKS" };
 /** протоколы, что есть у клиентов: кнопки над таблицей и пометки у имени — когда их два и больше (владелец 2026-12-23) */
 const clientProtos = () => PROTO_ALL.filter((p) => S.clients.some((c) => (c.proto || "awg") === p));
+/** «сервер выключен» у клиента или устройства, чьи серверы выключены все */
+const srvOffTag = (devs) => (devs.every((d) => protoOff(d.proto)) ? `<span class="tag tag-warn">${esc(t("cl.srv_off"))}</span>` : "");
 const protoTag = (p) => `<span class="tag">${PROTO_SHORT[p] || esc(p)}</span>`;
 
 function viewClients() {
@@ -92,7 +94,7 @@ function clientRows(c, many) {
   const p = c.policy, d0 = c.devs[0], open = c.group && openClients.has(c.id);
   const exits = [...new Set(c.devs.map((d) => exitCell(d, p)))];       // выход один на все устройства; разный — у «По умолчанию» разных протоколов
   const tags = (c.group ? `<span class="tag">${esc(t("n.devices", { n: c.n }))}</span>` : many ? protoTag(d0.proto || "awg") : "")
-    + (!c.enabled ? `<span class="tag tag-off">${esc(t("cl.disabled_tag"))}</span>` : "") +
+    + (!c.enabled ? `<span class="tag tag-off">${esc(t("cl.disabled_tag"))}</span>` : "") + srvOffTag(c.devs) +
     (p.rules_mode === "custom" ? `<span class="tag">${esc(t("cl.custom_tag"))}</span>` : "") +
     (p.note ? `<span class="tag"><bdi>${esc(p.note)}</bdi></span>` : "") +
     (c.cps ? `<span class="tag" title="${esc(t("cl.cps"))}">${esc(cpsTag(c.cps))}</span>` : "") + limitTags(c);
@@ -107,7 +109,7 @@ function clientRows(c, many) {
     </tr>`]];
   for (const d of open ? c.devs : []) {
     rows.push([d.public_key, `<tr class="click dev-row ${d.enabled || d.wait ? "" : "row-off"}" data-pk="${esc(d.public_key)}" data-dev="${esc(c.id)}">
-      <td><span class="client-name"><bdi>${esc(d.device || d.ip)}</bdi></span>${many ? protoTag(d.proto || "awg") : ""}${d.enabled || d.wait ? "" : `<span class="tag tag-off">${esc(t("cl.disabled_tag"))}</span>`}${d.cps ? `<span class="tag" title="${esc(t("cl.cps"))}">${esc(cpsTag(d.cps))}</span>` : ""}</td>
+      <td><span class="client-name"><bdi>${esc(d.device || d.ip)}</bdi></span>${many ? protoTag(d.proto || "awg") : ""}${d.enabled || d.wait ? "" : `<span class="tag tag-off">${esc(t("cl.disabled_tag"))}</span>`}${srvOffTag([d])}${d.cps ? `<span class="tag" title="${esc(t("cl.cps"))}">${esc(cpsTag(d.cps))}</span>` : ""}</td>
       <td data-m="sub" class="nowrap"><bdi>${esc(d.ip || "—")}</bdi></td>
       <td data-m="sub">${activityHtml({ ...d, devs: [d] })}</td>
       <td data-m="month" class="nowrap muted"><span class="m-label">${esc(t("ex.month"))}: </span>${esc(fmtBytes(monthBytes(d)))}</td>
@@ -125,7 +127,7 @@ function exitCell(d, p) {
 /** «в сети» (у клиента из устройств — сколько), когда был, и место под скорость сейчас — его заполняет fillSpeeds: строка не
     меняется на каждом опросе */
 function activityHtml(c) {
-  if (!c.enabled) return `<span class="muted">—</span>`;
+  if (!c.enabled || c.devs.every((d) => protoOff(d.proto))) return `<span class="muted">—</span>`;
   const on = c.devs.filter(isOnline), last = lastSeen(c);
   const text = !on.length ? fmtAge(last ? S.now - last : null) : c.group ? t("dv.online", { n: on.length }) : t("cl.online");
   return `<span class="state"><span class="dot ${on.length ? "ok" : ""}"></span>${esc(text)}</span>`
@@ -372,6 +374,8 @@ async function copyText(text) {
   toast(t("toast.copied"));
 }
 
+/** сколько секунд после «Сохранить» сервер ещё «подключается» к клиенту, а не «не может дозвониться»; dialAt — когда сохранили */
+const DIAL_WAIT = 30, dialAt = new Map();
 /** Окно клиента. id — его номер или ключ; dev — какое устройство показать в «Подключении» (ключ). Устройства (#88; этап 3.2,
     часть 3в): общее — выход, правила, срок, лимит, ссылка — в окне одно, своё у устройства — «Подключение» (выбор сверху) и окно
     устройства. Добавили, удалили, отделили — перерисовываются только эти места (reload): набранное в окне остаётся. bal — сразу
@@ -392,7 +396,7 @@ function editClient(id, section = null, dev = null, bal = false) {
       <button type="button" data-v="route">${esc(t("cl.v_route"))}</button>
       <button type="button" data-v="manage">${esc(t("cl.v_manage"))}</button>
     </div>
-    <div id="c-pane-connect" class="c-pane"><div id="c-devs"></div><div id="c-host-box"></div><div id="c-cps-box"></div><div id="c-conn"></div>${clientLinks(c)}</div>
+    <div id="c-pane-connect" class="c-pane"><div id="c-devs"></div><div id="c-off"></div><div id="c-host-box"></div><div id="c-cps-box"></div><div id="c-conn"></div><div id="c-dial-row"></div>${clientLinks(c)}</div>
     <div id="c-pane-route" class="c-pane">
       <label class="field"><span>${esc(t("cl.default_exit"))}</span>
         <select id="c-out" data-field="outbound">${outOptions(out0, { inherit: inheritLabel(c.ps), balance: true, ps: c.ps })}</select>
@@ -562,11 +566,71 @@ function editClient(id, section = null, dev = null, bal = false) {
       $("#c-copy").onclick = () => copyText(cfg.conf);
     } catch (e) { if (shown(my)) box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
   };
-  const drawConnect = () => { $("#c-cps-box").innerHTML = ""; loadHost(); loadCps(); loadConnect(); };
+  /* сервер показанного устройства выключен: конфиг выдаётся и так (его можно отправить заранее), рядом — «Включить» */
+  const drawOff = () => {
+    const p = d.proto || "awg", box = $("#c-off");
+    box.innerHTML = protoOff(p) ? `<div class="notice warn srv-off"><span>${esc(t("cl.server_off", { proto: PROTO_TITLE[p] }))}</span><button type="button" class="btn sm" id="c-turn">${esc(t("cl.enable_btn"))}</button></div>` : "";
+    if (!$("#c-turn")) return;
+    $("#c-turn").onclick = async () => {
+      const btn = $("#c-turn");
+      btn.disabled = true;
+      btn.textContent = t("status.starting");
+      try {
+        await api("PUT", "server", p === "awg" ? { awg_on: true } : { [p]: { on: true } });
+        for (let i = 0; i < SRV_WAIT && btn.isConnected; i++) {          // секунды: контейнер или служба, интерфейс, правила
+          await refresh();
+          if (((S || {}).servers || {})[p] === "on") break;
+          await new Promise((r) => setTimeout(r, 1000));
+        }
+        if (!btn.isConnected) return;
+        if ((S.servers || {})[p] !== "on") toast(t("srv.no_" + p), true);
+        await reload();
+      } catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); }
+      if (btn.isConnected) drawOff();
+    };
+  };
+  /* «Сервер сам подключается к этому клиенту» — у каждого устройства VPN своё; набранное держится, пока окно открыто, и при выборе другого
+     устройства. «Сохранить» в «Подключении» видна, когда есть что сохранять */
+  const dials = new Map();
+  const dialOf = (x) => dials.get(x.public_key) || { on: !!x.dial, to: x.dial ? x.dial.to : "" };
+  const dialWas = (x) => (x.dial ? x.dial.to : "");
+  const dialWant = (v) => (v.on ? v.to.trim() : "");
+  const dialPort = (s) => (s.match(/:(\d+)$/) || [])[1] || "";
+  const dialed = () => c.devs.filter((x) => dials.has(x.public_key) && (dialOf(x).on !== !!x.dial || dialWant(dialOf(x)) !== dialWas(x)));
+  const drawDial = () => {
+    const my = d, box = $("#c-dial-row");
+    if ((my.proto || "awg") === "socks" || !my.has_config) { box.innerHTML = ""; showSave(); return; }
+    const v = dialOf(my);
+    box.innerHTML = dialFields("c-dial", v, true) + `<div id="c-dial-state" class="small dial-state"></div>`;
+    const typed = () => {
+      dials.set(my.public_key, v);
+      // в конфиге клиента от звонка только порт (ListenPort) и то, что адреса сервера в нём нет: сменился один адрес — конфиг прежний
+      $("#c-dial-warn").hidden = !v.on || !!my.dial && dialPort(v.to.trim()) === dialPort(dialWas(my));
+      $("#c-dial-back").hidden = v.on || !my.dial;
+      drawDialState();
+      showSave();
+    };
+    bindDial("c-dial", v, typed);
+    if (dials.has(my.public_key)) typed(); else drawDialState();
+  };
+  /* дозвонился ли: по тому, что панель знает сейчас, — окно живёт на своём состоянии, а новое ждёт в pendingS */
+  const drawDialState = () => {
+    const el = $("#c-dial-state"), now = pendingS || S, row = now.clients.find((x) => x.public_key === d.public_key);
+    if (!el) return;
+    const on = row && row.dial && row.enabled && !protoOff(row.proto) && dialWant(dialOf(d)) === dialWas(d);
+    const age = on && row.dial.called ? now.now - row.dial.called : null;
+    const [dot, text] = age !== null && age < 180 ? ["ok", t("cl.dial_ok", { ago: fmtAge(age) })]
+      : Date.now() - (dialAt.get(d.public_key) || 0) < DIAL_WAIT * 1000 ? ["", t("st.connecting")] : ["bad", t("cl.dial_no")];
+    el.innerHTML = on ? `<span class="dot ${dot}"></span> ${esc(text)}` : "";
+  };
+  const dialTick = setInterval(() => ($("#c-dial-state") ? drawDialState() : 0), 2000);
+  $("#modal").addEventListener("close", () => clearInterval(dialTick), { once: true });
+  const showSave = () => { $("#c-save").hidden = view === "connect" && !dialed().length; };
+  const drawConnect = () => { $("#c-cps-box").innerHTML = ""; drawOff(); loadHost(); loadCps(); loadConnect(); drawDial(); };
   const showView = () => {
     $$("#c-view button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === view));
     $$(".c-pane").forEach((el) => el.hidden = el.id !== "c-pane-" + view);
-    $("#c-save").hidden = view === "connect";
+    showSave();
     if (view === "connect" && !$("#c-pane-connect").dataset.loaded) {
       $("#c-pane-connect").dataset.loaded = 1;
       drawConnect();
@@ -629,8 +693,19 @@ function editClient(id, section = null, dev = null, bal = false) {
     if (btn.disabled) return;                    // до трёх запросов подряд: второе нажатие — второй набор (П62)
     const way = clientWay($("#c-out").value, balPicked($("#c-bal")), $("#c-bal-fb").value);
     if (!way) { view = "route"; showView(); toast(t("rbal.need"), true); return; }
+    const calls = dialed(), blank = calls.find((x) => dialEmpty(dialOf(x)));
+    if (blank) {
+      d = blank; view = "connect"; drawDevs(); showView(); drawConnect();
+      needText($("#c-dial"), "cl.bad_dial");
+      return;
+    }
     btn.disabled = true;
     try {
+      for (const x of calls) {
+        await api("PUT", "dial/" + encodeURIComponent(x.public_key), { dial: dialWant(dialOf(x)) });
+        dialAt.set(x.public_key, Date.now());
+        dials.delete(x.public_key);
+      }
       const name = $("#c-name").value.trim();
       if (name && name !== c.name) await api("PUT", "users/" + encodeURIComponent(c.id), { name });
       const exp = $("#c-exp").value ? Math.floor(new Date($("#c-exp").value + "T23:59:59").getTime() / 1000) : null;
@@ -648,7 +723,9 @@ function editClient(id, section = null, dev = null, bal = false) {
         ...way, rules_mode: draft.rules_mode,
         rules: draft.rules_mode === "custom" ? draft.rules : [], note: $("#c-note").value.trim() });
       newLists.length = 0;                       // сохранены вместе с правилами клиента
-      closeModal(); toast(t("toast.saved_applying")); reconnectToast(rr); refresh();
+      closeModal(); toast(t("toast.saved_applying")); reconnectToast(rr);
+      await refresh();
+      if (calls.length) editClient(c.id, "connect", (calls.find(shown) || calls[0]).public_key);     // клиенту нужен новый конфиг — вот он
     } catch (e) { toast(e.message, true); markField(e, document.querySelector("dialog[open]")); }
     finally { btn.disabled = false; }
   };

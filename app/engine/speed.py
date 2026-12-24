@@ -34,7 +34,7 @@ class SpeedMixin:
             log.info("speed limits: client subnet not read (%s) — queues left as they are", e)
             return None
         by_proto: dict[str, dict] = {}
-        for c in self.clients:
+        for c in self.led:
             if c.get("ip"):
                 who = groups.of(st, c["public_key"])
                 L = lim.get(who) or {}

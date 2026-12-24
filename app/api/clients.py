@@ -357,6 +357,8 @@ def _device(body, name=None) -> dict:
     нового клиента (одно устройство — поля прямо в теле; несколько — "devices") и у «+ Добавить устройство»."""
     if not isinstance(body, dict):
         bad("err.bad_value")
+    if not _client_name(body.get("name") if name is None else name).strip():
+        bad("err.name_required")
     host = _client_host_value(body.get("host"))           # проверка до создания: отказ — без клиента
     # протокол клиента (этап 2.2): "wg" — на сервере обычного WireGuard, "socks" — пользователь входа SOCKS5 (этап 2.4,
     # часть 3б2, С33); нет поля — AmneziaWG, как раньше. Выбор в окне «Новый клиент» — этап 3.2 (Р9, Р28)
@@ -398,6 +400,35 @@ def _ready(pk: str) -> None:
         time.sleep(0.1)
 
 
+def _turn_on(body, ps) -> list[str]:
+    """«Включить …» под выключенным протоколом («Новый клиент», «+ Добавить устройство», окно устройства; владелец 2026-12-13):
+    "turn_on": [протоколы] — включить вместе с этим делом (ServerManager.with_on). Только протоколы ps самого запроса: лишний не
+    включается молча. Уже включённый (включили с другого устройства) — не ошибка."""
+    on = body.get("turn_on")
+    if on is None:
+        return []
+    if not isinstance(on, list) or any(p not in ps for p in on):
+        bad("err.bad_value", field="turn_on")
+    return [p for p in protos.PROTOS if p in on]
+
+
+def _with_on(on: list[str], fn):
+    """fn() — при включённых протоколах on. Протокол не включился — отказ у его галочки; отказ самого fn — как есть."""
+    if not on:
+        return fn()
+    done = []
+
+    def go():
+        done.append(True)
+        return fn()
+    try:
+        return engine.srv.with_on(on, go)
+    except (UserError, MsgError) as e:
+        if done:
+            raise
+        bad(e.msg, field="turn_on")
+
+
 def _create(devs: list[dict], title: str | None = None, to: str | None = None) -> list[dict]:
     """Создать устройства (все или ни одного) и записать их адрес сервера и звонок. → по одному ответу на устройство."""
     try:
@@ -427,18 +458,21 @@ def _create(devs: list[dict], title: str | None = None, to: str | None = None) -
 @app.post("/api/users")
 def add_user(req):
     """Новый клиент: {"name", "proto"?, "host"?, "dial"?, "login"?, "password"?} — с одним устройством; "devices": [{"name", "proto", …}] —
-    с несколькими (#88): name — имя клиента, у каждого устройства — свои. Одно в списке — обычный клиент с именем клиента."""
+    с несколькими (#88): name — имя клиента, у каждого устройства — свои. Одно в списке — обычный клиент с именем клиента. "turn_on" —
+    какие выключенные протоколы включить вместе с этим (_turn_on): не включился — и клиента нет; без него — клиент в файле сервера."""
     body = req.json()
     ds = body.get("devices")
     if ds is None:
-        return _create([_device(body)])[0]
+        d = _device(body)
+        return _with_on(_turn_on(body, [d["proto"]]), lambda: _create([d]))[0]
     if not isinstance(ds, list) or not 1 <= len(ds) <= groups.DEVICES_MAX:
         bad("err.bad_value", field="devices")
     title = _client_name(body.get("name")).strip()
     if not title:
         bad("err.name_required")
     if len(ds) == 1:
-        return _create([_device(ds[0], title)])[0]
+        d = _device(ds[0], title)
+        return _with_on(_turn_on(body, [d["proto"]]), lambda: _create([d]))[0]
     devs = []
     for i, d in enumerate(ds):
         try:
@@ -446,7 +480,7 @@ def add_user(req):
         except HTTPError as e:                  # поле и номер строки — как у правил (rule_dns_0)
             e.field = f"device_{e.field or 'name'}_{i}"
             raise
-    made = _create(devs, title[:users.NAME_MAX])
+    made = _with_on(_turn_on(body, [d["proto"] for d in devs]), lambda: _create(devs, title[:users.NAME_MAX]))
     return {"public_key": made[0]["public_key"], "client": whose(made[0]["public_key"]), "devices": made}
 
 
@@ -457,7 +491,8 @@ def add_device(req, who):
     checks.client_id(who)
     body = req.json()
     if body.get("from") is None:
-        got = _create([_device(body)], to=whose(who))[0]
+        d = _device(body)
+        got = _with_on(_turn_on(body, [d["proto"]]), lambda: _create([d], to=whose(who)))[0]
         _ready(got["public_key"])
         return {**got, "client": whose(got["public_key"])}
     pk = _pk(body["from"])
@@ -493,7 +528,7 @@ def device_proto(req, pk):
     if proto not in protos.PROTOS:
         bad("err.bad_value", field="proto")
     dial = store.peek(lambda st: (st.get("dial") or {}).get(key)) or ""
-    new = user_errors(lambda: engine.srv.change_proto(key, proto))
+    new = _with_on(_turn_on(body, [proto]), lambda: user_errors(lambda: engine.srv.change_proto(key, proto)))
     if dial and new != key and proto in protos.CONFIGS:
         _dial_now(new, dial)                    # сервер звонит на адрес самого устройства — он прежний
     _ready(new)

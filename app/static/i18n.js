@@ -4395,6 +4395,11 @@ Object.assign(I18N.ru, {
   "toast.dev_added": "Устройство «{name}» добавлено", "toast.dev_deleted": "Устройство удалено", "toast.dev_off": "Устройство отключено",
   "toast.dev_on": "Устройство включено", "toast.dev_apart": "Теперь это отдельный клиент", "cl.all": "Все",
   "ex.fb_client": "резерв клиента {client}", "ev.proto_changed": "Клиент «{name}»: протокол теперь {proto}, нужен новый конфиг",
+  // сервер, который звонит сам, выключенный протокол, подсказка о протоколе (часть 4)
+  "cl.awg_hint": "С маскировкой. Для приложений AmneziaWG и AmneziaVPN.", "cl.proto_off": "Протокол выключен", "cl.turn_on": "Включить {proto}",
+  "cl.server_off": "Сервер {proto} выключен.", "cl.srv_off": "сервер выключен", "cl.dial": "Сервер сам подключается к этому клиенту",
+  "cl.dial_addr": "Адрес клиента", "cl.dial_hint": "IP или имя и порт. Порт UDP на устройстве должен быть открыт из интернета.",
+  "cl.dial_ok": "Сервер дозвонился {ago}", "cl.dial_no": "Сервер не может дозвониться",
 });
 Object.assign(I18N.en, {
   "dv.title": "Devices", "dv.add": "Add device", "dv.name": "Name", "dv.proto": "Protocol",
@@ -4409,6 +4414,10 @@ Object.assign(I18N.en, {
   "toast.dev_added": "Device “{name}” added", "toast.dev_deleted": "Device deleted", "toast.dev_off": "Device disabled",
   "toast.dev_on": "Device enabled", "toast.dev_apart": "It is a separate client now", "cl.all": "All",
   "ex.fb_client": "fallback of client {client}", "ev.proto_changed": "Client “{name}”: now on {proto}, needs a new config",
+  "cl.awg_hint": "Obfuscated. For the AmneziaWG and AmneziaVPN apps.", "cl.proto_off": "The protocol is off", "cl.turn_on": "Turn {proto} on",
+  "cl.server_off": "The {proto} server is off.", "cl.srv_off": "server off", "cl.dial": "The server connects to this client by itself",
+  "cl.dial_addr": "Client address", "cl.dial_hint": "IP or name and port. The device's UDP port must be open from the internet.",
+  "cl.dial_ok": "The server got through {ago}", "cl.dial_no": "The server can't get through",
 });
 Object.assign(I18N.zh, {
   "dv.title": "设备", "dv.add": "添加设备", "dv.name": "名称", "dv.proto": "协议",
@@ -4423,6 +4432,10 @@ Object.assign(I18N.zh, {
   "toast.dev_added": "设备「{name}」已添加", "toast.dev_deleted": "设备已删除", "toast.dev_off": "设备已停用",
   "toast.dev_on": "设备已启用", "toast.dev_apart": "现在是独立客户端", "cl.all": "全部",
   "ex.fb_client": "客户端 {client} 的备用", "ev.proto_changed": "客户端「{name}」：协议改为 {proto}，需要新配置",
+  "cl.awg_hint": "带混淆。适用于 AmneziaWG 和 AmneziaVPN 应用。", "cl.proto_off": "协议已关闭", "cl.turn_on": "开启 {proto}",
+  "cl.server_off": "{proto} 服务器已关闭。", "cl.srv_off": "服务器已关闭", "cl.dial": "由服务器主动连接此客户端",
+  "cl.dial_addr": "客户端地址", "cl.dial_hint": "IP 或域名加端口。设备的 UDP 端口须可从互联网访问。",
+  "cl.dial_ok": "服务器已接通：{ago}", "cl.dial_no": "服务器无法接通",
 });
 Object.assign(I18N.fa, {
   "dv.title": "دستگاه‌ها", "dv.add": "افزودن دستگاه", "dv.name": "نام دستگاه", "dv.proto": "پروتکل",
@@ -4437,6 +4450,10 @@ Object.assign(I18N.fa, {
   "toast.dev_added": "دستگاه «{name}» اضافه شد", "toast.dev_deleted": "دستگاه حذف شد", "toast.dev_off": "دستگاه غیرفعال شد",
   "toast.dev_on": "دستگاه فعال شد", "toast.dev_apart": "اکنون کلاینت جداگانه است", "cl.all": "همه",
   "ex.fb_client": "پشتیبان کلاینت {client}", "ev.proto_changed": "کلاینت «{name}»: پروتکل اکنون {proto} است، پیکربندی تازه لازم است",
+  "cl.awg_hint": "با استتار. برای برنامه‌های AmneziaWG و AmneziaVPN.", "cl.proto_off": "پروتکل خاموش است", "cl.turn_on": "روشن کردن {proto}",
+  "cl.server_off": "سرور {proto} خاموش است.", "cl.srv_off": "سرور خاموش", "cl.dial": "سرور خودش به این کلاینت وصل می‌شود",
+  "cl.dial_addr": "آدرس کلاینت", "cl.dial_hint": "IP یا نام و درگاه. درگاه UDP دستگاه باید از اینترنت باز باشد.",
+  "cl.dial_ok": "سرور وصل شد: {ago}", "cl.dial_no": "سرور نمی‌تواند وصل شود",
 });
 
 /* Разделители: перечисление, фразы, ссылки */
