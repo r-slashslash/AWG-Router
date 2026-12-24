@@ -946,7 +946,7 @@ class Proxy:
         entries = {e for rules in ((cfg.get("dom") or {}).get("policies") or {}).values()
                    for r in rules or () if isinstance(r, (list, tuple)) and len(r) >= 3 for e in r[2] or ()}
         self.sstates = {k: v for k, v in self.__dict__.get("sstates", {}).items()
-                        if (k[1] in entries if k[0] else not new_up and k[1] in ups) and k[2] not in moved}
+                        if (k[1] in entries if k[0] else not new_up and (k[1] in ups or "://" not in k[1])) and k[2] not in moved}
         # время ответов — о путях, которыми общие серверы спрашивают сейчас: метка остановленного выхода увела бы вопрос напрямую
         self.ways = self._plan_ways(cfg)
         self.times = {k: v for k, v in self.__dict__.get("times", {}).items()
@@ -1312,7 +1312,7 @@ class Proxy:
         now = time.monotonic()
         _REC.set(rec)                           # задача своя: отметка — только у этого имени и того, что она начнёт
         if not servers:                         # каким путём имена идут к каждому общему серверу — и к тем, кого не спросят
-            for s, m, t in legs if legs is not None else [(s, mark, tcp) for s in self.cfg.get("upstreams") or ()]:
+            for s, m, t in legs if legs is not None else [(s, mark, tcp) for s in (getattr(self, "cfg", None) or {}).get("upstreams") or ()]:
                 self._time(s, m, t).names += 1
         if legs is not None:
             # состояния путей «напрямую» среди путей серверов — взятые до ожидания (SIGHUP мог их заменить)

@@ -558,6 +558,12 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
             kino = r_api.add_list(R(kind="domains", name="Кино", source="netflix.com, hulu.com"))["id"]
             nets = r_api.add_list(R(kind="url", name="Сети", source="https://a.example/1, https://b.example/2"))["id"]
         panel.store.mutate(lambda st: Store.lst(st, kino).update(unread=1, unread_line="x y"))
+        # «Серверы DNS» — одни записи с именем (этап 3.2, часть 7, #96), и адрес, вписанный руками, у правила: на «https://…» в общих и на
+        # «#» прошлый выпуск отказал бы во всей копии
+        named = "tls://ordns.he.net#74.82.42.42"
+        panel.store.mutate(lambda st: (st["settings"].update(panel_dns=True, panel_dns_enc="dot", client_dns=["https://freedns.controld.com/p0", named]),
+                                       st["routing"]["rules"].append({"id": "r_dns", "lists": [kino], "outbound": "direct", "enabled": True,
+                                                                      "comment": "", "dns": [named, "77.88.8.8"]})))
         self.t.kind = self.kind0
         b = backup.make_backup()
         self.assertEqual(b["state"]["routing"]["balance"]["fb"], "block")
@@ -624,6 +630,8 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
         self.assertNotIn("unread", there[kino])
         for k in ("client_dns", "client_mtu", "client_keepalive", "panel_dns", "shaping"):
             self.assertEqual(st["settings"].get(k), new["settings"].get(k), k)
+        self.assertEqual((new["settings"]["client_dns"], len(new["settings"]["client_dns_all"])), ([], 2))     # цифр нет — там 1.1.1.1 и 1.0.0.1
+        self.assertEqual(next(r["dns_all"] for r in st["routing"]["rules"] if r["id"] == "r_dns"), ["tls://ordns.he.net", "77.88.8.8"])
         # «фильтр по DNS» и запасной DNS для «Напрямую» (в исходной копии 1.26.0 — включены) 1.27.0 убрала: в её копии их
         # нет, и прошлый выпуск после восстановления работает без них (этап 2.3, часть 2а)
         src_settings = old_backup()["state"]["settings"]

@@ -51,7 +51,7 @@ class EntriesTest(unittest.TestCase):
     def test_four_mixed_in_order(self):
         self.assertEqual(users.check_client_dns(f"9.9.9.9, {HET}\n{CD}  TLS://P0.freedns.controld.com:8853"),
                          ["9.9.9.9", HET, CD, "tls://p0.freedns.controld.com:8853"])
-        self.assertEqual(self.key("1.1.1.1 8.8.8.8 9.9.9.9 8.8.4.4 1.0.0.1"), "srv.dns_many")     # а не молча первые четыре
+        self.assertEqual(users.check_client_dns(f"{HET} 8.8.8.8 9.9.9.9 8.8.4.4 1.0.0.1"), [HET, "8.8.8.8", "9.9.9.9", "8.8.4.4"])
         self.assertEqual(len(dnsaddr.entries("1.1.1.1 8.8.8.8")), 2)
         with self.assertRaises(dnsaddr.DnsAddrError):
             dnsaddr.entries("1.1.1.1 8.8.8.8 9.9.9.9")                                             # у правила — по-прежнему два
@@ -72,8 +72,16 @@ class EntriesTest(unittest.TestCase):
         self.assertEqual(dnsaddr.for_proxy(HET, {"ordns.he.net": HE_IP}), HET + "#" + HE_IP)
         self.assertEqual(dnsproxy.srv(HET + ":8853#" + HE_IP), ("dot", HE_IP, "ordns.he.net", 8853, "/dns-query"))
 
+    def test_rule_with_the_address_of_the_dns_on_the_server(self):
+        from app import checks
+        st = {"lists": [{"id": "d", "kind": "domains"}], "upstreams": [], "routing": {"rules": []}, "clients": {}, "settings": {}}
+        for e in ("10.8.1.1", "tls://10.8.1.1", HET + "#10.8.1.1"):         # и вписанный руками адрес имени: спрашивала бы сама себя
+            with self.assertRaises(HTTPError) as cm:
+                checks.rules(st, [{"lists": ["d"], "outbound": "direct", "dns": e}], ["10.8.1.1"])
+            self.assertIn("err.rule_dns_self", str(cm.exception.detail))
+
     def test_only_digits_go_to_clients(self):
-        s = {"client_dns": [HET, "9.9.9.9", CD, "8.8.8.8"]}
+        s = {"client_dns": [HET, "9.9.9.9", CD + "#" + CD_IP, "8.8.8.8"]}
         self.assertEqual(users.client_dns(s), s["client_dns"])
         self.assertEqual(users.dns_ips(s), ["9.9.9.9", "8.8.8.8"])
         self.assertEqual(users.profile_dns(s, None), ["9.9.9.9", "8.8.8.8"])
@@ -279,6 +287,7 @@ class EngineTest(td.Base):
         st = td.state(rules=[{"lists": ["cf"], "outbound": "block"}, {"lists": ["ru"], "outbound": "direct"}], servers=(HE, "77.88.8.8"))
         with self.look(ordns_he_net="1.1.1.1"):                 # адрес имени — под «Блокировать»: не спрашивается
             self.assertEqual(self.routes(st)[0], td.each(("77.88.8.8", td.DIRECT)))
+        os.unlink(self.f)
         with self.look():                                       # адреса нет — тоже, а не «путь неизвестен — напрямую»
             self.assertEqual(self.routes(st)[0], td.each(("77.88.8.8", td.DIRECT)))
         # «Проверка маршрута» — тем же путём
@@ -739,7 +748,7 @@ class TextsTest(unittest.TestCase):
     def test_every_refusal_has_a_text(self):
         with open(os.path.join(ROOT, "app", "static", "i18n.js"), encoding="utf-8") as f:
             s = f.read()
-        for k in ("srv.dns_need_ip", "srv.dns_name", "srv.dns_h3", "srv.dns_many", "srv.dns_ms", "srv.dns_silent", "srv.dns_ips_only"):
+        for k in ("srv.dns_need_ip", "srv.dns_name", "srv.dns_h3", "srv.dns_ms", "srv.dns_silent", "srv.dns_ips_only"):
             self.assertEqual(s.count(f'"{k}":'), 4, k)
             if k in r_server.SERVER_FIELDS:
                 self.assertEqual(r_server.server_field(Msg(k)), "client_dns")

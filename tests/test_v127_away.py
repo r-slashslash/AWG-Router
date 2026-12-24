@@ -8,6 +8,7 @@
 говорит словами. Пакетами — test_v127_ch2.KernelPathTest, host_e2e.py, container_e2e.py."""
 import contextlib
 import io
+import json
 import os
 import re
 import shutil
@@ -373,6 +374,23 @@ class MoveHostTest(p62.HoldBeforeStartTest):
 
 
 # ------------------------------------------------------------------------- код
+class UpdateQuestionTest(unittest.TestCase):
+    """Вопрос перед обновлением (3–10 минут без панели): с «Вернуть всё напрямую» и «DNS на сервере» трафик идёт, а сайты по имени не
+    открываются — сказать до, а не после."""
+
+    def test_which_text(self):
+        js = read(os.path.join(ROOT, "app", "static", "js", "system.js"))
+        expr = re.search(r"const stop = (.+?);\n", js, re.S).group(1)
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("нет node")
+        code = f"const f = (S) => ({expr}); console.log(JSON.stringify([f({{settings: {{}}}}), f({{settings: {{on_stop: 'restore'}}}}), " \
+               "f({settings: {on_stop: 'restore', panel_dns: true}}), f({settings: {panel_dns: true}})]));"
+        out = subprocess.run([node, "-e", code], capture_output=True, text=True, check=True, timeout=30).stdout
+        self.assertEqual(json.loads(out), ["sy.update_confirm_keep", "sy.update_confirm_restore", "sy.update_confirm_restore_dns", "sy.update_confirm_keep"])
+        self.assertEqual(read(os.path.join(ROOT, "app", "static", "i18n.js")).count('"sy.update_confirm_restore_dns":'), 4)
+
+
 class NoSecondRoadTest(unittest.TestCase):
     """Порт 53 клиентов в правилах — только к программе DNS панели (nftgen `c_dns`, страж входа): новое место, которое его куда-то
     отдаёт, — сюда, и с ответом, кто там отвечает, когда панели нет."""

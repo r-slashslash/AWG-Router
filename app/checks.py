@@ -281,7 +281,7 @@ def rules(st: dict, rules, self_dns=None, look=None) -> list[dict]:
         if Store.lst(st, ls[0])["kind"] == "domains":
             with field(f"rule_dns_{i}"):
                 dns = rule_dns(r.get("dns"))
-                hit = next((dnsaddr.host(e) for e in dns if dnsaddr.host(e) in selfs), None)
+                hit = next((a for e in dns if (a := dnsaddr.address(e)) in selfs), None)
                 if hit:
                     bad(Msg("err.rule_dns_self", value=hit))
                 dns_names_known(dns, look, out[-1]["outbound"], st)

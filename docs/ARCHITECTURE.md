@@ -309,18 +309,24 @@ first, to the router), and `c_forward` refuses the clients DoT and DoQ (TCP and 
 "Private DNS: automatic" falls back to plain DNS. Both are in the rules before the panel too, so while the panel restarts
 names don't resolve rather than go another way. DoH (port 443) can't be told from other HTTPS and goes the client's way.
 A client config with DNS on the server names only the server's address in the tunnel (twice: Chrome's automatic DoH, a client
-app that reads two addresses only). Where no panel runs and clients go on working — **Send everything direct** while the panel is stopped
-or updating (both modes, also after a reboot), and a server kept by uninstall — the queries to that address go to the
-first of the DNS servers directly (`app/dnsaway.py`: a kernel redirect after the panel's own interception; host mode — a
-file the server's service applies at start without the panel's table, the router — its file "before the panel", our own
-kept container — its `start.sh`; an AmneziaWG container not made by the panel — the installer says what to put into the
-configs).
+app that reads two addresses only). Where no panel runs, nothing answers at that address, whatever
+**When the panel is stopped** says and after an uninstall that keeps the server (nothing ever goes past the
+rules); the uninstall says to put another DNS server into the configs.
+The shared DNS servers (`settings.client_dns`, up to four, in order) are the same entries as a rule's own DNS (`app/dnsaddr.py`,
+below) except `h3://`: an IPv4 is asked the way **DNS query encryption** says, `https://…` and `tls://…` — as written. The program
+always gets a named one with its address (`tls://name#192.0.2.1`, `Engine.dns_servers`): there is nobody else it could ask for it.
+The panel looks the name up (every 10 minutes; the address known already stays while the answer has it) and keeps it in
+`data/dns-names.json`; `#address` in the entry wins. When only the address changes, the program keeps its cache. Only the IPv4
+entries go into client configs and to the SOCKS5 program (`users.dns_ips`), so without DNS on the server at least one is required.
+On disk `client_dns` holds the IPv4 entries alone and the whole list is in `client_dns_all`. The time each server takes comes from the
+names asked (`dnsproxy.ServerTimes`: the median on the path most names take); servers no name reached are asked only while
+the Server tab is open (the panel touches `/run/awgr/dns-watch`) and only on the clients' paths.
 DNS on the server (`dnsproxy.py`) asks the DNS servers the way the client's traffic goes — through its Default exit —
 and resolves names from domain rules through the rule's exit (a name of a rule whose exit is blocked right now — connecting,
 down with the fallback Block, a used-up limit — is refused; a Block rule's names go the client's way); all web traffic of
 the clients with domain rules goes to the handler. For a client whose Default is Block (1.27.0, #65) each DNS server is asked the way the client's address
 rules would take traffic to it (`Engine.dns_block_path`: `"each"` in the path, `dnsproxy.legs_of`), servers those rules
-block aren't asked, and a server whose exit is connecting or down ends the list (a refusal, never the next server
+block aren't asked (all of them blocked — Direct for all; a client whose rules allow nothing at all — a refusal), and a server whose exit is connecting or down ends the list (a refusal, never the next server
 another way); the cache and the joining of equal queries are per set of such paths.
 On a Direct path, a name the shared servers didn't answer starts a check of the path in the background (`. NS` to every
 server at once on a fresh connection, `CHECK_TIMEOUT`; one per path however many names wait): one slow name or one lost
@@ -429,8 +435,7 @@ with users too, its State and wrong passwords a day (`socksKv`), and no MTU, kee
 | `lists.py`, `domains.py` | Network lists (countries, ASN, by link, by hand) and domain lists (matching a name) |
 | `limits.py` | Clients' end date and traffic limit |
 | `i18n.py`, `version.py` | `Msg` (a text key with parameters, translated by the browser) and the version |
-| `dnsaddr.py` | Entries of a rule's own DNS (IPv4, DoH, DoT): parsing, service names, the disk form older panels understand |
-| `dnsaway.py` | DNS of the clients where no panel runs (**Send everything direct**, a server kept by uninstall): the kernel redirect of queries to the server's own address to the first DNS server |
+| `dnsaddr.py` | Entries of DNS servers, a rule's own and the shared ones (IPv4, DoH, DoT, `#address`): parsing, service names, the disk form older panels understand |
 | `dohttp.py` | DoH over HTTP/2 (own frames over `ssl`, chosen by ALPN) and over HTTP/3 (`h3://`: QUIC of the system's OpenSSL 3.2+ through `ctypes`, in its own threads) for `dnsproxy.py` |
 | `selfupdate.py`, `updates.py` | Update check and self-update from GitHub releases |
 | `awgconf.py`, `awgserver.py`, `cps.py` | AmneziaWG configs and the I1–I5 masking templates |

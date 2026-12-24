@@ -36,7 +36,7 @@ def client_dns(s: dict) -> list[str]:
 def dns_ips(s: dict) -> list[str]:
     """Из «Серверов DNS» — только цифры: их понимают конфиги клиентов и программа входа SOCKS5 («DNS на сервере» выключен, без
     шифрования). Без «DNS на сервере» хоть одни цифры есть всегда (check_dns_pair) — DEFAULT_DNS здесь только у пустого поля."""
-    return [d for d in client_dns(s) if dnsaddr.is_plain(d)] or list(DEFAULT_DNS)
+    return [d for d in client_dns(s) if dnsaddr.address(d) == d] or list(DEFAULT_DNS)
 
 
 DNS_ENC = ("doh", "dot", "plain")
@@ -176,21 +176,19 @@ def check_public_host(v) -> str:
 
 def check_client_dns(value, old_v6: bool = False) -> list[str]:
     """«Серверы DNS»: до четырёх записей (dnsaddr: IPv4, https://…, tls://…) — строкой (через запятую или пробел) или списком. В
-    туннеле только IPv4: IPv6 — ошибка, а в копиях до 1.6.0 (old_v6) такие адреса молча пропускаются, и лишние — тоже (прежние
-    выпуски брали первые четыре)."""
+    туннеле только IPv4: IPv6 — ошибка, а в копиях до 1.6.0 (old_v6) такие адреса молча пропускаются. Вписано больше — первые
+    четыре, как и раньше (в форме и в копии одинаково — владелец 2026-11-16)."""
     if isinstance(value, list):
         items = [str(d).strip() for d in value]
     elif old_v6:                   # в копии DNS всегда списком
         raise UserError(Msg("err.bad_value"))
     else:
         items = re.split(r"[,\s]+", str(value or ""))
-    items = [d for d in items if d]
-    if old_v6:
-        items = [d for d in items if not _is_v6(d)][:dnsaddr.SHARED_MAX]
+    items = [d for d in items if d and not (old_v6 and _is_v6(d))]
     try:
-        return dnsaddr.entries(items, dnsaddr.SHARED_MAX, shared=True)
+        return dnsaddr.entries(items, len(items), shared=True)[:dnsaddr.SHARED_MAX]
     except dnsaddr.DnsAddrError as e:
-        key = {"v6": "srv.dns_v6", "many": "srv.dns_many", "h3": "srv.dns_h3"}.get(e.why, "srv.bad_dns")
+        key = {"v6": "srv.dns_v6", "h3": "srv.dns_h3"}.get(e.why, "srv.bad_dns")
         raise UserError(Msg(key, value=e.value)) from None
 
 

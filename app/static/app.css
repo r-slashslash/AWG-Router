@@ -215,7 +215,7 @@ select { appearance: none; padding-inline-end: 30px; cursor: pointer;
 .seg button:disabled { opacity: .45; cursor: default; }
 textarea.short { min-height: 64px; }
 /* «Серверы DNS» (#96): записи с именем длинные — поле в две строки; под ним — строка на сервер: точка, запись, время ответа */
-textarea.dns-in { min-height: 64px; font: inherit; overflow-wrap: anywhere; }
+textarea.dns-in { min-height: 64px; font: inherit; overflow-wrap: anywhere; field-sizing: content; }
 .dns-sts { display: grid; gap: 6px; margin: -2px 0 14px; padding-inline-start: 3px; }
 .dns-sts:empty { display: none; }
 .dns-st { display: flex; align-items: center; gap: 9px; }
