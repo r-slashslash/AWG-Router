@@ -14,7 +14,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LANGS = ("ru", "en", "zh", "fa")
 STR = r'"((?:[^"\\]|\\.)*)"'
 
-# самая длинная строка после чистки (ru — ls.domains_hint, 139): длиннее — уже не «одна короткая фраза»
+# самая длинная строка после чистки этапа 2.5 (ru — 139 знаков): длиннее — уже не «одна короткая фраза»
 MAX_LEN = {"ru": 140, "en": 145, "zh": 80, "fa": 165}
 # подсказки, подзаголовки, пояснения и примеры в полях — по имени ключа
 HINT_KEY = re.compile(r"(?:hint|_sub$|subtitle|_ph$|_note$|_how$|_why$|_text$|_text_main$)")
@@ -23,9 +23,26 @@ HINT_KEY = re.compile(r"(?:hint|_sub$|subtitle|_ph$|_note$|_how$|_why$|_text$|_t
 # Второй раз и один на весь этап 3.1 — «да» 2026-12-19 (часть 2б): 61 → 63 и объём +5 % под подсказки #70 (часть 5); сама часть
 # 2б одну убрала (сейчас 60). Не понадобится — опустить до фактического числа в части 7
 # Третий и один на весь этап 3.2 — «да» 2026-12-23 12:11: 63 → 65, новые — только cl.awg_hint (Р9) и cl.dial_hint (сторона B), обе
-# поставила часть 4; часть 8 опускает до того, что вышло
-HINT_COUNT = 65
-HINT_CHARS = {"ru": 3480, "en": 3740, "zh": 1600, "fa": 3590}
+# поставила часть 4. Опущен до того, что вышло, частью 6 — мерка владельца 2026-12-24 14:16: «оставить только то, что пользователь среднего
+# уровня не догадается» (было 65 и ru 3456, en 3702, zh 1582, fa 3575)
+HINT_COUNT = 50
+HINT_CHARS = {"ru": 2610, "en": 2840, "zh": 1245, "fa": 2720}
+# очевидное, убранное частью 6 этапа 3.2: не возвращать ни под этим именем, ни с этими словами
+GONE = """ls.cc_hint ls.asn_hint ls.cidrs_hint srv.ka_hint_wg srv.side_client_hint login.code_hint cl.expires_hint bk.enc_hint tls.custom_hint
+    srv.in_extra_hint srv.socks_subnet_hint ra.in_text ra.in_text_main ra.in_note ra.exits_text ex.kind_locked bk.sub bk.restore_what share.sx_step2
+    cl.need_link srv.need_links toast.relink cl.host_saved cl.cps_saved ra.in_moved dv.proto_warn srv.off_saved eng.server_auto
+    tg.backup_pw_none toast.reimport sec.step2 app.how""".split()
+# «нужен новый конфиг» и «нужна новая ссылка» — только там, где по самому полю этого не видно (маскировка, MTU, PersistentKeepalive, DNS, звонок
+# сервера), и о том, что панель сделала сама (I1 при обновлении, порт из копии занят)
+NEW_CONFIG = {
+    "ru": r"(?i)нов\w+ (?:конфиг|ссылк)|импортировать",
+    "en": r"(?i)\bnew (?:configs?|links?)\b|re-import",
+    "zh": r"新的?(?:配置|链接)|重新导入",
+    "fa": r"(?:پیکربندی|لینک|پیوند)(?:‌های)? تازه",
+}
+NEW_CONFIG_KEYS = {"srv.need_configs", "srv.pdns_on_configs", "cl.need_config", "srv.cps_template_hint", "ev.cps_upgraded",
+                   "ev.restored_port_kept", "ev.restored_port", "ev.restored_port_socks",
+                   "cl.links_renew", "cl.links_renew_confirm", "share.gone"}      # «Создать новые ссылку и приглашение?», «Попросите новую»
 # пример в поле — только поиск в окне входящего адреса («Имя или адрес»: что ищется, а не пример)
 PLACEHOLDER_KEYS = {"ra.find_ph"}
 # что делает кнопка, дорога по вкладкам, «можно потом», успокаивания — на каждом языке
@@ -84,6 +101,26 @@ class NoTextUnlessNeededTest(unittest.TestCase):
             hints = {k: v for k, v in self.d[lang].items() if HINT_KEY.search(k)}
             self.assertLessEqual(len(hints), HINT_COUNT, f"{lang}: новая подсказка — только если без неё не заработает")
             self.assertLessEqual(sum(len(v) for v in hints.values()), HINT_CHARS[lang], lang)
+
+    def test_the_obvious_does_not_come_back(self):
+        for lang in LANGS:
+            self.assertEqual([k for k in GONE if k in self.d[lang]], [], lang)
+        code = ui_code()
+        self.assertEqual([k for k in GONE if f'"{k}"' in code], [])
+
+    def test_new_config_is_said_only_where_it_is_not_seen(self):
+        for lang in LANGS:
+            said = {k for k, v in self.d[lang].items() if re.search(NEW_CONFIG[lang], v)}
+            self.assertEqual(said - NEW_CONFIG_KEYS, set(), lang)
+            self.assertIn("srv.need_configs", said, lang)
+
+    def test_questions_before_deleting_are_only_questions(self):
+        """«Удалить … навсегда?», «Сменить пароль?» — без «его конфиг перестанет работать»; в боте — так же."""
+        bot = telegram_texts("tgbot.py")
+        for lang in LANGS:
+            for k in ("cl.delete_confirm", "dv.delete_confirm", "dv.delete_all", "cl.sx_ask", "srv.restart_confirm"):
+                self.assertRegex(self.d[lang][k], r"^[^?？؟]+[?？؟]\Z", (lang, k))
+            self.assertRegex(bot[lang]["del_ask"], r"^[^?？؟]+[?？؟]\Z", lang)
 
     def test_banned_phrases(self):
         for lang in LANGS:

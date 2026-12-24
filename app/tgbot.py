@@ -152,7 +152,7 @@ TEXTS = {
         "pn_ssh": "🖥 Панель открывается только через SSH-туннель. Запустите на своём компьютере\n"
                   "<code>ssh -N -L {port}:127.0.0.1:{port}{sport} {user}@{host}</code>\nи откройте {url}",
         "b_delete": "🗑 Удалить", "b_delete_go": "🗑 Да, удалить",
-        "del_ask": "Удалить клиента <b>{name}</b> навсегда? Его конфиг и личная ссылка перестанут работать.",
+        "del_ask": "Удалить клиента <b>{name}</b> навсегда?",
         "ok_deleted": "🗑 «{name}» удалён",
         "b_server": "🗄 Сервер", "b_back_server": "‹ Сервер",
         "b_back_exits": "‹ Выходы", "sv_title": "🗄 <b>Сервер</b>",
@@ -299,7 +299,7 @@ TEXTS = {
         "pn_ssh": "🖥 The panel opens only through an SSH tunnel. Run on your computer\n"
                   "<code>ssh -N -L {port}:127.0.0.1:{port}{sport} {user}@{host}</code>\nand open {url}",
         "b_delete": "🗑 Delete", "b_delete_go": "🗑 Yes, delete",
-        "del_ask": "Delete client <b>{name}</b> for good? Its config and personal link stop working.",
+        "del_ask": "Delete client <b>{name}</b> for good?",
         "ok_deleted": "🗑 “{name}” deleted",
         "b_server": "🗄 Server", "b_back_server": "‹ Server",
         "b_back_exits": "‹ Exits", "sv_title": "🗄 <b>Server</b>",
@@ -445,7 +445,7 @@ TEXTS = {
         "pn_ssh": "🖥 面板只能通过 SSH 隧道打开。请在您的电脑上运行\n"
                   "<code>ssh -N -L {port}:127.0.0.1:{port}{sport} {user}@{host}</code>\n然后打开 {url}",
         "b_delete": "🗑 删除", "b_delete_go": "🗑 是的，删除",
-        "del_ask": "永久删除客户端 <b>{name}</b>？其配置和个人链接将失效。",
+        "del_ask": "永久删除客户端 <b>{name}</b>？",
         "ok_deleted": "🗑 「{name}」已删除",
         "b_server": "🗄 服务器", "b_back_server": "‹ 服务器",
         "b_back_exits": "‹ 出口", "sv_title": "🗄 <b>服务器</b>",
@@ -592,7 +592,7 @@ TEXTS = {
         "pn_ssh": "🖥 پنل فقط از طریق تونل SSH باز می‌شود. روی رایانهٔ خود اجرا کنید\n"
                   "<code>ssh -N -L {port}:127.0.0.1:{port}{sport} {user}@{host}</code>\nو {url} را باز کنید",
         "b_delete": "🗑 حذف", "b_delete_go": "🗑 بله، حذف کن",
-        "del_ask": "کلاینت <b>{name}</b> برای همیشه حذف شود؟ پیکربندی و پیوند شخصی آن دیگر کار نمی‌کنند.",
+        "del_ask": "کلاینت <b>{name}</b> برای همیشه حذف شود؟",
         "ok_deleted": "🗑 «{name}» حذف شد",
         "b_server": "🗄 سرور", "b_back_server": "سرور ›",
         "b_back_exits": "خروجی‌ها ›", "sv_title": "🗄 <b>سرور</b>",

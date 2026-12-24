@@ -862,18 +862,18 @@ class EngineBlockTest(unittest.TestCase):
 
 
 class WarnLinesTest(unittest.TestCase):
-    def test_incoming_address(self):
-        """Ч2б2.17: у «Входящего адреса» строка «новые конфиги» — её не ловил ни один тест."""
+    def test_mtu(self):
+        """Оранжевая строка — пока значение не то, что сохранено (Ч2б2.17 проверяла это у «Входящего адреса»: его строки больше нет — видно
+        и так, владелец 2026-12-24)."""
         code = """for (const k of ["#s-pdns", "#s-dns", "#s-extra"]) DOM[k] = el({ checked: true });
-            DOM["#s-in"] = el({ value: %s, dataset: { orig: "203.0.113.5" } }); DOM["#w-in"] = el({ hidden: true }); srvFieldWarns(); return DOM["#w-in"].hidden;"""
-        self.assertFalse(page(code % '"vpn.example.com"', view()))
-        self.assertTrue(page(code % '"203.0.113.5"', view()))
+            DOM["#s-mtu"] = el({ value: %s, dataset: { orig: "1376" } }); DOM["#w-mtu"] = el({ hidden: true }); srvFieldWarns(); return DOM["#w-mtu"].hidden;"""
+        self.assertFalse(page(code % '"1300"', view()))
+        self.assertTrue(page(code % '"1376"', view()))
 
     def test_words(self):
-        """Сам текст оранжевой строки называет, что делать: «новые конфиги», «новая ссылка»."""
+        """Сам текст оранжевой строки называет, что делать: «новые конфиги»."""
         d = tt.dicts(tt.read("app", "static", "i18n.js"))
-        for key, words in (("srv.need_configs", ("новые конфиги", "new configs", "新配置", "پیکربندی تازه")),
-                           ("srv.need_links", ("ссылк", "link", "链接", "لینک"))):
+        for key, words in (("srv.need_configs", ("новые конфиги", "new configs", "新配置", "پیکربندی تازه")),):
             for l, w in zip(LANGS, words):
                 self.assertIn(w, d[l][key], (key, l))
 
@@ -991,15 +991,15 @@ class KeepTypedTest(unittest.TestCase):
 
 
 class WordsTest(unittest.TestCase):
-    """Тексты, согласованные владельцем 2026-12-16 (ответы Г и по находкам)."""
+    """Тексты, согласованные владельцем 2026-12-16 (ответы Г и по находкам) и 2026-12-24 (очевидное — прочь)."""
 
     RU = {"rt.subtitle": "Сначала правила по доменам, потом по адресам, сверху вниз.", "cr.subtitle": "Заменяют общие.",
           "sh.down": "Загрузка — всех вместе, Мбит/с", "sh.up": "Отдача — всех вместе, Мбит/с",
           "ex.rate_down": "Загрузка через выход, всего, Мбит/с", "rs.down": "Загрузка по правилу, всего, Мбит/с",
           "tg.backup_hint": "Без пароля файл с ключами открыт всем в чате. Забытый пароль не вернуть.",
-          "cl.delete_confirm": "Удалить клиента «{name}» навсегда? Его конфиг перестанет работать.",
-          "cl.links_renew_confirm": "Создать новые ссылку и приглашение? Прежние перестанут работать, клиент отключится от бота.",
-          "cl.expires_hint": "До конца этого дня. Пусто — бессрочно.", "tg.ev_server": "Сервер недоступен или перезапустился"}
+          "cl.delete_confirm": "Удалить клиента «{name}» навсегда?",
+          "cl.links_renew_confirm": "Создать новые ссылку и приглашение? Клиент отключится от бота.",
+          "tg.ev_server": "Сервер недоступен или перезапустился"}
 
     def test_texts(self):
         d = tt.dicts(tt.read("app", "static", "i18n.js"))

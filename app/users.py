@@ -887,10 +887,10 @@ class ServerManager:
             self.e.event("info", Msg("ev.socks_password", name=self._name(rows, pk)))
             return {"login": socksbox.login_of(p)[0], "password": pw}
 
-    def socks_login(self, pk: str, login: str) -> dict:
-        """Свой логин пользователя SOCKS5 (С28, Р28 — «Управление» окна клиента, этап 3.2; здесь — API): login проверен
-        checks.socks_login; у двух пользователей одинаковым быть не может. Программа прежнего логина больше не знает —
-        соединения только его обрываются (reload). → {"login", "password"}."""
+    def socks_login(self, pk: str, login: str, password: str | None = None) -> dict:
+        """Свой логин пользователя SOCKS5 (С28, Р28 — окно устройства, этап 3.2, часть 6) и, если дан, свой пароль — одной записью: оба
+        проверены checks.socks_login и socks_password; логин у двух пользователей одинаковым быть не может. Программа прежних больше не
+        знает — соединения только его обрываются (reload). → {"login", "password"}."""
         from . import socksbox
         with self.e.lock:
             t = self._owner(pk)
@@ -901,12 +901,19 @@ class ServerManager:
             if getattr(t, "proto", "awg") != "socks":
                 raise UserError(Msg("err.bad_value"))
             cur, pw = socksbox.login_of(p)
+            told = []
             if login != cur:
                 if login in socksbox.logins(sc):
                     raise UserError(Msg("err.socks_login_taken", login=login))
                 socksbox.set_login(sc, pk, login)
+                told.append(Msg("ev.socks_login", name=self._name(rows, pk), login=login))
+            if password not in (None, pw):
+                pw = socksbox.set_password(sc, pk, password)
+                told.append(Msg("ev.socks_password", name=self._name(rows, pk)))
+            if told:
                 self._write(t, sc)
-                self.e.event("info", Msg("ev.socks_login", name=self._name(rows, pk), login=login))
+                for m in told:                          # после записи: о несостоявшемся журнал не сообщает
+                    self.e.event("info", m)
             return {"login": login, "password": pw}
 
     def update_client(self, pk: str, name: str | None = None, enabled: bool | None = None) -> None:

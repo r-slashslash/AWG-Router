@@ -220,9 +220,11 @@ check of these servers, of DNS and of the installer (147 findings, 2026-12-16) a
   and a Telegram message say when the server's firewall refuses the panel's rule. A backup carries its users with their
   logins and passwords (**Restore from file** has a tick for it). A rollback to an earlier release and `awg-router
   uninstall` remove its container and its port's firewall rules first (its users and port stay for a return; "Remove
-  them too" removes them as well). While it is on it costs about 26 MB of memory. For now users are added through the
-  API (`POST /api/users` with `"proto": "socks"`, a login and a password of your own or random ones; the answer has a
-  `tg://socks` link); the client window, the personal page and the bot come with the next stages.
+  them too" removes them as well). While it is on it costs about 26 MB of memory. Users are added on
+  **Clients** like any other client, or through the API (`POST /api/users` with `"proto": "socks"`, a login and a password
+  of your own or random ones; the answer has a `tg://socks` link). The client window has the QR code and the Telegram
+  link, the server, login and password to copy and **New password**; the client's own page and the bot give the same. A
+  login and a password of your own go into the device's window (**Management**), both saved together or not at all.
 - **Default and rules of their own for every server.** With two or three servers on, **Routing** shows a **Default** row for
   each of them — AmneziaWG, WireGuard, SOCKS5 — with its own exit or its own load balancing, its own "If all exits are
   unavailable" and its own traffic of the month: phones on AmneziaWG can go through the Netherlands and routers on WireGuard
@@ -366,6 +368,12 @@ check of these servers, of DNS and of the installer (147 findings, 2026-12-16) a
   the questions are answered and the image is there: a cancelled or failed replacement leaves it running. Another
   tunnel of yours in `/etc/amnezia/amneziawg` stays in place, and your own `PostUp` commands, which don't move, are
   named with the file they stay in.
+- **Several sites on one line of a list are no longer skipped.** A line like `netflix.com, hulu.com` in a domain list or in
+  **Sites through this exit** was dropped without a word, and those sites didn't follow the rule. Commas, spaces and
+  semicolons now separate sites and links; a line of a hosts, dnsmasq, Adblock or v2ray list is read as before. Lists you
+  already have are read again once after the update. Lines typed by hand that the panel doesn't understand are named in
+  orange under the list and after saving, in address lists too. An address list takes a netmask
+  (`1.2.3.0/255.255.255.0` used to be read as `/25`), and several links to address lists may stand on one line.
 - **The speed limit of a rule with sites holds all their connections.** Since 1.24.0 it held only HTTP/3: ordinary
   connections (TCP) to the sites of a domain rule went at full speed, whatever the rule said. Rules with countries,
   networks and the limits of exits and clients worked.
@@ -520,9 +528,11 @@ check of these servers, of DNS and of the installer (147 findings, 2026-12-16) a
   beginning of a key.
 - **Warnings at fields are orange again**: "Clients will need new configs" and the like had turned grey (the hint
   style outranked them). They now stand right under the field or checkbox, before its hint, a little larger and
-  bolder: Server (port, subnet, MTU, keepalive, DNS servers, DNS on the server, masking, incoming address), the client
-  window (address in the config, masking), System (the panel's own address not working). In the incoming address
-  window the line shows under each client whose tick changed.
+  bolder: Server (MTU, keepalive, DNS servers, DNS on the server, masking), the client window (masking), System (the
+  panel's own address not working).
+- **Obvious hints are gone** from the panel, the client's page and the bot: "Two Latin letters.", "The client will need a
+  new link" after a new password, "Its config will stop working" before a deletion, new configs after a new port, subnet or
+  address. What isn't obvious stays: new configs after masking, MTU, keepalive and DNS, and why something is unavailable.
 - Removed: the DNS settings **Domain rules only for addresses from this DNS's answers** (with it, a browser with its
   own DoH skipped the domain rules) and **Fallback DNS for "Direct"** — put the DNS of the server's country first in
   **DNS servers** instead (for Russia `77.88.8.8`, for China `223.5.5.5`, for Iran `178.22.122.100` with **No

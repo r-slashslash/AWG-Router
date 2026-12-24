@@ -154,8 +154,7 @@ function tlsModal() {
   const dom = T.domain || "";
   const body = `
     <div class="field"><span>${esc(t("tls.source"))}</span>
-      <div class="seg" id="tls-src"><button type="button" data-v="letsencrypt">${esc(t("tls.src_le"))}</button><button type="button" data-v="custom">${esc(t("tls.src_custom"))}</button></div>
-      <span class="hint" id="tls-src-hint"></span></div>
+      <div class="seg" id="tls-src"><button type="button" data-v="letsencrypt">${esc(t("tls.src_le"))}</button><button type="button" data-v="custom">${esc(t("tls.src_custom"))}</button></div></div>
     <div id="tls-ch-box" hidden>
       <div class="field"><span>${esc(t("tls.ch"))}</span>
         <div class="seg" id="tls-ch"><button type="button" data-v="http">${esc(t("tls.ch_http"))}</button><button type="button" data-v="cloudflare">${esc(t("tls.ch_cf"))}</button></div></div>
@@ -194,8 +193,6 @@ function tlsModal() {
     $("#tls-ch-box").hidden = !(src === "letsencrypt" && domainOnly());
     $("#tls-cf-box").hidden = !viaCf();
     const p = paths();
-    $("#tls-src-hint").textContent = src === "custom" ? t("tls.custom_hint") : "";
-    $("#tls-src-hint").hidden = src !== "custom";
     $("#tls-cert").placeholder = p.cert; $("#tls-key").placeholder = p.key;
   };
   $$("#tls-src button").forEach((b) => b.onclick = () => { src = b.dataset.v; seg(); });
@@ -263,7 +260,7 @@ function installApp() {
   if (P.access === "ssh") {
     body = `<p style="margin-top:0">${esc(t("app.ssh"))}</p>`;
   } else if (phone) {
-    body = `${installPrompt ? "" : `<p class="small" style="margin:0 0 6px">${esc(t("app.how"))}</p>${steps}`}`;
+    body = installPrompt ? "" : steps;
   } else {
     body = `<div class="connect">
         <div class="qr-box">${qrImage(P.url || location.href)}</div>

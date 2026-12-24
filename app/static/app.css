@@ -648,6 +648,7 @@ label.btn { cursor: pointer; }
 .share-title { font-size: 1.6rem; margin: 6px 0 4px; letter-spacing: -.01em; }
 .share-state { margin: 0 0 14px; }
 .share-steps { margin: 0 0 16px; padding-inline-start: 22px; display: grid; gap: 4px; }
+.share-step { margin: 0 0 16px; }
 /* QR-код для Telegram — на экране, который можно отсканировать телефоном; на самом телефоне — «Открыть в Telegram» и «Показать QR-код» */
 .btn.share-phone { display: none; }
 @media (max-width: 560px), (hover: none) and (pointer: coarse) { .share-pc { display: none; } .btn.share-phone { display: inline-flex; } }
@@ -687,6 +688,7 @@ bdi.mono { white-space: nowrap; }
 .addr-row > span { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; overflow-wrap: anywhere; }   /* flex-start: строки у начала строки, и в fa — справа */
 .addr-now { display: block; }
 .addr-sts { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+.addr-sts:empty { display: none; }
 .addr-st { font-weight: 400; line-height: 1.4; overflow-wrap: anywhere; }
 .addr-st.ok { color: color-mix(in srgb, var(--ok) 78%, var(--ink)); }
 .addr-st.bad { color: color-mix(in srgb, var(--bad) 85%, var(--ink)); }

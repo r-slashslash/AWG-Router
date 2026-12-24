@@ -60,7 +60,7 @@ def month_title(mk: str, lang: str) -> str:
 
 TEXTS = {
     "ru": {
-        "test": "✅ Тестовое сообщение. Уведомления работают.",
+        "test": "✅ Тестовое сообщение.",
         "late": "🕓 Событие произошло {time}.",
         "exit_down": "⚠️ Выход «{name}» перестал работать. {then}",
         "exit_no_traffic": "⚠️ Выход «{name}» на связи, но интернета за ним нет. {then}",
@@ -71,7 +71,7 @@ TEXTS = {
         "then_none": "Его клиенты без интернета.",
         "exit_up": "✅ Выход «{name}» снова работает.",
         "exit_spare": "⚠️ Выход «{name}»: основной адрес сервера не отвечает — перешёл на запасной.",
-        "exit_no_call": "⚠️ Выход «{name}»: выходной сервер не подключается — проверьте его.",
+        "exit_no_call": "⚠️ Выход «{name}»: выходной сервер не подключается.",
         "exit_main": "✅ Выход «{name}» вернулся на основной адрес сервера.",
         "addr_down": "⚠️ Исходящий адрес {addr} перестал работать. Всё, что шло с него, заблокировано, его выходы — на своих резервах.",
         "addr_up": "✅ Исходящий адрес {addr} снова работает.",
@@ -145,7 +145,7 @@ TEXTS = {
         "pw_changed": "🔑 Пароль панели изменён (с адреса {ip}).",
     },
     "en": {
-        "test": "✅ Test message. Notifications are working.",
+        "test": "✅ Test message.",
         "late": "🕓 This happened at {time}.",
         "exit_down": "⚠️ Exit “{name}” stopped working. {then}",
         "exit_no_traffic": "⚠️ Exit “{name}” answers, but there's no internet behind it. {then}",
@@ -156,7 +156,7 @@ TEXTS = {
         "then_none": "Its clients have no internet.",
         "exit_up": "✅ Exit “{name}” is working again.",
         "exit_spare": "⚠️ Exit “{name}”: the server's main address is not responding — switched to the spare one.",
-        "exit_no_call": "⚠️ Exit “{name}”: the exit server isn't connecting — check it.",
+        "exit_no_call": "⚠️ Exit “{name}”: the exit server isn't connecting.",
         "exit_main": "✅ Exit “{name}” is back on the server's main address.",
         "addr_down": "⚠️ Outgoing address {addr} stopped working. Everything from it is blocked; its exits are on their own fallbacks.",
         "addr_up": "✅ Outgoing address {addr} is working again.",
@@ -230,7 +230,7 @@ TEXTS = {
         "pw_changed": "🔑 The panel password was changed (from {ip}).",
     },
     "zh": {
-        "test": "✅ 测试消息。通知功能正常。",
+        "test": "✅ 测试消息。",
         "late": "🕓 事件发生于 {time}。",
         "exit_down": "⚠️ 出口「{name}」已停止工作。{then}",
         "exit_no_traffic": "⚠️ 出口「{name}」有响应，但其后没有互联网。{then}",
@@ -241,7 +241,7 @@ TEXTS = {
         "then_none": "其客户端无法上网。",
         "exit_up": "✅ 出口「{name}」已恢复工作。",
         "exit_spare": "⚠️ 出口「{name}」：服务器主地址无响应——已切换到备用地址。",
-        "exit_no_call": "⚠️ 出口「{name}」：出口服务器没有连接——请检查它。",
+        "exit_no_call": "⚠️ 出口「{name}」：出口服务器没有连接。",
         "exit_main": "✅ 出口「{name}」已恢复使用服务器主地址。",
         "addr_down": "⚠️ 出站地址 {addr} 已停止工作。经由它的流量都已阻止，其出口已改走各自的备用。",
         "addr_up": "✅ 出站地址 {addr} 已恢复工作。",
@@ -315,7 +315,7 @@ TEXTS = {
         "pw_changed": "🔑 面板密码已更改（来自 {ip}）。",
     },
     "fa": {
-        "test": "✅ پیام آزمایشی. اعلان‌ها کار می‌کنند.",
+        "test": "✅ پیام آزمایشی.",
         "late": "🕓 این رویداد در {time} رخ داد.",
         "exit_down": "⚠️ خروجی «{name}» از کار افتاد. {then}",
         "exit_no_traffic": "⚠️ خروجی «{name}» پاسخ می‌دهد اما پشت آن اینترنت نیست. {then}",
@@ -326,7 +326,7 @@ TEXTS = {
         "then_none": "کلاینت‌های آن اینترنت ندارند.",
         "exit_up": "✅ خروجی «{name}» دوباره کار می‌کند.",
         "exit_spare": "⚠️ خروجی «{name}»: آدرس اصلی سرور پاسخ نمی‌دهد — به آدرس پشتیبان رفت.",
-        "exit_no_call": "⚠️ خروجی «{name}»: سرور خروجی وصل نمی‌شود — آن را بررسی کنید.",
+        "exit_no_call": "⚠️ خروجی «{name}»: سرور خروجی وصل نمی‌شود.",
         "exit_main": "✅ خروجی «{name}» به آدرس اصلی سرور برگشت.",
         "addr_down": "⚠️ آدرس خروجی {addr} از کار افتاد. هر چه از آن می‌رفت مسدود شد و خروجی‌های آن روی پشتیبان خودشان هستند.",
         "addr_up": "✅ آدرس خروجی {addr} دوباره کار می‌کند.",

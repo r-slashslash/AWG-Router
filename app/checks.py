@@ -506,12 +506,14 @@ def list_fields(body: dict, existing: dict | None = None) -> dict:
         found = domains.parse(text)
         if not urls and not found:
             bad("err.no_domains")
+        src = domains.one_per_line(src)
         # без названия — первый домен (или сайт первой ссылки)
         nm = body.get("name") or (found[0] if found else urls[0].split("/")[2])[:40]
     elif kind == "url":
-        urls = src.split()
-        if not urls or not all(re.match(r"^https?://\S+\Z", u) for u in urls):
+        urls = domains.links(src)
+        if not urls or not all(map(domains.is_url, urls)):
             bad("err.urls")
+        src = "\n".join(urls)                # 1.26.0 делит их только пробелом и переводом строки
         nm = body.get("name")
     else:
         if len(src) > LIST_TEXT_MAX:

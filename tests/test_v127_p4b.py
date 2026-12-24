@@ -97,15 +97,16 @@ class SetTest(unittest.TestCase):
         # «Принимать подключения» — ошибка сервера у поля socks.accept (api/server.proto_field)
         self.assertRegex(out, r'data-field="socks\.accept" id="s-acc-net" checked>')
         self.assertRegex(out, r'data-field="socks\.accept" id="s-acc-local" checked>')
-        # порт TCP и UDP, его строка — о ссылке, не о конфигах
+        # порт TCP и UDP
         self.assertIn('srv.port_tcp_udp</span><input type="number" data-field="socks.port" id="s-port" min="1" max="65535" '
                       'value="4777" >', out)
-        self.assertIn('<span class="field-warn" id="w-port" hidden>srv.need_links</span>', out)
-        self.assertIn('<span class="field-warn" id="w-in" hidden>srv.need_links</span>', out)
-        # подсеть — открыта и при клиентах (Р26), без строки «новые конфиги», с подсказкой
+        # «нужна новая ссылка» у порта и адреса не говорим: видно и так (владелец 2026-12-24)
+        for x in ('id="w-port"', 'id="w-in"', "need_links", "need_configs</span></label>"):
+            self.assertNotIn(x, out.split("srv.dns_title")[0] + out.split("proto-pick", 1)[1], x)
+        # подсеть — открыта и при клиентах (Р26); о соединениях говорит полоса «Сохранить» (test_bar), а не постоянная подсказка
         self.assertRegex(out, r'data-field="socks\.address" id="s-addr" dir="ltr" value="10\.8\.3\.0/24" >')
         self.assertNotIn('id="w-addr"', out)
-        self.assertIn("srv.socks_subnet_hint", out)
+        self.assertNotIn("srv.socks_subnet", out)
         # чего у прокси нет
         for x in ('id="s-mtu"', 'id="s-ka"', 'id="s-c2c"', "srv.dns_configs", 'id="s-gen"', 'id="s-restart"',
                   "srv.obf_title", 'id="engine"', "srv.version", "sy.iface"):
@@ -125,9 +126,11 @@ class SetTest(unittest.TestCase):
         for x in (wg, awg):
             self.assertIn('id="s-mtu"', x)
             self.assertIn('id="s-c2c"', x)
-            self.assertIn('<span class="field-warn" id="w-addr" hidden>srv.need_configs</span>', x)
-            self.assertIn('<span class="field-warn" id="w-port" hidden>srv.need_configs</span>', x)
-            self.assertIn('<span class="field-warn" id="w-in" hidden>srv.need_configs</span>', x)
+            # где не видно, что дело ещё и в конфиге клиента, — оранжевая строка; у порта, подсети и адреса видно и так
+            for w in ("w-mtu", "w-ka", "w-dns", "w-pdns"):
+                self.assertIn(f'<span class="field-warn" id="{w}" hidden>srv.need_configs</span>', x)
+            for w in ("w-addr", "w-port", "w-in"):
+                self.assertNotIn(w, x)
             self.assertIn(">srv.port</span>", x)
             self.assertNotIn("s-acc-", x)
             self.assertNotIn("srv.socks_plain", x)
@@ -243,7 +246,7 @@ class BarAndSaveTest(unittest.TestCase):
         self.assertEqual(self.bar(), [])
         self.assertEqual(self.bar(port="5000"), [])                       # открытые TCP живут; о ссылках — строка у поля
         self.assertEqual(self.bar(addr="10.9.0.0/24"), ["srv.socks_subnet_restart"])
-        self.assertEqual(self.bar(port="5000", on=False), ['srv.off_saved{"proto":"SOCKS5"}'])
+        self.assertEqual(self.bar(port="5000", on=False), [])
 
     def _body(self, boxes, accept=None):
         from test_v126_l2 import ServerFormDiffTest as F
@@ -277,9 +280,14 @@ class BarAndSaveTest(unittest.TestCase):
         self.assertLess(stop, save.index('await api("PUT", "server", body)'))
         self.assertIn('markField({ field: "socks.accept" }, $("#main")); return; }', save[stop:stop + 200])
 
-    def test_links_toast(self):
+    def test_new_configs_are_said_only_where_it_is_not_seen(self):
+        """Маскировка, DNS, MTU, PersistentKeepalive — оранжевой строкой до «Сохранить»; порт, подсеть и адрес — нигде. После «Сохранить» —
+        обычное сообщение и больше ничего о конфигах: строка у поля это уже сказала (владелец 2026-12-24 14:46)."""
         js = read("app", "static", "js", "server.js")
-        self.assertIn('if (P === "socks") {\n        if (r.configs) toast(t("toast.relink"));', js)
+        ids = re.findall(r'\$\{needConfigs\("([\w-]+)"', js)
+        self.assertEqual(sorted(ids), ["w-dns", "w-ka", "w-mtu", "w-params", "w-pdns", "w-pdns-on"])
+        done = js.split('await api("PUT", "server", body)', 1)[1].split("await srvReload();", 1)[0]
+        self.assertEqual(re.findall(r'toast\(t\((.*?)\)\)', done), ['r.restarted ? "toast.server_restarted" : "toast.settings_saved"'])
 
 
 class HintsTest(unittest.TestCase):
@@ -316,8 +324,7 @@ class HintsTest(unittest.TestCase):
 class TextsTest(unittest.TestCase):
     NEW = ("srv.socks_plain", "srv.socks_accept", "srv.socks_from_internet", "srv.socks_from_local", "srv.socks_local_only",
            "srv.socks_local_hint", "srv.socks_fails", "srv.socks_fails_n", "srv.socks_from_addrs", "srv.port_tcp_udp",
-           "srv.need_links",
-           "srv.socks_subnet_hint", "srv.socks_subnet_restart", "toast.relink")
+           "srv.socks_subnet_restart")
 
     def test_four_languages(self):
         i18n = read("app", "static", "i18n.js")
@@ -327,7 +334,6 @@ class TextsTest(unittest.TestCase):
         # слова владельца (Р27, поправка 2026-12-10 12:56; Р26)
         self.assertIn('"srv.socks_accept_none": "Отметьте хотя бы одно."', i18n)
         self.assertIn('"srv.socks_plain": "Логин и пароль SOCKS5 передаются без шифрования."', i18n)
-        self.assertIn('"srv.need_links": "Клиентам нужна новая ссылка."', i18n)
         # «Локальная сеть» без перечня сетей (этап 2.5, часть 2): остаётся только то, чего не видно, — чужие серверы в сети хостинга
         for h in re.findall(r'"srv.socks_local_hint": "([^"]*)"', i18n):
             self.assertNotIn("192.168", h)

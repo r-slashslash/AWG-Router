@@ -99,8 +99,11 @@ function listInfoHtml(l) {
   if (!l.busy && l.updated && l.kind !== "manual") parts.push(esc(t("ls.updated", { time: fmtTime(l.updated) })));
   const err = !l.busy && l.error ? `<div class="err small">${esc(tm(l.error))}</div>` : "";
   const v6 = l.skipped_v6 ? `<div class="small warn-text">${esc(t("ls.skipped_v6", { n: l.skipped_v6 }))}</div>` : "";
-  return `<div class="small muted">${parts.join(" · ")}</div>${err}${v6}`;
+  return `<div class="small muted">${parts.join(" · ")}</div>${err}${v6}${unreadHtml(l)}`;
 }
+/** строки, вписанные руками, которых панель не поняла: их сайты и адреса идут не по правилу — сказать, а не пропустить молча */
+const unreadText = (l) => (l && l.unread ? t("ls.unread", { n: l.unread, line: l.unread_line || "" }) : "");
+const unreadHtml = (l) => (unreadText(l) ? `<div class="small warn-text unread">${esc(unreadText(l))}</div>` : "");
 /** поля нового или существующего списка (в окне правила, без второго окна) */
 function listFormHtml(kind, l) {
   const nameField = () => `<label class="field"><span>${esc(t("ls.name"))}</span><input type="text" id="l-name" maxlength="40" value="${esc(l ? l.name : "")}"></label>`;
@@ -109,12 +112,10 @@ function listFormHtml(kind, l) {
     const opts = S.country_codes.filter((cc) => !have.has(cc)).map((cc) => [cc, countryName(cc)])
       .sort((a, b) => a[1].localeCompare(b[1], LANG));
     return `<label class="field"><span>${esc(t("ls.cc"))}</span><input type="text" id="l-src" dir="ltr" list="cc-list" maxlength="2" style="text-transform:lowercase">
-      <datalist id="cc-list">${opts.map(([cc, n]) => `<option value="${cc}">${esc(n)}</option>`).join("")}</datalist>
-      <span class="hint">${esc(t("ls.cc_hint"))}</span></label>`;
+      <datalist id="cc-list">${opts.map(([cc, n]) => `<option value="${cc}">${esc(n)}</option>`).join("")}</datalist></label>`;
   }
   if (kind === "asn") {
-    return nameField() + `<label class="field"><span>${esc(t("ls.asn"))}</span><textarea id="l-src" dir="ltr" style="min-height:80px">${esc(l ? l.source : "")}</textarea>
-      <span class="hint">${esc(t("ls.asn_hint"))}</span></label>`;
+    return nameField() + `<label class="field"><span>${esc(t("ls.asn"))}</span><textarea id="l-src" dir="ltr" style="min-height:80px">${esc(l ? l.source : "")}</textarea></label>`;
   }
   if (kind === "url") {
     return nameField() + `<label class="field"><span>${esc(t("ls.urls"))}</span><textarea id="l-src" dir="ltr" style="min-height:90px">${esc(l ? l.source : "")}</textarea>
@@ -126,8 +127,7 @@ function listFormHtml(kind, l) {
       <p class="small muted" style="margin:0 0 10px">${esc(t("ls.domains_how"))}</p>
       ${S.sni && S.sni.quic && S.sni.quic !== "on" ? `<p class="small warn-text" style="margin:0 0 10px">${esc(t("ls.quic_off"))}</p>` : ""}`;
   }
-  return nameField() + `<label class="field"><span>${esc(t("ls.cidrs"))}</span><textarea id="l-src" dir="ltr">${esc(l ? l.source : "")}</textarea>
-    <span class="hint">${esc(t("ls.cidrs_hint"))}</span></label>`;
+  return nameField() + `<label class="field"><span>${esc(t("ls.cidrs"))}</span><textarea id="l-src" dir="ltr">${esc(l ? l.source : "")}</textarea></label>`;
 }
 /** списки, созданные в окне правила, чьё правило так и не сохранили, — удалить (сервер не тронет нужный где-то ещё) */
 async function dropNewLists(ids) {
@@ -376,7 +376,6 @@ function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null
         else if (res && res.error) toast(t("ls.saved_failed", { e: tm(res.error) }), true);
         else if (res) {
           toast(t("ls.saved", { name: listName(res.id), count: t(b.kind === "domains" ? "n.domains" : "n.networks", { n: res.count || 0 }) }));
-          if (res.skipped_v6) toast(t("ls.skipped_v6", { n: res.skipped_v6 }));
           reconnectToast(res);
         }
       } catch (err) { toast(err.message, true); save.disabled = false; save.textContent = label; }

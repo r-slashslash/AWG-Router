@@ -53,7 +53,7 @@ class El {
   get id() { return this.attrs.get("id") || ""; }
   get className() { return this.attrs.get("class") || ""; } set className(v) { this.attrs.set("class", v); }
   get type() { return this.attrs.get("type") || (this.tagName === "INPUT" ? "text" : ""); }
-  get placeholder() { return this.attrs.get("placeholder") || ""; }
+  get placeholder() { return this.attrs.get("placeholder") || ""; } set placeholder(v) { this.attrs.set("placeholder", v); }
   get inputMode() { return this.attrs.get("inputmode") || ""; }
   get isConnected() { for (let p = this; p; p = p.parentNode) if (p === document.documentElement) return true; return false; }
   getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }

@@ -149,7 +149,7 @@ class TextsTest(unittest.TestCase):
     NEW = ("srv.proto", "srv.title_of", "srv.dns_title", "srv.dns_shared", "srv.addrs_title_of", "sh.title_of",
            "srv.on_of", "srv.all_off", "srv.pending", "srv.hand_line", "srv.state", "srv.st_on", "srv.st_off",
            "srv.st_hand", "srv.st_down", "srv.dns_configs", "srv.kind_host_of", "srv.c2c", "srv.c2c_hint",
-           "srv.ka_hint_wg", "srv.bad_keepalive_one", "srv.no_server_fields", "srv.off_saved",
+           "srv.bad_keepalive_one", "srv.no_server_fields",
            "srv.confirm_restart_of")
 
     def test_four_languages(self):
@@ -303,8 +303,8 @@ class PageTest(unittest.TestCase):
         self.assertRegex(awg, r'id="s-c2c" checked>')
         self.assertRegex(wg, r'id="s-dock" checked>')
         self.assertIn('placeholder="srv.auto{&quot;v&quot;:&quot;25&quot;}"'.replace("&quot;", '"'), wg)
-        self.assertIn("srv.ka_hint_wg", wg)
-        self.assertNotIn("srv.ka_hint_wg", awg)
+        self.assertNotIn("srv.ka_hint", wg)                     # «Секунды.» — и так видно; диапазон AWG 3 — нет
+        self.assertIn("srv.ka_hint", awg)
         self.assertIn("srv.dns_configs", wg)
         self.assertIn(">10.8.2.1</bdi>", wg)                    # «DNS в конфигах» — его адрес, своё у протокола (и только он)
 
@@ -396,8 +396,8 @@ class PageTest(unittest.TestCase):
             return node_page("return srvBarWarn();", srv_view(**kw), dom=dom, proto=proto)
         self.assertEqual(bar(), ["srv.confirm_restart"])
         self.assertEqual(bar(proto="wg"), ['srv.confirm_restart_of{"proto":"WireGuard"}'])
-        self.assertEqual(bar(proto="wg", on=False), ['srv.off_saved{"proto":"WireGuard"}'])
-        self.assertEqual(bar(on=False), ['srv.off_saved{"proto":"AmneziaWG"}'])      # на диск, при включении (1г)
+        self.assertEqual(bar(proto="wg", on=False), [])                                # выключенный не перезапускается: сказать нечего
+        self.assertEqual(bar(on=False), [])                                            # на диск, при включении (1г)
         self.assertEqual(bar(hand=True, running=False), [])                            # отказ у поля скажет сервер
 
     def test_app_clients_only_for_awg(self):

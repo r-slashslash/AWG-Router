@@ -14,6 +14,7 @@ from . import config
 
 LISTS_DIR = os.path.join(config.DATA_DIR, "lists")
 MAX_DOMAINS = 300_000
+UNREAD_LINE = 60          # знаков неразобранной строки, которые показывает панель
 
 _LABEL = re.compile(r"^(?!-)[a-z0-9_-]{1,63}(?<!-)\Z")
 # dnsmasq: server=/a.com/b.com/1.1.1.1, nftset=/a.com/…, ipset=/a.com/…, address=/a.com/…
@@ -41,12 +42,44 @@ def normalize(name: str) -> str | None:
     return s
 
 
-def _candidates(line: str) -> list[str]:
-    """Строка любого из поддерживаемых форматов → кандидаты в домены."""
+def _bare(line: str) -> str:
+    """Строка без комментария; строка-комментарий — пусто."""
     s = line.strip()
     if not s or s[0] in "#!;[" or s.startswith("//"):
+        return ""
+    return re.split(r"\s#|\s//", s, maxsplit=1)[0].strip()
+
+
+def links(text: str) -> list[str]:
+    """Ссылки через пробел, запятую, «;» или по одной в строке. Запятая и «;» бывают и в самой ссылке: делит только та, за
+    которой начинается следующая."""
+    return [x for tok in text.split() for x in re.split(r"[,;]+(?=https?://)", tok.rstrip(",;")) if x]
+
+
+def several(line: str) -> list[str]:
+    """Строка, где через запятую, пробел или «;» стоят одни домены и ссылки, → эти записи; любая другая — []. До 1.27.0
+    «netflix.com, hulu.com» пропадала молча, и сайты шли не по правилу. Домен здесь — с точкой (зона — «.ru»): слово без неё («мои
+    сайты», «GEOSITE,cn») — не запись. Разбор кончается на первой непонятной: скачанный файл бывает одной строкой в мегабайты."""
+    out = []
+    for m in re.finditer(r"\S+", _bare(line)):
+        tok = m.group()
+        for x in links(tok) if is_url(tok) else (p.group() for p in re.finditer(r"[^,;]+", tok)):
+            if not is_url(x) and not ("." in x and normalize(x)):
+                return []
+            out.append(x)
+    return out if len(out) > 1 else []
+
+
+def _site(tok: str) -> str:
+    """https://example.com/path → example.com; домен — как есть."""
+    return tok.split("://", 1)[1].split("/", 1)[0].split("@")[-1].rsplit(":", 1)[0] if "://" in tok else tok
+
+
+def _candidates(line: str, whole: bool = False) -> list[str]:
+    """Строка любого из поддерживаемых форматов → кандидаты в домены. whole — [] и тогда, когда часть строки пришлось бы отбросить."""
+    s = _bare(line)
+    if not s:
         return []
-    s = re.split(r"\s#|\s//", s, maxsplit=1)[0].strip()
     m = _DNSMASQ.match(s)
     if m:
         return [d for d in m.group(1).split("/") if d]
@@ -62,11 +95,11 @@ def _candidates(line: str) -> list[str]:
     parts = s.split()
     if len(parts) >= 2 and _HOSTS_IP.match(parts[0]):        # hosts: 0.0.0.0 example.com
         return parts[1:]
+    if (len(parts) > 1 or "," in s or ";" in s) and (many := several(s)):
+        return [_site(x) for x in many]
     if len(parts) == 1:
-        tok = parts[0]
-        if "://" in tok:                                    # https://example.com/path → example.com
-            tok = tok.split("://", 1)[1].split("/", 1)[0].split("@")[-1].rsplit(":", 1)[0]
-        return [tok.split(",", 1)[0]]
+        tok, _, tail = _site(parts[0].strip(",;")).partition(",")
+        return [] if whole and tail else [tok]
     return []
 
 
@@ -80,6 +113,17 @@ def parse(text: str) -> list[str]:
             if d:
                 seen[d] = None
     return compact(list(seen))
+
+
+def unread(text: str) -> tuple[int, str]:
+    """Текст, вписанный руками: сколько строк не разобрано целиком и первая из них. Их сайты идут не по правилу — человеку это говорят
+    (1.27.0). О скачанных списках не говорят: в них чужие форматы, и таких строк бывают тысячи."""
+    n, first = 0, ""
+    for line in text.splitlines():
+        if _bare(line) and not ((got := _candidates(line, whole=True)) and all(normalize(x) for x in got)):
+            n += 1
+            first = first or line.strip()[:UNREAD_LINE]
+    return n, first
 
 
 def compact(names: list[str]) -> list[str]:
@@ -98,11 +142,24 @@ def is_url(line: str) -> bool:
 
 
 def split_source(text: str) -> tuple[list[str], str]:
-    """Источник списка доменов: строки-ссылки (их содержимое скачивается) и остальной текст."""
+    """Источник списка доменов: ссылки (их содержимое скачивается) и остальной текст."""
     urls, rest = [], []
     for line in text.splitlines():
-        (urls if is_url(line) else rest).append(line.strip() if is_url(line) else line)
+        for x in several(line) or (links(line) if is_url(line) else [line]):
+            (urls if is_url(x) else rest).append(x)
     return urls, "\n".join(rest)
+
+
+def one_per_line(text: str) -> str:
+    """Тем же текстом, но записи, что стояли через запятую, — по одной в строке (заметка в конце — строкой выше). Так он и хранится: 1.26.0
+    такой строки не понимает, и список из одной неё стоил бы там отказа во всей копии."""
+    out = []
+    for line in text.splitlines():
+        got = several(line) or (links(line) if is_url(line) else [])
+        if got and (note := re.search(r"\s(?:#|//).*", line)):
+            out.append(note.group().strip())
+        out += got or [line]
+    return "\n".join(out)
 
 
 def matches(name: str, domains: set[str]) -> str | None:

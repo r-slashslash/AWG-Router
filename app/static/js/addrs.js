@@ -174,14 +174,13 @@ function outMainSees(v) {
   return x.seen ? `<span class="ok-text">${seesHtml(x.seen, x.cc)}</span>` : "";
 }
 /** адреса выбранного протокола (С10: свои списки; в систему — адреса всех): ошибка у поля — srvField (wg.extra_hosts). Входящий
-    адрес SOCKS5 — в ссылке для Telegram и на личной странице: при его смене клиентам нужна новая ссылка, а не конфиг (Р26) */
+    адрес SOCKS5 — в ссылке для Telegram и на личной странице, а не в конфиге (Р26) */
 function srvAddrFields() {
   const V = srvView();
   return `
-    <label class="field"><span>${esc(t("srv.in_host"))}</span><select data-field="${srvField("client_host")}" id="s-in">${inOptions()}</select>${needConfigs("w-in", srvProto === "socks" ? "srv.need_links" : undefined)}
+    <label class="field"><span>${esc(t("srv.in_host"))}</span><select data-field="${srvField("client_host")}" id="s-in">${inOptions()}</select>
       <span class="hint" id="s-in-hint">${clientHostHint(V.client_host)}</span></label>
-    <label class="field"><span>${esc(t("srv.in_extra"))}</span><input type="text" data-field="${srvField("extra_hosts")}" id="s-extra" dir="ltr" value="${esc((V.extra_hosts || []).join(", "))}">
-      <span class="hint">${esc(t("srv.in_extra_hint"))}</span>${addrStatusHtml("in")}</label>
+    <label class="field"><span>${esc(t("srv.in_extra"))}</span><input type="text" data-field="${srvField("extra_hosts")}" id="s-extra" dir="ltr" value="${esc((V.extra_hosts || []).join(", "))}">${addrStatusHtml("in")}</label>
     <label class="field"><span>${esc(t("srv.out_host"))}</span><select data-field="${srvField("out_main")}" id="s-out-main">${outMainOptions()}</select>
       <span class="small" id="s-out-sees">${outMainSees(V.out_main || "")}</span></label>
     <label class="field"><span>${esc(t("srv.out_extra"))}</span><input type="text" data-field="${srvField("out_hosts")}" id="s-out" dir="ltr" value="${esc((V.out_hosts || []).join(", "))}">
@@ -262,22 +261,14 @@ function openAddrIn(h) {
   const rows = S.clients.map((c) => {
     const cur = c.host || main, on = cur === h;
     return `<label class="check addr-row" data-q="${esc(((c.name || "") + " " + (c.ip || "")).toLowerCase())}"><input type="checkbox" data-pk="${esc(c.public_key)}" ${on ? "checked" : ""} ${isMain && on ? "disabled" : ""}>
-      <span><bdi>${esc(c.name || c.ip)}</bdi> <span class="muted small" dir="ltr">${esc(c.ip || "")}</span>${on ? "" : `<span class="small muted addr-now">${th("ra.now", { addr: `<bdi dir="ltr">${esc(cur)}</bdi>` })}</span>`}<span class="field-warn" hidden>${esc(t("cl.need_config"))}</span></span></label>`;
+      <span><bdi>${esc(c.name || c.ip)}</bdi> <span class="muted small" dir="ltr">${esc(c.ip || "")}</span>${on ? "" : `<span class="small muted addr-now">${th("ra.now", { addr: `<bdi dir="ltr">${esc(cur)}</bdi>` })}</span>`}</span></label>`;
   }).join("");
   const s = inState(h);
   const body = `<div class="addr-head"><b dir="ltr" class="mono">${esc(h)}</b>
       <div class="small ${s.cls}">${s.dot ? `<span class="dot ${s.dot}"></span>` : ""}${esc(t(s.key, { error: s.error ? tm(s.error) : "—" }))}</div></div>
-    <p class="small muted">${th(isMain ? "ra.in_text_main" : "ra.in_text", { main: `<bdi dir="ltr">${esc(main)}</bdi>` })}</p>
     <label class="field"><span>${esc(t("ra.find"))}</span><input type="search" id="ra-q" placeholder="${esc(t("ra.find_ph"))}"></label>
-    <div id="ra-rows">${rows || `<p class="muted small">${esc(t("cl.empty"))}</p>`}</div>
-    <p class="field-warn" id="ra-note" hidden>${esc(t("ra.in_note"))}</p>`;
+    <div id="ra-rows">${rows || `<p class="muted small">${esc(t("cl.empty"))}</p>`}</div>`;
   openModal(t("ra.in_title"), body, `<button class="btn ghost" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="ra-ok">${esc(t("btn.save"))}</button>`);
-  // кому меняется адрес — тем новый конфиг: оранжевая строка сразу под галочкой клиента (видно в момент нажатия; 1.27.0,
-  // Р21) и общая внизу, пока галочки не как были
-  $$("#ra-rows input[data-pk]").forEach((i) => i.onchange = () => {
-    i.closest(".addr-row").querySelector(".field-warn").hidden = i.checked === i.defaultChecked;
-    $("#ra-note").hidden = !$$("#ra-rows input[data-pk]").some((x) => x.checked !== x.defaultChecked);
-  });
   $("#ra-q").oninput = (e) => {
     const q = e.target.value.trim().toLowerCase();
     $$("#ra-rows [data-q]").forEach((r) => { r.hidden = q && !r.dataset.q.includes(q); });
@@ -286,9 +277,9 @@ function openAddrIn(h) {
     const clients = $$("#ra-rows input[data-pk]").filter((i) => i.checked).map((i) => i.dataset.pk);
     $("#ra-ok").disabled = true;
     try {
-      const r = await api("PUT", "addr-in", { host: h, clients });
+      await api("PUT", "addr-in", { host: h, clients });
       closeModal();
-      toast(r.moved && r.moved.length ? t("ra.in_moved", { names: r.moved.slice(0, 6).join(sep("list")) }) : t("toast.settings_saved"));
+      toast(t("toast.settings_saved"));
       refresh();
     } catch (e) { toast(e.message, true); $("#ra-ok").disabled = false; }
   };
@@ -312,17 +303,13 @@ async function openAddrOut(key) {
   const exits = P.exits.map((u) => row("data-exit", u.id, `<bdi>${esc(u.name)}</bdi>`, u.addr, "ra.exit_from",
     u.refs.length ? ` · ${esc(tm(u.refs))}` : "", false, u.inside)).join("");       // во внутреннюю сеть — всегда с адреса системы (#70)
   const down = x.state === "failed";
-  const ipHtml = (a) => `<bdi dir="ltr">${esc(ipOf(a))}</bdi>`;
-  const mainsHtml = mainOf() !== null ? ipHtml(P.main || "system") : ["system", ...(A.out || []).map((o) => o.ip)].filter((a) => mainFor(a).length)
-    .map((a) => `${ipHtml(a)} (${esc(protoNames(mainFor(a)))})`).join(esc(sep("list")));
   const body = `<div class="addr-head"><b dir="ltr" class="mono">${esc(x.ip || "—")}</b>
       <div class="small ${down ? "bad-text" : x.state === "ok" ? "ok-text" : "muted"}"><span class="dot ${down ? "bad" : x.state === "ok" ? "ok" : ""}"></span>${down ? esc(t("ra.down"))
         : x.state === "ok" ? th("ra.works", { sees: seesHtml(x.seen, x.cc, true) }) : esc(t("addr.checking"))}</div></div>
-    <p class="small muted">${th("ra.out_text", { main: mainsHtml })}</p>
+    <p class="small muted">${esc(t("ra.out_text"))}</p>
     <div class="addr-grp small muted">${esc(t("ra.g_direct"))}</div>
     <div id="ra-direct">${direct || `<p class="muted small">${esc(t("ra.none_direct"))}</p>`}</div>
     <div class="addr-grp small muted">${esc(t("ra.g_exits"))}</div>
-    <p class="small muted">${esc(t("ra.exits_text"))}</p>
     <div id="ra-exits">${exits || `<p class="muted small">${esc(t("ra.none_exits"))}</p>`}</div>`;
   openModal(t("ra.out_title"), body, `<button class="btn ghost" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="ra-ok">${esc(t("btn.save"))}</button>`);
   $("#ra-ok").onclick = async () => {

@@ -370,7 +370,8 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
             self.trigger()
 
     def _rebuild_empty_texts(self) -> None:
-        """Список, набранный руками, с текстом, а собранный из него файл пуст или его нет — собрать заново. Так
+        """Список, набранный руками, с текстом, а собранный из него файл пуст или его нет — собрать заново; и собранный до 1.27.0 (нет
+        «unread») — один раз: строка «netflix.com, hulu.com» тогда пропадала молча. Пустой файл
         бывает после возврата с 1.20.0: она видит такие списки пустыми (текст — в data/texts), и её «Обновить»
         переписывала собранный файл пустым; 1.21.0 сама ручные списки не пересобирает, и правила так и
         оставались без адресов."""
@@ -383,7 +384,7 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                 built = domains.load(l["id"])           # со ссылками он и так скачивается заново раз в сутки
             else:
                 continue
-            if not built and self.store.list_text(l["id"]).strip():
+            if (not built or "unread" not in l) and self.store.list_text(l["id"]).strip():
                 ids.append(l["id"])
         if ids:
             self.refresh_lists(False, ids)

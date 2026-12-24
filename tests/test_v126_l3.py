@@ -105,16 +105,14 @@ class NoNewConfigsOnDnsTest(unittest.TestCase):
 
 class MtuNeedsConfigsTest(unittest.TestCase):
     """Л7.01: MTU и PersistentKeepalive на «Сервере» пишутся в конфиг каждого клиента — та же оранжевая строка, что у
-    других таких полей, и «заново импортировать» после «Сохранить» (правило владельца 2026-11-27)."""
+    других таких полей (правило владельца 2026-11-27); второй раз, после «Сохранить», — нет (владелец 2026-12-24)."""
 
     def test_panel_code(self):
         srv = read("app", "static", "js", "server.js")
-        for wid, sel, after in (("w-mtu", "#s-mtu", "</label>"), ("w-ka", "#s-ka", '<span class="hint">')):
+        for wid, sel, after in (("w-mtu", "#s-mtu", "</label>"), ("w-ka", "#s-ka", '${awg ? `<span class="hint">')):
             # 1.27.0, Р21: строка — сразу за полем, до подсказки (tests/test_v127_ui.py); у MTU подсказки нет (этап 2.5, часть 2)
             self.assertIn(f'${{needConfigs("{wid}")}}{after}', srv)
             self.assertIn(f'show("{wid}", orig("{sel}") !== null', srv)
-        save = srv.split('$("#s-save").onclick', 1)[1]
-        self.assertIn('"client_mtu" in f || "client_keepalive" in f', save.split('toast(t("toast.reimport"))')[0])
 
 
 
@@ -191,7 +189,7 @@ class SmallThingsTest(unittest.TestCase):
         self.assertIn('id="u-file" accept=".conf,.txt,.vpn" hidden', ex)
         self.assertNotRegex(rt.split('id="t-ip"', 1)[1].split(">", 1)[0], r"\brequired\b")
         st = read("app", "static", "js", "settings.js").split("function modalAction", 1)[1][:600]
-        self.assertIn('toast(t("login.code_hint"), true);', st)                            # Л7.19
+        self.assertIn('toast(t("sec.code_len"), true);', st)                            # Л7.19
         self.assertIn("markField(", st)
         self.assertNotIn('": " + tm(S.engine.last_error)', core)                           # Л7.20
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from .. import (awgconf, checks, lists, protos)
+from .. import (awgconf, checks, domains, lists, protos)
 from ..checks import bad, field
 from ..engine import Engine
 from ..i18n import Msg
@@ -102,12 +102,17 @@ def merge_exit_rules(st: dict, out: str, dl: list[str], nl: list[str], name: str
     return keep
 
 
-def _after_exit_routing(lists_changed: tuple) -> None:
+def _after_exit_routing(lists_changed: tuple) -> dict:
+    """→ {unread, unread_line}, когда в новых «Сайтах через этот выход» есть строки, которых панель не поняла (domains.unread)."""
     refresh, drop = lists_changed
     if drop:
         lists.delete_cidrs(drop)
     if refresh:
         routing.refresh_now_or_bg(refresh)           # свои сайты выхода со ссылками скачиваются в фоне
+        n, line = domains.unread(domains.split_source(store.list_text(refresh))[1])
+        if n:
+            return {"unread": n, "unread_line": line}
+    return {}
 
 
 def _reverse_port(pc: awgconf.UpstreamConf, current: int | None = None) -> None:
@@ -161,9 +166,9 @@ def add_upstream(req):
         return u["id"], ch
     (uid, ch), changed = routing.mutate_paths(fn)
     engine.exit_ports_known(store.snapshot())
-    _after_exit_routing(ch)
+    odd = _after_exit_routing(ch)
     engine.trigger()
-    return {"id": uid, **routing.reconnect(changed)}
+    return {"id": uid, **routing.reconnect(changed), **odd}
 
 
 @app.get("/api/upstreams/{uid}/config")
@@ -269,9 +274,9 @@ def edit_upstream(req, uid):
         return None, None
     ch, changed = routing.mutate_paths(fn)
     engine.exit_ports_known(store.snapshot())
-    _after_exit_routing(ch)
+    odd = _after_exit_routing(ch)
     engine.trigger()
-    return {"ok": True, **routing.reconnect(changed)}
+    return {"ok": True, **routing.reconnect(changed), **odd}
 
 
 @app.delete("/api/upstreams/{uid}")

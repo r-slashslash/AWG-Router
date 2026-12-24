@@ -44,7 +44,7 @@ function viewTelegram() {
               `<option value="${k}" ${(c.backup || "off") === k ? "selected" : ""}>${esc(t("tg.backup_" + k))}</option>`).join("")}</select></label>
           <label class="field"><span>${esc(t("tg.backup_pw"))}</span>
             <input type="password" data-field="backup_pw" id="tg-bk-pw" autocomplete="new-password" maxlength="128" dir="ltr"
-              placeholder="${esc(t(c.backup_pw_set ? "tg.backup_pw_set" : "tg.backup_pw_none"))}"></label>
+              placeholder="${c.backup_pw_set ? esc(t("tg.backup_pw_set")) : ""}"></label>
           ${c.backup_pw_set ? `<label class="check"><input type="checkbox" id="tg-bk-clear"><span>${esc(t("tg.backup_pw_clear"))}</span></label>` : ""}
         </div><div>
           <p class="small muted" style="margin-top:0">${esc(t("tg.backup_hint"))}</p>
@@ -175,7 +175,6 @@ function viewBackup() {
   <section class="section">
     <div class="section-head"><h2>${esc(t("bk.title"))}</h2></div>
     <div class="panel panel-pad">
-      <p class="small" style="margin:0 0 14px">${esc(t("bk.sub"))}</p>
       <div class="actions">
         <button class="btn sm primary" id="bk-save">${esc(t("bk.download"))}</button>
         <label class="btn sm" for="bk-file">${esc(t("bk.restore"))}</label>
@@ -202,10 +201,9 @@ function bindBackup() {
 function saveBackup() {
   const f = (id, key) => `<label class="field"><span>${esc(t(key))}</span><input type="password" id="${id}" autocomplete="new-password" maxlength="128" dir="ltr"></label>`;
   openModal(t("bk.download"), `
-    <p style="margin-top:0">${esc(t("bk.pw_hint"))}</p>
     ${f("bk-pw1", "bk.pw")}
     ${f("bk-pw2", "bk.pw_repeat")}
-    <p class="muted small" style="margin:0">${esc(t("bk.pw_rules"))}</p>`,
+    <p class="muted small" style="margin:0">${esc(t("bk.pw_rules"))} ${esc(t("bk.pw_hint"))}</p>`,
   `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="bk-go">${esc(t("bk.download"))}</button>`);
   $("#bk-pw1").focus();
   const go = async () => {
@@ -241,7 +239,6 @@ function decryptBackup(bytes) {
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   const data = btoa(bin);
   openModal(t("bk.enc_title"), `
-    <p style="margin-top:0">${esc(t("bk.enc_hint"))}</p>
     <label class="field"><span>${esc(t("tg.backup_pw"))}</span><input type="password" id="bk-pw" autocomplete="off" maxlength="128" dir="ltr"></label>`,
   `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="bk-open">${esc(t("bk.open"))}</button>`);
   $("#bk-pw").focus();
@@ -284,7 +281,6 @@ async function showRestore(b) {
       <div><span>${esc(t("tab.exits"))}</span><b>${esc(fmtNum((st.upstreams || []).length))}</b></div>
       <div><span>${esc(t("tab.lists"))}</span><b>${esc(fmtNum((st.lists || []).length))}</b></div>
     </div>
-    <p style="margin-top:0">${esc(t("bk.restore_what"))}</p>
     <label class="check"><input type="checkbox" id="bk-srv" ${sameKind ? "checked" : "disabled"}>
       <span>${esc(t("bk.restore_server", { n: nClients }))}<br><span class="small muted">${esc(t(!srv ? "bk.no_server" : sameKind ? "bk.restore_server_hint" : "bk.kind_differs"))}</span></span></label>
     <label class="check" style="margin-top:8px"><input type="checkbox" id="bk-wg" ${wg && wgHere ? "checked" : "disabled"}>
@@ -315,7 +311,7 @@ function modalAction(btnId, inputId, fn) {
     if (code.length !== 6) {
       // кнопка не молчит: что не так и красная рамка у поля (Л7.19)
       const el = $("#" + inputId);
-      toast(t("login.code_hint"), true);
+      toast(t("sec.code_len"), true);
       el.dataset.field = el.dataset.field || inputId;
       markField({ field: el.dataset.field }, el.parentElement || document);
       return;
@@ -341,12 +337,11 @@ async function totpEnable() {
     <div class="connect">
       <div class="qr-box">${qrImage(r.uri)}</div>
       <div>
-        <p style="margin-top:0"><b>${esc(fmtNum(1))}.</b> ${esc(t("sec.step1"))}</p>
+        <p style="margin-top:0">${esc(t("sec.step1"))}</p>
         <p class="muted small" style="margin-bottom:4px">${esc(t("sec.manual"))}</p>
         <p class="mono" dir="ltr" style="margin:0 0 6px;overflow-wrap:anywhere">${esc(key)}</p>
         <button type="button" class="btn sm" id="totp-copy">${esc(t("sec.copy_key"))}</button>
-        <p style="margin-bottom:6px"><b>${esc(fmtNum(2))}.</b> ${esc(t("sec.step2"))}</p>
-        ${codeField("totp-code", t("sec.code"))}
+        <div style="margin-top:14px">${codeField("totp-code", t("sec.code"))}</div>
         <label class="field"><span>${esc(t("pw.current"))}</span><input type="password" id="totp-pw" autocomplete="current-password" maxlength="128"></label>
       </div>
     </div>`,

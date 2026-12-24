@@ -550,6 +550,14 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
                                                               "enabled": True, "fallback": "direct", "created": 1.0}))
         # выключенная балансировка помнит своё «Если все выходы недоступны» (этап 3.2, часть 2): прошлый выпуск поля не знает
         panel.store.mutate(lambda st: st["routing"].update(balance={"on": False, "skip": [], "fb": "block"}))
+        # список из одной строки «netflix.com, hulu.com» и две ссылки через запятую (этап 3.2, часть 6): прошлый выпуск таких строк не
+        # понимает и отказал бы во всей копии — в файле они по одной; сколько строк не разобрано, он не знает
+        from app.api import routing as r_api
+        R = lambda **b: type("R", (), {"json": lambda s, *a: b})()  # noqa: E731
+        with mock.patch.object(lists, "_fetch", return_value="1.2.3.0/24\n"):
+            kino = r_api.add_list(R(kind="domains", name="Кино", source="netflix.com, hulu.com"))["id"]
+            nets = r_api.add_list(R(kind="url", name="Сети", source="https://a.example/1, https://b.example/2"))["id"]
+        panel.store.mutate(lambda st: Store.lst(st, kino).update(unread=1, unread_line="x y"))
         self.t.kind = self.kind0
         b = backup.make_backup()
         self.assertEqual(b["state"]["routing"]["balance"]["fb"], "block")
@@ -611,6 +619,9 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
         self.assertEqual(out["ways"][u0["id"]], u0.get("fallback") or "direct")         # у обычного — его резерв, как был
         self.assertEqual(sorted(st["clients"]), sorted(new["clients"]))
         self.assertEqual(sorted(x["id"] for x in st["lists"]), sorted(x["id"] for x in new["lists"]))
+        there = {x["id"]: x for x in st["lists"]}
+        self.assertEqual((there[kino]["source"], there[nets]["source"]), ("netflix.com\nhulu.com", "https://a.example/1\nhttps://b.example/2"))
+        self.assertNotIn("unread", there[kino])
         for k in ("client_dns", "client_mtu", "client_keepalive", "panel_dns", "shaping"):
             self.assertEqual(st["settings"].get(k), new["settings"].get(k), k)
         # «фильтр по DNS» и запасной DNS для «Напрямую» (в исходной копии 1.26.0 — включены) 1.27.0 убрала: в её копии их

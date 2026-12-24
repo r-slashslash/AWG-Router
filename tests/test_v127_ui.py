@@ -14,8 +14,7 @@ def read(*p):
 
 
 # строки у полей: где стоят и чем отмечены
-SERVER = ("w-port", "w-addr", "w-mtu", "w-ka", "w-dns", "w-pdns")
-ADDRS = ("w-in",)
+SERVER = ("w-mtu", "w-ka", "w-dns", "w-pdns")
 
 
 class FieldWarnStyleTest(unittest.TestCase):
@@ -33,19 +32,19 @@ class FieldWarnStyleTest(unittest.TestCase):
                       '  return `<span class="field-warn" id="${id}" hidden>${esc(t(key))}</span>`;',
                       read("app", "static", "js", "server.js"))
         # и такие же строки у полей: «Система» → «С какого адреса выходит сам сервер» — адрес не работает
-        for wid in ("c-host-warn", "c-cps-warn", "ra-note", "sy-own-fell"):
+        for wid in ("c-cps-warn", "sy-own-fell"):
             self.assertRegex(js, r'class="field-warn" id="' + wid + '"')
 
     def test_before_the_hint(self):
         # в своём поле строка — раньше подсказки: видно в момент нажатия, а не под длинным текстом
-        for f, ids in (("server.js", SERVER), ("addrs.js", ADDRS)):
+        for f, ids in (("server.js", SERVER),):
             js = read("app", "static", "js", f)
             for wid in ids:
-                at = js.index(f'needConfigs("{wid}"')            # и с ключом своей строки (SOCKS5: srv.need_links, часть 4б)
+                at = js.index(f'needConfigs("{wid}"')
                 start = max(js.rfind('class="field"', 0, at), js.rfind('class="check"', 0, at))
                 self.assertNotIn('class="hint"', js[start:at], wid)
         cl = read("app", "static", "js", "clients.js")
-        for wid in ("c-host-warn", "c-cps-warn"):
+        for wid in ("c-cps-warn",):
             at = cl.index(f'id="{wid}"')
             start = cl.rfind('class="field"', 0, at)
             self.assertNotIn('class="hint"', cl[start:at], wid)
@@ -53,11 +52,11 @@ class FieldWarnStyleTest(unittest.TestCase):
         srv = read("app", "static", "js", "server.js")
         self.assertIn('<h2>${esc(t("srv.obf_title"))}</h2>${needConfigs("w-params")}</div>', srv)
 
-    def test_under_each_ticked_client(self):
-        # окно входящего адреса: строка сразу под галочкой клиента, чей адрес меняется
-        js = read("app", "static", "js", "addrs.js").split("function openAddrIn", 1)[1].split("\nfunction ", 1)[0]
-        self.assertIn('<span class="field-warn" hidden>${esc(t("cl.need_config"))}</span></span></label>', js)
-        self.assertIn('i.closest(".addr-row").querySelector(".field-warn").hidden = i.checked === i.defaultChecked;', js)
+    def test_not_where_it_is_seen_anyway(self):
+        # порт, подсеть, входящий адрес — видно и так (владелец 2026-12-24 14:16): ни строк у полей, ни в окне входящего адреса
+        js = "".join(read("app", "static", "js", f) for f in ("server.js", "addrs.js", "clients.js", "devices.js"))
+        for wid in ("w-port", "w-addr", "w-in", "c-host-warn", "ra-note", "d-proto-warn"):
+            self.assertNotIn(wid, js)
 
 
 if __name__ == "__main__":

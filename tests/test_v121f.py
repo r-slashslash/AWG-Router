@@ -946,9 +946,9 @@ class EmptyTextListTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, d)
         s = store.Store(os.path.join(d, "state.json"))
         s.mutate(lambda st: st["lists"].extend([
-            {"id": "lm1", "name": "a", "kind": "manual", "source": "203.0.113.0/24", "updated": 1},
-            {"id": "lm2", "name": "b", "kind": "manual", "source": "198.51.100.0/24", "updated": 1},
-            {"id": "ld1", "name": "c", "kind": "domains", "source": "a.test", "updated": 1},
+            {"id": "lm1", "name": "a", "kind": "manual", "source": "203.0.113.0/24", "updated": 1, "unread": 0},
+            {"id": "lm2", "name": "b", "kind": "manual", "source": "198.51.100.0/24", "updated": 1, "unread": 0},
+            {"id": "ld1", "name": "c", "kind": "domains", "source": "a.test", "updated": 1, "unread": 0},
             {"id": "ld2", "name": "d", "kind": "domains", "source": "b.test\nhttps://x.example/l", "updated": 1}]))
         e = engine.Engine(s)
         with mock.patch.object(lists, "LISTS_DIR", d), mock.patch.object(domains, "LISTS_DIR", d):

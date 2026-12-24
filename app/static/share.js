@@ -117,7 +117,7 @@ window.addEventListener("awgr-theme", redrawQrs);     // кнопка «день
 let QR = false;                 // на телефоне нажали «Показать QR-код»: он на месте кнопки, и после новой отрисовки тоже
 const socksRows = (cfg) => [["cl.sx_server", cfg.at], ["cl.sx_login", cfg.login], ["cl.sx_pass", cfg.password], ["cl.sx_url", cfg.url]];
 const socksHtml = (cfg) => `
-        <ol class="share-steps share-pc"><li>${esc(t("share.sx_step1"))}</li><li>${esc(t("share.sx_step2"))}</li></ol>
+        <p class="share-step share-pc">${esc(t("share.sx_step1"))}</p>
         <div class="connect">
           ${QR ? "" : `<div class="qr-box share-pc">${qrImage(cfg.link)}</div>`}
           <div class="connect-actions">

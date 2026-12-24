@@ -1154,8 +1154,8 @@ class PathChangeTest(unittest.TestCase):
         import test_v127_texts as tt
         d = tt.dicts(tt.read("app", "static", "i18n.js"))
         self.assertEqual(sorted(d), ["en", "fa", "ru", "zh"])
-        for lang, t in d.items():
-            self.assertEqual(t["toast.reconnect"].rstrip(".。"), t["srv.socks_subnet_hint"].rstrip(".。"), lang)
+        self.assertEqual({lang: t["toast.reconnect"] for lang, t in d.items()}, {"ru": "Открытые соединения оборвутся", "en": "Open connections drop",
+                                                                                 "zh": "已打开的连接会断开", "fa": "اتصال‌های باز قطع می‌شوند"})
 
 
 if __name__ == "__main__":

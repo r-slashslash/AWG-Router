@@ -37,7 +37,7 @@ COUNTRY_CODES = ["ru", "cn", "ir", "by", "kz", "ua", "uz", "am", "ge", "az", "kg
 
 
 LISTS_DIR = os.path.join(config.DATA_DIR, "lists")
-LINE_TOKEN = re.compile(r"^\s*([0-9.]+(?:/\d{1,2})?)")
+LINE_TOKEN = re.compile(r"^\s*([0-9.]+(?:/[0-9.]+)?)")       # и маской: «/255.255.255.0» до 1.27.0 читалось как /25
 
 
 WIDE_MIN = 8        # в скачанных списках префиксы короче /8 не принимаются (испорченная строка, а не страна)
@@ -167,6 +167,27 @@ def count_ipv6(text: str) -> int:
             except ValueError:
                 continue
     return n
+
+
+def _is_net(tok: str) -> bool:
+    """Адрес или подсеть целиком: у «1.2.3.4-1.2.3.9» разбор берёт только начало."""
+    try:
+        ipaddress.ip_network(tok.strip("[]"), strict=False)
+    except ValueError:
+        return False
+    return ":" in tok or LINE_TOKEN.fullmatch(tok) is not None
+
+
+def unread(text: str) -> tuple[int, str]:
+    """Адреса, вписанные руками: сколько строк не разобрано целиком и первая из них (об IPv6 говорит count_ipv6). После «;» —
+    комментарий; стоит там адрес — человек думал, что это разделитель."""
+    n, first = 0, ""
+    for line in _lines(text):
+        head, _, note = line.split("#", 1)[0].partition(";")
+        if not all(map(_is_net, filter(None, re.split(r"[,\s]+", head)))) or any(map(_is_net, note.split()[:1])):
+            n += 1
+            first = first or line.strip()[:domains.UNREAD_LINE]
+    return n, first
 
 
 def path_for(list_id: str) -> str:
@@ -338,7 +359,7 @@ def fetch_list(lst: dict, stats: dict | None = None) -> Nets:
     if kind == "url":
         packed = array.array("Q")
         stats["v6"] = 0
-        for url in [u.strip() for u in lst["source"].split() if u.strip()]:
+        for url in domains.links(lst["source"]):
             text = _fetch(url)
             stats["v6"] += count_ipv6(text)
             _packed(text, WIDE_MIN, packed)
@@ -417,8 +438,9 @@ def _refresh(lst: dict) -> dict:
             # их сайты пошли бы мимо выхода — прежний список остаётся целиком, ошибка видна, попытка через 15 минут
             return {"error": err, "checked": time.time()}
         domains.save(lst["id"], names)
+        n, line = domains.unread(domains.split_source(lst.get("source", ""))[1])
         # first — первый домен списка: им подписано правило со своим списком выхода («youtube.com +19»)
-        return {"error": err, "count": len(names), "first": names[0][:80], "addresses": None, "skipped_v6": 0,
+        return {"error": err, "count": len(names), "first": names[0][:80], "addresses": None, "skipped_v6": 0, "unread": n, "unread_line": line,
                 "updated": time.time(), "checked": time.time()}
     stats: dict = {}
     try:
@@ -430,7 +452,8 @@ def _refresh(lst: dict) -> dict:
                 "checked": time.time()}
     save_cidrs(lst["id"], nets)
     total = nets.addresses if isinstance(nets, Nets) else sum(n.num_addresses for n in nets)
-    return {"error": None, "count": len(nets), "addresses": total, "skipped_v6": stats.get("v6", 0),
+    n, line = unread(lst.get("source", "")) if lst["kind"] == "manual" else (0, "")
+    return {"error": None, "count": len(nets), "addresses": total, "skipped_v6": stats.get("v6", 0), "unread": n, "unread_line": line,
             "updated": time.time(), "checked": time.time()}
 
 

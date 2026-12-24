@@ -221,8 +221,7 @@ async function editUpstream(id) {
   const group = (title, ls) => ls.length ? `<div class="field"><span>${esc(title)}</span><div class="check-cols">${ls.map(box).join("")}</div></div>` : "";
   openModal(u ? t("ex.modal_title", { name: u.name }) : t("ex.new"), `
     <div class="field"><span>${esc(t("ex.kind"))}</span>
-      <div class="seg" id="u-kind"><button type="button" data-v="awg">AmneziaWG</button><button type="button" data-v="socks5">SOCKS5</button></div>
-      ${u ? `<span class="hint">${esc(t("ex.kind_locked"))}</span>` : ""}</div>
+      <div class="seg" id="u-kind"><button type="button" data-v="awg">AmneziaWG</button><button type="button" data-v="socks5">SOCKS5</button></div></div>
     <label class="field"><span>${esc(t("ex.name"))}</span><input type="text" data-field="name" id="u-name" maxlength="40" value="${esc(u ? u.name : "")}"></label>
     <div id="u-sf">
       <div class="row2 row2-port">
@@ -245,7 +244,7 @@ async function editUpstream(id) {
       <legend>${esc(t("ex.route_title"))}</legend>
       <label class="field"><span>${esc(t("ex.route_sites"))}</span>
         <textarea data-field="routing" id="u-doms" class="short" dir="ltr" spellcheck="false">${esc(ownText)}</textarea>
-        <span class="hint">${esc(t("ex.route_sites_hint"))}</span></label>
+        <span class="hint">${esc(t("ex.route_sites_hint"))}</span>${unreadHtml(u && listObj(u.own_list))}</label>
       ${group(t("ex.route_dlists"), dlists)}
       ${group(t("ex.route_nlists"), nlists)}
       ${balRules.map(balLine).join("")}
@@ -377,6 +376,7 @@ async function editUpstream(id) {
       const r = u ? await api("PUT", "upstreams/" + u.id, body) : await api("POST", "upstreams", body);
       closeModal(); toast(t(u ? "toast.exit_saved" : "toast.exit_added"));
       reconnectToast(r);
+      if (r.unread) toast(unreadText(r), true);
       refresh();
     } catch (e) { toast(e.message, true); markField(e, $("#modal")); }
     btn.disabled = false;

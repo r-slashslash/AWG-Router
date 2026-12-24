@@ -572,13 +572,19 @@ def socks_host(req, pk):
 @app.put("/api/socks-login/{pk:path}")
 def socks_login(req, pk):
     """Свой логин пользователя SOCKS5 (С28; поля «Логин» и «Новый пароль» в окне устройства — этап 3.2, часть 6): латиница, цифры, «.», «_», «-», до
-    32 знаков, у двух — не одинаковый. Соединения с прежним логином обрываются. → {"login", "password"}."""
+    32 знаков, у двух — не одинаковый. Соединения с прежним логином обрываются. С «password» — и свой пароль, одной записью: отказан один —
+    не сменилось ничего. → {"login", "password"}."""
     key = _pk(pk)
     body = req.json()
+    body = body if isinstance(body, dict) else {}
+    pw = None
     with checks.field("login"):
-        login = checks.socks_login(body.get("login") if isinstance(body, dict) else None)
+        login = checks.socks_login(body.get("login"))
+    if body.get("password") is not None:
+        with checks.field("password"):
+            pw = checks.socks_password(body["password"])
     try:
-        return engine.srv.socks_login(key, login)
+        return engine.srv.socks_login(key, login, pw)
     except (UserError, MsgError) as e:
         bad(e.msg, field="login" if getattr(e.msg, "key", None) == "err.socks_login_taken" else None)
 

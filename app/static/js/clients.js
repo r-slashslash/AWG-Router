@@ -291,8 +291,7 @@ function hostSelect(id, cur, proto = "awg") {
   const opts = [["", t("cl.host_default", { v: H.default || "—" })], ...choices.map((h) => [h, h])];
   if (cur && !opts.some(([v]) => v === cur)) opts.push([cur, cur]);
   return `<label class="field"><span>${esc(t(socks ? "cl.link_host" : "cl.host"))}</span>
-    <select id="${id}" dir="auto">${opts.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
-    ${id === "c-host" ? `<span class="field-warn" id="c-host-warn" hidden>${esc(t(socks ? "cl.need_link" : "cl.need_config"))}</span>` : ""}</label>`;
+    <select id="${id}" dir="auto">${opts.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>`;
 }
 /** Подключение к прокси по частям — для программ, которые ссылку Telegram не понимают (Р28): [подпись, что копируется, что видно]. Пароль —
     точками, и на самой странице его нет */
@@ -422,8 +421,7 @@ function editClient(id, section = null, dev = null, bal = false) {
       <div id="c-traffic"></div>
       <div class="row2">
         <label class="field"><span>${esc(t("cl.expires"))}</span>
-          <input type="date" id="c-exp" value="${esc(L.expires ? isoDay(L.expires) : "")}">
-          <span class="hint">${esc(t("cl.expires_hint"))}</span></label>
+          <input type="date" id="c-exp" value="${esc(L.expires ? isoDay(L.expires) : "")}"></label>
         <div class="field"><span>${esc(t("cl.quota"))}</span>
           <div class="input-btn"><input type="text" data-field="quota_gb" id="c-quota" inputmode="decimal" autocomplete="off" placeholder="${esc(t("cl.no_limit"))}" value="${L.quota ? +(L.quota / 1024 ** 3).toFixed(3) : ""}">
             <select id="c-period" style="width:auto"><option value="month" ${L.period !== "total" ? "selected" : ""}>${esc(t("cl.per_month"))}</option><option value="total" ${L.period === "total" ? "selected" : ""}>${esc(t("cl.in_total"))}</option></select></div>
@@ -461,8 +459,9 @@ function editClient(id, section = null, dev = null, bal = false) {
   };
   const addDev = () => addDeviceWindow(c, reload);
   $("#c-dev-add").onclick = addDev;
-  /** устройства поменялись: состояние заново и только их места в окне. next — какое показать; gone — ключ, который ушёл от клиента */
-  const reload = async ({ next = null, gone = null } = {}) => {
+  /** устройства поменялись: состояние заново и только их места в окне. next — какое показать; gone — ключ, который ушёл от клиента;
+      relink — чьи логин или пароль прокси сменили: QR-код и ссылка на экране — уже новые */
+  const reload = async ({ next = null, gone = null, relink = null } = {}) => {
     const was = d.public_key, keys = [next, ...c.devs.map((x) => x.public_key)].filter((k) => k && k !== gone);
     await refresh();
     const now = keys.map(personOf).find(Boolean);          // по устройствам: номер у клиента появляется и пропадает
@@ -473,24 +472,25 @@ function editClient(id, section = null, dev = null, bal = false) {
     if (opt) opt.textContent = inheritLabel(c.ps);
     drawDevs();
     drawLinks();
-    if ($("#c-pane-connect").dataset.loaded && d.public_key !== was) drawConnect();     // то же устройство — его поля и набранное в них остаются
+    if (!$("#c-pane-connect").dataset.loaded) return;
+    if (d.public_key !== was) drawConnect();     // то же устройство — его поля и набранное в них остаются
+    else if (relink === was) loadConnect();
   };
 
   /* ---- «Подключение» показанного устройства. Ответ, пришедший, когда уже смотрят другое, не рисуется */
   const shown = (my) => my.public_key === d.public_key;
-  const changed = { host: new Set(), cps: new Set() };       // что меняли в этом окне: строка «понадобится новый конфиг» остаётся
+  const cpsChanged = new Set();       // чью маскировку меняли в этом окне: строка «понадобится новый конфиг» остаётся
   const loadHost = () => {
     const my = d, box = $("#c-host-box");
     box.innerHTML = hostSelect("c-host", my.host || "", my.proto || "awg");
     const sel = $("#c-host");
     if (!sel) return;
-    $("#c-host-warn").hidden = !changed.host.has(my.public_key);
     sel.onchange = async () => {
       sel.disabled = true;
       try {
         const r = await api("PUT", "hosts/" + encodeURIComponent(my.public_key), { host: sel.value });
-        my.host = r.host; changed.host.add(my.public_key); toast(t(my.proto === "socks" ? "cl.need_link" : "cl.host_saved"));
-        if (shown(my)) { $("#c-host-warn").hidden = false; loadConnect(); }
+        my.host = r.host; toast(t("toast.settings_saved"));
+        if (shown(my)) loadConnect();
         refresh();
       } catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); sel.value = my.host || ""; }
       sel.disabled = false;
@@ -514,14 +514,14 @@ function editClient(id, section = null, dev = null, bal = false) {
         <select id="c-cps"><option value="server" ${cur === "server" ? "selected" : ""}>${esc(srvLabel)}</option>
           ${presets.map((p) => `<option value="${p.id}" ${cur === p.id ? "selected" : ""}>${esc(cpsName(p.id))}</option>`).join("")}
           <option value="custom" ${cur === "custom" ? "selected" : ""}>${esc(t("cps.custom"))}</option></select>
-        <span class="field-warn" id="c-cps-warn" ${changed.cps.has(my.public_key) ? "" : "hidden"}>${esc(t("cl.need_config"))}</span></label>
+        <span class="field-warn" id="c-cps-warn" ${cpsChanged.has(my.public_key) ? "" : "hidden"}>${esc(t("cl.need_config"))}</span></label>
       <div id="c-cps-custom" hidden></div>`;
     const sel = $("#c-cps"), custom = $("#c-cps-custom");
     const save = async (body) => {
       sel.disabled = true;
       try {
         const r = await api("PUT", "cps/" + encodeURIComponent(my.public_key), body);
-        my.cps = r.cps; changed.cps.add(my.public_key); toast(t("cl.cps_saved"));
+        my.cps = r.cps; cpsChanged.add(my.public_key); toast(t("toast.settings_saved"));
         if (shown(my)) { $("#c-cps-warn").hidden = false; loadConnect(); }
         refresh();
       } catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); }
@@ -595,7 +595,6 @@ function editClient(id, section = null, dev = null, bal = false) {
       btn.disabled = true;
       try {
         await api("POST", "socks-password/" + encodeURIComponent(my.public_key), {});
-        toast(t("cl.need_link"));
         if (shown(my)) loadConnect();
       } catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); btn.disabled = false; }
     };
@@ -606,21 +605,19 @@ function editClient(id, section = null, dev = null, bal = false) {
     const box = $("#c-host-box"), hosts = cfg.local_hosts || [];
     if (hosts.length < 2) { if ($("#c-lhost")) box.innerHTML = ""; return; }
     if (!$("#c-lhost")) {
-      box.innerHTML = `<label class="field"><span>${esc(t("cl.link_host"))}</span><select id="c-lhost">${hosts.map((h) => `<option value="${esc(h)}">${esc(h)}</option>`).join("")}</select>
-        <span class="field-warn" id="c-host-warn" hidden>${esc(t("cl.need_link"))}</span></label>`;
+      box.innerHTML = `<label class="field"><span>${esc(t("cl.link_host"))}</span><select id="c-lhost">${hosts.map((h) => `<option value="${esc(h)}">${esc(h)}</option>`).join("")}</select></label>`;
       $("#c-lhost").onchange = async (e) => {
         const sel = e.target;
         sel.disabled = true;
         try {
           await api("PUT", "socks-host/" + encodeURIComponent(my.public_key), { host: sel.value });
-          changed.host.add(my.public_key); toast(t("cl.need_link"));
+          toast(t("toast.settings_saved"));
           if (shown(my)) await loadConnect();
         } catch (err) { if (!(err instanceof AuthError)) toast(err.message, true); if (shown(my)) await loadConnect(); }
         sel.disabled = false;
       };
     }
     $("#c-lhost").value = cfg.server;
-    $("#c-host-warn").hidden = !changed.host.has(my.public_key);
   };
   /* сервер показанного устройства выключен: конфиг выдаётся и так (его можно отправить заранее), рядом — «Включить» */
   const drawOff = () => {

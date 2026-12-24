@@ -599,7 +599,7 @@ class DevicesTest(unittest.TestCase):
           await go(2, async () => press("#d-apart")); out.push($$("#c-devlist .dev-line").length);
           await go(1, async () => { const p = press("#d-delete"); await wait(5); out.push($("#modal2 .ask-text").textContent); await press('#modal2 [data-ask="1"]'); await p; });
           return [out, LOG.filter((x) => x[0] !== "GET")];''')
-        self.assertEqual(got[0], ["Включить", "Отключить", 2, "Удалить устройство «Ноутбук» навсегда? Его конфиг перестанет работать."])
+        self.assertEqual(got[0], ["Включить", "Отключить", 2, "Удалить устройство «Ноутбук» навсегда?"])
         self.assertEqual(got[1], [["PUT", "users/Kb", {"enabled": True}], ["PUT", "users/Ka", {"enabled": False}], ["POST", "devices-detach/Kc", None], ["DELETE", "users/Kb", None]])
 
     def test_detached_the_first_of_two(self):
@@ -614,10 +614,9 @@ class DevicesTest(unittest.TestCase):
         self.assertEqual(got, ["clients/Kb"])
 
     def test_another_protocol(self):
-        got = self.run_('''editClient("c_iv", "manage"); await press('#c-devlist [data-dv="0"]'); const w = [$("#d-proto-warn").hidden]; set("#d-proto", "wg"); w.push($("#d-proto-warn").hidden);
-          set("#d-proto", "awg"); w.push($("#d-proto-warn").hidden); set("#d-proto", "wg"); await press("#d-save"); await wait(20);
+        got = self.run_('''editClient("c_iv", "manage"); await press('#c-devlist [data-dv="0"]'); set("#d-proto", "wg"); const w = $$("#modal2 .field-warn").length; await press("#d-save"); await wait(20);
           return [w, LOG.filter((x) => x[0] === "PUT"), text($("#c-devlist .dev-line"))];''')
-        self.assertEqual(got[:2], [[True, False, True], [["PUT", "device-proto/Ka", {"proto": "wg"}]]])
+        self.assertEqual(got[:2], [0, [["PUT", "device-proto/Ka", {"proto": "wg"}]]])          # «новый конфиг» — видно и так
         self.assertIn("WireGuard", got[2])
 
     def test_the_only_device_has_only_a_protocol(self):

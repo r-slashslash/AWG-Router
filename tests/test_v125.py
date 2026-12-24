@@ -1559,7 +1559,7 @@ class InPanelQuestionsTest(unittest.TestCase):
         self.assertIn('if (askDone) askDone(false);', self.js.split("function goTab", 1)[1][:200])
 
     def test_field_warnings(self):
-        for wid in ("w-port", "w-addr", "w-in", "w-dns", "w-pdns", "w-params", "c-host-warn", "c-cps-warn", "ra-note"):
+        for wid in ("w-dns", "w-pdns", "w-mtu", "w-ka", "w-params", "c-cps-warn"):
             self.assertIn(wid, self.js)
         # перезапуск и клиенты из приложения AmneziaVPN — в полосе «Сохранить», не отдельным вопросом
         bar = self.js.split("function srvBarWarn", 1)[1].split("\n}\n", 1)[0]

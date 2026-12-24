@@ -656,6 +656,27 @@ class UsersTest(Base):
         self.assertEqual(c.exception.field, "password")
         self.assertEqual(len(clients.socks_password(Req({}), other)["password"]), 20)
 
+    def test_login_and_password_together(self):
+        """Окно устройства шлёт оба одним запросом (этап 3.2, часть 6): отказан один — не сменилось ничего; приняты — одна запись файла и
+        две строки журнала; те же самые — ни записи, ни строки."""
+        from app.api import clients
+        pk = self.add(login="first", password="Old-password#1")["public_key"]
+        self.add(login="taken")
+        now = lambda: socksbox.login_of(socksbox.read_conf(self.hd).peer(pk))  # noqa: E731
+        with mock.patch.object(self.e.srv, "_write", wraps=self.e.srv._write) as wr, mock.patch.object(self.e, "event") as ev:
+            for body, field in (({"login": "second", "password": "short"}, "password"), ({"login": "a b", "password": "New-password#1"}, "login"),
+                                ({"login": "taken", "password": "New-password#1"}, "login"), ({"password": "New-password#1"}, "login"), ([], "login")):
+                with self.assertRaises(HTTPError, msg=body) as c:
+                    clients.socks_login(Req(body), pk)
+                self.assertEqual((c.exception.field, now()), (field, ("first", "Old-password#1")), body)
+            clients.socks_login(Req({"login": "first", "password": "Old-password#1"}), pk)
+            self.assertEqual((wr.call_count, ev.call_count), (0, 0))
+            got = clients.socks_login(Req({"login": "second", "password": "New-password#1"}), pk)
+            self.assertEqual((got, now()), ({"login": "second", "password": "New-password#1"}, ("second", "New-password#1")))
+            self.assertEqual((wr.call_count, [x.args[1].key for x in ev.call_args_list]), (1, ["ev.socks_login", "ev.socks_password"]))
+            clients.socks_login(Req({"login": "second", "password": "Third-password#1"}), pk)       # один пароль
+            self.assertEqual((now(), [x.args[1].key for x in ev.call_args_list][2:]), (("second", "Third-password#1"), ["ev.socks_password"]))
+
     def test_the_servers_own_refusal_is_said(self):
         """Сервер отказал технической строкой (включён только что, интерфейса ещё нет): 400 и эта строка, а не «Внутренняя ошибка:
         'str' object has no attribute 'key'»."""

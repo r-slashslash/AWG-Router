@@ -236,17 +236,22 @@ function addDeviceWindow(c, done) {
 }
 
 /* ================================================================ окно устройства */
-/** Своё у устройства: название, протокол (другой — новый ключ и адрес, то есть новый конфиг), трафик, отключить отдельно, отделить,
-    удалить. У клиента с одним устройством — только протокол: остальное у него и есть клиент. done({next, gone}) — как у addDeviceWindow */
+/** Своё у устройства: название, протокол (другой — новый ключ и адрес, то есть новый конфиг), у прокси — логин и новый пароль, трафик,
+    отключить отдельно, отделить, удалить. У клиента с одним устройством — только протокол и логин с паролем: остальное у него и есть
+    клиент. done({next, gone, relink}) — как у addDeviceWindow; relink — ключ, чья ссылка на прокси стала другой */
 function deviceWindow(c, d, done) {
   const pk = d.public_key, proto = d.proto || "awg", name = d.device || c.name || d.ip, tr = d.traffic || {};
-  const off = !d.enabled && !d.wait, skip = new Set();
+  const off = !d.enabled && !d.wait, skip = new Set(), socks = proto === "socks";
+  let login0 = null;                     // нынешний логин прокси: в /api/state его нет, приходит с подключением
   const row = (title, id, btn) => `<div class="manage-row"><div><b>${esc(title)}</b></div><button type="button" class="btn sm" id="${id}">${esc(btn)}</button></div>`;
   openModal2(name, `
     <p class="muted small" style="margin-top:0">${c.group ? `<bdi>${esc(c.name)}</bdi> · ` : ""}${devLine(d, true, false)}${off ? ` · <span class="err">${esc(t("cl.disabled_tag"))}</span>` : ""}</p>
     ${c.group ? `<label class="field"><span>${esc(t("dv.name"))}</span><input type="text" id="d-name" maxlength="60" data-field="name" value="${esc(name)}"></label>` : ""}
     <label class="field"><span>${esc(t("dv.proto"))}</span>${protoSelect("d-proto", proto, 'data-field="proto"')}
-      <span class="field-warn" id="d-proto-warn" hidden>${esc(t("dv.proto_warn"))}</span><span class="hint" id="d-hint">${esc(t("cl.awg_hint"))}</span></label>
+      <span class="hint" id="d-hint">${esc(t("cl.awg_hint"))}</span></label>
+    ${socks ? `<div class="row2" id="d-access">
+      <label class="field"><span>${esc(t("cl.sx_login"))}</span><input type="text" id="d-login" maxlength="32" data-field="login" dir="ltr" autocomplete="off" autocapitalize="off" spellcheck="false" disabled></label>
+      <label class="field"><span>${esc(t("cl.sx_new"))}</span><input type="text" id="d-pass" class="mono" maxlength="64" data-field="password" dir="ltr" autocomplete="off" autocapitalize="off" spellcheck="false" disabled></label></div>` : ""}
     <div id="d-turn"></div>
     <div class="kv" style="margin-bottom:16px"><div><span>${esc(t("cl.this_month"))}</span><b>${arrows(tr)}</b></div>
       <div><span>${esc(t("cl.all_time"))}</span><b>${arrows(tr, "total")}</b></div></div>
@@ -266,22 +271,40 @@ function deviceWindow(c, d, done) {
   const url = "users/" + encodeURIComponent(pk);
   const drawProto = () => {
     const to = $("#d-proto").value;
-    $("#d-proto-warn").hidden = to === proto;
+    if (socks) $("#d-access").hidden = to !== proto;            // другой протокол — логина и пароля больше нет
     $("#d-hint").hidden = to !== "awg";
     $("#d-turn").innerHTML = to === proto ? "" : turnBox(to, skip);      // нынешний сервер выключен — об этом «Подключение» клиента
     bindTurn($("#d-turn"), skip);
   };
   $("#d-proto").onchange = drawProto;
   drawProto();
+  if (socks) {
+    api("GET", url + "/config").then((cfg) => {
+      if (!$("#d-login")) return;                                // окно уже закрыли
+      $("#d-login").value = login0 = cfg.login;
+      $("#d-login").disabled = $("#d-pass").disabled = false;
+    }).catch((e) => { if (!(e instanceof AuthError)) toast(e.message, true); });
+    for (const el of [$("#d-login"), $("#d-pass")]) el.onkeydown = (e) => { if (e.key === "Enter") $("#d-save").click(); };
+  }
+  /** свои логин и пароль прокси — одним запросом: отказ одному не оставляет другой сменённым. Пустой пароль — прежний */
+  const access = async () => {
+    if (login0 === null) return {};
+    const login = $("#d-login").value.trim(), password = $("#d-pass").value.trim();
+    if (login === login0 && !password) return {};
+    await api("PUT", "socks-login/" + encodeURIComponent(pk), { login, ...(password ? { password } : {}) });
+    login0 = login; $("#d-pass").value = "";                     // дальше что-то не сохранилось — окно остаётся, а это уже сохранено
+    return { relink: pk };
+  };
   $("#d-save").onclick = () => {
     const next = $("#d-name") ? $("#d-name").value.trim() : name, to = $("#d-proto").value;
     if (!next) { needText($("#d-name"), "dv.name_required"); return; }
     act($("#d-save"), async () => {
+      const link = to === proto ? await access() : {};           // раньше имени: отказ — у этих полей, и имя тогда прежнее
       if (next !== name) await api("PUT", url, { name: next });
       const body = { proto: to, ...turnOn([to], skip) }, back = to !== proto ? starting($("#d-save"), body) : null;
       const r = back ? await api("PUT", "device-proto/" + encodeURIComponent(pk), body).catch((e) => { back(); throw e; }) : null;
       toast(t("toast.settings_saved"));
-      return r ? { next: r.public_key, gone: pk } : {};
+      return r ? { next: r.public_key, gone: pk } : link;
     });
   };
   if (!c.group) return;

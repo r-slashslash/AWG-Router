@@ -492,9 +492,9 @@ class WindowTest(unittest.TestCase):
         yes = '''await open(); const p = press("#c-pass"); await wait(10); const q = text($(".ask-text")); await press('[data-ask="1"]'); await p; await wait(30);
           await press($$("#c-conn [data-sx]")[2]); return [q, LOG.filter((x) => x[0] === "POST").map((x) => x[1]), COPIED, QR.length, TOASTS()];'''
         q, posts, copied, n, toasts = self.run_(yes)
-        self.assertEqual(q, "Сменить пароль? Соединения оборвутся, прежняя ссылка перестанет работать.")
+        self.assertEqual(q, "Сменить пароль?")
         self.assertEqual((posts, copied, n), (["socks-password/Ks"], ["NewPassword-1234"], 2))
-        self.assertIn("Клиенту понадобится новая ссылка.", toasts)
+        self.assertEqual(toasts, [])                                       # новая ссылка — уже на экране
 
     def test_new_password_cancelled(self):
         got = self.run_('''await open(); $("#c-pass").click(); await wait(10); askDone(false); await wait(20); return [LOG.filter((x) => x[0] === "POST").length, QR.length, $("#c-pass").disabled];''')
@@ -505,18 +505,18 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(got, "Входящий адрес сервера не задан — подключиться не получится.")
 
     def test_address_in_the_link(self):
-        """Одна «Из локальной сети»: выбор адреса; выбрали — сохранено сразу, QR и строки — с ним, оранжевая строка."""
-        got = self.run_('''await open(); const sel = $("#c-lhost"), out = [$$("option", sel).map((o) => o.value), sel.value, $("#c-host-warn").hidden, text($("#c-host-box span"))];
+        """Одна «Из локальной сети»: выбор адреса; выбрали — сохранено сразу, QR и строки — с ним."""
+        got = self.run_('''await open(); const sel = $("#c-lhost"), out = [$$("option", sel).map((o) => o.value), sel.value, text($("#c-host-box span"))];
           sel.value = "192.168.1.10"; sel.fire("change"); await wait(30);
-          out.push(LOG.filter((x) => x[0] === "PUT"), $("#c-lhost").value, $("#c-host-warn").hidden, text($("#c-host-warn")), see()[0][1], $("#c-lhost").disabled); return out;''',
+          out.push(LOG.filter((x) => x[0] === "PUT"), $("#c-lhost").value, TOASTS(), see()[0][1], $("#c-lhost").disabled); return out;''',
                         self.local(), {"server": "127.0.0.1", "at": "127.0.0.1:4777", "local_hosts": LOCAL})
-        self.assertEqual(got, [LOCAL, "127.0.0.1", True, "Адрес в ссылке", [["PUT", "socks-host/Ks", {"host": "192.168.1.10"}]], "192.168.1.10", False,
-                               "Клиенту понадобится новая ссылка.", "192.168.1.10:4777", False])
+        self.assertEqual(got, [LOCAL, "127.0.0.1", "Адрес в ссылке", [["PUT", "socks-host/Ks", {"host": "192.168.1.10"}]], "192.168.1.10",
+                               ["Настройки сохранены"], "192.168.1.10:4777", False])
 
     def test_refused_address_goes_back(self):
-        got = self.run_('''globalThis.NO = 1; await open(); $("#c-lhost").value = "10.0.0.5"; $("#c-lhost").fire("change"); await wait(30); return [$("#c-lhost").value, $("#c-host-warn").hidden, TOASTS()];''',
+        got = self.run_('''globalThis.NO = 1; await open(); $("#c-lhost").value = "10.0.0.5"; $("#c-lhost").fire("change"); await wait(30); return [$("#c-lhost").value, TOASTS()];''',
                         self.local(), {"server": "127.0.0.1", "local_hosts": LOCAL})
-        self.assertEqual(got, ["127.0.0.1", True, ["нет такого"]])
+        self.assertEqual(got, ["127.0.0.1", ["нет такого"]])
 
     def test_one_address_no_choice(self):
         got = self.run_('await open(); return $("#c-host-box").innerHTML;', self.local(), {"server": "127.0.0.1", "local_hosts": ["127.0.0.1"]})
@@ -528,8 +528,8 @@ class WindowTest(unittest.TestCase):
 
     def test_several_incoming_addresses(self):
         """Из интернета — входящие адреса, слова — о ссылке, а не о конфиге; при одной локальной сети их не предлагают, и новому клиенту тоже."""
-        code = '''await open(); const a = $("#c-host") ? [text($("#c-host-box span")), text($("#c-host-warn"))] : null; closeModal(); addClient(); set("#n-p0", "socks"); await wait(5); return [a, !!$("#n-host")];'''
-        self.assertEqual(self.run_(code, self.hosts(self.one())), [["Адрес в ссылке", "Клиенту понадобится новая ссылка."], True])
+        code = '''await open(); const a = $("#c-host") ? text($("#c-host-box span")) : null; closeModal(); addClient(); set("#n-p0", "socks"); await wait(5); return [a, !!$("#n-host")];'''
+        self.assertEqual(self.run_(code, self.hosts(self.one())), ["Адрес в ссылке", True])
         self.assertEqual(self.run_(code, self.hosts(self.local())), [None, False])
         self.assertEqual(self.run_('await open("Kn"); return !!$("#c-dl");', self.hosts(self.one())), True)
 
@@ -559,11 +559,11 @@ class SharePageTest(unittest.TestCase):
 
     def test_everything_is_open_to_the_client(self):
         got = share(self.PRE + '''for (const b of [$("#s-link"), ...$$("[data-sx]")]) b.click();
-          return [see(), COPIED, $("#s-tg").getAttribute("href"), !!$("#s-dl"), $(".qr-box").classList.contains("share-pc"), $(".share-steps").classList.contains("share-pc"), $$(".share-steps li").map((x) => x.textContent)];''', self.SRV)
+          return [see(), COPIED, $("#s-tg").getAttribute("href"), !!$("#s-dl"), $(".qr-box").classList.contains("share-pc"), $(".share-step").classList.contains("share-pc"), $(".share-step").textContent];''', self.SRV)
         vals = [CFG["at"], CFG["login"], CFG["password"], CFG["url"]]
         self.assertEqual(got[:4], [vals, [CFG["link"], *vals], CFG["link"], False])
         self.assertEqual(got[4:6], [True, True])
-        self.assertEqual(got[6], ["Для Telegram — отсканируйте QR-код камерой телефона или откройте ссылку.", "Для других программ — сервер, порт, логин и пароль ниже."])
+        self.assertEqual(got[6], "Для Telegram — отсканируйте QR-код камерой телефона или откройте ссылку.")
 
     def test_a_new_password_reaches_an_open_page(self):
         """Страница открыта, владелец сменил пароль: через минуту на ней новый; ничего не менялось — не перерисовывается."""

@@ -116,7 +116,7 @@ function viewServer() {
   const P = srvProto, V = srvView(), awg = P === "awg", socks = P === "socks", name = protoName();
   const param = (k) => {
     const meta = SRV.param_meta[k] || {};
-    const side = `<span class="side side-${meta.side}" title="${esc(t("srv.side_" + meta.side + "_hint"))}">${esc(t("srv.side_" + meta.side))}</span>`;
+    const side = `<span class="side side-${meta.side}"${meta.side === "server" ? ` title="${esc(t("srv.side_server_hint"))}"` : ""}>${esc(t("srv.side_" + meta.side))}</span>`;
     let input;
     if (meta.type === "bool") {
       input = `<select data-p="${k}" data-field="params.${k}">${["", "on", "off"].map((v) => `<option value="${v}" ${d[k] === v ? "selected" : ""}>${v ? esc(t("srv.bool_" + v)) : "—"}</option>`).join("")}</select>`;
@@ -132,9 +132,8 @@ function viewServer() {
   // порта и подсети ещё нет (сервер протокола не создан: демо, первый проход) — поля только для показа
   const noConf = V.port == null;
   const lockKind = awg ? SRV.subnet_lock : V.subnet_locked ? "clients" : null;
-  // у SOCKS5 подсеть меняется и при клиентах (Р26, С24): соединения оборвутся один раз
-  const subnetHint = lockKind === "container" ? t("srv.subnet_container_hint") : V.subnet_locked ? t("srv.subnet_locked_hint")
-    : P === "socks" ? t("srv.socks_subnet_hint") : "";
+  // у SOCKS5 подсеть меняется и при клиентах (Р26, С24): соединения оборвутся один раз — об этом полоса «Сохранить»
+  const subnetHint = lockKind === "container" ? t("srv.subnet_container_hint") : V.subnet_locked ? t("srv.subnet_locked_hint") : "";
   return `<div id="s-form"${srvSaving ? " inert" : ""}>
   <div class="savebar" id="s-bar" ${srvDirty() ? "" : "hidden"}><div class="ask-text"><span id="s-bar-text">${esc(t("rt.unsaved"))}</span><div id="s-bar-warn" class="warn-line"></div></div>
     <span class="actions"><button class="btn sm" id="s-reset">${esc(t("btn.discard"))}</button><button class="btn sm primary" id="s-save">${esc(t("btn.save"))}</button></span></div>
@@ -148,13 +147,13 @@ function viewServer() {
         ${srvSwitch()}
         <div class="kv" id="s-kv" style="margin-bottom:14px">${srvKv()}</div><div id="s-port-hint">${socksPortHint()}</div>
         <div class="row2">
-          <label class="field"><span>${esc(t(socks ? "srv.port_tcp_udp" : "srv.port"))}</span><input type="number" data-field="${srvField("port")}" id="s-port" min="1" max="65535" value="${noConf ? "" : V.port}" ${noConf ? "disabled" : ""}>${needConfigs("w-port", socks ? "srv.need_links" : undefined)}</label>
-          <label class="field"><span>${esc(t("srv.subnet"))}</span><input type="text" data-field="${srvField("address")}" id="s-addr" dir="ltr" value="${esc(V.address || "")}" ${V.subnet_locked || noConf ? "disabled" : ""}>${socks ? "" : needConfigs("w-addr")}${subnetHint ? `<span class="hint">${esc(subnetHint)}</span>` : ""}</label>
+          <label class="field"><span>${esc(t(socks ? "srv.port_tcp_udp" : "srv.port"))}</span><input type="number" data-field="${srvField("port")}" id="s-port" min="1" max="65535" value="${noConf ? "" : V.port}" ${noConf ? "disabled" : ""}></label>
+          <label class="field"><span>${esc(t("srv.subnet"))}</span><input type="text" data-field="${srvField("address")}" id="s-addr" dir="ltr" value="${esc(V.address || "")}" ${V.subnet_locked || noConf ? "disabled" : ""}>${subnetHint ? `<span class="hint">${esc(subnetHint)}</span>` : ""}</label>
         </div>
         ${noConf && !(awg && SRV.absent) ? `<p class="small muted" style="margin-top:-6px">${esc(socks ? t("srv.socks_no_conf") : t("srv.no_server_fields", { proto: name }))}</p>` : ""}
         ${socks ? "" : `<div class="row2">
           <label class="field"><span>MTU</span><input type="number" data-field="${srvField("client_mtu")}" id="s-mtu" min="1100" max="1500" value="${V.client_mtu}">${needConfigs("w-mtu")}</label>
-          <label class="field"><span>PersistentKeepalive</span><input type="text" data-field="${srvField("client_keepalive")}" id="s-ka" dir="ltr" value="${esc(V.client_keepalive || "")}" placeholder="${esc(t("srv.auto", { v: V.keepalive_auto }))}">${needConfigs("w-ka")}<span class="hint">${esc(t(awg ? "srv.ka_hint" : "srv.ka_hint_wg"))}</span></label>
+          <label class="field"><span>PersistentKeepalive</span><input type="text" data-field="${srvField("client_keepalive")}" id="s-ka" dir="ltr" value="${esc(V.client_keepalive || "")}" placeholder="${esc(t("srv.auto", { v: V.keepalive_auto }))}">${needConfigs("w-ka")}${awg ? `<span class="hint">${esc(t("srv.ka_hint"))}</span>` : ""}</label>
         </div>`}
         <div class="field">
           <label class="check"><input type="checkbox" data-field="${srvField("docker_visible")}" id="s-dock" ${V.docker_visible ? "checked" : ""}><span>${esc(t("srv.docker_visible"))}</span></label>
@@ -334,7 +333,6 @@ function engineSection() {
       </div>
       ${engineChooser(E, m)}
       ${E.forced ? `<p class="small muted">${esc(t("eng.forced", { value: E.forced }))}</p>` : ""}
-      <p class="small muted">${esc(t("eng.server_auto"))}</p>
       ${E.disabled ? `<div class="banner bad">${esc(t(E.disabled.error ? "eng.n_disabled_reboot" : "eng.n_disabled"))}</div>` : ""}
       ${engInstallBlock(E, m)}
     </div>
@@ -558,8 +556,9 @@ function clientHostHint(val) {
   if (!v6.length) out.push(esc(t("srv.no_v6")));
   return out.join(" ");
 }
-/** Оранжевая строка у поля, когда его изменение требует новых конфигов (владелец 2026-11-27); видна, пока
-    изменение не сохранено. Ставится сразу за полем или галочкой, до подсказки (1.27.0, Р21) */
+/** Оранжевая строка у поля, когда его изменение требует новых конфигов (владелец 2026-11-27) и по самому полю этого не видно
+    (2026-12-24: маскировка, MTU, PersistentKeepalive, DNS — да; порт, подсеть, адрес — нет); видна, пока изменение не сохранено.
+    Ставится сразу за полем или галочкой, до подсказки (1.27.0, Р21) */
 function needConfigs(id, key = "srv.need_configs") {
   return `<span class="field-warn" id="${id}" hidden>${esc(t(key))}</span>`;
 }
@@ -585,10 +584,9 @@ function srvChanges() {
 /** строки в полосе «Сохранить»: что будет при сохранении (раньше — окна браузера перед сохранением) */
 function srvBarWarn() {
   const c = srvChanges(), out = [], awg = srvProto === "awg";
-  if (c.serverSide || c.portMoved || c.subnet) {
-    // выключенному — только на диск, применит включение (часть 1г); остановленному командой Docker — отказ у поля
-    if (!srvBox("#s-on", srvOn())) out.push(t("srv.off_saved", { proto: protoName() }));
-    else if (srvProto === "socks") { if (c.subnet) out.push(t("srv.socks_subnet_restart")); }
+  // выключенный не перезапускается (правка — на диск, применит включение: часть 1г); остановленному командой Docker — отказ у поля
+  if ((c.serverSide || c.portMoved || c.subnet) && srvBox("#s-on", srvOn())) {
+    if (srvProto === "socks") { if (c.subnet) out.push(t("srv.socks_subnet_restart")); }
     else if (!awg) out.push(t("srv.confirm_restart_of", { proto: protoName() }));
     else if (!SRV.hand) out.push(t(SRV.kind === "container" && c.serverSide ? "srv.confirm_restart_amnezia" : "srv.confirm_restart"));
   }
@@ -597,8 +595,8 @@ function srvBarWarn() {
   if (appMade) out.push(t("srv.confirm_port_app", { n: appMade }));
   return out.concat(srvAddrAsk || []);
 }
-/** оранжевые строки у полей: порт, подсеть, входящий адрес, DNS в конфигах, «DNS на сервере» (при выключении), MTU,
-    PersistentKeepalive (Л7.01: оба пишутся в конфиг каждого клиента), серверные параметры; выключатель — выключены все
+/** оранжевые строки у полей: DNS в конфигах, «DNS на сервере» (при выключении), MTU, PersistentKeepalive (Л7.01: оба пишутся в конфиг
+    каждого клиента), серверные параметры; выключатель — выключены все
     (Р3; строки «выключен» у одного нет — владелец 2026-12-09) */
 function srvFieldWarns() {
   const c = srvChanges(), V = srvView(), show = (id, on) => { const el = $("#" + id); if (el) el.hidden = !on; };
@@ -610,9 +608,6 @@ function srvFieldWarns() {
   // конфиге только адрес сервера (этап 2.4, часть 2г): в прежнем конфиге второй адрес — известный Chrome сервер, и Chrome
   // идёт к нему своим DoH мимо DNS на сервере, — при включении своя строка: для Chrome нужны новые
   const dnsMoved = !pdns && d0.join() !== d1.join();
-  show("w-port", c.portMoved);
-  show("w-addr", c.subnet);
-  show("w-in", orig("#s-in") !== null && $("#s-in").value !== orig("#s-in"));
   show("w-dns", orig("#s-dns") !== null && dnsMoved);
   show("w-pdns", !!SRV.panel_dns && !pdns);
   show("w-pdns-on", !SRV.panel_dns && pdns);
@@ -944,17 +939,6 @@ bind.server = () => {
       }
       toast(t(r.restarted ? "toast.server_restarted" : "toast.settings_saved"));
       reconnectToast(r);
-      if (r.pending) toast(t("srv.pending"));        // выключенному AmneziaWG: применится при включении (часть 1г)
-      // новый порт или подсеть — тоже новые конфиги у всех клиентов (Endpoint, Address); MTU и PersistentKeepalive —
-      // в конфиге каждого клиента (Л7.01); у WireGuard сервер сам говорит, нужны ли (configs)
-      // (подсеть — только из открытого поля: у сервера, которого ещё нет, поле пустое и закрыто)
-      const moved = c.portMoved || c.subnet || "client_mtu" in f || "client_keepalive" in f;
-      // у SOCKS5 конфигов нет — ссылки (новый порт или адрес, configs); новая подсеть ссылок не меняет (Р26). DNS — общий:
-      // его новые конфиги — у клиентов VPN
-      if (P === "socks") {
-        if (r.configs) toast(t("toast.relink"));
-        if (r.dns_changed) toast(t("toast.reimport"));
-      } else if (r.server_side_changed || r.host_changed || r.dns_changed || r.configs || moved) toast(t("toast.reimport"));
       await srvReload();
     } catch (e) { srvLock(false); toast(e.message, true); markField(e, $("#main")); }
   };
