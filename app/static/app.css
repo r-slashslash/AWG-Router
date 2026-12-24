@@ -648,8 +648,10 @@ label.btn { cursor: pointer; }
 .share-title { font-size: 1.6rem; margin: 6px 0 4px; letter-spacing: -.01em; }
 .share-state { margin: 0 0 14px; }
 .share-steps { margin: 0 0 16px; padding-inline-start: 22px; display: grid; gap: 4px; }
-/* QR-код для Telegram — на экране, который можно отсканировать телефоном; на самом телефоне — «Открыть в Telegram» */
-@media (max-width: 560px), (hover: none) and (pointer: coarse) { .share-pc { display: none; } }
+/* QR-код для Telegram — на экране, который можно отсканировать телефоном; на самом телефоне — «Открыть в Telegram» и «Показать QR-код» */
+.btn.share-phone { display: none; }
+@media (max-width: 560px), (hover: none) and (pointer: coarse) { .share-pc { display: none; } .btn.share-phone { display: inline-flex; } }
+.connect-actions > .qr-box { justify-self: center; }
 bdi.mono { white-space: nowrap; }
 .warn-text { color: var(--warn); }
 /* Предупреждение у поля (1.27.0, Р21, владелец 2026-12-04): «Клиентам понадобятся новые конфиги» и такие же — оранжевое

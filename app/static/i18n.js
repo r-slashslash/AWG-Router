@@ -4404,7 +4404,7 @@ Object.assign(I18N.ru, {
   "cl.copy_tg": "Копировать ссылку для Telegram", "cl.sx_server": "Сервер и порт", "cl.sx_login": "Логин", "cl.sx_pass": "Пароль",
   "cl.sx_url": "Одной строкой", "cl.sx_new": "Новый пароль", "cl.link_host": "Адрес в ссылке", "cl.need_link": "Клиенту понадобится новая ссылка.",
   "cl.sx_ask": "Сменить пароль? Соединения оборвутся, прежняя ссылка перестанет работать.",
-  "share.open_tg": "Открыть в Telegram", "share.sx_step1": "Для Telegram — отсканируйте QR-код камерой телефона или откройте ссылку.",
+  "share.open_tg": "Открыть в Telegram", "share.show_qr": "Показать QR-код", "share.sx_step1": "Для Telegram — отсканируйте QR-код камерой телефона или откройте ссылку.",
   "share.sx_step2": "Для других программ — сервер, порт, логин и пароль ниже.",
 });
 Object.assign(I18N.en, {
@@ -4427,7 +4427,7 @@ Object.assign(I18N.en, {
   "cl.copy_tg": "Copy the Telegram link", "cl.sx_server": "Server and port", "cl.sx_login": "Login", "cl.sx_pass": "Password",
   "cl.sx_url": "As one line", "cl.sx_new": "New password", "cl.link_host": "Address in the link", "cl.need_link": "The client will need a new link.",
   "cl.sx_ask": "Change the password? Connections drop, the old link stops working.",
-  "share.open_tg": "Open in Telegram", "share.sx_step1": "For Telegram — scan the QR code with the phone's camera or open the link.",
+  "share.open_tg": "Open in Telegram", "share.show_qr": "Show the QR code", "share.sx_step1": "For Telegram — scan the QR code with the phone's camera or open the link.",
   "share.sx_step2": "For other apps — the server, port, login and password below.",
 });
 Object.assign(I18N.zh, {
@@ -4450,7 +4450,7 @@ Object.assign(I18N.zh, {
   "cl.copy_tg": "复制 Telegram 链接", "cl.sx_server": "服务器和端口", "cl.sx_login": "用户名", "cl.sx_pass": "密码",
   "cl.sx_url": "单行形式", "cl.sx_new": "新密码", "cl.link_host": "链接中的地址", "cl.need_link": "该客户端需要新链接。",
   "cl.sx_ask": "更换密码？连接会断开，旧链接将失效。",
-  "share.open_tg": "在 Telegram 中打开", "share.sx_step1": "用于 Telegram：用手机相机扫描二维码或打开链接。",
+  "share.open_tg": "在 Telegram 中打开", "share.show_qr": "显示二维码", "share.sx_step1": "用于 Telegram：用手机相机扫描二维码或打开链接。",
   "share.sx_step2": "其他应用：使用下方的服务器、端口、用户名和密码。",
 });
 Object.assign(I18N.fa, {
@@ -4473,7 +4473,7 @@ Object.assign(I18N.fa, {
   "cl.copy_tg": "کپی لینک تلگرام", "cl.sx_server": "سرور و درگاه", "cl.sx_login": "نام کاربری", "cl.sx_pass": "رمز عبور",
   "cl.sx_url": "در یک خط", "cl.sx_new": "رمز جدید", "cl.link_host": "آدرس در لینک", "cl.need_link": "کلاینت به لینک تازه نیاز خواهد داشت.",
   "cl.sx_ask": "رمز عوض شود؟ اتصال‌ها قطع می‌شود و لینک قبلی از کار می‌افتد.",
-  "share.open_tg": "باز کردن در تلگرام", "share.sx_step1": "برای تلگرام: کد QR را با دوربین گوشی اسکن کنید یا لینک را باز کنید.",
+  "share.open_tg": "باز کردن در تلگرام", "share.show_qr": "نمایش کد QR", "share.sx_step1": "برای تلگرام: کد QR را با دوربین گوشی اسکن کنید یا لینک را باز کنید.",
   "share.sx_step2": "برای برنامه‌های دیگر: سرور، درگاه، نام کاربری و رمز زیر.",
 });
 

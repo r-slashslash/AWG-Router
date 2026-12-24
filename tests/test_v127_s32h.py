@@ -570,6 +570,19 @@ class SharePageTest(unittest.TestCase):
         got = share(self.PRE + '''$("#s-tg").textContent = "то же"; await load(false); const a = $("#s-tg").textContent; globalThis.PW = "NewPassword-1234"; await load(false); return [a, see()[2]];''', self.SRV)
         self.assertEqual(got, ["то же", "NewPassword-1234"])
 
+    def test_the_code_by_a_button_on_a_phone(self):
+        """«Показать QR-код» (владелец 2026-12-24): код — на месте кнопки, один на странице, и новый пароль его не прячет; строки и кнопки — те же."""
+        got = share(self.PRE + '''const at = () => [$$(".qr-box").map((x) => [x.classList.contains("share-pc"), x.parentNode.className]), !!$("#s-qr"), see()[2]];
+          globalThis.qrcode = Object.assign(() => ({ addData() {}, make() {} }), { stringToBytesFuncs: {} });
+          const a = at(), b = $("#s-qr"), was = [b.className, b.textContent]; let shown = 0;
+          b.click(); const im = $("img.qr"); if (im) { im.scrollIntoView = () => { shown++; }; im.fire("load"); im.fire("load"); }
+          $("#s-link").click(); const c = at(); globalThis.PW = "NewPassword-1234"; await load(false); return [a, was, c, shown, COPIED, at()];''', self.SRV)
+        self.assertEqual(got[0], [[[True, "connect"]], True, CFG["password"]])
+        self.assertEqual(got[1], ["btn share-phone", "Показать QR-код"])
+        self.assertEqual(got[2], [[[False, "connect-actions"]], False, CFG["password"]])
+        self.assertEqual(got[3:5], [1, [CFG["link"]]])       # к коду страница подъезжает один раз
+        self.assertEqual(got[5], [[[False, "connect-actions"]], False, "NewPassword-1234"])
+
     def test_only_tg_links(self):
         """Ссылка — tg://, а не https://t.me/socks: логин и пароль ушли бы серверу Telegram в адресе."""
         root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app")
@@ -579,21 +592,23 @@ class SharePageTest(unittest.TestCase):
         self.assertTrue(socksbox.tg_link("h", 1, "u", "p").startswith("tg://socks?"))
 
     def test_no_code_on_the_phones_own_screen(self):
-        """QR-код и шаги прячутся на телефоне — узком экране или без мыши; «Открыть в Telegram» остаётся."""
+        """QR-код и шаги прячутся на телефоне — узком экране или без мыши; «Открыть в Telegram» остаётся, а «Показать QR-код» — только там."""
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app", "static", "app.css"), encoding="utf-8") as f:
             css = f.read()
-        self.assertRegex(css, r"@media \(max-width: 560px\), \(hover: none\) and \(pointer: coarse\) \{ \.share-pc \{ display: none; \} \}")
+        self.assertRegex(css, r"@media \(max-width: 560px\), \(hover: none\) and \(pointer: coarse\) \{ \.share-pc \{ display: none; \} \.btn\.share-phone \{ display: inline-flex; \} \}")
         self.assertGreater(css.index(".share-pc { display: none"), css.index(".share-steps {"))      # сильнее «display: grid» — стоит ниже
+        self.assertRegex(css, r"(?m)^\.btn\.share-phone \{ display: none; \}$")
+        self.assertGreater(css.index(".btn.share-phone { display: inline-flex"), css.index(".btn.share-phone { display: none"))
 
 
 class WordsTest(unittest.TestCase):
     def test_accepted_words(self):
         """Принятые слова ×4 (владелец 2026-12-23 12:11)."""
-        for lang, want in (("ru", ["Копировать ссылку для Telegram", "Сервер и порт", "Одной строкой", "Новый пароль", "Адрес в ссылке", "Открыть в Telegram"]),
-                           ("en", ["Copy the Telegram link", "Server and port", "As one line", "New password", "Address in the link", "Open in Telegram"]),
-                           ("zh", ["复制 Telegram 链接", "服务器和端口", "单行形式", "新密码", "链接中的地址", "在 Telegram 中打开"]),
-                           ("fa", ["کپی لینک تلگرام", "سرور و درگاه", "در یک خط", "رمز جدید", "آدرس در لینک", "باز کردن در تلگرام"])):
-            self.assertEqual(page('return ["cl.copy_tg", "cl.sx_server", "cl.sx_url", "cl.sx_new", "cl.link_host", "share.open_tg"].map((k) => t(k));', ivan(), lang=lang), want)
+        for lang, want in (("ru", ["Копировать ссылку для Telegram", "Сервер и порт", "Одной строкой", "Новый пароль", "Адрес в ссылке", "Открыть в Telegram", "Показать QR-код"]),
+                           ("en", ["Copy the Telegram link", "Server and port", "As one line", "New password", "Address in the link", "Open in Telegram", "Show the QR code"]),
+                           ("zh", ["复制 Telegram 链接", "服务器和端口", "单行形式", "新密码", "链接中的地址", "在 Telegram 中打开", "显示二维码"]),
+                           ("fa", ["کپی لینک تلگرام", "سرور و درگاه", "در یک خط", "رمز جدید", "آدرس در لینک", "باز کردن در تلگرام", "نمایش کد QR"])):
+            self.assertEqual(page('return ["cl.copy_tg", "cl.sx_server", "cl.sx_url", "cl.sx_new", "cl.link_host", "share.open_tg", "share.show_qr"].map((k) => t(k));', ivan(), lang=lang), want)
 
 
 if __name__ == "__main__":

@@ -112,16 +112,18 @@ window.addEventListener("resize", () => {
 });
 window.addEventListener("awgr-theme", redrawQrs);     // кнопка «день/ночь» или смена темы системы
 
-/** пользователь SOCKS5 (этап 3.2, часть 5): всё, чем подключиться к прокси; пароль открыт — страница его собственная. На телефоне QR-кода нет
-    (своим экраном его не отсканировать), на компьютере — есть: телефоном (.share-pc) */
+/** пользователь SOCKS5 (этап 3.2, часть 5): всё, чем подключиться к прокси; пароль открыт — страница его собственная. На компьютере QR-код
+    виден сразу (.share-pc), на телефоне — по кнопке (.share-phone): своим экраном его не отсканировать, но можно показать другому */
+let QR = false;                 // на телефоне нажали «Показать QR-код»: он на месте кнопки, и после новой отрисовки тоже
 const socksRows = (cfg) => [["cl.sx_server", cfg.at], ["cl.sx_login", cfg.login], ["cl.sx_pass", cfg.password], ["cl.sx_url", cfg.url]];
 const socksHtml = (cfg) => `
         <ol class="share-steps share-pc"><li>${esc(t("share.sx_step1"))}</li><li>${esc(t("share.sx_step2"))}</li></ol>
         <div class="connect">
-          <div class="qr-box share-pc">${qrImage(cfg.link)}</div>
+          ${QR ? "" : `<div class="qr-box share-pc">${qrImage(cfg.link)}</div>`}
           <div class="connect-actions">
             <a class="btn primary" id="s-tg" href="${esc(cfg.link)}">${esc(t("share.open_tg"))}</a>
             <button class="btn" id="s-link">${esc(t("cl.copy_tg"))}</button>
+            ${QR ? `<div class="qr-box">${qrImage(cfg.link)}</div>` : `<button class="btn share-phone" id="s-qr">${esc(t("share.show_qr"))}</button>`}
             <div class="sx-rows">${socksRows(cfg).map(([k, v], i) => `<div><span><span class="small muted">${esc(t(k))}</span><bdi class="mono" dir="ltr">${esc(v)}</bdi></span><button type="button" class="btn sm" data-sx="${i}" aria-label="${esc(t("btn.copy"))}: ${esc(t(k))}">${esc(t("btn.copy"))}</button></div>`).join("")}</div>
           </div>
         </div>`;
@@ -179,6 +181,10 @@ function render() {
     </section>`;
   if (socks) {
     $("#s-link").onclick = () => copyText(cfg.link);
+    if (!QR) $("#s-qr").onclick = () => {
+      QR = true; render();
+      $("img.qr")?.addEventListener("load", (e) => e.target.scrollIntoView({ block: "center" }), { once: true });
+    };
     $("#main").querySelectorAll("[data-sx]").forEach((b) => { b.onclick = () => copyText(socksRows(cfg)[+b.dataset.sx][1]); });
   } else if (cfg) {
     $("#s-dl").onclick = () => download(cfg.filename, cfg.conf);
