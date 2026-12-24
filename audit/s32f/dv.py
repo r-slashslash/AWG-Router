@@ -829,6 +829,15 @@ def early():
             res(not bad_, f"a client added to {p} right after it is {how}: {n} times", f"answer {min(took, default=None)}–{max(took, default=None)}s" + (f"; {bad_}" if bad_ else ""))
 
 
+def panel_log(t0, what):
+    """Что говорили панель и служба с мига t0 — для разбора (ключи и адреса — прочь)."""
+    out = sh("docker", "logs", "--since", f"{int(time.time() - t0) + 1}s", "awg-router", check=False).stderr
+    unit = "awg-quick@awg0" if what == "awg" else "awg-router-wg"
+    jr = sh("journalctl", "--no-pager", "-q", "-u", f"{unit}*", "--since", f"@{int(t0)}", check=False).stdout if MODE == "host" else ""
+    for ln in out.splitlines()[-60:] + jr.splitlines()[-40:]:
+        print("   |", mask(ln)[:300], flush=True)
+
+
 def busy():
     """Сервер не включился (порт занят другой программой): клиента нет, протокол выключен, причина сказана; порт свободен — то же удаётся."""
     prep_new()
@@ -856,10 +865,12 @@ def busy():
         s.close()
         if not said:            # amneziawg-go на занятом порту берёт другой: включился — это его дело, не отказ
             note(f"{p}: it started with its port taken by another program ({took}s, {st['servers']})")
+            panel_log(t0, p)
             api("DELETE", f"users/{q(r['public_key'])}")
             continue
         res(not there and p not in st["protos_on"] and '"field": "turn_on"' in said.replace('"field":"turn_on"', '"field": "turn_on"'),
             f"{p} did not start (its port is taken): no client, the protocol is off again, the reason is said", f"{took}s; {mask(said)[-230:]}; on {st['protos_on']}")
+        panel_log(t0, p)
         time.sleep(1)
         t0 = time.time()
         try:
@@ -868,6 +879,7 @@ def busy():
             api("DELETE", f"users/{q(r['public_key'])}")
         except RuntimeError as e:
             res(False, f"{p}: the port is free — the same request works", mask(str(e))[-300:])
+            panel_log(t0, p)
             setp(p, True)
     wait_on()
     ok = settle(T.iv, E1, 90)
