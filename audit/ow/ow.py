@@ -96,7 +96,14 @@ def prepare():
         r = sh("curl", "-s", f"https://api.github.com/repos/Slava-Shchipunov/awg-openwrt/releases/tags/v{VER}", check=False).stdout
         print("packages of the release:", [x for x in re.findall(r'"name": *"([^"]+)"', r) if "x86" in x], r[:200] if "x86" not in r else "")
         print(ow("ubus call system board | grep -E 'target|arch|version'; opkg print-architecture", check=False))
-        raise RuntimeError("no AmneziaWG packages for this release")
+        # пакеты есть, а wget этой прошивки их с GitHub не взял — положить их файлами, как советует сам скрипт
+        for n in ("kmod-amneziawg", "amneziawg-tools", "luci-proto-amneziawg"):
+            f = next((x for x in re.findall(r'"name": *"([^"]+)"', r) if x.startswith(n + "_") and x.split(".")[-2].endswith("x86_64_x86_64")), None)
+            if not f:
+                raise RuntimeError("no AmneziaWG packages for this release")
+            data = subprocess.run(["curl", "-fsSL", f"https://github.com/Slava-Shchipunov/awg-openwrt/releases/download/v{VER}/{f}"], capture_output=True, timeout=120, check=True).stdout
+            subprocess.run([*SSH, f"cat > /tmp/{f}"], input=data, timeout=60, check=True)
+            print(ow(f"wget -O /dev/null https://github.com/Slava-Shchipunov/awg-openwrt/releases/download/v{VER}/{f} 2>&1 | tail -4; opkg install /tmp/{f} 2>&1 | tail -4", check=False, timeout=200))
     print(ow("awg --version; modprobe amneziawg; cat /sys/module/amneziawg/version 2>/dev/null; true"))
     print(ow("(command -v apk >/dev/null && apk add luci-proto-wireguard || opkg install luci-proto-wireguard) 2>&1 | tail -5; wg --version", timeout=300, check=False))
     ow("/etc/init.d/rpcd restart; /etc/init.d/uhttpd restart; (sleep 1; /etc/init.d/network restart) >/dev/null 2>&1 &")

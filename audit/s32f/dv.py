@@ -542,7 +542,14 @@ def wait_on(*want, secs=90):
         if all(x and re.search(rf"[:.]{x}\s", got) for x in p):
             return p
         time.sleep(2)
-    raise RuntimeError(f"the servers do not listen: {p}")
+    quiet = [x for x in p if not (x and re.search(rf"[:.]{x}\s", got))]
+    for x in quiet:             # чей порт и что о нём знает Docker
+        print("   | silent port", x, "|", mask(" ; ".join(ln for ln in sh("sh", "-c", "iptables-save; nft list ruleset 2>/dev/null").stdout.splitlines() if re.search(rf"\b{x}\b", ln))[:1500]))
+    for c in ("amnezia-awg2", "awg-router-wg"):
+        i = sh("docker", "inspect", "-f", "{{.State.Status}} {{.State.StartedAt}} conf {{json .HostConfig.PortBindings}} now {{json .NetworkSettings.Ports}}", c, check=False).stdout
+        print("   |", c, mask(i.strip()))
+    print("   |", mask(sh("sh", "-c", "docker version -f '{{.Server.Version}}'; cat /etc/docker/daemon.json 2>/dev/null; pgrep -a docker-proxy; ss -Hltnup | grep -i docker").stdout))
+    raise RuntimeError(f"the servers do not listen: {quiet} of {p}")
 
 
 def setup():
@@ -880,6 +887,8 @@ def busy():
         try:
             r = api("POST", "users", {"name": "Busy", "proto": p, "turn_on": [p]})
             res(True, f"{p}: the port is free — the same request works", f"{round(time.time() - t0, 1)}s")
+            got = sh("ss", "-Hltnu").stdout
+            note(f"{p}: its port {'listens' if re.search(rf'[:.]{T.ports[i]}\\s', got) else 'DOES NOT LISTEN'} on the server right after")
             api("DELETE", f"users/{q(r['public_key'])}")
         except RuntimeError as e:
             res(False, f"{p}: the port is free — the same request works", mask(str(e))[-300:])
