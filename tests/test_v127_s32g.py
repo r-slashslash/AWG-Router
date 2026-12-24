@@ -530,6 +530,8 @@ class TogetherTest(Off):
     def test_checked_before_anything_is_switched(self):
         for body, want in (({"name": "А", "proto": "wg", "turn_on": ["socks"]}, ("err.bad_value", "turn_on")),
                            ({"name": "А", "proto": "wg", "turn_on": "wg"}, ("err.bad_value", "turn_on")),
+                           ({"name": "А", "proto": "wg", "turn_on": ""}, ("err.bad_value", "turn_on")),
+                           ({"name": "А", "proto": "wg", "turn_on": 1}, ("err.bad_value", "turn_on")),
                            ({"name": " ", "proto": "wg", "turn_on": ["wg"]}, ("err.name_required", None)),
                            ({"name": "А", "proto": "wg", "dial": "нет", "turn_on": ["wg"]}, ("cl.bad_dial", "dial"))):
             self.assertEqual(self.key(api.add_user, Req(body)), want)
@@ -562,8 +564,9 @@ class TogetherTest(Off):
 
     def test_working_means_the_interface_too(self):
         """Проход сказал «работает», а интерфейса уже нет — ждать дальше."""
-        ups = iter([False, False, True, True, True, True])
-        with mock.patch.object(users.ServerManager, "_up", lambda s, p: next(ups)), mock.patch.object(time, "sleep") as z:
+        ups = iter([False, False, True])
+        with mock.patch.object(users.ServerManager, "_up", lambda s, p: next(ups)), mock.patch.object(time, "sleep") as z, \
+                mock.patch.object(users.ServerManager, "wait_up"):          # у создания клиента своё ожидание
             api.add_user(Req({"name": "Анна", "proto": "wg", "turn_on": ["wg"]}))
         self.assertEqual(z.call_count, 2)
 
@@ -602,8 +605,8 @@ class NewClientTest(unittest.TestCase):
 
     def test_hint_about_the_protocol(self):
         got = page(TEXT + '''await press("#add-client"); const h = () => $$("#n-devs .hint").map(text); const out = [h()]; set("#n-p0", "wg"); out.push(h());
-          set("#n-p0", "awg"); out.push(h().length); return out;''', ivan())
-        self.assertEqual(got, [["С маскировкой. Для приложений AmneziaWG и AmneziaVPN."], [], 1])
+          set("#n-p0", "awg"); out.push(h().length); await press("#n-dev-add"); out.push(h().length); return out;''', ivan())
+        self.assertEqual(got, [["С маскировкой. Для приложений AmneziaWG и AmneziaVPN."], [], 1, 0])      # у нескольких устройств — без неё
 
     def test_waiting_is_said_and_a_refusal_is_at_the_tick(self):
         srv = '''if (m === "POST") { SAID.push($("#n-save").textContent); const e = new Error("Порт занят"); e.field = "turn_on"; throw e; } return {};'''
@@ -639,6 +642,12 @@ class DeviceTest(unittest.TestCase):
           out.push(LOG.filter((x) => x[0] === "POST")); return out;''', ivan(on=("awg",)), srv=srv)
         self.assertEqual(got, [[True, []], [False, [True]], [["POST", "devices/c_iv", {"name": "Р", "proto": "wg", "turn_on": ["wg"]}]]])
 
+    def test_a_refusal_gives_the_button_back(self):
+        srv = 'if (m === "POST") { const e = new Error("Порт занят"); e.field = "turn_on"; throw e; } ' + CONF + "return {};"
+        got = page(TEXT + '''editClient("c_iv", "manage"); await press("#c-dev-add"); set("#a-proto", "wg"); set("#a-name", "Р"); const was = text($("#a-ok")); await press("#a-ok"); await wait(20);
+          return [text($("#a-ok")) === was, $("#a-ok").disabled, $("#a-name").value, $$("#modal2 .invalid").map((x) => x.dataset.turn), TOASTS()];''', ivan(on=("awg",)), srv=srv)
+        self.assertEqual(got, [True, False, "Р", ["wg"], ["Порт занят"]])
+
     def test_another_protocol(self):
         """Прежний протокол выключен — об этом «Подключение»; выбран выключенный другой — «Включить …»."""
         srv = 'if (u.startsWith("device-proto")) return { public_key: "Kc", client: "c_iv" }; ' + CONF + "return {};"
@@ -663,9 +672,11 @@ class ListTest(unittest.TestCase):
         self.assertEqual(got["Иван"], ["сервер выключен"])
 
     def test_the_device_in_the_window(self):
-        got = page(TEXT + 'editClient("c_iv", "manage"); return $$("#c-devlist .dev-line").map((x) => [$$(".tag-warn", x).map(text), text($(".dev-side", x))]);', ivan(on=("awg",)))
+        code = TEXT + 'editClient("c_iv", "manage"); return $$("#c-devlist .dev-line").map((x) => [$$(".tag-warn", x).map(text), text($(".dev-side", x))]);'
+        got = page(code, ivan(on=("awg",)))
         self.assertEqual([g[0] for g in got], [[], [], ["сервер выключен"]])
-        self.assertNotIn("назад", got[2][1])
+        self.assertEqual(got[2][1], "300 Б")                            # один трафик: ни «N назад», ни «никогда»
+        self.assertNotEqual(page(code, ivan())[2][1], "300 Б")
 
 
 class OffWindowTest(unittest.TestCase):
@@ -686,6 +697,13 @@ class OffWindowTest(unittest.TestCase):
         srv = 'if (u === "server") throw new Error("Порт занят"); ' + CONF + "return {};"
         got = page('editClient("Kn"); await press("#c-turn"); await wait(20); return [TOASTS(), $("#c-turn").disabled, $("#c-turn").textContent];', ivan(on=()), srv=srv)
         self.assertEqual(got, [["Порт занят"], False, "Включить"])
+
+    def test_never_came_up(self):
+        """Включили, а сервер так и не поднялся — сказать, а не молча оставить «Включить» без него."""
+        srv = 'if (u === "server") { STATE.protos_on = ["awg", "wg"]; STATE.servers = { awg: "on", wg: "down" }; return {}; } ' + CONF + "return {};"
+        got = page('''const st = setTimeout; globalThis.setTimeout = (f, n) => st(f, n / 200); editClient("Kc"); await press('#c-devs [data-dv="2"]'); await wait(2000);
+          await $("#c-turn").click(); await wait(2000); return TOASTS();''', ivan(on=("awg",)), srv=srv)
+        self.assertEqual(got, ["Сервер WireGuard не работает"])
 
     def test_the_protocol_is_on(self):
         self.assertEqual(page('editClient("Kn"); await wait(10); return $("#c-off").innerHTML;', ivan(), srv=CONF + "return {};"), "")
@@ -752,6 +770,14 @@ class DialTest(unittest.TestCase):
                         + self.TICK + '''set("#c-dial", "b:2"); await press('#c-devs [data-dv="0"]'); out.push($("#c-dial").value); await press('#c-devs [data-dv="3"]'); out.push($("#c-dial-row").innerHTML);
           await press("#c-save"); await wait(20); out.push(LOG.filter((x) => x[1].startsWith("dial/")).map((x) => [x[1], x[2].dial])); return out;''', s)
         self.assertEqual(got, [False, False, "a:1", "", [["dial/Ka", "a:1"], ["dial/Kc", "b:2"]]])
+
+    def test_half_saved(self):
+        """Второе устройство не сохранилось — окно остаётся: первое уже сохранено (галочка на месте) и второй раз не шлётся."""
+        srv = 'if (u === "dial/Kc" && !globalThis.OK2) throw new Error("нет"); ' + self.SRV
+        code = 'editClient("c_iv"); await wait(20); ' + self.TICK + '''set("#c-dial", "a:1"); await press('#c-devs [data-dv="2"]'); await wait(10); ''' + self.TICK + '''set("#c-dial", "b:2");
+          await press("#c-save"); await wait(20); const out = [$("#modal").open]; await press('#c-devs [data-dv="0"]'); out.push($("#c-dial-on").checked, $("#c-dial").value);
+          globalThis.OK2 = true; await press("#c-save"); await wait(20); out.push(LOG.filter((x) => x[1].startsWith("dial/")).map((x) => [x[1], x[2].dial])); return out;'''
+        self.assertEqual(page(TEXT + code, ivan(), srv=srv), [True, True, "a:1", [["dial/Ka", "a:1"], ["dial/Kc", "b:2"], ["dial/Kc", "b:2"]]])
 
     def test_other_tabs_as_before(self):
         """«Сохранить» «Маршрута» закрывает окно и звонка не трогает."""

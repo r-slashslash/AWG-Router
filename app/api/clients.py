@@ -413,19 +413,12 @@ def _turn_on(body, ps) -> list[str]:
 
 
 def _with_on(on: list[str], fn):
-    """fn() — при включённых протоколах on. Протокол не включился — отказ у его галочки; отказ самого fn — как есть."""
+    """fn() — при включённых протоколах on. Протокол не включился — отказ у его галочки; отказ самого fn (свой ответ с полем) — как есть."""
     if not on:
         return fn()
-    done = []
-
-    def go():
-        done.append(True)
-        return fn()
     try:
-        return engine.srv.with_on(on, go)
+        return engine.srv.with_on(on, fn)
     except (UserError, MsgError) as e:
-        if done:
-            raise
         bad(e.msg, field="turn_on")
 
 
