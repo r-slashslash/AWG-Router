@@ -1,0 +1,108 @@
+# ВРЕМЕННЫЙ стенд проверки Ю, часть 2 (DNS) на настоящей панели (audit/s32f, audit/yu2). Задания — слово в сообщении коммита:
+# «go:<id>,<id>;» или «go:all;» (audit/s32f/jobs.json). Удалить с веткой audit-tmp-yu-dns; метка audit-yu-panel в ghcr.io — владелец.
+name: audit-yu-dns
+on:
+  push:
+    branches: [audit-tmp-yu-dns]
+permissions:
+  contents: read
+jobs:
+  images:
+    if: contains(github.event.head_commit.message, 'go:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      panel: ${{ steps.b.outputs.panel }}
+      jobs: ${{ steps.p.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Which jobs
+        id: p
+        env:
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          python3 - >>"$GITHUB_OUTPUT" <<'PY'
+          import json, os, re
+          jobs = json.load(open("audit/s32f/jobs.json"))
+          want = re.search(r"go:([A-Za-z0-9_,-]+);", os.environ["MSG"]).group(1).split(",")
+          only = re.search(r"dv:([a-z0-9,]+);", os.environ["MSG"])
+          n = re.search(r"n:(\d+);", os.environ["MSG"])
+          want = [x for x in want if x != "none"]
+          assert not [x for x in want if x != "all" and x not in {j["id"] for j in jobs}], want
+          jobs = [j for j in jobs if ("all" in want and j["id"] != "try") or j["id"] in want]
+          for j in jobs:
+              j["n"] = n.group(1) if n else "8"
+              if only:
+                  j["dv"] = only.group(1)
+          print("jobs=" + json.dumps(jobs))
+          PY
+          cat "$GITHUB_OUTPUT"
+      - name: Build and push the image (amd64)
+        id: b
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          r=ghcr.io/r-slashslash/awg-router
+          for i in 1 2 3 4; do docker build -q -t "$r:audit-yu-panel" . && break; [ $i = 4 ] && exit 1; sleep 40; done
+          for i in 1 2 3; do docker push -q "$r:audit-yu-panel" >/dev/null && break; sleep 15; done
+          echo "panel=$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$r:audit-yu-panel" | grep awg-router@ | head -1)" >>"$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
+  stand:
+    needs: images
+    if: needs.images.outputs.jobs != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        j: ${{ fromJSON(needs.images.outputs.jobs) }}
+    runs-on: ${{ matrix.j.os || 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    name: ${{ matrix.j.id }}
+    env:
+      ST: sudo env MODE=${{ matrix.j.mode }} LABEL=${{ matrix.j.id }} N=${{ matrix.j.n }} SMALL=${{ matrix.j.one || 0 }} PANEL_REF=${{ needs.images.outputs.panel }} bash audit/s32f/st.sh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Docker version
+        if: matrix.j.docker != ''
+        run: |
+          set -e
+          code=$(. /etc/os-release; echo "$VERSION_CODENAME")
+          sudo rm -f /etc/apt/sources.list.d/docker*.list /etc/apt/sources.list.d/*docker*.sources
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/dk.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/dk.gpg] https://download.docker.com/linux/ubuntu $code stable" | sudo tee /etc/apt/sources.list.d/dk.list
+          sudo apt-get update -qq
+          V=$(apt-cache madison docker-ce | awk '{print $3}' | grep "^5:${{ matrix.j.docker }}" | head -1)
+          echo "want $V"
+          sudo apt-get install -y -qq --allow-downgrades docker-ce="$V" docker-ce-cli="$V"
+          sudo systemctl restart docker
+      - name: Machine
+        run: docker version --format 'docker {{.Server.Version}}'; uname -r; nproc; python3 -V
+      - name: Install
+        run: |
+          $ST install ${{ matrix.j.inst }}
+          $ST logson
+      - name: One core, as on an ordinary VPS
+        if: matrix.j.one == 1
+        run: |
+          for c in /sys/devices/system/cpu/cpu[1-9]*/online; do echo 0 | sudo tee "$c" >/dev/null; done; nproc
+      - name: Stand
+        run: $ST dv ${{ matrix.j.dv }}
+      - name: Logs
+        if: always()
+        run: |
+          sudo tail -n 30 /root/dv/site.err 2>/dev/null
+          for c in awg-router awg-router-net amnezia-awg2 awg-router-wg awg-router-socks; do echo "== $c"; sudo docker inspect -f "{{.State.Status}} {{.RestartCount}}" $c || true; done
+
+  real:     # настоящие серверы DNS с машины GitHub (слово «real:yes»)
+    if: contains(github.event.head_commit.message, 'real:yes')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - run: python3 audit/yu2/dnsreal.py .
