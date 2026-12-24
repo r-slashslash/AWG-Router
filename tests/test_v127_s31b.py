@@ -481,6 +481,7 @@ class DirectTest(unittest.TestCase):
         st = self.s
         for p in ("awg", "wg"):
             protos.set_route(st, p, "block")
+        st["routing"]["rules"] = [rule("r", "n1", "direct")]        # разрешено хоть что-то: иначе — отказ (этап 3.2, часть 7)
         route = lambda eff: None if eff == "block" else {"mark": getattr(eff, "k", eff), "tcp": False}  # noqa: E731
         got = {k: self.e.dns_path(st, k, "block", route, ["8.8.8.8"])[0]["mark"] for k in ("a5", "w5")}
         self.assertEqual(got, {"a5": 1, "w5": 2})

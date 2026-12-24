@@ -619,6 +619,8 @@ def dns_block():
              servers=("8.8.8.8",)), engine(), "direct", (2, 0, 0, 0), False),
             ("«Блокировать», 8.8.8.8 — правилом через выход", state(rules=[{"lists": ["g"], "outbound": "up:de"}],
              servers=("8.8.8.8",)), engine(), "exit", (0, 2, 0, 0), False),
+            ("3.2, 7: «Блокировать», не разрешено ничего — отказ, наружу ничего", state(
+             rules=[{"lists": ["g"], "outbound": "block"}], servers=("8.8.8.8", "77.88.8.8")), engine(), "REFUSED", (0, 0, 0, 0), False),
             ("временный блок: выход «По умолчанию» подключается", state(default="up:de", servers=("8.8.8.8",)),
              engine(healthy=(), connecting=("de",)), "REFUSED", (0, 0, 0, 0), False),
             ("временный блок: выход правила к 8.8.8.8 подключается",
