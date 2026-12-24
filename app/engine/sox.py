@@ -434,7 +434,7 @@ class SoxMixin:
             if n is None:
                 self._sox_keep(job if clients else None)
                 return False
-            todo["who"] |= {c["ip"] for c in self.clients if c.get("ip")}
+            todo["who"] |= {c["ip"] for c in self.led if c.get("ip")}
             todo["exits"] = set()
         if clients:
             rows = self._sox_conns(clients)
@@ -500,7 +500,7 @@ class SoxMixin:
         left = self._sox_left(st)
         if left and not config.DRY_RUN:
             job = {"marks": [nftgen.mark_for(r.num) for uid, r in self.sox_runs().items() if uid in left],
-                   "who": sorted(c["ip"] for c in self.clients if c.get("ip"))}
+                   "who": sorted(c["ip"] for c in self.led if c.get("ip"))}
             t.ns([sys.executable, CTFLUSH], input=json.dumps(job), check=False, timeout=60)
         jobs, self._sox_jobs = getattr(self, "_sox_jobs", []), []
         todo = getattr(self, "_sox_todo", None) or {}

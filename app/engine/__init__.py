@@ -215,6 +215,13 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
             self.event("error", Msg("ev.restore_cut", error=Msg("bk.cut_stopped")))
             self.store.restoring(False)
 
+    @property
+    def led(self) -> list[dict]:
+        """Клиенты, которых ведут правила: все, кроме записанных на выключенных WireGuard и SOCKS5 (srv_off; этап 3.2, часть 4). Списку,
+        срокам и копиям нужны и те (self.clients), а правилам, DNS, учёту, балансировке и очередям — никогда: подсети выключенного сервера в
+        правилах нет, и его адрес, совпавший с адресом клиента другого протокола, отдал бы тому чужой выход."""
+        return [c for c in self.clients if not c.get("srv_off")]
+
     def trigger(self) -> None:
         """Пройти как можно скорее (не ждать RECONCILE_INTERVAL)."""
         self.wake.set()

@@ -207,14 +207,14 @@ class RoadsMixin:
             self._road_was = ways, live         # вернулся той же дорогой — запомнить и это: упадёт снова, его соединения закрыть
             return
         pols, who, seen = [], {}, {}
-        for c in self.clients:
+        for c in self.led:
             if c.get("ip"):
                 p = self._client_roads(st, c, cur)
                 who[c["ip"]] = seen.setdefault(json.dumps(p), len(pols))
                 if who[c["ip"]] == len(pols):
                     pols.append(p)
         lids = sorted({lid for p in pols for x, _ in p["rules"] for lid in x})
-        users = [c for c in self.clients if c.get("proto") == "socks" and c.get("ip")]
+        users = [c for c in self.led if c.get("proto") == "socks" and c.get("ip")]
         job = {"ways": {"pols": pols, "who": who, "live": live, "marks": [nftgen.mark_for(u["num"]) for u in st["upstreams"]] + sorted(left),
                         "tunnels": sorted({a for _, a in self._tunnel_ips(st)} | {a for a in had.values() if a}),
                         "tell": [c["ip"] for c in users]},

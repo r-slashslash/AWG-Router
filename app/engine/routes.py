@@ -242,7 +242,7 @@ class RoutesMixin:
         (осталось одно устройство), — {номер: ключ}."""
         names = {pk: d["of"] for pk, d in (st.get("devices") or {}).items()}
         was, self.__dict__["_bal_who"] = self.__dict__.get("_bal_who") or {}, names
-        here = {c["public_key"] for c in self.clients}
+        here = {c["public_key"] for c in self.led}
         for pk, cid in was.items():
             if cid not in (st.get("groups") or {}) and pk in here and pk not in names:
                 names = {cid: pk, **names}
@@ -265,7 +265,7 @@ class RoutesMixin:
         """Распределение клиентов правил с балансировкой. У каждого правила (у своего правила клиента — у пары
         «клиент, правило») свой Balancer: клиенты — те, кто идёт по этому правилу, скорость клиента — его трафик по
         правилу (учёт по правилам), загрузка выхода — весь трафик выхода (из основной балансировки)."""
-        ips = {c["public_key"] for c in self.clients if c.get("ip")}
+        ips = {c["public_key"] for c in self.led if c.get("ip")}
         own = {pk for pk in ips if groups.rec(st, pk).get("rules_mode") == "custom"}
         general = sorted(ips - own)
         parts = {}
@@ -291,7 +291,7 @@ class RoutesMixin:
             plans[g] = self._spread(b.plan(members, list(who), now, self.pending_exits(st, r["balance"])), who)
             news[g] = b.pick(members)
             nums |= {m["num"] for m in members}
-            if self.clients:                                # ещё не прочитаны — saved не потерять
+            if self.led:                                # ещё не прочитаны — saved не потерять
                 self.rbal[g] = b
             for pk, uid in self._spread(b.home(), who).items():
                 home.setdefault(at(pk), {})[pk] = uid
@@ -358,7 +358,7 @@ class RoutesMixin:
 
     def _balance(self, st: dict) -> None:
         now = clock()
-        keep = bool(self.clients)               # клиенты ещё не прочитаны — не «клиентов нет»: файл не трогать
+        keep = bool(self.led)               # клиенты ещё не прочитаны — не «клиентов нет»: файл не трогать
         names, saved = self._bal_names(st), self._bal_load()
         self.balancer.rename(names)
         try:
@@ -373,7 +373,7 @@ class RoutesMixin:
         pks: dict[str, list[str]] = {}
         mine: list[str] = []
         own = {p for p, _ in protos.routes(st)}
-        for c in self.clients:
+        for c in self.led:
             if c.get("ip") and (pol := self.policy_for(st, c["public_key"]))["balanced"]:
                 (mine if pol["bal"] else pks.setdefault(pol["proto"] if pol["proto"] in own else "awg", [])).append(c["public_key"])
         self._bals, self.bal, self.bal_by, home = {}, {}, {}, {}
@@ -493,7 +493,7 @@ class RoutesMixin:
         for r in st["routing"]["rules"]:
             if r.get("id"):
                 add(r["id"], r)
-        for pk in sorted({groups.of(st, c["public_key"]) for c in self.clients if c.get("ip")}):
+        for pk in sorted({groups.of(st, c["public_key"]) for c in self.led if c.get("ip")}):
             cp = st["clients"].get(pk) or {}
             if cp.get("rules_mode") == "custom":
                 for r in cp.get("rules") or []:
@@ -601,7 +601,7 @@ class RoutesMixin:
 
         gp = conv(self.policy_for(st, None), None)
         cps = {"@" + p: conv(self.policy_for(st, "@" + p), "@" + p) for p in protos.PROTOS if p != "awg" and protos.is_on(st, p)}
-        for c in self.clients:
+        for c in self.led:
             if not c.get("ip"):
                 continue
             pol = self.policy_for(st, c["public_key"])
@@ -1026,7 +1026,7 @@ class RoutesMixin:
                               any(lid in names for lids, _ in x["new"]["drules"] for lid in lids))}
         marks = [nftgen.mark_for(u["num"]) for u in st["upstreams"] if u["id"] in over] if over else []
         if marks:           # лимит выхода: соединения, которые запомнили его сами (балансировка, QUIC по имени сайта)
-            job |= {"marks": marks, "who": sorted(c["ip"] for c in self.clients if c.get("ip"))}
+            job |= {"marks": marks, "who": sorted(c["ip"] for c in self.led if c.get("ip"))}
         if config.DRY_RUN:
             log.info("connections with a new path: %d clients", len(pend))
             return

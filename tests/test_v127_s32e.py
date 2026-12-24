@@ -414,10 +414,12 @@ class NewClientTest(unittest.TestCase):
         self.assertEqual(self.posted(""), [[], ["Укажите имя клиента"]])
         self.assertEqual(self.posted('set("#n-name", "Борис"); await press("#n-dev-add");'), [[], ["Укажите название устройства"]])
 
-    def test_protocols_that_are_on(self):
-        code = 'await press("#add-client"); return $$("#n-p0 option").map((o) => o.value);'
-        self.assertEqual(page(code, ivan(on=("awg", "wg"))), ["awg", "wg"])
-        self.assertEqual(page(code, ivan(on=("awg",))), [])                 # один — выбирать не из чего
+    def test_the_first_protocol_that_is_on(self):
+        """Выбор — все протоколы (выключенный — с «Включить …», часть 4: test_v127_s32g), сначала — первый включённый."""
+        code = 'await press("#add-client"); return [$$("#n-p0 option").map((o) => o.value), $("#n-p0").value];'
+        self.assertEqual(page(code, ivan(on=("awg", "wg"))), [["awg", "wg", "socks"], "awg"])
+        self.assertEqual(page(code, ivan(on=("socks",)))[1], "socks")
+        self.assertEqual(page(code, ivan(on=()))[1], "awg")                 # новая установка: выключены все
         got = self.posted('set("#n-name", "Б");', ivan(on=("wg",)))
         self.assertEqual(got[0][0][2], {"name": "Б", "proto": "wg"})        # включён один WireGuard — клиент его, а не AmneziaWG
 
@@ -619,11 +621,12 @@ class DevicesTest(unittest.TestCase):
         self.assertIn("WireGuard", got[2])
 
     def test_the_only_device_has_only_a_protocol(self):
-        """У клиента с одним устройством остальное — это сам клиент; протокол включён один — открывать нечего."""
-        code = '''editClient("Kn", "manage"); const n = $$("#c-devlist [data-dv]").length; if (!n) return n; await press('#c-devlist [data-dv="0"]');
+        """У клиента с одним устройством остальное — это сам клиент. Протокол выбирают, и когда включён один (часть 4: выключенный — с
+        «Включить …»)."""
+        code = '''editClient("Kn", "manage"); await press('#c-devlist [data-dv="0"]');
           return ["#d-name", "#d-toggle", "#d-apart", "#d-delete", "#d-proto"].map((s) => !!$(s));'''
         self.assertEqual(self.run_(code), [False, False, False, False, True])
-        self.assertEqual(self.run_(code, st([row("Kn", "Анна")], on=("awg",))), 0)
+        self.assertEqual(self.run_(code, st([row("Kn", "Анна")], on=("awg",))), [False, False, False, False, True])
 
     def test_the_client_is_gone(self):
         """Последнее устройство удалили в другом месте: окно закрывается, а не падает."""

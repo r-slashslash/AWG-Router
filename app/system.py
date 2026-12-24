@@ -529,6 +529,7 @@ class HostTarget(Target):
         self.socks: Target | None = None
         self.socks_net: str | None = None
         self.socks_files: Target | None = None
+        self.off: dict[str, Target] = {}        # выключенные WireGuard и SOCKS5 — их файлы (Engine._off_server; этап 3.2, часть 4)
         # режим хоста (этап 2.4, часть 3в2): адреса «кабеля» входа SOCKS5 к хосту этого прохода (socksbox.cable_layout) —
         # адрес хоста в нём слушают DNS на сервере и посредник, через него страж ведёт пользователей
         self.socks_lay: dict | None = None
@@ -757,6 +758,14 @@ class WgFiles(Target):
     def dump(self) -> dict:
         raise SysError("WireGuard: files only, no running server")
 
+    def sync(self, sc: awgserver.ServerConf) -> None:
+        """Сервер выключен (этап 3.2, часть 4): клиента записали в файл — включённый прочитает его при запуске."""
+
+    def ns(self, cmd, **kw):
+        raise SysError("WireGuard: files only, no running server")
+
+    native = ns
+
 
 class SocksFiles(Target):
     """Файлы входа SOCKS5 в его папке на хосте (socksbox.host_dir; этап 2.4, часть 3б): файл панели (подсеть, порт,
@@ -777,6 +786,11 @@ class SocksFiles(Target):
 
     def dump(self) -> dict:
         return {}                                   # живых данных VPN у прокси нет (онлайн — stats программы, часть 4)
+
+    def ns(self, cmd, **kw):
+        raise SysError("SOCKS5: files only, no running server")
+
+    native = ns
 
     def sync(self, sc: awgserver.ServerConf) -> None:
         """Пользователи — программе сразу (этап 2.4, часть 3б2): файл её настроек и reload (socksbox.apply_users). Контейнер
@@ -1678,6 +1692,7 @@ class RouterTarget(Target):
         self.socks: Target | None = None
         self.socks_net: str | None = None
         self.socks_files: Target | None = None
+        self.off: dict[str, Target] = {}        # выключенные WireGuard и SOCKS5 — их файлы (Engine._off_server; этап 3.2, часть 4)
 
     @property
     def server(self) -> Target:

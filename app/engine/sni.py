@@ -225,7 +225,7 @@ class SniMixin:
             return
         st = self.store.snapshot()
         valid = {"direct"} | {u["id"] for u in st["upstreams"]}
-        pk_of = {c["ip"]: c["public_key"] for c in self.clients if c.get("ip")}
+        pk_of = {c["ip"]: c["public_key"] for c in self.led if c.get("ip")}
         self.traffic.update_sni(s["pid"], s["bytes"], valid, pk_of,
                                 rule_of=self.rule_keys(st) if self.labels_on() else None, own=self._own_traffic())
 

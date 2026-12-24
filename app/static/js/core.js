@@ -333,6 +333,8 @@ const protoNames = (ps) => ps.map((p) => PROTO_TITLE[p] || p).join(sep("list"));
 /* «По умолчанию» по протоколам (1.27.0, этап 3.1; владелец 2026-12-19): у каждого включённого — своя строка; включён один или
    ни одного — одна, без имени, как раньше */
 const shownProtos = () => (S.protos_on && S.protos_on.length ? S.protos_on : ["awg"]);
+/** сервер протокола выключен выключателем (после новой установки — все) */
+const protoOff = (p) => !!S.protos_on && !S.protos_on.includes(p || "awg");
 /** своя запись «По умолчанию» протокола; нет её — идёт туда же, куда AmneziaWG */
 const ownRoute = (p) => (p === "awg" ? S.routing : (S.routing.protos || {})[p] || null);
 /** «По умолчанию» протокола, каким оно действует */
