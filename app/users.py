@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import http.client
@@ -379,6 +380,24 @@ class ServerManager:
                     raise UserError(Msg(SERVER_DOWN[p]))
                 time.sleep(0.2)
 
+    @contextlib.contextmanager
+    def locked_up(self, ps):
+        """Замок движка — в миг, когда серверы ps готовы принять клиента. Между «готов» и замком успевает целый проход, и сервер, который он
+        видел ещё не запущенным, снова «не готов» (тестовый VPS: отказ через 4 с после включения WireGuard) — отпустить и ждать дальше, в
+        тот же срок."""
+        till = time.monotonic() + UP_SECS
+        while True:
+            self.wait_up(ps, max(0.0, till - time.monotonic()))
+            self.e.lock.acquire()
+            if all(self._up(p) for p in ps) or time.monotonic() >= till:
+                break
+            self.e.lock.release()
+            time.sleep(0.2)
+        try:
+            yield
+        finally:
+            self.e.lock.release()
+
     def _switch(self, proto: str, on: bool) -> None:
         """Выключатель протокола — тот же, что на вкладке «Сервер»."""
         if proto == "awg":
@@ -743,9 +762,8 @@ class ServerManager:
             if d["proto"] not in protos.PROTOS:
                 raise UserError(Msg("err.bad_value"))
         from . import socksbox
-        if not swap:                        # из change_proto — уже под замком, он дождался сам
-            self.wait_up(dict.fromkeys(d["proto"] for d in devs))
-        with self.e.lock:
+        # из change_proto — уже под замком, он дождался сам
+        with self.e.lock if swap else self.locked_up(list(dict.fromkeys(d["proto"] for d in devs))):
             st = self.e.store.snapshot()
             was = {c["public_key"]: c for c in getattr(self.e, "clients", None) or ()}
             mine = groups.members(st, groups.of(st, to)) if to else []
@@ -1166,8 +1184,7 @@ class ServerManager:
         прежний ключ перестаёт работать. Место в списке, название, выход, правила, срок, лимит, посчитанный трафик и личная ссылка — те
         же. Новое — раньше, чем уходит прежнее: сервер отказал — всё как было; прежнее не удалилось — нового нет. Маскировка и входящий
         адрес у протоколов свои — как у всех. → новый ключ."""
-        self.wait_up([proto])
-        with self.e.lock:
+        with self.locked_up([proto]):
             c = next((c for c in self.e.clients if c["public_key"] == pk), None)
             if c is None:
                 raise UserError(Msg("err.not_found"))
