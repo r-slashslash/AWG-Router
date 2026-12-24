@@ -15,10 +15,23 @@ up() {      # $1 = nat | open: за NAT клиент или прямо в инт
   ns c ip addr add 10.9.0.2/24 dev e; ns c ip link set e up; ns c ip route add default via 10.9.0.1
   if [ "$1" = nat ]; then ns n iptables -t nat -A POSTROUTING -o out -j MASQUERADE; else ns s ip route add 10.9.0.0/24 via 198.51.100.100; fi
   ns s nft -f - <<N
-table inet cnt { counter to_a2 { } counter from_a1 { } counter from_a2 { }
- chain i { type filter hook prerouting priority -300; ip daddr $A2 meta l4proto udp counter name to_a2 }
- chain o { type filter hook postrouting priority 300; ip saddr $A1 meta l4proto udp counter name from_a1
-           ip saddr $A2 meta l4proto udp counter name from_a2 } }
+table inet cnt {
+ counter to_a2 {
+ }
+ counter from_a1 {
+ }
+ counter from_a2 {
+ }
+ chain i {
+  type filter hook prerouting priority -300; policy accept;
+  ip daddr $A2 meta l4proto udp counter name "to_a2"
+ }
+ chain o {
+  type filter hook postrouting priority 300; policy accept;
+  ip saddr $A1 meta l4proto udp counter name "from_a1"
+  ip saddr $A2 meta l4proto udp counter name "from_a2"
+ }
+}
 N
 }
 cnt() { ns s nft list counter inet cnt "$1" | grep -oE 'packets [0-9]+' | cut -d' ' -f2; }
@@ -46,8 +59,14 @@ call() {    # $1 = go | kernel (вид сервера), $2 = адрес, $3 = п
 one() {     # $1 имя, $2 nat|open, $3 сервер, $4 адрес, $5 порт, $6 правило nft (пусто — нет), $7 ждём yes|no
   down; up "$2"; serve "$3"
   [ -n "$6" ] && ns s nft -f - <<N
-table ip fix { chain pre { type nat hook prerouting priority -100; $6 } }
+table ip fix {
+ chain pre {
+  type nat hook prerouting priority -100; policy accept;
+  $6
+ }
+}
 N
+  [ $? = 0 ] || echo "FAIL nft rule for: $1"
   local k=go; [ "$3" = kernel ] && k=kernel
   local ok; ok=$(call $k "$4" "$5" | tail -1); local got=no; [ "${ok:-0}" -ge 3 ] && got=yes
   echo "RESULT $([ $got = "$7" ] && echo AS-EXPECTED || echo UNEXPECTED) | $1 | connected=$got | to second=$(cnt to_a2) from main=$(cnt from_a1) from second=$(cnt from_a2)"
