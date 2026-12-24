@@ -192,7 +192,8 @@ function dnsSection() {
     <div class="section-head"><div><h2>${esc(t("srv.dns_title"))}</h2>${ps.length > 1 ? `<p class="muted small">${esc(t("srv.dns_shared", { protos: ps.map((p) => protoName(p)).join(sep("list")) }))}</p>` : ""}</div></div>
     <div class="panel panel-pad"><div class="grid2">
       <div>
-        <label class="field"><span>${esc(t("srv.dns_servers"))}</span><input type="text" data-field="client_dns" id="s-dns" dir="ltr" value="${esc((SRV.client_dns || []).join(", "))}">${needConfigs("w-dns")}<span class="hint">${esc(t("srv.dns_hint"))}</span></label>
+        <label class="field"><span>${esc(t("srv.dns_servers"))}</span><textarea class="dns-in" rows="2" spellcheck="false" autocapitalize="off" data-field="client_dns" id="s-dns" dir="ltr">${esc((SRV.client_dns || []).join(", "))}</textarea><span class="field-warn field-bad" id="w-dns-err" hidden></span><span class="field-warn" id="w-dns-ips" hidden></span>${needConfigs("w-dns")}<span class="hint">${esc(t("srv.dns_hint"))}</span></label>
+        <div id="s-dns-list" class="dns-sts">${dnsServersHtml()}</div>
         <div class="field">
           <label class="check"><input type="checkbox" data-field="panel_dns" id="s-pdns" ${SRV.panel_dns ? "checked" : ""}><span>${esc(t("srv.panel_dns"))}</span></label>
           ${needConfigs("w-pdns")}${needConfigs("w-pdns-on", "srv.pdns_on_configs")}
@@ -201,8 +202,8 @@ function dnsSection() {
         </div>
       </div>
       <div>
-        <label class="field"><span>${esc(t("srv.pdns_enc"))}</span><select data-field="panel_dns_enc" id="s-pdns-enc">${["doh", "dot", "plain"].map((m) =>
-          `<option value="${m}" ${(SRV.panel_dns_enc || "doh") === m ? "selected" : ""}>${esc(t("srv.pdns_enc_" + m))}</option>`).join("")}</select><span class="hint">${esc(t("srv.pdns_enc_hint"))}</span></label>
+        <label class="field" id="f-pdns-enc"><span>${esc(t("srv.pdns_enc"))}</span><select data-field="panel_dns_enc" id="s-pdns-enc">${["doh", "dot", "plain"].map((m) =>
+          `<option value="${m}" ${(SRV.panel_dns_enc || "doh") === m ? "selected" : ""}>${esc(t("srv.pdns_enc_" + m))}</option>`).join("")}</select><span class="hint" id="h-pdns-enc">${esc(t("srv.pdns_enc_hint"))}</span></label>
       </div>
     </div></div>
   </section>`;
@@ -607,7 +608,14 @@ function srvFieldWarns() {
   // и прежних конфигов (П5), поэтому ни его включение, ни смена серверов DNS при нём их не требуют (Л10.03). Но с ним в
   // конфиге только адрес сервера (этап 2.4, часть 2г): в прежнем конфиге второй адрес — известный Chrome сервер, и Chrome
   // идёт к нему своим DoH мимо DNS на сервере, — при включении своя строка: для Chrome нужны новые
-  const dnsMoved = !pdns && d0.join() !== d1.join();
+  // записи с именем (#96) — только для «DNS на сервере»: в конфиги идут цифры, а «Шифрование запросов DNS» — о них же
+  const ips = d1.filter((x) => !x.includes("://")), named = d1.length - ips.length;
+  const dnsMoved = !pdns && d0.filter((x) => !x.includes("://")).join() !== ips.join();
+  const only = $("#w-dns-ips");
+  if (only) only.textContent = t("srv.dns_ips_only", { ips: ips.join(sep("list")) });
+  show("w-dns-ips", !pdns && !!named && !!ips.length);
+  show("f-pdns-enc", !named || !!ips.length);
+  show("h-pdns-enc", !!named);
   show("w-dns", orig("#s-dns") !== null && dnsMoved);
   show("w-pdns", !!SRV.panel_dns && !pdns);
   show("w-pdns-on", !SRV.panel_dns && pdns);
@@ -720,7 +728,7 @@ function srvSettled() {
   if (SRV.kind === "demo") return true;
   const st = srvProtos().filter((p) => srvView(p).available !== false).map((p) => srvState(p));
   const dns = SRV.panel_dns_state;
-  return !st.includes("down") && (!SRV.panel_dns || !st.includes("on") || !!dns && dns.state !== "error");
+  return !st.includes("down") && (!SRV.panel_dns || !st.includes("on") || !!dns && dns.state !== "error" && !dnsUntimed(dns));
 }
 /** раз в секунду после «Сохранить», пока сервер не поднимется, не дольше SRV_WAIT: раньше вкладка спрашивала один раз, через доли
     секунды, и «не работает» оставалось на экране у работающего сервера (Ч2б2.13) */
@@ -745,7 +753,9 @@ function srvFollow() {
   if (!SRV || !SRV.exists || srvSaving || srvWaitTill) return;
   const now = new Map(Object.entries(S.servers || {}));
   const off = srvProtos().some((p) => now.has(p) && srvView(p).available !== false && now.get(p) !== srvState(p));
-  if (JSON.stringify(S.servers || {}) !== srvSeen || off && Date.now() - srvAsked > 15000) srvAsk();
+  // время ответа серверов DNS: программа меряет его, только пока вкладку открыто смотрят (Engine.dns_view), — переспрашивать
+  const timed = SRV.panel_dns && ((SRV.panel_dns_state || {}).servers || []).length;
+  if (JSON.stringify(S.servers || {}) !== srvSeen || off && Date.now() - srvAsked > 15000 || timed && Date.now() - srvAsked > 9000) srvAsk();
 }
 // что на вкладке — состояние, а не поле: меняется само, пока в полях набирают
 const SRV_LIVE = ["running", "failed", "hand", "gone", "down", "live_on", "pending", "all_off", "kind", "iface", "conf", "version", "dns_configs",
@@ -788,6 +798,7 @@ function srvDraw() {
   put("#s-port-hint", socksPortHint());
   put("#s-notes", srvNotes());
   put("#s-dns-state", panelDnsStatus());
+  put("#s-dns-list", dnsServersHtml());
   const rs = $("#s-restart"), host = $("#s-in");
   if (rs) rs.hidden = !SRV.running;
   if (host) put("#s-in-hint", clientHostHint(host.value));
@@ -940,30 +951,49 @@ bind.server = () => {
       toast(t(r.restarted ? "toast.server_restarted" : "toast.settings_saved"));
       reconnectToast(r);
       await srvReload();
-    } catch (e) { srvLock(false); toast(e.message, true); markField(e, $("#main")); }
+    } catch (e) {
+      srvLock(false);
+      const said = e.field === "client_dns" && $("#w-dns-err");     // запись, которую надо поправить, — строкой у поля, пока её правят
+      if (said) {
+        said.textContent = e.message; said.hidden = false;
+        ["#s-dns", "#s-pdns"].forEach((sel) => $(sel).addEventListener("input", () => { said.hidden = true; }, { once: true }));
+      } else toast(e.message, true);
+      markField(e, $("#main"));
+    }
   };
 };
 
+/** у включённого «DNS на сервере» есть серверы, о которых ещё нечего сказать: ни времени, ни «не отвечает» */
+function dnsUntimed(d) { return (d.servers || []).some((x) => !x.ms && !x.down); }
+/** «Серверы DNS» построчно: отвечает ли каждый и за сколько (#96) — путём, которым идёт больше всего имён */
+function dnsServersHtml() {
+  const d = SRV.panel_dns_state;
+  if (!SRV.panel_dns || !d || d.state === "error") return "";
+  return (d.servers || []).map((x) => {
+    const said = x.down ? t("srv.dns_silent") : x.ms ? t("srv.dns_ms", { ms: x.ms }) : "";
+    return `<div class="dns-st"><span class="dot ${x.down ? "bad" : x.ms ? "ok" : ""}"></span><bdi dir="ltr">${esc(x.server)}</bdi>${said ? `<span class="muted small">— ${esc(said)}</span>` : ""}</div>`;
+  }).join("");
+}
 // состояние DNS на сервере под его галочкой (вкладка «Сервер», общий блок: одна программа на все протоколы)
 function panelDnsStatus() {
   const d = SRV.panel_dns_state;
   if (!SRV.panel_dns || !d) return "";
   if (d.state === "error") return `<div class="small warn-text">${esc(tm(d.error))}</div>`;
   const n = d.queries != null ? t("srv.panel_dns_stats", { q: d.queries, c: d.cached || 0 }) : "";
-  const mode = t("srv.pdns_mode_" + (d.encrypt || "plain"));
+  const mode = (d.modes || [d.encrypt || "plain"]).map((m) => t("srv.pdns_mode_" + m)).join(sep("list"));
   // где её спрашивают клиенты: адрес сервера каждого протокола (в режиме контейнера программа слушает адрес маршрутизатора,
   // клиенты пишут адрес своего сервера в VPN — страж входа ведёт их к ней)
   const at = [...new Set(d.addrs ? Object.values(d.addrs) : [d.listen])].filter(Boolean).join(", ") || d.listen;
   return `<div class="small muted">${esc(t("srv.panel_dns_on", { addr: at }))} · ${esc(mode)}${n ? " · " + esc(n) : ""}</div>`
     // ошибка сертификата при DoH/DoT — адрес шифрования не умеет: сказать словами, что выбрать (Л2.05)
-    + (d.upstream_error ? `<div class="small warn-text">${esc(/certificate/i.test(d.upstream_error) && (d.encrypt === "doh" || d.encrypt === "dot")
+    + (d.upstream_error ? `<div class="small warn-text">${esc(/certificate/i.test(d.upstream_error) && !/^\w+:\/\//.test(d.upstream_error) && (d.encrypt === "doh" || d.encrypt === "dot")
       ? t("srv.pdns_cert", { mode: t("srv.pdns_mode_" + d.encrypt) }) : t("srv.panel_dns_upfail", { error: d.upstream_error }))}</div>` : "")
     // адрес одного из протоколов не открылся (занят): его клиентам не отвечает никто, остальным — да (Ч1а.03)
     + (d.closed ? `<div class="small warn-text">${esc(tm(d.closed))}</div>` : "")
     // имена остаются без ответа, хотя серверы DNS на связи (перегрузка, медленный сервер): раньше здесь было «Работает» (Ч1а.09)
     + (d.unanswered ? `<div class="small warn-text">${esc(t("srv.pdns_unanswered", { pct: d.unanswered }))}</div>` : "")
-    // серверы DNS не отвечают на пути «Напрямую» (с адреса системы или «Напрямую — адрес»)
-    + (d.direct_down ? `<div class="small warn-text">${esc(t("srv.pdns_direct_down"))}</div>` : "")
+    // серверы DNS не отвечают на пути «Напрямую» (с адреса системы или «Напрямую — адрес»); не отвечает ни один — сказано строками серверов
+    + (d.direct_down && !((d.servers || []).length && d.servers.every((x) => x.down)) ? `<div class="small warn-text">${esc(t("srv.pdns_direct_down"))}</div>` : "")
     // сервер DNS, который не ответил имени и своей проверке, спрашивается последним — отвечает следующий (этап 2.3, часть
     // 2д): без строки не видно, что выбранный первым сервер (фильтр рекламы, DNS страны) не работает
     + (d.dns_last || []).map(pdnsLastLine).join("");

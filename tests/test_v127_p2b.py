@@ -592,10 +592,10 @@ class ViewTest(unittest.TestCase):
 
     def test_server_view(self):
         code = read("app", "users.py")
-        self.assertIn('"panel_dns_state": self._dns_view(),', code)
+        self.assertIn('"panel_dns_state": self._dns_view(watch),', code)
         self.assertNotIn('self._dns_view("wg")', code)
         sm, e = tp1.manager({})
-        e.dns_view = lambda: {"state": "on"}
+        e.dns_view = lambda watch=False: {"state": "on"}
         self.assertEqual(sm._dns_view(), {"state": "on"})
 
     def test_addresses_in_configs(self):

@@ -13,6 +13,10 @@ use-application-dns.net — «нет такого имени» (NXDOMAIN) сам
 Ответы кэшируются отдельно для каждого пути (ответы CDN зависят от страны) на срок их TTL,
 отдаются с уменьшенным TTL.
 
+Общие серверы (upstreams) — до четырёх, по порядку: цифры спрашиваются способом encrypt, запись с именем
+(«https://имя[:порт]/путь#адрес», «tls://имя[:порт]#адрес»; #96) — как вписана. Адрес после «#» — всегда: его находит панель или
+вписал владелец; без него сервер не спрашивается (искать имя было бы не у кого, кроме этих же серверов).
+
 Шифрование (настройка encrypt): «doh» — DNS поверх HTTPS (порт 443, RFC 8484), «dot» — поверх TLS
 (порт 853, RFC 7858), «plain» — без шифрования. С шифрованием сертификат сервера проверяется (по имени
 сервиса для известных адресов — KNOWN_NAMES — или по IP-адресу), открытый DNS вместо него не
@@ -67,6 +71,7 @@ if __name__ == "__main__":
     signal.signal(signal.SIGHUP, lambda *_: _EARLY_HUP.append(1))
 
 import asyncio
+import collections
 import contextvars
 import functools
 import ipaddress
@@ -138,6 +143,10 @@ TURN_WAIT = ENC_TIMEOUT * 2
 # минут — строка на «Сервере» (Ч1а.09)
 LATE = 2.0
 BAD_MINUTES = 10
+# Время ответа каждого общего сервера на «Сервере» (#96) — середина (медиана) последних TIMES ответов настоящим именам за TIMES_AGE с на
+# пути, которым идёт больше всего имён. Кого имена не спрашивали дольше ASK_AFTER (второй и следующие, пока первый отвечает),
+# программа спрашивает сама — только пока вкладка открыта: панель трогает файл watch, свежий — не старше WATCH_FRESH
+TIMES, TIMES_AGE, ASK_AFTER, WATCH_FRESH = 31, 600.0, 15.0, 20.0
 # с: проверка пути целиком. Контрольный запрос идёт каждому серверу сразу, на своём новом соединении: соединение, TLS и
 # ответ из кэша резолвера — 3–4 пути туда и обратно (из России до Cloudflare ~0,5 с, при задержке 600 мс — ~2,5 с);
 # обычный DNS — две попытки по UDP_TIMEOUT (один потерянный пакет проверки — ещё не «не отвечают»). Больше ENC_TIMEOUT
@@ -201,6 +210,8 @@ _CHECKING: contextvars.ContextVar = contextvars.ContextVar("awgr_dns_check", def
 _FRESH: contextvars.ContextVar = contextvars.ContextVar("awgr_dns_fresh", default=False)
 # После этого сервера есть кого спросить: соединения к нему ждать не дольше QUEUE_WAIT (Busy). Ставит forward.
 _HURRY: contextvars.ContextVar = contextvars.ContextVar("awgr_dns_hurry", default=False)
+# Запрос — ради времени ответа на «Сервере» (_times_ask): не ответил — ни последней ошибки, ни проверки сервера: имён не касается
+_TIMING: contextvars.ContextVar = contextvars.ContextVar("awgr_dns_timing", default=False)
 # Запрос (Asking), для которого спрашиваются серверы: места у них раздаются по клиентам (Seats). Ставит _lookup.
 _REC: contextvars.ContextVar = contextvars.ContextVar("awgr_dns_rec", default=None)
 
@@ -228,10 +239,10 @@ NAMES_MAX = 256
 
 
 def srv(entry: str) -> tuple:
-    """Запись своего DNS правила → (способ, адрес, имя для TLS, порт, путь DoH). «77.88.8.8» — обычный DNS;
+    """Запись сервера DNS → (способ, адрес, имя для TLS, порт, путь DoH). «77.88.8.8» — обычный DNS;
     «tls://имя[:порт][#адрес]» — DoT, «https://имя[:порт]/путь[#адрес]» — DoH. Адрес — IPv4 из записи или после «#»
     (имя разобрала панель); нет его — None: такой сервер не спрашивается. Имя для TLS у адреса без имени — известное
-    имя сервиса (KNOWN_NAMES) или сам адрес. Запись общего сервера из настроек — просто адрес (способ — cfg encrypt)."""
+    имя сервиса (KNOWN_NAMES) или сам адрес. У общего сервера цифрами способ — cfg encrypt (Proxy._mode)."""
     hit = _SRV.get(entry)
     if hit:
         return hit
@@ -254,6 +265,11 @@ def srv(entry: str) -> tuple:
         _SRV.clear()
     _SRV[entry] = out
     return out
+
+
+def bare(entry: str) -> str:
+    """Запись без адреса имени после «#»: он может смениться, а сервер — тот же."""
+    return entry.split("#", 1)[0]
 
 
 def a_query(name: str) -> bytes:
@@ -808,6 +824,31 @@ class ServerState:
         self.probe = None
 
 
+class ServerTimes:
+    """Время ответов одного общего сервера на одном пути (#96): last — последние (когда, сколько с), names — имён этим путём (затухает),
+    ok_at и fail_at — когда ответил и когда не ответил на вопрос о времени (monotonic), tcp — путь по TCP."""
+    __slots__ = ("last", "names", "ok_at", "fail_at", "tcp")
+
+    def __init__(self):
+        self.last: collections.deque = collections.deque(maxlen=TIMES)
+        self.names, self.tcp = 0.0, False
+        self.ok_at = self.fail_at = -1e9
+
+    def answered(self, took: float) -> None:
+        self.ok_at = time.monotonic()
+        self.last.append((self.ok_at, took))
+
+    def forget(self) -> None:
+        """Убрать последнее измерение (первый вопрос на новом соединении)."""
+        if self.last:
+            self.last.pop()
+
+    def ms(self) -> float | None:
+        now = time.monotonic()
+        got = sorted(took for at, took in self.last if now - at < TIMES_AGE)
+        return got[len(got) // 2] * 1000 if got else None
+
+
 def _dp_attr(name: str) -> property:
     """Прежние имена (direct_ok_at и др.) — путь с адреса системы, метка 0: их читают статистика и тесты."""
     return property(lambda s: getattr(s._dp(0), name), lambda s, v: setattr(s._dp(0), name, v))
@@ -838,6 +879,7 @@ class Proxy:
         self.active: dict[str, dict] = {}            # клиент → его имена в пути (Asking), старые первыми (Ч1а.05, _full)
         self.seats: dict[tuple, Seats] = {}          # места у сервера без пула соединений: (сервер, метка) → Seats
         self.mins: dict[int, list[int]] = {}         # минута → [имён, без ответа или поздно] (Ч1а.09, _tally)
+        self.times: dict[tuple, ServerTimes] = {}    # (общий сервер без адреса, метка пути) → время его ответов (#96)
         self.names: dict[tuple, tuple] = {}          # (метка, имя сервиса DNS) → (адрес | None, до какого времени)
         self.finding: dict[tuple, asyncio.Future] = {}   # и поиск адреса, который идёт (Ч1а.04)
         self.asking: dict[tuple, asyncio.Future] = {}    # одинаковые запросы в пути (Д1): ключ → общая задача
@@ -875,12 +917,17 @@ class Proxy:
     def _reset(self, old: dict, cfg: dict) -> None:
         """Новые пути, серверы или правила (SIGHUP, кроме одной смены того, где и кому отвечать): кэш, состояния путей и
         серверов, адреса имён сервисов DNS, соединения — заново по тому, что поменялось."""
-        if old and (old.get("upstreams") != cfg.get("upstreams") or old.get("encrypt") != cfg.get("encrypt")):
+        # другие серверы или шифрование. У записи с именем сменился только найденный адрес (#96) — сервер тот же: кэш имён и
+        # состояние путей в силе (панель ищет адреса заново раз в 10 минут)
+        ups, was = cfg.get("upstreams") or [], old.get("upstreams") or []
+        new_up = not old or [bare(e) for e in was] != [bare(e) for e in ups] or old.get("encrypt") != cfg.get("encrypt")
+        if old and new_up:
             self.cache.clear()                       # другие серверы — старые ответы не нужны
             self.cache_bytes = 0
             # и «не отвечают напрямую» было о прежних серверах или прежнем шифровании
             self.dpaths = {}
             self.mins = {}                           # и доля имён без ответа (Ч1а.09)
+            self.times = {}                          # и время их ответов (#96)
         moved = _moved_exits(old, cfg)
         if moved:
             # выход сменил конфиг или новый занял номер удалённого (Ч1а.08): ответы, полученные через прежний, — адреса сайтов
@@ -894,12 +941,16 @@ class Proxy:
         # шифрование или пути правил могли смениться
         self.asking = {}
         # молчащие серверы (вариант В): другие общие серверы или шифрование — их состояние было о прежних; записи своего DNS
-        # — только тех, что остались в правилах (та же запись — тот же сервер и способ: её проверка в силе)
-        new_up = not old or old.get("upstreams") != cfg.get("upstreams") or old.get("encrypt") != cfg.get("encrypt")
+        # — только тех, что остались в правилах (та же запись — тот же сервер и способ: её проверка в силе). Общий с новым
+        # адресом — тоже заново: молчал прежний адрес
         entries = {e for rules in ((cfg.get("dom") or {}).get("policies") or {}).values()
                    for r in rules or () if isinstance(r, (list, tuple)) and len(r) >= 3 for e in r[2] or ()}
         self.sstates = {k: v for k, v in self.__dict__.get("sstates", {}).items()
-                        if (k[1] in entries if k[0] else not new_up) and k[2] not in moved}
+                        if (k[1] in entries if k[0] else not new_up and k[1] in ups) and k[2] not in moved}
+        # время ответов — о путях, которыми общие серверы спрашивают сейчас: метка остановленного выхода увела бы вопрос напрямую
+        self.ways = self._plan_ways(cfg)
+        self.times = {k: v for k, v in self.__dict__.get("times", {}).items()
+                      if k[1] not in moved and any(k[1] == m for m, _ in self.ways.get(k[0]) or ())}
         for p in self.pools.values():                # пути, серверы или сертификаты могли смениться
             p.close()
         self.pools.clear()
@@ -1207,12 +1258,18 @@ class Proxy:
         попыток засчитывали бы идущую проверку."""
         return p is not None and not _busy(p.probe)
 
+    def _mode(self, server: str, own: bool = False) -> str:
+        """Способ сервера: запись — как вписана; общий сервер цифрами — «Шифрование запросов DNS» (cfg encrypt), свой DNS правила
+        цифрами (own) — обычный DNS."""
+        if own or "://" in server:
+            return srv(server)[0]
+        return (getattr(self, "cfg", None) or {}).get("encrypt") or "plain"
+
     def _encrypted(self, servers: tuple) -> bool:
-        """Запрос идёт к шифрованному DNS, у которого бывает вторая попытка (Ж1): общие серверы с DoH или DoT, свой DNS
-        правила с записью DoH или DoT."""
-        if servers:
-            return any(srv(s)[0] in ("doh", "dot") for s in servers)
-        return ((getattr(self, "cfg", None) or {}).get("encrypt") or "plain") != "plain"
+        """Запрос идёт к шифрованному DNS, у которого бывает вторая попытка (Ж1): среди общих серверов или записей своего DNS
+        правила есть DoH или DoT."""
+        return any(self._mode(s, bool(servers)) in ("doh", "dot")
+                   for s in servers or (getattr(self, "cfg", None) or {}).get("upstreams") or ())
 
     async def _first(self, query: bytes, q: dict, mark: int, tcp: bool, servers: tuple, rec: Asking | None,
                      p: DirectPath | None, legs: tuple | None = None, seen: dict | None = None,
@@ -1254,6 +1311,9 @@ class Proxy:
         каждого сервера (each): в состояние каждого пути «напрямую» — ответили ли его серверы."""
         now = time.monotonic()
         _REC.set(rec)                           # задача своя: отметка — только у этого имени и того, что она начнёт
+        if not servers:                         # каким путём имена идут к каждому общему серверу — и к тем, кого не спросят
+            for s, m, t in legs if legs is not None else [(s, mark, tcp) for s in self.cfg.get("upstreams") or ()]:
+                self._time(s, m, t).names += 1
         if legs is not None:
             # состояния путей «напрямую» среди путей серверов — взятые до ожидания (SIGHUP мог их заменить)
             paths = {m: self._dp(m) for _, m, _ in legs if self.is_direct(m)}
@@ -1363,9 +1423,8 @@ class Proxy:
 
     async def forward(self, query: bytes, q: dict, mark: int, tcp: bool, servers: tuple = (),
                       legs: tuple | None = None, seen: dict | None = None) -> bytes | None:
-        """Запрос к серверам по очереди: первый, кто ответил по делу, — ответ. Без servers — общие серверы с
-        шифрованием из настроек (cfg encrypt); servers — свой DNS правила: каждый своим способом, как
-        вписан (srv). Все, кто ответил, ответили SERVFAIL, — этот ответ (серверы на связи, не разрешилось само имя);
+        """Запрос к серверам по очереди: первый, кто ответил по делу, — ответ. Без servers — общие серверы, servers — свой DNS
+        правила: каждый своим способом (_mode). Все, кто ответил, ответили SERVFAIL, — этот ответ (серверы на связи, не разрешилось само имя);
         None — не ответил никто. legs — путь у каждого сервера (each, этап 2.3, часть 2в): только эти общие серверы, каждый
         своим путём (mark, tcp — не нужны); seen — {метка пути «напрямую»: ответил ли хоть один его сервер} у спрошенных.
         Соединения к серверу заняты дольше QUEUE_WAIT (Busy, Ч1а.06) — к следующему, а к этому — последним и уже без спешки:
@@ -1512,27 +1571,28 @@ class Proxy:
         """Один сервер для forward и проверки пути: ответ (SERVFAIL тоже) или None — не ответил. more — после него в очереди
         есть кто-то ещё: не ответил (или ждёт дольше CHECK_EARLY) — проверка его самого (вариант В, _server_failed)."""
         entry = server
-        mode = srv(server)[0] if servers else (self.cfg.get("encrypt") or "plain")
+        mode = self._mode(server, bool(servers))
         key = (bool(servers), entry, mark)
         if mode == "doh3" and _FRESH.get():
             return None         # вторая попытка (Ж1) — без HTTP/3: его поток отмена не прерывает (_hedge)
-        if servers and mode != "plain" and not srv(server)[1]:
-            # имя сервиса без адреса (путь через выход, «Напрямую — адрес»): адрес — этим же путём
-            addr = await self._name_addr(srv(server)[2], mark, tcp)
+        if mode != "plain" and not srv(server)[1]:
+            # имя сервиса без адреса: у своего DNS правила (путь через выход, «Напрямую — адрес») адрес — этим же путём; у общего
+            # сервера — не нашла панель: спросить не у кого, кроме этих же серверов (#96, замкнутый круг)
+            addr = await self._name_addr(srv(server)[2], mark, tcp) if servers else None
             if not addr:
                 self._fail(server, "no address")
                 if more:
                     self._server_failed(key, tcp)
                 return None
             server = server + "#" + addr
-        if mode == "plain" and server in self.self_addrs:
-            return None         # общий сервер = адрес этого DNS: спрашивал бы сам себя по кругу (Г20 проверки 1.23.0)
+        if srv(server)[1] in self.self_addrs:
+            return None         # сервер = адрес этого DNS (или имя с таким адресом): спрашивал бы сам себя (Г20 проверки 1.23.0)
         qid = secrets.randbelow(65536)       # ID запроса — непредсказуемый (не вихрь Мерсенна)
         out = struct.pack("!H", qid) + query[2:]
         checking = _CHECKING.get()
         # шифрованный сервер не ответил имени за CHECK_EARLY — его проверка уже сейчас, а не после срока имени (5–10 с):
         # иначе все новые имена этого окна ждут молчащий сервер (вариант В). Ответит — проверка одна на SERVER_RECHECK
-        early = None
+        early, began = None, time.monotonic()
         if more and CHECK_EARLY is not None and not checking and mode in ("dot", "doh", "doh3"):
             early = asyncio.get_running_loop().call_later(CHECK_EARLY, self._server_failed, key, tcp)
         try:
@@ -1570,6 +1630,8 @@ class Proxy:
             return None
         if reply[3] & 0xF != RC_SERVFAIL:
             self.last_ok = time.time()
+        if not servers and not checking and not _FRESH.get():      # новое соединение — ещё и рукопожатие TLS: это не время ответа
+            self._time(entry, mark, tcp).answered(time.monotonic() - began)
         self._answered(key)                  # ответил (SERVFAIL — тоже: сервер на связи) — в конце очереди он больше не нужен
         return reply
 
@@ -1622,13 +1684,14 @@ class Proxy:
         """Поиск адреса имени сервиса DNS для _name_addr; нашёлся или нет — в cache (взят до поиска: SIGHUP мог его заменить)."""
         ip, ttl = None, NAME_FAIL
         cfg = getattr(self, "cfg", None) or {}
-        tries = [()]                                     # общие серверы с шифрованием из настроек
+        tries = [()]                                     # общие серверы, каждый своим способом
         if mark and self.is_direct(mark):
-            if (cfg.get("encrypt") or "plain") != "plain":
+            digits = tuple(s for s in cfg.get("upstreams") or () if "://" not in s)
+            if digits and (cfg.get("encrypt") or "plain") != "plain":
                 if _busy(self._dp(mark).probe):
                     tries = []      # этим путём проверяются (П31: проверка — секунды) — не ждать их снова
-                tries.append(tuple(cfg.get("upstreams") or ()))     # те же серверы, обычным DNS
-            # без шифрования в настройках заменить их нечем — спрашиваются и во время проверки: иначе не спрошен никто, а «не
+                tries.append(digits)     # те же серверы, обычным DNS; запись с именем без шифрования не спрашивается никогда
+            # без шифрования в настройках (или одни записи с именем) заменить их нечем — спрашиваются и во время проверки: иначе не спрошен никто, а «не
             # нашёлся» помнится минуту, и от одного соседа с мёртвыми именами сайты правила не открывались ни у кого (Ш3.09)
         got = []
         try:
@@ -1651,16 +1714,17 @@ class Proxy:
         return ip
 
     def _fail(self, server: str, e) -> None:
+        if _TIMING.get():
+            return
         if isinstance(e, asyncio.TimeoutError):
             e = "timeout"
         elif isinstance(e, ssl.SSLCertVerificationError):
             e = f"certificate: {e.verify_message}"
-        self.last_error, self.last_error_at = f"{server}: {e}"[:200], time.time()
+        self.last_error, self.last_error_at = f"{bare(server)}: {e}"[:200], time.time()
 
     async def _enc(self, msg: bytes, server: str, mark: int, mode: str) -> bytes:
         """Запрос по DoT или DoH (HTTP/2 или HTTP/1.1; doh3 — HTTP/3) через пул соединений этого пути и сервера. server —
-        адрес общего сервера (способ — mode из настроек) или запись своего DNS правила (адрес, имя, порт и путь — из
-        неё)."""
+        адрес общего сервера (способ — mode из настроек) или запись (адрес, имя, порт и путь — из неё)."""
         if mode == "doh3":
             return await self._seated(server, mark, lambda: self._h3(msg, server, mark), H3_SEATS)
         key = (mode, mark, server)
@@ -1779,6 +1843,95 @@ class Proxy:
         finally:
             s.close()
 
+    # ---- время ответа общих серверов для «Сервера» (#96)
+    def _time(self, server: str, mark: int, tcp: bool) -> ServerTimes:
+        times = self.__dict__.setdefault("times", {})          # тесты собирают Proxy и через __new__
+        t = times.get((bare(server), mark))
+        if t is None:
+            t = times[(bare(server), mark)] = ServerTimes()
+        t.tcp = tcp
+        return t
+
+    @staticmethod
+    def _plan_ways(cfg: dict) -> dict:
+        """Пути к общим серверам по настройкам: {сервер без адреса: {(метка, tcp): у скольких путей клиентов он такой}} — у клиентов,
+        протоколов и правил по доменам без своего DNS (у правил — 0: ими идёт только часть имён). Заблокированного пути нет."""
+        ups, out = cfg.get("upstreams") or (), {}
+        nets = [n.get("route") for n in (cfg.get("nets") or {}).values()]
+        plan = [(r, 1) for r in [cfg.get("default"), *(cfg.get("routes") or {}).values(), *nets] if r]
+        for rules in ((cfg.get("dom") or {}).get("policies") or {}).values():
+            plan += [(r[1], 0) for r in rules or () if isinstance(r, (list, tuple)) and len(r) >= 2 and r[1]
+                     and not (len(r) >= 3 and r[2])]
+        for r, n in plan:
+            legs = legs_of(r)
+            for s, m, tcp in legs if legs is not None else [(s, int(r.get("mark") or 0), bool(r.get("tcp"))) for s in ups]:
+                got = out.setdefault(bare(s), {})
+                got[(m, tcp)] = got.get((m, tcp), 0) + n
+        return out
+
+    def _main_ways(self) -> list:
+        """[(общий сервер, метка | None, tcp)] — у каждого путь, которым к нему идёт больше всего имён; имён ещё не было — самый частый
+        путь клиентов по настройкам; все в блоке — None: такой сервер не спрашивается (мимо правил не уходит ничего)."""
+        out, times = [], self.__dict__.get("times") or {}
+        for s in self.cfg.get("upstreams") or ():
+            plan = (self.__dict__.get("ways") or {}).get(bare(s)) or {}
+            used = {w: t.names for w in plan if (t := times.get((bare(s), w[0]))) and t.names}
+            best = max(used or plan, key=(used or plan).get, default=(None, False))
+            out.append((s, *best))
+        return out
+
+    def _times_view(self) -> list:
+        """Для «Сервера»: [[сервер, метка, мс | None, не отвечает], …] по порядку настроек."""
+        out = []
+        for s, m, _ in self._main_ways():
+            t = (self.__dict__.get("times") or {}).get((bare(s), m))
+            st = (self.__dict__.get("sstates") or {}).get((False, s, m))
+            ms = t.ms() if t else None
+            down = bool(t and t.fail_at > t.ok_at or st and st.last)
+            out.append([bare(s), m, None if down or ms is None else round(ms, 1), down])
+        return out
+
+    def _watched(self) -> bool:
+        """Вкладка «Сервер» открыта (панель трогает файл watch)."""
+        p = self.cfg.get("watch")
+        try:
+            return bool(p) and abs(time.time() - os.stat(p).st_mtime) < WATCH_FRESH
+        except OSError:
+            return False
+
+    async def _times_ask(self) -> None:
+        """Спросить общие серверы, от которых давно нет ответа именам: контрольный запрос дважды — первый открывает соединение, время —
+        у второго. Тем же путём и способом, что имена; клиентам ни одно место не занято, ошибок и проверок не порождает."""
+        _TIMING.set(True)
+        query, now = check_query(), time.monotonic()
+        cq = parse_query(query)
+
+        async def one(server: str, mark: int, tcp: bool):
+            t = self._time(server, mark, tcp)
+            try:
+                for left in (1, 0):
+                    reply = await asyncio.wait_for(self._ask(query, cq, mark, tcp, (), server), CHECK_TIMEOUT)
+                    if reply is None:
+                        break
+                    if left:
+                        t.forget()                  # с рукопожатием — не время ответа
+                ok = reply is not None
+            except (OSError, asyncio.TimeoutError, ValueError):
+                ok = False
+            if not ok and t.ok_at < now:            # пока спрашивали, он ответил имени — на связи
+                t.fail_at = time.monotonic()
+        todo = [(s, m, tcp) for s, m, tcp in self._main_ways()
+                if m is not None and now - max(self._time(s, m, tcp).ok_at, self._time(s, m, tcp).fail_at) > ASK_AFTER]
+        await asyncio.gather(*(one(*x) for x in todo), return_exceptions=True)
+
+    def _watch(self) -> None:
+        """Раз в секунду (beat_loop): вкладка «Сервер» открыта — серверы без свежего ответа спросить, счётчики — в файл чаще."""
+        if not self._watched():
+            return
+        if not _busy(self.__dict__.get("_timing")):
+            self._timing = asyncio.get_running_loop().create_task(self._times_ask())
+        self._write_stats()
+
     # ---- где слушать (этап 2.4, часть 2б)
     async def reload(self) -> None:
         """SIGHUP: перечитать настройки (load) и набор адресов (sync_listeners)."""
@@ -1861,6 +2014,12 @@ class Proxy:
             writer.close()
 
     def stats_loop(self) -> None:
+        self._write_stats()
+        for t in (self.__dict__.get("times") or {}).values():
+            t.names *= 0.98                         # «путь большинства» — о последних минутах, а не о прошлой неделе
+        asyncio.get_running_loop().call_later(STATS_EVERY, self.stats_loop)
+
+    def _write_stats(self) -> None:
         p = self.cfg.get("stats")
         if p:
             try:
@@ -1873,13 +2032,13 @@ class Proxy:
                                "addr_direct": {str(m): [p.ok_at, p.fail_at] for m, p in self.dpaths.items() if m},
                                # молчащие серверы в конце очереди (вариант В): строка на «Сервере»
                                "last": self._last_view(),
+                               "times": self._times_view(),         # общие серверы: время ответа (#96)
                                "recent": self._recent(),            # [имён, без ответа или поздно] за BAD_MINUTES минут
                                "closed": dict(self.__dict__.get("listen_err") or {}),   # адреса, которые не открылись
                                **self.stats}, f)
                 os.replace(p + ".tmp", p)
             except OSError:
                 pass
-        asyncio.get_running_loop().call_later(STATS_EVERY, self.stats_loop)
 
     def beat_loop(self) -> None:
         """Пульс для панели, раз в секунду: цикл событий жив (mtime файла beat). Остановился — панель перезапустит (Ч1а.02):
@@ -1891,6 +2050,7 @@ class Proxy:
                     os.utime(p)
             except OSError:
                 pass
+        self._watch()
         asyncio.get_running_loop().call_later(1.0, self.beat_loop)
 
 
@@ -1932,23 +2092,26 @@ def tls_contexts(cafile: str | None = None) -> tuple[ssl.SSLContext, ssl.SSLCont
     return ctx, ctx_doh
 
 
-async def probe(servers: list[str], mode: str, port: int = PORT, cafile: str | None = None) -> dict[str, list[bool]]:
-    """Сохранение «Сервера» (Л2.05): {адрес: [ответил выбранным шифрованием, ответил без шифрования]} — тем же кодом, что
-    у настоящих запросов, все адреса сразу. Адрес DNS страны или провайдера (DNSPod, Shecan) DoH/DoT не умеет: с ним «DNS
-    на сервере» не получал ни одного ответа, а панель сохраняла без слова."""
+async def probe(servers: list[str], mode: str, port: int = PORT, cafile: str | None = None) -> dict[str, dict]:
+    """Сохранение «Сервера» (Л2.05): {запись: {"mode": способ, "enc": ответил им, "plain": ответил без шифрования, "cert": сертификат не
+    подошёл}} — тем же кодом, что у настоящих запросов, все сразу; цифры — способом mode, запись с именем — как вписана (#96), и
+    без шифрования её не спрашивают. Адрес DNS страны или провайдера (Shecan) DoH/DoT не умеет: с ним «DNS на сервере» не
+    получал ни одного ответа, а панель сохраняла без слова."""
     p = Proxy.__new__(Proxy)
     p.cfg, p.pools, p.up_port = ({"upstream_port": port} if port != PORT else {}), {}, port
     p.ctx, p.ctx_doh = tls_contexts(cafile)
 
-    async def ok(coro) -> bool:
+    async def ok(coro) -> tuple[bool, bool]:
         try:
-            return bool(await asyncio.wait_for(coro, ENC_TIMEOUT))
-        except Exception:  # noqa: BLE001  — не ответил, не тот сертификат, оборвал: «нет»
-            return False
+            return bool(await asyncio.wait_for(coro, ENC_TIMEOUT)), False
+        except Exception as e:  # noqa: BLE001  — не ответил, не тот сертификат, оборвал: «нет»
+            return False, isinstance(e, ssl.SSLCertVerificationError)
 
     async def one(s: str):
-        enc = await ok(p._enc(check_query(), s, 0, mode)) if mode in ("doh", "dot") else True
-        return s, [enc, await ok(p._udp(check_query(), s, 0))]
+        named = "://" in s
+        how = srv(s)[0] if named else mode
+        enc, cert = await ok(p._enc(check_query(), s, 0, how)) if how in ("doh", "dot") else (True, False)
+        return s, {"mode": how, "enc": enc, "cert": cert, "plain": not named and (await ok(p._udp(check_query(), s, 0)))[0]}
     try:
         return dict(await asyncio.gather(*(one(s) for s in servers)))
     finally:

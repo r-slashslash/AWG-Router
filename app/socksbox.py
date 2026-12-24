@@ -474,21 +474,14 @@ def ensure_run(hd: str) -> None:
 def dns_for(st: dict, lay: dict | None) -> list[str]:
     """Серверы DNS программы входа (С29; решение части 3б). «DNS на сервере» включён — адрес маршрутизатора в связи: там
     общая программа DNS (одна на клиентов всех протоколов), и страж входа ведёт туда любой порт 53 с адресов пользователей.
-    Выключен — обычные серверы IPv4 из «Серверов DNS», как в конфигах клиентов VPN (users.client_dns): программа спрашивает
+    Выключен — обычные серверы IPv4 из «Серверов DNS», как в конфигах клиентов VPN (users.dns_ips): программа спрашивает
     их сама с адреса пользователя, его путём через маршрутизатор. Шифрованные (DoH, DoT) она не умеет — их и в конфигах VPN
     нет."""
     from . import users
     s = st.get("settings") if isinstance(st.get("settings"), dict) else {}
     if s.get("panel_dns") and lay and lay.get("router"):
         return [lay["router"]]
-    out = []
-    for d in users.client_dns(s):
-        try:
-            if ipaddress.ip_address(d).version == 4:
-                out.append(str(ipaddress.ip_address(d)))
-        except ValueError:
-            continue
-    return out or list(users.DEFAULT_DNS)
+    return users.dns_ips(s)
 
 
 def program_config(hd: str, sc: awgserver.ServerConf, dns, accept: dict | None = None, own=(), public=()) -> dict:

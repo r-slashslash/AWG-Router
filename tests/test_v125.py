@@ -1031,7 +1031,7 @@ class OwnDnsEntriesTest(unittest.TestCase):
                     "tls://dns.google:0", "tls://224.0.0.1", "ftp://1.1.1.1", "tls://1.2.3"):
             with self.assertRaises(dnsaddr.DnsAddrError, msg=bad) as cm:
                 dnsaddr.entries(bad)
-            self.assertEqual(cm.exception.why, "bad", bad)
+            self.assertEqual(cm.exception.why, "v6" if bad in ("tls://[2a02:6b8::feed:0ff]", "tls://::1", "2a02:6b8::feed:0ff") else "bad", bad)
         with self.assertRaises(dnsaddr.DnsAddrError) as cm:
             dnsaddr.entries("1.1.1.1 tls://dns.google https://dns.google/dns-query")
         self.assertEqual(cm.exception.why, "many")

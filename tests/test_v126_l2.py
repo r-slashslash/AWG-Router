@@ -1231,6 +1231,11 @@ class NameOverTcpTest(unittest.TestCase):
         self.assertNotIn("tcp", [x[2] for x in _DnsSock.log if x[0] == "connect"])
 
 
+def said(mode: str, enc: bool, plain: bool, cert: bool = False) -> dict:
+    """Что dns_probe говорит об одном сервере."""
+    return {"mode": mode, "enc": enc, "plain": plain, "cert": cert}
+
+
 class DnsEncProbeTest(unittest.TestCase):
     """Л2.05: «DNS на сервере» с DoH (по умолчанию), а в «Серверах DNS» — DNS страны или провайдера без шифрования (DNSPod
     119.29.29.29, Shecan): ни одного ответа, у клиентов не открывался ни один сайт по имени, а панель сохраняла без слова.
@@ -1256,7 +1261,7 @@ class DnsEncProbeTest(unittest.TestCase):
                 pass
         threading.Thread(target=answer, daemon=True).start()
         got = asyncio.run(dnsproxy.probe(["127.0.0.1"], "dot", port=port))
-        self.assertEqual(got, {"127.0.0.1": [False, True]})
+        self.assertEqual(got, {"127.0.0.1": {"mode": "dot", "enc": False, "cert": False, "plain": True}})
 
     def manager(self, probe):
         from unittest import mock
@@ -1267,21 +1272,23 @@ class DnsEncProbeTest(unittest.TestCase):
         return sm
 
     def test_question_only_for_an_address_that_answers_plain(self):
-        sm = self.manager(lambda servers, mode: {"119.29.29.29": [False, True], "1.1.1.1": [True, True],
-                                                 "192.0.2.1": [False, False]})
+        sm = self.manager(lambda servers, mode: {"119.29.29.29": said(mode, False, True), "1.1.1.1": said(mode, True, True),
+                                                 "192.0.2.1": said(mode, False, False)})
         st = {"settings": {"panel_dns": False, "client_dns": ["1.1.1.1"]}}
         ask = sm._dns_enc_ask(st, {"panel_dns": True, "client_dns": ["119.29.29.29", "1.1.1.1", "192.0.2.1"]})
-        self.assertEqual(ask, {"dns_enc": ["119.29.29.29"], "dns_mode": "doh"})       # молчащий совсем — не о шифровании
+        self.assertEqual(ask, {"dns_enc": [{"server": "119.29.29.29", "mode": "doh", "cert": False}],
+                               "dns_rest": True})                                     # молчащий совсем — не о шифровании
         sm.e.dns_probe.assert_called_once_with(["119.29.29.29", "1.1.1.1", "192.0.2.1"], "doh")
 
     def test_no_question_when_nothing_changes_or_plain(self):
-        sm = self.manager(lambda servers, mode: {"119.29.29.29": [False, True]})
+        sm = self.manager(lambda servers, mode: {"119.29.29.29": said(mode, False, True, cert=True)})
         on = {"settings": {"panel_dns": True, "client_dns": ["119.29.29.29"], "panel_dns_enc": "doh"}}
         self.assertIsNone(sm._dns_enc_ask(on, {"client_mtu": 1300}))                  # ничего из этого не менялось
         self.assertIsNone(sm._dns_enc_ask(on, {"panel_dns_enc": "plain"}))             # без шифрования — спрашивать нечего
         self.assertIsNone(sm._dns_enc_ask({"settings": {}}, {"client_dns": ["119.29.29.29"]}))   # DNS на сервере выключен
         sm.e.dns_probe.assert_not_called()
-        self.assertEqual(sm._dns_enc_ask(on, {"panel_dns_enc": "dot"}), {"dns_enc": ["119.29.29.29"], "dns_mode": "dot"})
+        self.assertEqual(sm._dns_enc_ask(on, {"panel_dns_enc": "dot"}),
+                         {"dns_enc": [{"server": "119.29.29.29", "mode": "dot", "cert": True}], "dns_rest": False})
 
     def test_save_asks_then_saves(self):
         from unittest import mock
@@ -1301,7 +1308,8 @@ class DnsEncProbeTest(unittest.TestCase):
         self.addCleanup(lambda: panel.store.mutate(back))
         body = {"panel_dns": True, "client_dns": "119.29.29.29, 1.1.1.1", "panel_dns_enc": "doh"}
         r = panel.engine.srv.update_server({**body, "confirm": False})
-        self.assertEqual(r, {"confirm": {"dns_enc": ["119.29.29.29"], "dns_mode": "doh"}})       # демо: DEMO_ENC
+        self.assertEqual(r, {"confirm": {"dns_enc": [{"server": "119.29.29.29", "mode": "doh", "cert": False}],
+                                         "dns_rest": True}})                                        # демо: DEMO_ENC
         self.assertFalse(panel.store.snapshot()["settings"].get("panel_dns") and
                          panel.store.snapshot()["settings"].get("client_dns") == ["119.29.29.29", "1.1.1.1"])
         r = panel.engine.srv.update_server({**body, "confirm": True})                              # «Сохранить» ещё раз
@@ -1310,7 +1318,7 @@ class DnsEncProbeTest(unittest.TestCase):
 
     def test_browser_side(self):
         js = read("app", "static", "js", "addrs.js") + read("app", "static", "js", "server.js")
-        self.assertIn('t("srv.confirm_dns_enc"', js)
+        self.assertIn('"srv.confirm_dns_enc"', js)
         self.assertIn('/certificate/i.test(d.upstream_error)', js)
 
 

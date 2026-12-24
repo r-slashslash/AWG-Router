@@ -455,6 +455,7 @@ def _clean_backup_state(new: dict) -> dict:
             protos.set_route(st, p, rec["default"], rec.get("balance"))
     if v := soft(lambda: users.check_dns_enc(s.get("panel_dns_enc")), None):
         out["panel_dns_enc"] = v
+    at("settings.client_dns", lambda: users.check_dns_pair(out))       # без «DNS на сервере» одни записи с именем не раздать (#96)
     if out.get("panel_dns") and "panel_dns_enc" not in out:
         out["panel_dns_enc"] = Store.missing_dns_enc(new)     # как при запуске (Store._upgrade): по выпуску копии
     if s.get("client_mtu") not in (None, ""):
