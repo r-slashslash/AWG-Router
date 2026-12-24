@@ -1147,9 +1147,8 @@ class ViewTest(Server):
         api.put_limits(Req({"quota_gb": 5}), cid)
         self.spend(a, 3), self.spend(w, 4)
         ops = api_tg.bot_ops
-        st = ops.snapshot()
-        self.assertEqual({(st["clients"][k]["outbound"], st["limits"][k]["quota"]) for k in (a, w, s)}, {("up:uz1", 5 * limits.GB)})
         self.assertEqual((ops.used(w, "month"), ops.client_name(cid)), (7, "Иван"))
+        self.assertEqual((ops.traffic_month(cid), ops.traffic_view(cid)["total_rx"]), (7, 7))
         ops.set_client_out(w, "block")
         self.assertEqual(self.st()["clients"][cid]["outbound"], "block")
         self.assertNotIn(w, self.st()["clients"])

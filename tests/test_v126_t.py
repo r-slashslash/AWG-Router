@@ -611,7 +611,7 @@ class ContainerWordingTest(unittest.TestCase):
         keys = set(re.findall(r'"([a-z_.0-9]+)":\s*"[^"]*AmneziaVPN', read("app", "static", "i18n.js")))
         self.assertLessEqual(keys, self.PHONE_KEYS)
         bot = set(re.findall(r'"([a-z_0-9]+)":\s*"[^"]*AmneziaVPN', read("app", "tgbot.py")))
-        self.assertLessEqual(bot, {"cfg_link", "cfg_caption_me"})
+        self.assertLessEqual(bot, {"cfg_link", "cfg_caption_me", "np_awg"})
 
     def test_installer_messages(self):
         lines = [ln for ln in read("install.sh").splitlines() if "AmneziaVPN" in ln and not ln.lstrip().startswith("#")]

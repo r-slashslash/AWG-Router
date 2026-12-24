@@ -27,7 +27,7 @@ import json
 import re
 import time
 
-from . import awgconf
+from . import awgconf, protos
 from .traffic import month_key
 
 CID_RE = re.compile(r"c_[0-9a-z]{1,22}\Z")
@@ -75,16 +75,26 @@ def title(st: dict, cid: str) -> str:
     return ((st.get("groups") or {}).get(cid) or {}).get("name") or ""
 
 
-def flat(st: dict) -> dict:
-    """Состояние для чтения «по ключу» (бот): у каждого устройства — запись и лимит его клиента (те же объекты, не копии). Менять
-    такое состояние нельзя."""
-    if not st.get("devices"):
-        return st
-    out = {**st, "clients": dict(st["clients"]), "limits": dict(st.get("limits") or {})}
-    for pk, d in st["devices"].items():
-        for k in ("clients", "limits"):
-            if d["of"] in out[k]:
-                out[k][pk] = out[k][d["of"]]
+def people(st: dict, rows: list[dict]) -> list[dict]:
+    """Клиенты — люди, а не ключи (бот; в браузере — people() в core.js). rows — строки движка, по одной на ключ. → [{"id": номер клиента
+    или, у клиента с одним устройством, его ключ; "name", "enabled", "group" — устройств несколько; "devs" — строки его устройств по порядку,
+    у каждой "device" — название; "ps" — их протоколы}]. Кому ключ принадлежит сейчас, говорит состояние, а не строка: она — от прошлого опроса."""
+    devices, by, out, seen = st.get("devices") or {}, by_client(st), [], set()
+    row = {c["public_key"]: c for c in rows} if devices else {}
+    for c in rows:
+        pk = c["public_key"]
+        if pk not in devices:
+            out.append({"id": pk, "name": c.get("name") or c.get("ip") or pk[:8], "enabled": bool(c.get("enabled")), "group": False, "devs": [c]})
+        elif (cid := devices[pk]["of"]) not in seen:
+            seen.add(cid)
+            pks = by[cid]
+            out.append({"id": cid, "name": title(st, cid), "enabled": client_on(st, cid, pks), "group": len(pks) > 1, "devs": [
+                # новое ждёт правил с его адресом доли секунды (wait) — это не «отключено»
+                {**row[k], "device": row[k].get("device") or devices[k].get("name") or "",
+                 "enabled": bool(row[k].get("enabled") or devices[k].get("wait"))} for k in pks if k in row]})
+    for x in out:
+        have = {d.get("proto") or "awg" for d in x["devs"]}
+        x["ps"] = [p for p in protos.PROTOS if p in have]
     return out
 
 

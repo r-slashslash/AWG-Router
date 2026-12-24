@@ -20,7 +20,7 @@ os.environ.setdefault("PANEL_PASSWORD", "test-password")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app import checks, notify, panel, protos, tgbot, tgcard  # noqa: E402
+from app import checks, groups, notify, panel, protos, tgbot, tgcard  # noqa: E402
 from app.api import clients as api_clients, exits as api_exits, routing as api_routing, telegram  # noqa: E402
 from app.engine import common  # noqa: E402
 from app.store import Store  # noqa: E402
@@ -477,6 +477,7 @@ class StatusTest(Base):
         now = time.time()
         c = [{"proto": p, "enabled": True, "live": {"handshake": h}} for p, h in (("awg", now), ("awg", 0), ("wg", now))] + [
             {"proto": "socks", "enabled": True, "live": h} for h in [None] + [{"handshake": now - 60}] * 3]
+        c = groups.people({}, [{**x, "public_key": f"K{i}"} for i, x in enumerate(c)])
         by = lambda **st: self.bot._online_by_proto(c, {p: {"state": s} for p, s in st.items()}, now)
         self.assertEqual(by(awg="on", wg="down", socks="on"), {"awg": (1, 2), "wg": (1, 1), "socks": (3, 4)})
         self.assertEqual(by(awg="on", wg="off", socks="off"), {})

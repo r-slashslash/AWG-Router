@@ -239,7 +239,7 @@ class BotPicturesTest(unittest.TestCase):
         self.assertIn('"" if photo else tr(L, "sv_title")', sv)
         sc = src.split("def send_config", 1)[1].split("\n    def ", 1)[0]
         self.assertNotIn("name=name)", sc.split("tg.act_config")[0])                  # имени нет в подписях
-        self.assertIn('tr(L, "cfg_caption_me")', sc)
+        self.assertIn("whose(dev) + cfg_caption(L, cfg)", sc)
         from app import tgbot
         self.assertEqual(tgbot.vpn_key("en", "vpn://a<b"),
                          tgbot.tr("en", "cfg_link") + "\n<pre>vpn://a&lt;b</pre>")

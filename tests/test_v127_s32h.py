@@ -16,7 +16,7 @@ os.environ.setdefault("PANEL_PASSWORD", "test-password")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app import checks, limits, panel, protos, socksbox, socksinput as si, tgbot  # noqa: E402
+from app import checks, groups, limits, panel, protos, socksbox, socksinput as si, tgbot  # noqa: E402
 from app.api import backup, clients as api, state as api_state, telegram  # noqa: E402
 from app.web import HTTPError  # noqa: E402
 
@@ -430,10 +430,10 @@ class BotTest(Panel):
         """«Состояние» и меню считают по одним и тем же клиентам."""
         self.tell(**{self.pk: 0})
         servers = {p: {"state": "on"} for p in protos.PROTOS}
-        cs, now = self.e.clients, time.time()
+        cs, now = groups.people(self.st(), self.e.clients), time.time()
         by = self.bot._online_by_proto(cs, servers, now)
         self.assertEqual(by["socks"], (1, 1))
-        self.assertEqual(sum(n for n, _ in by.values()), sum(1 for x in cs if self.bot._online(x, now)))
+        self.assertEqual(sum(n for n, _ in by.values()), sum(1 for x in cs if self.bot._here(x, now)))
 
     def test_words_in_every_language(self):
         for L in ("ru", "en", "zh", "fa"):

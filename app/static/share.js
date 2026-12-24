@@ -167,7 +167,7 @@ function render() {
       <div class="panel panel-pad">
         <div id="share-devs"></div>
         ${socks ? socksHtml(cfg) : cfg ? `
-        <ol class="share-steps"><li>${esc(t("share.step1"))}</li><li>${esc(t("share.step2"))}</li></ol>
+        <ol class="share-steps"><li>${esc(t(cfg.proto === "wg" ? "share.step1_wg" : "share.step1"))}</li><li>${esc(t(cfg.link ? "share.step2" : "share.step2_conf"))}</li></ol>
         <div class="connect">
           <div class="qr-box">${qrImage(cfg.conf)}</div>
           <div class="connect-actions">

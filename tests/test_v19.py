@@ -282,6 +282,7 @@ class BotTest(unittest.TestCase):
         self.assertEqual(L["quota"], 15 * tgbot.GB)
         self.assertIn("15 GB", self.tg.last("answerCallbackQuery")["text"])
 
+    @mock.patch.object(telegram.bot_ops, "protos_on", lambda st: ["awg"])         # протокол один — без вопроса о нём (1.27.0)
     def test_add_client_sends_qr_and_file(self):
         self.run_updates(msg("/add Telegram friend"))
         self.assertIn("sendPhoto", self.tg.methods())
@@ -289,6 +290,7 @@ class BotTest(unittest.TestCase):
         self.assertTrue(any("vpn://" in t for t in self.tg.texts()))
         self.assertTrue(any(c["name"] == "Telegram friend" for c in panel.engine.clients))
 
+    @mock.patch.object(telegram.bot_ops, "protos_on", lambda st: ["awg"])
     def test_add_by_reply(self):
         self.run_updates(msg("/add"))
         ask = self.tg.last("sendMessage")

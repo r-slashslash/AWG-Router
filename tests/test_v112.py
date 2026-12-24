@@ -584,6 +584,7 @@ class BotMenuTest(unittest.TestCase):
         self.assertIn(old, [p["message_id"] for x, p in self.tg.calls if x == "deleteMessage"])
         self.assertIn("Config sent", self.tg.last("sendMessage")["text"])
 
+    @mock.patch.object(telegram.bot_ops, "protos_on", lambda st: ["awg"])
     def test_add_question_removed(self):
         from tests.test_v19 import msg
         self.run_updates(msg("/start"))
