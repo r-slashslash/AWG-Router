@@ -2,6 +2,7 @@
 # ВРЕМЕННЫЙ стенд этапа 3.2, часть 4: настоящая прошивка OpenWrt в QEMU. Скачать образ (сверить по sha256sums), поднять сеть, запустить.
 #   OW=<версия> bash vm.sh   (root)
 set -eu
+HERE=$(cd "$(dirname "$0")" && pwd)
 apt-get install -y -qq qemu-system-x86 qemu-utils >/dev/null 2>&1 || { apt-get update -qq; apt-get install -y -qq qemu-system-x86 qemu-utils >/dev/null; }
 mkdir -p /root/ow; cd /root/ow
 f=openwrt-$OW-x86-64-generic-ext4-combined.img.gz
@@ -23,4 +24,4 @@ up=$(ip -4 route show default | awk '{print $5; exit}')
 iptables -t nat -I POSTROUTING -s 203.0.113.0/24 -o "$up" -j MASQUERADE        # роутеру — интернет: за пакетами
 iptables -t nat -I POSTROUTING -o owb-wan -d 203.0.113.2 -j SNAT --to-source 198.18.0.1      # сервер панели для роутера — не сосед, а адрес в интернете
 for d in owb-lan owb-wan; do for c in FORWARD DOCKER-USER; do iptables -w -I "$c" -i "$d" -j ACCEPT; iptables -w -I "$c" -o "$d" -j ACCEPT; done; done
-bash "$(dirname "$0")/start.sh" 2>/dev/null || true
+bash "$HERE/start.sh"
