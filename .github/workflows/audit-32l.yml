@@ -1,0 +1,37 @@
+name: audit-32l
+on:
+  push:
+    branches: [audit-tmp-32l]
+permissions:
+  contents: read
+jobs:
+  src:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Programs, as is and with one line fixed
+        run: |
+          set -e
+          sudo apt-get update -qq && sudo apt-get install -y -qq nftables >/dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage"); docker cp "$id:/out/." "$RUNNER_TEMP/bin/"; docker rm "$id" >/dev/null
+          done
+          python3 - <<'PY'
+          s = open("Dockerfile", encoding="utf-8").read()
+          a = 'RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/amneziawg-go .'
+          assert s.count(a) == 1
+          fix = r"""RUN sed -i 's/^\(\t*\)msgs\[n\]\.Addr = msg\.Addr$/&\n\1msgs[n].NN = copy(msgs[n].OOB, msg.OOB[:msg.NN])/' conn/bind_std.go && grep -n -A1 'msgs\[n\].Addr = msg.Addr' conn/bind_std.go && test "$(grep -c 'msgs\[n\].NN = copy' conn/bind_std.go)" = 1"""
+          open("Dockerfile.fixed", "w", encoding="utf-8").write(s.replace(a, fix + "\n" + a))
+          PY
+          docker build --progress plain --target awg-go -f Dockerfile.fixed -t e2e-fixed . 2>&1 | grep -E 'msgs\[n\]|ERROR' || true
+          id=$(docker create e2e-fixed); docker cp "$id:/out/amneziawg-go" "$RUNNER_TEMP/bin/amneziawg-go-fixed"; docker rm "$id" >/dev/null
+          ls -l "$RUNNER_TEMP/bin"
+      - name: Which address answers
+        run: sudo bash audit/s32l/src.sh "$RUNNER_TEMP/bin"
