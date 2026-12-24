@@ -1104,7 +1104,7 @@ def restarts():
 
 def nopanel():
     """Часть 7: панели нет, «Вернуть всё напрямую» — трафик напрямую, а имён нет ни у кого (раньше — первому серверу DNS, обычным DNS): панель
-    остановлена; серверы перезапущены без неё; панель вернулась. Виды d (запрос имени) и h (сайт по имени)."""
+    остановлена; серверы перезапущены без неё; панель вернулась. Вид d — запрос имени у сервера DNS (h стенд открывает по адресу, с именем в Host: он не о DNS)."""
     devs = T.iv + T.bo + T.gl + T.pe
     vpn = [d for d in devs if d.proto != "socks"]
     api("PUT", "settings", {"on_stop": "restore"})
@@ -1114,7 +1114,7 @@ def nopanel():
     sh("docker", "stop", "-t", "15", "awg-router", timeout=60)
     t1 = time.time() + 3
     time.sleep(25)
-    names = lambda t: [e for e in seen.of({d.tag for d in devs}, t) if e[2] in ("d", "h")]
+    names = lambda t: [e for e in seen.of({d.tag for d in devs}, t) if e[2] == "d"]
     n = len(seen.of({d.tag for d in vpn}, t1))
     res(n > 0 and not names(t1), "the panel stopped with «Send everything direct»: traffic goes, names go nowhere", f"{n} arrivals, names {len(names(t1))} {tally(names(t1))[:300]}")
     if MODE == "host":
