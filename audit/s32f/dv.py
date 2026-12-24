@@ -845,7 +845,8 @@ def busy():
         setp(p, False)
         time.sleep(3)
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM if p == "socks" else socket.SOCK_DGRAM)
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if p == "socks":        # UDP с SO_REUSEADDR делит порт с таким же сокетом Docker — это не «занят»
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         for _ in range(20):
             try:
                 s.bind(("0.0.0.0", T.ports[i]))
