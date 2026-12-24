@@ -2,6 +2,7 @@
 выдаётся, правила их не видят; «Включить …» вместе с клиентом — всё или ничего; сервер ещё поднимается — подождать; «Сервер сам
 подключается к этому клиенту», подсказка о протоколе. Окна — в node на маленькой странице (node_page.py). Каждая защита — тестом, который
 краснеет при её поломке. python3 -m unittest tests.test_v127_s32g"""
+import json
 import os
 import re
 import sys
@@ -421,6 +422,73 @@ class SwitchedOnForRealTest(unittest.TestCase):
         srv.e.socks_open = lambda: True
         with mock.patch.object(srv, "_up", return_value=True):
             srv._wait_on("socks", time.time())
+
+
+class LostNetworkTest(unittest.TestCase):
+    """Docker 29.0–29.4 после отказа «порт занят» отрывает контейнер от его сети (опыт на шести версиях): следующий запуск — без порта."""
+
+    def docker(self, busy=True, mode="bridge", ports=True, running=False, nets=("bridge", "awgr-link")):
+        w = types.SimpleNamespace(busy=busy, running=running, nets=set(nets), log=[], connect=204)
+
+        def ask(method, path, *a, **kw):
+            w.log.append((method, path.split("?")[0]))
+            if path.endswith("/json"):
+                return 200, {"Id": "id1", "Name": "/awg-router-wg", "State": {"Running": w.running}, "NetworkSettings": {"Networks": {n: {} for n in w.nets}},
+                             "HostConfig": {"NetworkMode": mode, "PortBindings": {"4242/udp": [{"HostPort": "4242"}]} if ports else {}}}
+            if path.endswith("/connect"):
+                self.assertEqual(json.loads(a[0]), {"Container": "id1"})
+                if w.connect < 300:
+                    w.nets.add(path.split("/")[2])
+                return w.connect, {}
+            net = "bridge" if mode == "default" else mode
+            if net in w.nets and w.busy:
+                w.nets.discard(net)                             # так делает Docker 29.1
+                return 500, {"message": "failed to bind host port 0.0.0.0:4242/udp: address already in use"}
+            w.running, w.published = True, net in w.nets
+            return 204, None
+
+        class Conn:
+            def __init__(s, *a):
+                pass
+
+            def request(s, *a):
+                s.status, s.body = ask(*a)
+
+            def getresponse(s):
+                return types.SimpleNamespace(status=s.status, read=lambda: json.dumps(s.body).encode() if s.body is not None else b"")
+
+            def close(s):
+                pass
+        p = mock.patch.object(system, "_UnixHTTP", Conn)
+        p.start()
+        self.addCleanup(p.stop)
+        return w
+
+    def start(self):
+        return system.docker_api("POST", "/containers/awg-router-wg/start", timeout=60)
+
+    def test_the_port_is_published_after_a_refusal(self):
+        for mode in ("bridge", "default", "own_net"):
+            w = self.docker(mode=mode, nets=("own_net" if mode == "own_net" else "bridge", "awgr-link"))
+            for _ in range(2):                                  # и второй раз подряд — отказ, а не «запущен» без порта
+                with self.assertRaises(system.SysError):
+                    self.start()
+            w.busy = False
+            self.start()
+            self.assertTrue(w.published, mode)
+
+    def test_nothing_to_give_back(self):
+        """Сеть на месте, портов нет, своя сеть не нужна, контейнер работает — только посмотреть."""
+        for kw in ({}, {"ports": False, "nets": ()}, {"mode": "none", "nets": ()}, {"mode": "host", "nets": ()}, {"mode": "container:x", "nets": ()}, {"running": True, "nets": ()}):
+            w = self.docker(busy=False, **kw)
+            self.start()
+            self.assertEqual([p for _, p in w.log], ["/containers/awg-router-wg/json", "/containers/awg-router-wg/start"], kw)
+
+    def test_not_given_back_is_not_a_stop(self):
+        w = self.docker(busy=False, nets=())
+        w.connect = 500
+        self.start()
+        self.assertTrue(w.running)
 
 
 class TogetherTest(Off):
