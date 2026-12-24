@@ -764,7 +764,7 @@ class OwnBalanceApiTest(sc.Server):
             self.assertTrue(ops.balanced(pk))
             b = tgbot.Bot.__new__(tgbot.Bot)
             b.ops, shown = ops, []
-            b._client = lambda k: next(c for c in self.e.srv.list_clients(self.e.target) if c["public_key"] == k)
+            self.e.clients = self.e.srv.list_clients(self.e.target)
             b._show = lambda c, text, kb, msg: shown.append((text, json.dumps(kb, ensure_ascii=False)))
             b._exit_state = lambda u: "up"
             b._back = lambda c: []

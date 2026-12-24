@@ -663,7 +663,7 @@ class BotStatusTest(unittest.TestCase):
         b.ops = mock.Mock(version="1.15.0")
         b.ops.status.return_value = {"host": "203.0.113.5", "server_ok": True, "version": {}}
         b.ops.host_info.return_value = {"servers": {"awg": {"state": "on", "version": "3.1"}}, "uptime": 60, "memory": None, **host}
-        b.ops.clients.return_value = []
+        b.ops.clients.return_value, b.ops.snapshot.return_value = [], {}
         b._show = mock.Mock()
         b._back_server = lambda c: []
         # 1.24.0: «Состояние» — картинка (её строки — test_v124); здесь — текст, который уходит без картинки

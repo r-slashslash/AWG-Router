@@ -243,17 +243,17 @@ def _bot_backup(c: dict) -> None:
 # Действия для бота — те же функции, что за кнопками панели в браузере.
 bot_ops = SimpleNamespace(
     version=VERSION,
-    # клиент из нескольких устройств (#88): у ключа каждого — запись и лимит его клиента (список и карточка по клиентам — часть 6)
-    snapshot=lambda: groups.flat(store.snapshot()),
+    snapshot=store.snapshot,
     status=_bot_status,
     host_info=_bot_host_info,
-    clients=lambda: list(engine.clients),
+    clients=lambda: list(engine.clients),               # по строке на ключ; людей из них собирает groups.people
     refresh_clients=engine.trigger,
     resolve=engine.resolve,
     health=lambda uid: engine.health.get(uid, {}),
     over_quota=engine.over_quota,
-    traffic_month=lambda pk: engine.traffic.used(pk, "month"),
-    traffic_view=engine.traffic.view,
+    # who — клиент: номер или ключ (#88); client_out и balanced — ключ: «По умолчанию» у протоколов разные
+    traffic_month=lambda who: store.peek(lambda st: groups.used(st, engine.traffic, who, "month")),
+    traffic_view=lambda who: store.peek(lambda st: groups.view(st, engine.traffic, who, history=False)),
     out_view=engine.traffic.out_view,
     acct_ok=lambda: engine.acct_state == "ok",
     used=lambda pk, period: store.peek(lambda st: groups.used(st, engine.traffic, groups.of(st, pk), period)),
@@ -261,7 +261,7 @@ bot_ops = SimpleNamespace(
     balanced=lambda pk: engine.policy_for(store.snapshot(), pk)["balanced"] and (pk in engine.bal or pk in engine.own_bal),
     set_enabled=clients.set_client_enabled,
     apply_limits=clients.apply_limits,
-    add_client=lambda name: user_errors(lambda: engine.srv.add_client(name)),
+    add_client=lambda name, proto="awg": user_errors(lambda: engine.srv.add_client(name, proto)),
     delete_client=clients.delete_user,
     vpn_host=lambda: store.peek(engine.srv.client_host),   # «VPN-сервер» на картинке меню — адрес из конфигов
     panel=lambda: {"url": panel_url(), "ssh": config.PANEL_HOST.startswith("127."), "port": config.PANEL_PORT,

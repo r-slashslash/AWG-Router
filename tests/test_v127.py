@@ -26,7 +26,7 @@ class BotStatusTextTest(unittest.TestCase):
         b.ops = mock.Mock(version="1.27.0")
         b.ops.status.return_value = {"host": "203.0.113.5", "server_ok": True, "version": {}}
         b.ops.host_info.return_value = {"servers": {"awg": {"state": "on", "version": "3.1"}}, "uptime": 60, "memory": None, **host}
-        b.ops.clients.return_value = []
+        b.ops.clients.return_value, b.ops.snapshot.return_value = [], {}
         b._show = mock.Mock()
         b._back_server = lambda c: []
         with mock.patch.object(tgcard, "status", side_effect=tgcard.CardError("test")):

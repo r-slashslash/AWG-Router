@@ -80,9 +80,14 @@ TEXTS = {
         "ex_quota": "📦 {name} — лимит исчерпан, его трафик: {to}",
         "o_direct": "напрямую", "o_block": "блокируется", "o_exit": "«{name}»", "o_direct_at": "напрямую — {addr}",
         "cl_title": "<b>👥 Клиенты</b> · {n}", "cl_empty": "Клиентов нет.",
+        "cl_all": "Все",
+        "dev_ask": "📱 Какое устройство?",
         "cd_online": "🟢 В сети", "cd_seen": "⚪ Был в сети {ago} назад", "cd_never": "⚪ Ещё не подключался",
         "cd_off": "⏸ Выключен", "cd_off_exp": "⏸ Выключен: истёк срок",
         "cd_off_quota": "⏸ Выключен: исчерпан лимит трафика",
+        "cd_ip_p": "{proto} · адрес в туннеле: {ip}",
+        "cd_srv_off": "⏸ Сервер {proto} выключен",
+        "cd_dial": "↩️ Сервер сам подключается: {to}",
         "cd_ip": "Адрес в туннеле: {ip}", "cd_traffic": "📊 Трафик: {month} за месяц, {total} всего",
         "cd_until": "📅 Действует до {date}", "cd_quota_month": "📦 Лимит: {used} из {quota} за месяц",
         "cd_quota_total": "📦 Лимит: {used} из {quota} всего", "cd_exit": "Выход: {out} (как у всех)",
@@ -105,6 +110,8 @@ TEXTS = {
         "cfg_link": "Ключ для приложения AmneziaVPN:",
         "cfg_qr_big": "Конфиг не помещается в QR-код.",
         "share": "🔗 Личная ссылка <b>{name}</b>:\n{url}",
+        "np_ask": "➕ <b>{name}</b> — какой протокол?",
+        "np_awg": "<b>AmneziaWG</b> — с маскировкой. Для приложений AmneziaWG и AmneziaVPN.",
         "add_ask": "Имя нового клиента:",
         "add_ok": "✅ Клиент <b>{name}</b> создан.",
         "rt_ask": "IP-адрес или домен:",
@@ -152,6 +159,7 @@ TEXTS = {
         "pn_ssh": "🖥 Панель открывается только через SSH-туннель. Запустите на своём компьютере\n"
                   "<code>ssh -N -L {port}:127.0.0.1:{port}{sport} {user}@{host}</code>\nи откройте {url}",
         "b_delete": "🗑 Удалить", "b_delete_go": "🗑 Да, удалить",
+        "del_ask_all": "Удалить клиента <b>{name}</b> и все его устройства навсегда?",
         "del_ask": "Удалить клиента <b>{name}</b> навсегда?",
         "ok_deleted": "🗑 «{name}» удалён",
         "b_server": "🗄 Сервер", "b_back_server": "‹ Сервер",
@@ -191,6 +199,7 @@ TEXTS = {
         "me_need_link": "🤖 Откройте приглашение, которое вам прислали.\n\nНомер этого чата: <code>{chat}</code>",
         "me_bad_link": "Приглашение устарело или скопировано не целиком — попросите новое.",
         "me_gone": "🚫 Приглашение больше не действует — попросите новое.",
+        "cfg_caption_wg": "📲 Отсканируйте QR в WireGuard или импортируйте файл.",
         "cd_title": "🔐 <b>Ваш доступ</b>", "cfg_caption_me": "📲 Отсканируйте QR в AmneziaWG или AmneziaVPN или импортируйте файл.", "cfg_file_me": "📄 Файл конфига для приложения",
         "me_cfg_wait": "Конфиг только что отправлен — подождите полминуты",
         "share_bot": "🤖 Приглашение в бота:\n{url}",
@@ -229,9 +238,14 @@ TEXTS = {
         "ex_quota": "📦 {name} — limit used up, its traffic: {to}",
         "o_direct": "direct", "o_block": "blocked", "o_exit": "“{name}”", "o_direct_at": "direct — {addr}",
         "cl_title": "<b>👥 Clients</b> · {n}", "cl_empty": "No clients.",
+        "cl_all": "All",
+        "dev_ask": "📱 Which device?",
         "cd_online": "🟢 Online", "cd_seen": "⚪ Last seen {ago} ago", "cd_never": "⚪ Never connected",
         "cd_off": "⏸ Turned off", "cd_off_exp": "⏸ Turned off: access period ended",
         "cd_off_quota": "⏸ Turned off: traffic limit used up",
+        "cd_ip_p": "{proto} · tunnel address: {ip}",
+        "cd_srv_off": "⏸ The {proto} server is off",
+        "cd_dial": "↩️ The server connects by itself: {to}",
         "cd_ip": "Tunnel address: {ip}", "cd_traffic": "📊 Traffic: {month} this month, {total} in all",
         "cd_until": "📅 Access until {date}", "cd_quota_month": "📦 Limit: {used} of {quota} this month",
         "cd_quota_total": "📦 Limit: {used} of {quota} in all", "cd_exit": "Exit: {out} (as everyone)",
@@ -254,6 +268,8 @@ TEXTS = {
         "cfg_link": "Key for the AmneziaVPN app:",
         "cfg_qr_big": "The config doesn't fit into a QR code.",
         "share": "🔗 Personal link for <b>{name}</b>:\n{url}",
+        "np_ask": "➕ <b>{name}</b> — which protocol?",
+        "np_awg": "<b>AmneziaWG</b> — obfuscated. For the AmneziaWG and AmneziaVPN apps.",
         "add_ask": "New client's name:",
         "add_ok": "✅ Client <b>{name}</b> created.",
         "rt_ask": "IP address or domain:",
@@ -299,6 +315,7 @@ TEXTS = {
         "pn_ssh": "🖥 The panel opens only through an SSH tunnel. Run on your computer\n"
                   "<code>ssh -N -L {port}:127.0.0.1:{port}{sport} {user}@{host}</code>\nand open {url}",
         "b_delete": "🗑 Delete", "b_delete_go": "🗑 Yes, delete",
+        "del_ask_all": "Delete client <b>{name}</b> and all its devices for good?",
         "del_ask": "Delete client <b>{name}</b> for good?",
         "ok_deleted": "🗑 “{name}” deleted",
         "b_server": "🗄 Server", "b_back_server": "‹ Server",
@@ -338,6 +355,7 @@ TEXTS = {
         "me_need_link": "🤖 Open the invitation you were sent.\n\nThis chat's number: <code>{chat}</code>",
         "me_bad_link": "The invitation is outdated or wasn't copied whole — ask for a new one.",
         "me_gone": "🚫 The invitation no longer works — ask for a new one.",
+        "cfg_caption_wg": "📲 Scan the QR code in WireGuard, or import the file.",
         "cd_title": "🔐 <b>Your access</b>", "cfg_caption_me": "📲 Scan the QR code in AmneziaWG or AmneziaVPN, or import the file.", "cfg_file_me": "📄 Config file for the app",
         "me_cfg_wait": "The config was just sent — wait half a minute",
         "share_bot": "🤖 Invitation to the bot:\n{url}",
@@ -376,9 +394,14 @@ TEXTS = {
         "ex_quota": "📦 {name} — 限额已用完，其流量：{to}",
         "o_direct": "直连", "o_block": "被阻止", "o_exit": "「{name}」", "o_direct_at": "直连 — {addr}",
         "cl_title": "<b>👥 客户端</b> · {n}", "cl_empty": "没有客户端。",
+        "cl_all": "全部",
+        "dev_ask": "📱 哪台设备？",
         "cd_online": "🟢 在线", "cd_seen": "⚪ {ago}前在线", "cd_never": "⚪ 从未连接",
         "cd_off": "⏸ 已停用", "cd_off_exp": "⏸ 已停用：使用期限已到",
         "cd_off_quota": "⏸ 已停用：流量限额已用完",
+        "cd_ip_p": "{proto} · 隧道地址：{ip}",
+        "cd_srv_off": "⏸ {proto} 服务器已关闭",
+        "cd_dial": "↩️ 由服务器主动连接：{to}",
         "cd_ip": "隧道地址：{ip}", "cd_traffic": "📊 流量：本月 {month}，总计 {total}",
         "cd_until": "📅 有效期至 {date}", "cd_quota_month": "📦 限额：本月已用 {used}，共 {quota}",
         "cd_quota_total": "📦 限额：总计已用 {used}，共 {quota}", "cd_exit": "出口：{out}（与其他人相同）",
@@ -401,6 +424,8 @@ TEXTS = {
         "cfg_link": "AmneziaVPN 应用的密钥：",
         "cfg_qr_big": "配置太长，无法生成二维码。",
         "share": "🔗 <b>{name}</b> 的个人链接：\n{url}",
+        "np_ask": "➕ <b>{name}</b>：哪种协议？",
+        "np_awg": "<b>AmneziaWG</b>：带混淆。适用于 AmneziaWG 和 AmneziaVPN 应用。",
         "add_ask": "新客户端的名称：",
         "add_ok": "✅ 客户端 <b>{name}</b> 已创建。",
         "rt_ask": "IP 地址或域名：",
@@ -445,6 +470,7 @@ TEXTS = {
         "pn_ssh": "🖥 面板只能通过 SSH 隧道打开。请在您的电脑上运行\n"
                   "<code>ssh -N -L {port}:127.0.0.1:{port}{sport} {user}@{host}</code>\n然后打开 {url}",
         "b_delete": "🗑 删除", "b_delete_go": "🗑 是的，删除",
+        "del_ask_all": "永久删除客户端 <b>{name}</b> 及其所有设备？",
         "del_ask": "永久删除客户端 <b>{name}</b>？",
         "ok_deleted": "🗑 「{name}」已删除",
         "b_server": "🗄 服务器", "b_back_server": "‹ 服务器",
@@ -484,6 +510,7 @@ TEXTS = {
         "me_need_link": "🤖 请打开发给你的邀请。\n\n本聊天的编号：<code>{chat}</code>",
         "me_bad_link": "邀请已过期或没有完整复制——请索取新的邀请。",
         "me_gone": "🚫 此邀请已失效——请索取新的邀请。",
+        "cfg_caption_wg": "📲 在 WireGuard 中扫描二维码，或导入文件。",
         "cd_title": "🔐 <b>你的访问</b>", "cfg_caption_me": "📲 在 AmneziaWG 或 AmneziaVPN 中扫描二维码，或导入文件。", "cfg_file_me": "📄 应用的配置文件",
         "me_cfg_wait": "配置刚刚发送过——请等半分钟",
         "share_bot": "🤖 机器人邀请：\n{url}",
@@ -522,9 +549,14 @@ TEXTS = {
         "ex_quota": "📦 {name} — سقف تمام شده، ترافیک آن: {to}",
         "o_direct": "مستقیم", "o_block": "مسدود", "o_exit": "«{name}»", "o_direct_at": "مستقیم — {addr}",
         "cl_title": "<b>👥 کلاینت‌ها</b> · {n}", "cl_empty": "کلاینتی نیست.",
+        "cl_all": "همه",
+        "dev_ask": "📱 کدام دستگاه؟",
         "cd_online": "🟢 آنلاین", "cd_seen": "⚪ آخرین اتصال {ago} پیش", "cd_never": "⚪ هنوز وصل نشده",
         "cd_off": "⏸ غیرفعال", "cd_off_exp": "⏸ غیرفعال: مدت اعتبار تمام شد",
         "cd_off_quota": "⏸ غیرفعال: سقف ترافیک تمام شد",
+        "cd_ip_p": "نشانی در تونل {proto}: {ip}",
+        "cd_srv_off": "⏸ سرور {proto} خاموش است",
+        "cd_dial": "↩️ سرور خودش وصل می‌شود: {to}",
         "cd_ip": "نشانی در تونل: {ip}", "cd_traffic": "📊 ترافیک: {month} در این ماه، {total} در کل",
         "cd_until": "📅 معتبر تا {date}", "cd_quota_month": "📦 سقف: {used} از {quota} در این ماه",
         "cd_quota_total": "📦 سقف: {used} از {quota} در کل", "cd_exit": "خروجی: {out} (مثل بقیه)",
@@ -547,6 +579,8 @@ TEXTS = {
         "cfg_link": "کلید برای برنامهٔ AmneziaVPN:",
         "cfg_qr_big": "پیکربندی در QR جا نمی‌شود.",
         "share": "🔗 پیوند شخصی <b>{name}</b>:\n{url}",
+        "np_ask": "➕ \u200f<b>{name}</b> — کدام پروتکل؟",
+        "np_awg": "\u200f<b>AmneziaWG</b> — با استتار. برای برنامه‌های AmneziaWG و AmneziaVPN.",
         "add_ask": "نام کلاینت تازه:",
         "add_ok": "✅ کلاینت <b>{name}</b> ساخته شد.",
         "rt_ask": "نشانی IP یا دامنه:",
@@ -592,6 +626,7 @@ TEXTS = {
         "pn_ssh": "🖥 پنل فقط از طریق تونل SSH باز می‌شود. روی رایانهٔ خود اجرا کنید\n"
                   "<code>ssh -N -L {port}:127.0.0.1:{port}{sport} {user}@{host}</code>\nو {url} را باز کنید",
         "b_delete": "🗑 حذف", "b_delete_go": "🗑 بله، حذف کن",
+        "del_ask_all": "کلاینت <b>{name}</b> و همهٔ دستگاه‌هایش برای همیشه حذف شود؟",
         "del_ask": "کلاینت <b>{name}</b> برای همیشه حذف شود؟",
         "ok_deleted": "🗑 «{name}» حذف شد",
         "b_server": "🗄 سرور", "b_back_server": "سرور ›",
@@ -623,7 +658,7 @@ TEXTS = {
         "eo_default_p": "⭐ پیش‌فرض کلاینت‌های {protos}",
         "eo_rev": "↩️ معکوس", "eo_called": "↩️ معکوس، آخرین تماس: {ago} پیش",
         "mk_title": "⭐ <b>{name}</b> — پیش‌فرض", "mk_who": "برای کدام کلاینت‌ها؟",
-        "mk_now": "اکنون: {out}", "mk_now_p": "{proto} ← {out}",
+        "mk_now": "اکنون: {out}", "mk_now_p": "\u200f{proto} ← {out}",
         "mk_bal": "توزیع بار خاموش می‌شود.", "mk_bal_p": "توزیع بار کلاینت‌های {protos} خاموش می‌شود.",
         "b_mk_all": "برای همه", "b_mk_go": "✅ بله، پیش‌فرض شود", "mk_ok": "⭐ پیش‌فرض: {out}",
         "b_bal_back": "⚖️ برگرداندن توزیع بار", "b_bal_back_p": "⚖️ برگرداندن توزیع بار · {proto}",
@@ -631,7 +666,8 @@ TEXTS = {
         "me_need_link": "🤖 دعوتی را که برایتان فرستاده‌اند باز کنید.\n\nشمارهٔ این چت: <code>{chat}</code>",
         "me_bad_link": "دعوت قدیمی است یا کامل کپی نشده — دعوت تازه بخواهید.",
         "me_gone": "🚫 این دعوت دیگر معتبر نیست — دعوت تازه بخواهید.",
-        "cd_title": "🔐 <b>دسترسی شما</b>", "cfg_caption_me": "📲 QR را در AmneziaWG یا AmneziaVPN اسکن کنید یا فایل را وارد کنید.", "cfg_file_me": "📄 فایل پیکربندی برای برنامه",
+        "cfg_caption_wg": "📲 کد QR را در WireGuard اسکن کنید یا فایل را وارد کنید.",
+        "cd_title": "🔐 <b>دسترسی شما</b>", "cfg_caption_me": "📲 کد QR را در AmneziaWG یا AmneziaVPN اسکن کنید یا فایل را وارد کنید.", "cfg_file_me": "📄 فایل پیکربندی برای برنامه",
         "me_cfg_wait": "پیکربندی همین الان فرستاده شد — نیم دقیقه صبر کنید",
         "share_bot": "🤖 دعوت به ربات:\n{url}",
         "rm_expiring": "⏳ دسترسی شما {date} تمام می‌شود — {days} روز دیگر.",
@@ -807,10 +843,20 @@ def vpn_key(L: str, link: str) -> str:
     return tr(L, "cfg_link") + "\n<pre>" + html.escape(link) + "</pre>"
 
 
-def send_socks(token: str, cid: str, L: str, cfg: dict, via: str) -> None:
+def whose(dev: str) -> str:
+    """Первая строка подписи к QR — название устройства, когда их у клиента несколько: у присланных подряд иначе не понять, где чей
+    (часть 6а). Имени клиента тут нет: это сообщение ему и пересылают."""
+    return f"<b>{html.escape(dev)}</b>\n" if dev else ""
+
+
+def cfg_caption(L: str, cfg: dict) -> str:
+    return tr(L, "cfg_caption_wg" if cfg.get("proto") == "wg" else "cfg_caption_me")
+
+
+def send_socks(token: str, cid: str, L: str, cfg: dict, via: str, dev: str = "") -> None:
     """Подключение к прокси SOCKS5 (Р28; этап 3.2, часть 5) — вместо конфига: QR ссылки и сообщение со ссылкой tg://socks (Telegram
     открывает её по нажатию сам) и всем, что вписывают в другие программы, — каждое копируется отдельно."""
-    notify.send_photo(token, cid, qr.png(cfg["link"]), tr(L, "sx_caption"), via, html=True)
+    notify.send_photo(token, cid, qr.png(cfg["link"]), whose(dev) + tr(L, "sx_caption"), via, html=True)
     notify.send(token, cid, tr(L, "sx_text", **{k: cfg[k] for k in ("link", "at", "login", "password", "url")}), via, html=True)
 
 
@@ -838,6 +884,9 @@ class Bot:
     """Цикл getUpdates и разбор команд. ops — действия панели (их собирает app/api/telegram.py):
     тот же код, что за кнопками в браузере."""
 
+    _at = "0"                       # где стоит список «Клиенты» («wg:1»): «‹ Клиенты» возвращает туда же
+    _name_new: tuple[str, float] | None = None      # «/add Имя», а протокол ещё не выбран: (имя, когда)
+
     def __init__(self, store, ops, stop_ev: threading.Event | None = None):
         self.store = store
         self.ops = ops
@@ -846,14 +895,14 @@ class Bot:
         self.state = "off"                     # off | ok | error
         self.error = None                      # str | Msg — последняя ошибка опроса
         self.last_cmd: float | None = None
-        self._ask: dict | None = None          # ждём ответа: {"kind": add|route, "msg": id, "t": …}
+        self._ask: dict | None = None          # ждём ответа: {"kind": add|route, "msg": id, "t": …, "proto": у add}
         self._denied: dict[str, float] = {}       # чужой чат → когда ответили «нет доступа»
         self._webhook_dropped = False
         self.last_chat: dict | None = None        # последний чат, написавший боту ({id, title, bot, t})
         # последние сообщения боту ({id, title, bot, t, text}): «Найти» Chat ID ищет в них код подтверждения (Л6.03)
         self.recent: collections.deque = collections.deque(maxlen=100)
         self._client_t: dict[str, float] = {}     # чат клиента → время последнего ответа (CLIENT_EVERY)
-        self._cfg_t: dict[str, float] = {}        # чат клиента → когда отправили конфиг (CFG_EVERY)
+        self._cfg_t: dict[tuple, float] = {}      # (чат клиента, устройство) → когда отправили конфиг (CFG_EVERY)
         self._remind_q: queue.Queue = queue.Queue(maxsize=REMIND_MAX)
         self._reminders: collections.deque = collections.deque(maxlen=REMIND_MAX)   # не дошедшие напоминания
         self._reminded: dict[tuple, float] = {}  # (напоминание, ключ клиента) → когда поставлено (REMIND_REPEAT)
@@ -989,12 +1038,21 @@ class Bot:
             return
         if qid:
             self._toast(c, qid)
-        if data == "me:c":
-            if now - self._cfg_t.get(cid, 0) < CFG_EVERY:
+        if data == "me:c" or (data or "").startswith("me:d:"):
+            devs = (self.ops.share_info(link["tok"], False) or {}).get("devices") or []
+            x = next((x for x in devs if data == "me:d:" + x["id"]), None)
+            if len(devs) > 1 and (x is None or not x["has_config"]):        # «Какое устройство?»; нажали то, которого уже нет, — снова
+                self.client_devices(c, cid, L, devs, msg, x)
+                return
+            if data != "me:c" and not x:            # осталось одно устройство, а нажали другое: молча отдать не его — нельзя
+                self.client_card(c, cid, L, link["tok"], msg)
+                return
+            dev = x["id"] if x else ""
+            if now - self._cfg_t.get((cid, dev), 0) < CFG_EVERY:
                 self._client_send(c, cid, tr(L, "me_cfg_wait"))
                 return
-            self._cfg_t[cid] = now
-            self.client_config(c, cid, L, link["tok"])
+            self._cfg_t[(cid, dev)] = now
+            self.client_config(c, cid, L, link["tok"], x if len(devs) > 1 else None)
             self.client_card(c, cid, L, link["tok"])
             return
         self.client_card(c, cid, L, link["tok"], msg if data == "me:r" else None)
@@ -1036,23 +1094,36 @@ class Bot:
             used = (tv.get("month_rx", 0) + tv.get("month_tx", 0)) if period == "month" \
                 else (tv.get("total_rx", 0) + tv.get("total_tx", 0))
             lines.append(tr(L, "cd_quota_" + period, used=fmt_size(used, L), quota=fmt_size(lim["quota"], L)))
-        if not d.get("has_config"):
+        devs = d.get("devices") or [d]                # клиент из нескольких устройств: выдать можно хоть одно — кнопка есть
+        gives = any(x.get("has_config") for x in devs)
+        if not gives:
             lines += ["", tr(L, "cd_app")]
         row = [(tr(L, "b_refresh"), "me:r")]
-        if d.get("has_config"):
-            row.append((tr(L, "b_conn" if d.get("proto") == "socks" else "b_config"), "me:c"))
+        if gives:
+            row.append((tr(L, "b_conn" if all(x.get("proto") == "socks" for x in devs) else "b_config"), "me:c"))
         self._client_send(c, cid, "\n".join(lines), kb(row), msg)
 
-    def client_config(self, c: dict, cid: str, L: str, tok: str) -> None:
-        d = self.ops.share_info(tok, True) or {}
-        cfg = d.get("config")
+    def client_devices(self, c: dict, cid: str, L: str, devs: list[dict], msg: dict | None, no: dict | None = None) -> None:
+        """«Какое устройство?» в чате клиента — названия те же, что на личной странице. no — нажали то, чей конфиг не выдать: почему."""
+        text = tr(L, "dev_ask")
+        if no:
+            text += f"\n\n<b>{html.escape(no['name'])}</b>\n" + tr(L, "cd_off" if no["off"] else "cd_app")
+        now = time.time()
+        icon = lambda x: "⏸" if x["off"] else "🟢" if x["handshake"] and now - x["handshake"] < ONLINE else "⚪"
+        self._client_send(c, cid, text, kb(*([(f"{icon(x)} {x['name']}", "me:d:" + x["id"])] for x in devs), [(tr(L, "b_cancel"), "me:r")]), msg)
+
+    def client_config(self, c: dict, cid: str, L: str, tok: str, dev: dict | None = None) -> None:
+        """dev — выбранное устройство клиента из нескольких (строка devices личной страницы)."""
+        d = self.ops.share_info(tok, True, dev["id"] if dev else None) or {}
+        cfg = d.get("config") if not dev or d.get("device") == dev["id"] else None      # удалили в этот миг — не чужой
+        name = dev["name"] if dev else ""
         if cfg and cfg.get("proto") == "socks":
-            send_socks(c["token"], cid, L, cfg, c["via"])
+            send_socks(c["token"], cid, L, cfg, c["via"], name)
             return
         if not cfg or not cfg.get("conf"):
             self._client_send(c, cid, tr(L, "cd_app"))
             return
-        caption = tr(L, "cfg_caption_me")
+        caption = whose(name) + cfg_caption(L, cfg)
         try:
             notify.send_photo(c["token"], cid, qr.png(cfg["conf"]), caption, c["via"], html=True)
             caption = tr(L, "cfg_file_me")
@@ -1413,15 +1484,16 @@ class Bot:
         """Цифры главного меню: адрес VPN-сервера (как в конфигах клиентов), выходы онлайн из включённых,
         версия, клиенты и общий трафик."""
         s = self.ops.status()
-        clients = self.ops.clients()
+        st = self.ops.snapshot()
+        people = groups.people(st, self.ops.clients())
         now = time.time()
-        ups = [u for u in self.ops.snapshot().get("upstreams") or [] if u.get("enabled", True)]
+        ups = [u for u in st.get("upstreams") or [] if u.get("enabled", True)]
         vpn = getattr(self.ops, "vpn_host", None)
         tv = s.get("server_traffic") or {}
         return {"host": (vpn() if vpn else "") or self.ops.panel().get("host") or "—",
                 "exits": (sum(1 for u in ups if self._exit_icon(u) == "🟢"), len(ups)),
                 "version": (s.get("version") or {}).get("current") or self.ops.version,
-                "clients": len(clients), "online": sum(1 for x in clients if self._online(x, now)),
+                "clients": len(people), "online": sum(1 for x in people if self._here(x, now)),
                 "bytes": tv.get("total_rx", 0) + tv.get("total_tx", 0)}
 
     @staticmethod
@@ -1612,7 +1684,7 @@ class Bot:
             if ask.get("msg"):
                 self._delete(c, ask["msg"])          # вопрос «как назвать?» больше не нужен
             if ask["kind"] == "add":
-                self._guard(c, self.do_add, text)
+                self._guard(c, self.do_add, text, ask.get("proto") or "awg")
             else:
                 self._guard(c, self.do_route, text)
             return
@@ -1672,14 +1744,11 @@ class Bot:
         elif cmd == "status":
             self._guard(c, self.show_status, None)
         elif cmd == "clients":
-            self._guard(c, self.show_clients, 0, None)
+            self._guard(c, self.show_clients, "0", None)
         elif cmd == "exits":
             self._guard(c, self.show_exits, None)
         elif cmd == "add":
-            if arg:
-                self._guard(c, self.do_add, arg)
-            else:
-                self.ask(c, "add")
+            self._guard(c, self.new_client, None, arg)
         elif cmd == "route":
             if arg:
                 self._guard(c, self.do_route, arg)
@@ -1690,10 +1759,11 @@ class Bot:
         else:
             self._guard(c, self.show_menu, None, tr(c["lang"], "unknown"))
 
-    def ask(self, c: dict, kind: str) -> None:
+    def ask(self, c: dict, kind: str, **more) -> None:
+        self._ask_off(c)
         r = notify.send(c["token"], c["chat_id"], tr(c["lang"], "add_ask" if kind == "add" else "rt_ask"),
                         c["via"], {"force_reply": True, "input_field_placeholder": "…"}, html=True)
-        self._ask = {"kind": kind, "msg": (r or {}).get("message_id"), "t": time.time()}
+        self._ask = {"kind": kind, "msg": (r or {}).get("message_id"), "t": time.time(), **more}
 
     def on_button(self, c: dict, data: str, qid: str, msg: dict) -> None:
         L = c["lang"]
@@ -1709,14 +1779,14 @@ class Bot:
             elif op == "st":
                 self.show_status(c, msg)
             elif op == "cl":
-                self.show_clients(c, int(arg or 0), msg)
+                self.show_clients(c, arg, msg)
             elif op == "c":
                 self.show_client(c, arg, msg)
             elif op in ("on", "off"):
-                cl = self._client(arg)
+                cl = self._client_now(arg)
                 self.ops.set_enabled(arg, op == "on")
-                self.ops.audit(Msg("tg.act_" + op, name=self._name(cl)))
-                toast = tr(L, "ok_" + op, False, name=self._name(cl))
+                self.ops.audit(Msg("tg.act_" + op, name=cl["name"]))
+                toast = tr(L, "ok_" + op, False, name=cl["name"])
                 self.show_client(c, arg, msg)
             elif op == "d30":
                 toast = self.do_days(c, arg)
@@ -1725,17 +1795,26 @@ class Bot:
                 toast = self.do_gb(c, arg)
                 self.show_client(c, arg, msg)
             elif op == "cfg":
-                self._toast(c, qid)
-                qid = ""
-                done = self.send_config(c, arg)
-                self.show_client(c, arg, None, tr(L, done))            # меню — под файлами
+                cl = self._client(arg)
+                dev = next((d for d in cl["devs"] if d["public_key"] == arg), None if cl["group"] else cl["devs"][0])
+                if not dev:                         # номер клиента из нескольких устройств — сначала «Какое?»
+                    self.show_devices(c, cl, msg)
+                elif not dev.get("has_config"):
+                    raise BotError("cd_app")
+                else:
+                    self._toast(c, qid)
+                    qid = ""
+                    # название, равное имени клиента (первое устройство создаётся с ним), — протоколом, как на личной странице
+                    name = "" if not cl["group"] else dev["device"] if dev["device"] != cl["name"] else protos.TITLE[dev.get("proto") or "awg"]
+                    done = self.send_config(c, dev["public_key"], name)
+                    self.show_client(c, cl["id"], None, tr(L, done))       # меню — под файлами
             elif op == "sh":
                 self.show_client(c, arg, msg, self.do_share(c, arg))
             elif op == "dl":
                 self.ask_delete(c, arg, msg)
             elif op == "dlgo":
                 toast = self.do_delete(c, arg)
-                self.show_clients(c, 0, msg)
+                self.show_clients(c, self._at, msg)
             elif op == "co":                # выбор личного выхода клиента (кнопка «Выход» на карточке)
                 self.show_client_out(c, arg, msg)
             elif op == "cs":
@@ -1752,7 +1831,16 @@ class Bot:
                 toast = self.do_balance_back(c, arg)
                 self.show_exits(c, msg)
             elif op == "add":
-                self.ask(c, "add")
+                self.new_client(c, msg)
+            elif op == "np":                # «Новый клиент» → какой протокол
+                if arg not in self.ops.protos_on(self.ops.snapshot()):
+                    raise BotError("stale")
+                self._toast(c, qid)             # создание ждёт сервер до 20 с
+                qid = ""
+                self._name_or_add(c, arg)
+            elif op == "nx":
+                self._ask_off(c)
+                self.show_clients(c, self._at, msg)
             elif op == "rt":
                 self.ask(c, "route")
             elif op == "ex":
@@ -1885,16 +1973,16 @@ class Bot:
         L = c["lang"]
         s = self.ops.status()
         h = self.ops.host_info()
-        clients = self.ops.clients()
+        people = groups.people(self.ops.snapshot(), self.ops.clients())
         now = time.time()
-        online = sum(1 for x in clients if self._online(x, now))
+        online = sum(1 for x in people if self._here(x, now))
         v = s.get("version") or {}
         cur = v.get("current") or self.ops.version
         upd = bool(v.get("available") and v.get("latest"))
         mem = h.get("memory")
         tv = s.get("server_traffic") or {}
         servers = h.get("servers") or {}
-        on = self._online_by_proto(clients, servers, now)
+        on = self._online_by_proto(people, servers, now)
         lines = [tr(L, "st_title"),
                  tr(L, "st_panel_up", version=cur, latest=v["latest"]) if upd else tr(L, "st_panel", version=cur),
                  *(self._srv_line(L, p, v) for p, v in servers.items()),
@@ -1907,7 +1995,7 @@ class Bot:
                  tr(L, "st_load", load=fmt_load(h.get("load"), L)),
                  tr(L, "st_ram", used=fmt_size(mem[0], L) if mem else "—", total=fmt_size(mem[1], L) if mem else "—"),
                  *([tr(L, "st_online_p", proto=protos.TITLE[p], online=n, total=t) for p, (n, t) in on.items()]
-                   or [tr(L, "st_online", online=online, total=len(clients))]),
+                   or [tr(L, "st_online", online=online, total=len(people))]),
                  tr(L, "st_traffic", size=fmt_size(tv.get("month_rx", 0) + tv.get("month_tx", 0), L)),
                  self._server_line(L, s)]
         rows = []
@@ -1920,7 +2008,7 @@ class Bot:
             "v4": h.get("v4"), "v4_state": h.get("v4_state"), "v6": h.get("v6"), "dns": h.get("dns"),
             "uptime": h.get("uptime"), "memory": (size_parts(mem[0], L), size_parts(mem[1], L)) if mem else None,
             "cores": h.get("cores"), "load": fmt_load(h.get("load"), L),
-            "online": online, "total": len(clients),
+            "online": online, "total": len(people),
             "month": size_parts(tv.get("month_rx", 0) + tv.get("month_tx", 0), L)})
         if png is not None:
             self._show_card(c, "status", png, "", kb(*rows), msg)
@@ -1937,16 +2025,16 @@ class Bot:
             return "⚠️ " + tr(L, "ps_bad_" + bad)
         return "⏸ " + tr(L, "ps_all_off") if s.get("all_off") and not bad else tr(L, "st_bad")
 
-    def _online_by_proto(self, clients: list, servers: dict, now: float) -> dict[str, tuple[int, int]]:
+    def _online_by_proto(self, people: list, servers: dict, now: float) -> dict[str, tuple[int, int]]:
         """«Онлайн» по протоколам (Р23, Р29): {протокол: (в сети, всего)} включённых; включён один — пусто: строка одна, без имени.
-        Считается по клиентам у всех, и у SOCKS5 (Engine.socks_seen): то же число, что в меню и списке."""
+        Считаются клиенты, у кого есть устройство этого протокола, — как на фильтрах списка; «в сети» — этим устройством."""
         ps = [p for p, v in servers.items() if v.get("state") != "off"]
         if len(ps) < 2:
             return {}
         out = {}
         for p in ps:
-            mine = [x for x in clients if (x.get("proto") or "awg") == p]
-            out[p] = (sum(1 for x in mine if self._online(x, now)), len(mine))
+            mine = [[d for d in x["devs"] if (d.get("proto") or "awg") == p] for x in people if p in x["ps"]]
+            out[p] = (sum(1 for ds in mine if any(self._online(d, now) for d in ds)), len(mine))
         return out
 
     @staticmethod
@@ -1993,96 +2081,163 @@ class Bot:
         hs = (x.get("live") or {}).get("handshake") or 0
         return bool(x.get("enabled")) and hs > 0 and now - hs < ONLINE
 
-    @staticmethod
-    def _name(x: dict) -> str:
-        return x.get("name") or x.get("ip") or x["public_key"][:8]
+    def _here(self, x: dict, now: float) -> bool:
+        """Клиент в сети — хоть одним своим устройством."""
+        return any(self._online(d, now) for d in x["devs"])
 
     def _icon(self, x: dict, now: float) -> str:
+        """Клиент (groups.people) или одно его устройство."""
         if not x.get("enabled"):
             return "⏸"
-        return "🟢" if self._online(x, now) else "⚪"
+        return "🟢" if (self._here(x, now) if "devs" in x else self._online(x, now)) else "⚪"
 
-    def show_clients(self, c: dict, page: int, msg: dict | None) -> None:
+    def show_clients(self, c: dict, at: str, msg: dict | None) -> None:
+        """Все клиенты одним списком (владелец 2026-12-10, вариант Б): сначала AWG, потом WG, потом SOCKS, внутри — по имени; у клиента из
+        нескольких устройств пометка — протоколы всех, а место — по первому. at — «страница» или «протокол:страница»: фильтр. Клиенты одного
+        протокола — ни пометок, ни фильтров, вместо пометки — трафик, как до 1.27.0."""
         L = c["lang"]
-        clients = sorted(self.ops.clients(), key=lambda x: self._name(x).casefold())
-        if not clients:
+        people = groups.people(self.ops.snapshot(), self.ops.clients())
+        if not people:
             self._show(c, tr(L, "cl_empty"), kb([(tr(L, "b_add"), "add")], self._back(c)), msg)
             return
-        pages = max(1, math.ceil(len(clients) / PAGE))
-        page = min(max(0, page), pages - 1)
+        order = list(protos.PROTOS)
+        people.sort(key=lambda x: (order.index(x["ps"][0]), x["name"].casefold()))
+        count = {p: n for p in order if (n := sum(1 for x in people if p in x["ps"]))}
+        many = len(count) > 1
+        only, _, page = at.rpartition(":")
+        only = only if many and only in count else ""       # последнего клиента этого протокола удалили — снова все
+        shown = [x for x in people if not only or only in x["ps"]]
+        pages = math.ceil(len(shown) / PAGE)
+        page = min(int(page) if page.isdecimal() else 0, pages - 1)
+        to = lambda n, p=only: f"cl:{p}:{n}" if p else f"cl:{n}"
+        self._at = to(page)[3:]
         now = time.time()
         rows = [[(tr(L, "b_add"), "add")]]           # «Новый клиент» — первой кнопкой над списком
-        for x in clients[page * PAGE:(page + 1) * PAGE]:
-            month = self.ops.traffic_month(x["public_key"])
-            rows.append([(f"{self._icon(x, now)} {self._name(x)} · {fmt_size(month, L)}",
-                          "c:" + x["public_key"])])
+        if many:
+            rows.append([(f"{'✓ ' if p == only else ''}{TAGS[p] if p else tr(L, 'cl_all')} · {n}", to(0, p))
+                         for p, n in [("", len(people)), *count.items()]])
+        for x in shown[page * PAGE:(page + 1) * PAGE]:
+            what = "" if only else ", ".join(TAGS[p] for p in x["ps"]) if many else fmt_size(self.ops.traffic_month(x["id"]), L)
+            rows.append([(f"{self._icon(x, now)} {x['name']}" + (f" · {what}" if what else ""), "c:" + x["id"])])
         if pages > 1:
             nav = []
             if page > 0:
-                nav.append(("‹", f"cl:{page - 1}"))
-            nav.append((f"{page + 1}/{pages}", f"cl:{page}"))
+                nav.append(("‹", to(page - 1)))
+            nav.append((f"{page + 1}/{pages}", to(page)))
             if page < pages - 1:
-                nav.append(("›", f"cl:{page + 1}"))
+                nav.append(("›", to(page + 1)))
             rows.append(nav)
         rows.append(self._back(c))
-        self._show(c, tr(L, "cl_title", n=len(clients)), kb(*rows), msg)
+        n = len(people)
+        if only:            # в fa имя протокола латиницей — отдельным куском, иначе число после него встаёт не на своё место
+            n = ("\u2068{}\u2069" if L == "fa" else "{}").format(protos.TITLE[only]) + " · " + tr(L, "pc_of", n=len(shown), total=n)
+        self._show(c, tr(L, "cl_title", n=n), kb(*rows), msg)
 
-    def _client(self, pk: str) -> dict:
-        x = next((x for x in self.ops.clients() if x["public_key"] == pk), None)
+    def _client(self, who: str, st: dict | None = None, people: list[dict] | None = None) -> dict:
+        """Клиент (groups.people) по номеру или ключу любого его устройства: кнопки уведомлений и прежних сообщений знают ключ. Номера больше
+        нет и у того, у кого осталось одно устройство, — «кнопка устарела», а не «клиента нет»."""
+        st = st or self.ops.snapshot()
+        cid = groups.of(st, who)
+        x = next((x for x in people or groups.people(st, self.ops.clients()) if x["id"] == cid), None)
         if not x:
-            raise BotError("gone")
+            raise BotError("stale" if groups.is_cid(who) else "gone")
         return x
 
-    def show_client(self, c: dict, pk: str, msg: dict | None, note: str = "") -> None:
+    def _client_now(self, who: str) -> dict:
+        """То же перед действием — но только он сам: ключ из прежнего сообщения мог стать устройством другого клиента («Из клиентов»), и
+        «Выключить» или «Удалить» под ним — не о том, кому он достался."""
+        x = self._client(who)
+        if x["id"] != who:
+            raise BotError("stale")
+        return x
+
+    def _dev_line(self, L: str, d: dict, many: bool, now: float) -> str:
+        """Устройство строкой на карточке: «🟢 Телефон · AWG · 10.8.1.2». Адреса у пользователя прокси человеку незачем."""
+        p = d.get("proto") or "awg"
+        return html.escape(" · ".join(filter(None, (f"{self._icon(d, now)} {d['device']}", many and TAGS[p], p != "socks" and d.get("ip")))),
+                           quote=False)
+
+    def show_client(self, c: dict, who: str, msg: dict | None, note: str = "") -> None:
         """Карточка клиента. msg=None — новым сообщением внизу (после файлов), note — строка снизу."""
         L = c["lang"]
-        x = self._client(pk)
         st = self.ops.snapshot()
-        lim = (st.get("limits") or {}).get(pk) or {}
+        people = groups.people(st, self.ops.clients())
+        x = self._client(who, st, people)
+        who, devs = x["id"], x["devs"]
+        many = len({p for y in people for p in y["ps"]}) > 1        # пометки протоколов — как в списке
+        lim = (st.get("limits") or {}).get(who) or {}
         now = time.time()
-        lines = [f"<b>{html.escape(self._name(x))}</b>"]
-        if not x.get("enabled"):
+        off = [p for p in x["ps"] if not protos.is_on(st, p)]
+        lines = [f"<b>{html.escape(x['name'])}</b>"]
+        if not x["enabled"]:
             ao = lim.get("auto_off") or ""
             lines.append(tr(L, "cd_off_exp" if ao == "exp" else "cd_off_quota" if ao.startswith("quota:")
                             else "cd_off"))
-        elif self._online(x, now):
-            lines.append(tr(L, "cd_online"))
-        else:
-            hs = (x.get("live") or {}).get("handshake") or 0
+        elif self._here(x, now):
+            lines += [] if x["group"] else [tr(L, "cd_online")]         # у нескольких устройств это видно по точкам строк
+        elif off != x["ps"]:            # серверы всех его устройств выключены — «не подключался» было бы неправдой: ниже сказано, почему
+            hs = max((d.get("live") or {}).get("handshake") or 0 for d in devs)
             lines.append(tr(L, "cd_seen", ago=fmt_ago(now - hs, L)) if hs else tr(L, "cd_never"))
-        lines.append(tr(L, "cd_ip", ip=x.get("ip") or "—"))
-        tv = self.ops.traffic_view(pk)
+        lines += [tr(L, "cd_srv_off", proto=protos.TITLE[p]) for p in off]
+        calls = st.get("dial") or {}
+        for d in devs:
+            p = d.get("proto") or "awg"
+            if x["group"]:
+                lines.append(self._dev_line(L, d, many, now))
+            elif p != "socks":
+                lines.append(tr(L, "cd_ip_p" if many else "cd_ip", proto=protos.TITLE[p], ip=d.get("ip") or "—"))
+            elif many:
+                lines.append(protos.TITLE[p])
+            if calls.get(d["public_key"]):          # сторона B: сервер звонит ему сам (PR #71)
+                lines.append(tr(L, "cd_dial", to=calls[d["public_key"]]))
+        tv = self.ops.traffic_view(who)
         lines.append(tr(L, "cd_traffic", month=fmt_size(tv.get("month_rx", 0) + tv.get("month_tx", 0), L),
                         total=fmt_size(tv.get("total_rx", 0) + tv.get("total_tx", 0), L)))
         if lim.get("expires"):
             lines.append(tr(L, "cd_until", date=fmt_date(lim["expires"])))
         if lim.get("quota"):
             period = lim.get("period") or "month"
-            lines.append(tr(L, "cd_quota_" + period, used=fmt_size(self.ops.used(pk, period), L),
+            lines.append(tr(L, "cd_quota_" + period, used=fmt_size(self.ops.used(who, period), L),
                             quota=fmt_size(lim["quota"], L)))
-        lines.append(tr(L, "cd_exit_bal" if self.ops.balanced(pk) else
-                        "cd_exit_own" if self._own_out(st, pk) != "inherit" else "cd_exit", out=self._out_dot(c, self.ops.client_out(pk), st)))
-        if not x.get("has_config"):
+        lines.append(tr(L, "cd_exit_bal" if self._balanced(x) else
+                        "cd_exit_own" if self._own_out(st, who) != "inherit" else "cd_exit", out=self._out_now(c, x, st)))
+        gives = any(d.get("has_config") for d in devs)
+        if not gives:
             lines.append("")
             lines.append(tr(L, "cd_app"))
         # ряды — решение владельца 2026-12-10: подключение, выход, продление (только если есть срок или лимит), выключить и удалить
-        row1 = [(tr(L, "b_conn" if x.get("proto") == "socks" else "b_config"), "cfg:" + pk)] if x.get("has_config") else []
-        row1.append((tr(L, "b_share"), "sh:" + pk))
+        row1 = [(tr(L, "b_conn" if x["ps"] == ["socks"] else "b_config"), "cfg:" + who)] if gives else []
+        row1.append((tr(L, "b_share"), "sh:" + who))
         more = []
         if lim.get("expires"):
-            more.append((tr(L, "b_days"), "d30:" + pk))
+            more.append((tr(L, "b_days"), "d30:" + who))
         if lim.get("quota"):
-            more.append((tr(L, "b_gb"), "g10:" + pk))
-        row4 = [(tr(L, "b_off"), "off:" + pk) if x.get("enabled") else (tr(L, "b_on"), "on:" + pk), (tr(L, "b_delete"), "dl:" + pk)]
+            more.append((tr(L, "b_gb"), "g10:" + who))
+        row4 = [(tr(L, "b_off"), "off:" + who) if x["enabled"] else (tr(L, "b_on"), "on:" + who), (tr(L, "b_delete"), "dl:" + who)]
         if note:
             lines += ["", note]
-        self._show(c, "\n".join(lines), kb(row1, [(tr(L, "b_out"), "co:" + pk)], more, row4,
-                                           [(tr(L, "b_list"), "cl:0")] + self._back(c)), msg)
+        self._show(c, "\n".join(lines), kb(row1, [(tr(L, "b_out"), "co:" + who)], more, row4,
+                                           [(tr(L, "b_list"), "cl:" + self._at)] + self._back(c)), msg)
+
+    def show_devices(self, c: dict, x: dict, msg: dict | None) -> None:
+        """«📱 Конфиг» клиента из нескольких устройств → «Какое устройство?» (владелец 2026-12-23). Добавлять, удалять и отделять — в панели."""
+        L = c["lang"]
+        now = time.time()
+        rows = [[(f"{self._icon(d, now)} {d['device']}" + (f" · {TAGS[d.get('proto') or 'awg']}" if len(x["ps"]) > 1 else ""),
+                  "cfg:" + d["public_key"])] for d in x["devs"]]
+        self._show(c, tr(L, "dev_ask"), kb(*rows, [("‹ " + x["name"], "c:" + x["id"])]), msg)
+
+    def _balanced(self, x: dict) -> bool:
+        return any(self.ops.balanced(d["public_key"]) for d in x["devs"])
+
+    def _out_now(self, c: dict, x: dict, st: dict) -> str:
+        """Выход клиента сейчас. Он один на все устройства; разный — у «По умолчанию» разных протоколов: тогда все, как в панели."""
+        return ", ".join(dict.fromkeys(self._out_dot(c, self.ops.client_out(d["public_key"]), st) for d in x["devs"]))
 
     @staticmethod
-    def _own_out(st: dict, pk: str) -> str:
+    def _own_out(st: dict, who: str) -> str:
         """Что выбрано у клиента: выход, inherit — «как у всех», balance — своя балансировка (#93; выбирают её в панели)."""
-        cp = (st.get("clients") or {}).get(pk) or {}
+        cp = (st.get("clients") or {}).get(who) or {}
         return "balance" if clbal.ids(cp) else cp.get("outbound") or "inherit"
 
     def show_client_out(self, c: dict, pk: str, msg: dict | None) -> None:
@@ -2090,23 +2245,25 @@ class Bot:
         точками картинки «Выходы». Подтверждения нет: один человек, отменяется одним нажатием. «Блокировать», «Напрямую — с адреса» и
         свою балансировку выбирают в панели: бот их не предлагает, а выбранные показывает текущим выбором — кнопкой, которая ничего не меняет."""
         L = c["lang"]
-        x = self._client(pk)                 # клиента удалили, пока экран открыт — «такого клиента нет»
         st = self.ops.snapshot()
-        cur, p = self._own_out(st, pk), x.get("proto") or "awg"
-        now = self._out_dot(c, self.ops.client_out(pk), st)
-        if self.ops.balanced(pk):
+        x = self._client(pk, st)             # клиента удалили, пока экран открыт — «такого клиента нет»
+        pk = x["id"]
+        cur = self._own_out(st, pk)
+        now = self._out_now(c, x, st)
+        if self._balanced(x):
             now = tr(L, "co_now_bal", False, out=now)
-        many = len(self.ops.protos_on(st)) > 1
-        lines = [tr(L, "co_title", name=self._name(x)),
+        # «как у всех клиентов WireGuard» — пока протокол у клиента один
+        many = len(self.ops.protos_on(st)) > 1 and len(x["ps"]) == 1
+        lines = [tr(L, "co_title", name=x["name"]),
                  tr(L, "co_now_own", out=now) if cur != "inherit" else
-                 tr(L, "co_now_p", proto=protos.TITLE[p], out=now) if many else tr(L, "co_now", out=now)]
+                 tr(L, "co_now_p", proto=protos.TITLE[x["ps"][0]], out=now) if many else tr(L, "co_now", out=now)]
         cp = (st.get("clients") or {}).get(pk) or {}
         if cp.get("rules_mode") == "custom" and cp.get("rules"):
             lines.append(tr(L, "co_rules", n=len(cp["rules"])))
         # ⭐ — по записи клиента: под балансировкой фактический выход выбирает она, а выбор человека — «Как у всех»
         star = lambda out: " ⭐" if cur == out else ""
-        every = tr(L, "o_bal", False) if (protos.route(st, p).get("balance") or {}).get("on") else \
-            self._out_dot(c, protos.route(st, p)["default"], st)
+        every = ", ".join(dict.fromkeys(tr(L, "o_bal", False) if (protos.route(st, p).get("balance") or {}).get("on") else
+                                        self._out_dot(c, protos.route(st, p)["default"], st) for p in x["ps"]))
         rows = [[(f"{tr(L, 'o_inherit', False)} · {every}{star('inherit')}", "cs:inherit:" + pk)]]
         if cur in ("block", "balance") or cur.startswith("direct@"):
             rows.append([((tr(L, {"block": "o_block_at", "balance": "o_bal"}[cur], False) if cur in ("block", "balance") else
@@ -2114,7 +2271,7 @@ class Bot:
         rows.append([("🏠 " + tr(L, "ex_direct", False) + star("direct"), "cs:direct:" + pk)])
         rows += [[(f"{i}. {DOTS[self._exit_state(u)]} {self._exit_tagged(u)}{star('up:' + u['id'])}",
                    f"cs:up:{oid(u['id'])}:{pk}")] for i, u in enumerate(self._exits(st), 1)]
-        rows.append([("‹ " + self._name(x), "c:" + pk)])
+        rows.append([("‹ " + x["name"], "c:" + pk)])
         self._show(c, "\n".join(lines), kb(*rows), msg)
 
     def _exits(self, st: dict) -> list[dict]:
@@ -2258,26 +2415,53 @@ class Bot:
 
     # ------------------------------------------------------------- действия
     def do_days(self, c: dict, pk: str) -> str:
-        x = self._client(pk)
+        x = self._client_now(pk)
         L = (self.ops.snapshot().get("limits") or {}).get(pk) or {}
         exp = int(max(time.time(), L.get("expires") or 0) + 30 * DAY)
         self.ops.apply_limits(pk, exp, L.get("quota"), L.get("period") or "month")
-        self.ops.audit(Msg("tg.act_days", name=self._name(x), date=fmt_date(exp)))
-        return tr(c["lang"], "ok_days", False, name=self._name(x), date=fmt_date(exp))
+        self.ops.audit(Msg("tg.act_days", name=x["name"], date=fmt_date(exp)))
+        return tr(c["lang"], "ok_days", False, name=x["name"], date=fmt_date(exp))
 
     def do_gb(self, c: dict, pk: str) -> str:
-        x = self._client(pk)
+        x = self._client_now(pk)
         L = (self.ops.snapshot().get("limits") or {}).get(pk) or {}
         quota = int((L.get("quota") or 0) + 10 * GB)
         self.ops.apply_limits(pk, L.get("expires"), quota, L.get("period") or "month")
         gb = f"{quota / GB:.2f}".rstrip("0").rstrip(".")        # не «1e+03» при лимите от 1000 ГБ
-        self.ops.audit(Msg("tg.act_gb", name=self._name(x), gb=gb))
-        return tr(c["lang"], "ok_gb", False, name=self._name(x), gb=gb)
+        self.ops.audit(Msg("tg.act_gb", name=x["name"], gb=gb))
+        return tr(c["lang"], "ok_gb", False, name=x["name"], gb=gb)
 
-    def do_add(self, c: dict, name: str) -> None:
-        pk = self.ops.add_client(name.strip()[:60])
+    def new_client(self, c: dict, msg: dict | None, name: str = "") -> None:
+        """«➕ Новый клиент» и /add (с именем и без): включено больше одного протокола — сначала «какой протокол?» (владелец 2026-12-10), включён
+        один — сразу имя. Строка о протоколе — только у AmneziaWG, как и в окне панели: про остальные догадаются сами."""
+        L = c["lang"]
+        ps = self.ops.protos_on(self.ops.snapshot())
+        self._name_new = (name, time.time()) if name else None
+        if len(ps) < 2:
+            self._name_or_add(c, ps[0])
+            return
+        lines = [tr(L, "np_ask", name=name or tr(L, "cmd_add", False))] + (["", tr(L, "np_awg")] if "awg" in ps else [])
+        self._show(c, "\n".join(lines), kb([(protos.TITLE[p], "np:" + p) for p in ps], [(tr(L, "b_cancel"), "nx")]), msg)
+
+    def _name_or_add(self, c: dict, proto: str) -> None:
+        """Протокол известен: имя уже дали («/add Имя») — создать, нет — спросить."""
+        got, self._name_new = self._name_new, None
+        if got and time.time() - got[1] < ASK_TTL:
+            self.do_add(c, got[0], proto)
+        else:
+            self.ask(c, "add", proto=proto)
+
+    def _ask_off(self, c: dict) -> None:
+        """Вопрос про имя больше не ждёт ответа: передумали или выбрали другой протокол."""
+        self._name_new = None
+        ask, self._ask = self._ask, None
+        if ask and ask.get("msg"):
+            self._delete(c, ask["msg"])
+
+    def do_add(self, c: dict, name: str, proto: str = "awg") -> None:
+        pk = self.ops.add_client(name.strip()[:60], proto)
         x = self._client_wait(pk)
-        ok = tr(c["lang"], "add_ok", name=self._name(x) if x else name)
+        ok = tr(c["lang"], "add_ok", name=x.get("name") or name if x else name)
         self.send_config(c, pk)
         if x:                         # карточка нового клиента — меню под файлами
             self.show_client(c, pk, None, ok)
@@ -2294,8 +2478,9 @@ class Bot:
             time.sleep(0.5)
         return None
 
-    def send_config(self, c: dict, pk: str) -> str:
-        """Конфиг клиента (у SOCKS5 — ссылка, логин и пароль) в чат. → ключ строки «отправлено»."""
+    def send_config(self, c: dict, pk: str, dev: str = "") -> str:
+        """Конфиг устройства pk (у SOCKS5 — ссылка, логин и пароль) в чат; dev — его название, когда их у клиента несколько. → ключ строки
+        «отправлено»."""
         L = c["lang"]
         try:
             cfg = self.ops.client_config(pk)
@@ -2308,17 +2493,17 @@ class Bot:
             raise
         name = cfg.get("name") or pk[:8]
         if cfg.get("proto") == "socks":
-            send_socks(c["token"], c["chat_id"], L, cfg, c["via"])
+            send_socks(c["token"], c["chat_id"], L, cfg, c["via"], dev)
             self.ops.audit(Msg("tg.act_config", name=name))
             return "sx_done"
         # без имени клиента (ВЛ3, 1.26.0): QR — с той же подписью, что получает сам клиент, файл — без подписи (имя
         # файла и так 8 цифр, users.conf_label); строка «QR не поместился» — когда она нужна
         caption = ""
         try:
-            notify.send_photo(c["token"], c["chat_id"], qr.png(cfg["conf"]), tr(L, "cfg_caption_me"), c["via"],
+            notify.send_photo(c["token"], c["chat_id"], qr.png(cfg["conf"]), whose(dev) + cfg_caption(L, cfg), c["via"],
                               html=True)
         except qr.QRTooBig:
-            caption = tr(L, "cfg_qr_big")
+            caption = whose(dev) + tr(L, "cfg_qr_big")
         notify.send_document(c["token"], c["chat_id"], cfg.get("filename") or "awg.conf",
                              cfg["conf"].encode(), caption, c["via"], html=True)
         if cfg.get("link"):
@@ -2330,28 +2515,29 @@ class Bot:
         """Личная ссылка — строкой в карточке клиента."""
         x = self._client(pk)
         url = self.ops.share(pk)
-        self.ops.audit(Msg("tg.act_share", name=self._name(x)))
-        text = tr(c["lang"], "share", name=self._name(x), url=url)
+        self.ops.audit(Msg("tg.act_share", name=x["name"]))
+        text = tr(c["lang"], "share", name=x["name"], url=url)
         invite = self.ops.invite(pk)
         return text + "\n\n" + tr(c["lang"], "share_bot", url=invite) if invite else text
 
     def ask_delete(self, c: dict, pk: str, msg: dict | None) -> None:
         """Удаление — только после подтверждения; «Отмена» возвращает карточку клиента."""
         L = c["lang"]
-        x = self._client(pk)
-        self._show(c, tr(L, "del_ask", name=self._name(x)),
+        x = self._client_now(pk)
+        self._show(c, tr(L, "del_ask_all" if x["group"] else "del_ask", name=x["name"]),
                    kb([(tr(L, "b_delete_go"), "dlgo:" + pk), (tr(L, "b_cancel"), "c:" + pk)]), msg)
 
     def do_delete(self, c: dict, pk: str) -> str:
-        x = self._client(pk)
+        x = self._client_now(pk)
+        keys = {d["public_key"] for d in x["devs"]}
         self.ops.delete_client(pk)
-        self.ops.audit(Msg("tg.act_delete", name=self._name(x)))
+        self.ops.audit(Msg("tg.act_delete", name=x["name"]))
         for _ in range(20):           # список клиентов движка обновится после следующего опроса сервера
-            if not any(y["public_key"] == pk for y in self.ops.clients()):
+            if not any(y["public_key"] in keys for y in self.ops.clients()):
                 break
             self.ops.refresh_clients()
             time.sleep(0.5)
-        return tr(c["lang"], "ok_deleted", False, name=self._name(x))
+        return tr(c["lang"], "ok_deleted", False, name=x["name"])
 
     def _exit_name(self, uid: str, lang: str = "en", st: dict | None = None) -> str:
         if uid == "direct":
@@ -2416,17 +2602,17 @@ class Bot:
         """Выход одного клиента — запись та же, что у окна клиента. «Блокировать» и «Напрямую — с адреса» из бота не выбирают: такое
         значение в кнопке — не наше."""
         L = c["lang"]
-        x = self._client(pk)
+        x = self._client_now(pk)
         st = self.ops.snapshot()
         u = next((u for u in st.get("upstreams") or [] if out == "up:" + oid(u["id"])), None)
         if u is None and out not in ("inherit", "direct"):
             raise BotError("gone_exit" if out.startswith("up:") else "stale")
         to = "up:" + u["id"] if u else out
         changed = self.ops.set_client_out(pk, to)
-        self.ops.audit(Msg("tg.act_client_out", name=self._name(x), out=u["name"]) if u
-                       else Msg("tg.act_client_out_" + out, name=self._name(x)))      # inherit | direct
+        self.ops.audit(Msg("tg.act_client_out", name=x["name"], out=u["name"]) if u
+                       else Msg("tg.act_client_out_" + out, name=x["name"]))      # inherit | direct
         label = tr(L, "o_inherit", False) if out == "inherit" else self._out_dot(c, to, st)
-        return self._done(c, tr(L, "co_ok", False, name=self._name(x), out=label), changed)
+        return self._done(c, tr(L, "co_ok", False, name=x["name"], out=label), changed)
 
     def do_route(self, c: dict, text: str) -> None:
         L = c["lang"]

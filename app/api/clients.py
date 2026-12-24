@@ -236,6 +236,7 @@ def share_info(token: str, config: bool = True, device: str | None = None) -> di
             # название, равное имени клиента (первое устройство создаётся с ним), — протоколом: имени ему не показываем (1.22.0)
             **({"device": pk, "devices": [{
                 "id": x["public_key"], "proto": x["proto"], "off": x["public_key"] in off,
+                "has_config": gives(x) and x["public_key"] not in off,
                 "name": x["device"] if x["device"] != x["client_name"] else protos.TITLE[x["proto"]],
                 "handshake": (x.get("live") or {}).get("handshake") or None} for x in cs]} if many else {}),
             "handshake": max((x.get("live") or {}).get("handshake") or 0 for x in cs) or None, "config": cfg,

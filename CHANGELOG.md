@@ -493,6 +493,14 @@ check of these servers, of DNS and of the installer (147 findings, 2026-12-16) a
   "off", "stopped by a Docker command", "not running" — and who is online by protocol; DNS shows the addresses written in
   client configs, not the router's address between containers. The old **Make default** button in earlier messages only
   opens the exit's screen.
+- **The bot's Clients list shows protocols and devices.** Everyone is in one list — AmneziaWG clients, then WireGuard, then
+  SOCKS5, each with its kind (AWG, WG, SOCKS) — with a row of filters above it when clients use more than one protocol;
+  **‹ Clients** comes back to the same filter and page. A client of several devices is one line and is counted once, in the
+  menu and on **Status** too. Its card lists the devices, and **Config** asks which one; the client's own chat with the bot
+  does the same, and the QR code says which device it is for. **New client** asks for the protocol first when more than one
+  is on (until now the bot could add AmneziaWG clients only). The card says when the client's server is switched off, and
+  where the server connects to by itself. A button of an earlier message about a client that has become a device of another
+  one changes nothing. A WireGuard client is told to scan the code in the WireGuard app, on the personal page too.
 - lego (the program that gets the HTTPS certificate) 5.7.0 → 5.10.3, Docker Compose 5.6.1 → 5.8.1 and buildx 0.38.1 →
   0.39.1 (#69, #78): fixes in lego (retries, the files of the webroot method) and new DNS providers, no security fixes;
   the flags and the Cloudflare token the panel passes are the same, and the key stays EC256 (lego's own default is now
