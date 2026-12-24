@@ -1,0 +1,174 @@
+# ВРЕМЕННЫЙ стенд этапа 3.2, часть 3г: клиенты из нескольких устройств на настоящей панели (audit/s32f). Задания — слово в сообщении коммита:
+# «go:<id>,<id>;» или «go:all;» (audit/s32f/jobs.json). Удалить с веткой audit-tmp-yu-dv; метка audit-yu-panel в ghcr.io — владелец.
+name: audit-yu
+on:
+  push:
+    branches: [audit-tmp-yu-dv]
+permissions:
+  contents: read
+jobs:
+  images:
+    if: contains(github.event.head_commit.message, 'go:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      panel: ${{ steps.b.outputs.panel }}
+      jobs: ${{ steps.p.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Which jobs
+        id: p
+        env:
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          python3 - >>"$GITHUB_OUTPUT" <<'PY'
+          import json, os, re
+          jobs = json.load(open("audit/s32f/jobs.json"))
+          want = re.search(r"go:([A-Za-z0-9_,-]+);", os.environ["MSG"]).group(1).split(",")
+          only = re.search(r"dv:([a-z0-9,]+);", os.environ["MSG"])
+          n = re.search(r"n:(\d+);", os.environ["MSG"])
+          want = [x for x in want if x != "none"]
+          assert not [x for x in want if x != "all" and x not in {j["id"] for j in jobs}], want
+          jobs = [j for j in jobs if ("all" in want and j["id"] != "try") or j["id"] in want]
+          for j in jobs:
+              j["n"] = n.group(1) if n else "8"
+              if only:
+                  j["dv"] = only.group(1)
+          print("jobs=" + json.dumps(jobs))
+          PY
+          cat "$GITHUB_OUTPUT"
+      - name: Build and push the image (amd64)
+        id: b
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          r=ghcr.io/r-slashslash/awg-router
+          for i in 1 2 3 4; do docker build -q -t "$r:audit-yu-panel" . && break; [ $i = 4 ] && exit 1; sleep 40; done
+          for i in 1 2 3; do docker push -q "$r:audit-yu-panel" >/dev/null && break; sleep 15; done
+          echo "panel=$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$r:audit-yu-panel" | grep awg-router@ | head -1)" >>"$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
+  stand:
+    needs: images
+    if: needs.images.outputs.jobs != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        j: ${{ fromJSON(needs.images.outputs.jobs) }}
+    runs-on: ${{ matrix.j.os || 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    name: ${{ matrix.j.id }}
+    env:
+      ST: sudo env MODE=${{ matrix.j.mode }} LABEL=${{ matrix.j.id }} N=${{ matrix.j.n }} SMALL=${{ matrix.j.one || 0 }} PANEL_REF=${{ needs.images.outputs.panel }} bash audit/s32f/st.sh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Docker version
+        if: matrix.j.docker != ''
+        run: |
+          set -e
+          code=$(. /etc/os-release; echo "$VERSION_CODENAME")
+          sudo rm -f /etc/apt/sources.list.d/docker*.list /etc/apt/sources.list.d/*docker*.sources
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/dk.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/dk.gpg] https://download.docker.com/linux/ubuntu $code stable" | sudo tee /etc/apt/sources.list.d/dk.list
+          sudo apt-get update -qq
+          V=$(apt-cache madison docker-ce | awk '{print $3}' | grep "^5:${{ matrix.j.docker }}" | head -1)
+          echo "want $V"
+          sudo apt-get install -y -qq --allow-downgrades docker-ce="$V" docker-ce-cli="$V"
+          sudo systemctl restart docker
+      - name: Machine
+        run: docker version --format 'docker {{.Server.Version}}'; uname -r; nproc; python3 -V
+      - name: Install
+        run: |
+          $ST install ${{ matrix.j.inst }}
+          $ST logson
+      - name: One core, as on an ordinary VPS
+        if: matrix.j.one == 1
+        run: |
+          for c in /sys/devices/system/cpu/cpu[1-9]*/online; do echo 0 | sudo tee "$c" >/dev/null; done; nproc
+      - name: Stand
+        run: $ST dv ${{ matrix.j.dv }}
+      - name: Logs
+        if: always()
+        run: |
+          sudo tail -n 30 /root/dv/site.err 2>/dev/null
+          for c in awg-router awg-router-net amnezia-awg2 awg-router-wg awg-router-socks; do echo "== $c"; sudo docker inspect -f "{{.State.Status}} {{.RestartCount}}" $c || true; done
+
+  owrt:     # часть 4: сервер панели сам звонит настоящему роутеру OpenWrt в QEMU (слово «ow:yes»)
+    needs: images
+    if: contains(github.event.head_commit.message, 'ow:yes')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {ow: "25.12.7", mode: host}
+          - {ow: "24.10.8", mode: container}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    name: owrt ${{ matrix.ow }}
+    env:
+      ST: sudo env MODE=${{ matrix.mode }} LABEL=ow PANEL_REF=${{ needs.images.outputs.panel }} bash audit/s32f/st.sh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Install the panel
+        run: |
+          $ST install new
+          $ST logson
+      - name: Boot OpenWrt
+        run: sudo env OW=${{ matrix.ow }} bash audit/ow/vm.sh
+      - name: Stand
+        run: |
+          python3 -m venv /tmp/sel && /tmp/sel/bin/pip install -q selenium
+          sudo env MODE=${{ matrix.mode }} SELPY=/tmp/sel/bin/python CHROMEWEBDRIVER=$CHROMEWEBDRIVER python3 audit/ow/ow.py ${{ matrix.ow }}
+      - name: Pictures
+        if: always()
+        run: sudo rm -f /root/ow/shots/*pasted*; sudo cp -r /root/ow/shots shots || true; sudo chmod -R a+rX shots || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        if: always()
+        with:
+          name: shots-${{ matrix.ow }}
+          path: shots
+
+  mut:      # новые сетевые проверки на сломанном коде: обязаны покраснеть (слово «mut:yes»)
+    if: contains(github.event.head_commit.message, 'mut:yes')
+    strategy:
+      fail-fast: false
+      matrix:
+        m: [shut]
+        mode: [host, veth]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    name: mut-${{ matrix.m }}-${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Break the guard
+        run: |
+          if [ "${{ matrix.m }}" = shut ]; then sed -i 's/                engine\.shut({p: _net(x)/                (lambda *a: None)({p: _net(x)/' app/api/backup.py
+          else sed -i 's/            hold = on and (/            hold = False and (/' app/users.py; fi
+          git diff --stat; [ "$(git diff --numstat | awk '{print $1}')" = 1 ]
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables ufw >/dev/null
+          sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall 2>/dev/null || {
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null
+            sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall
+          }
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage"); docker cp "$id:/out/." "$RUNNER_TEMP/bin/"; docker rm "$id" >/dev/null
+          done
+      - name: The packet tests
+        run: |
+          if [ "${{ matrix.mode }}" = host ]; then sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/host_e2e.py >/tmp/o 2>&1 || true
+          else sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/container_e2e.py router >/tmp/o 2>&1 || true; fi
+          grep -E "новое устройство|другой протокол устройства|восстановление копии, клиент|Traceback|FAIL|passed" /tmp/o | cut -c1-600
