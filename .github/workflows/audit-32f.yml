@@ -106,8 +106,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {ow: "25.12.7", mode: container}
-          - {ow: "24.10.8", mode: host}
+          - {ow: "25.12.7", mode: host}
+          - {ow: "24.10.8", mode: container}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     name: owrt ${{ matrix.ow }}

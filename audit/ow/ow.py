@@ -92,6 +92,11 @@ def prepare():
     print(ow("ntpd -q -n -p 0.openwrt.pool.ntp.org 2>&1 | tail -1; date", check=False))
     # пакеты — так, как их ставит человек: скриптом, который называет документация Amnezia
     print(ow("wget -q -O /tmp/i.sh https://raw.githubusercontent.com/Slava-Shchipunov/awg-openwrt/refs/heads/master/amneziawg-install.sh && sh /tmp/i.sh -n -e 2>&1 | tail -25", timeout=400))
+    if "awg" not in ow("command -v awg", check=False):
+        r = sh("curl", "-s", f"https://api.github.com/repos/Slava-Shchipunov/awg-openwrt/releases/tags/v{VER}", check=False).stdout
+        print("packages of the release:", [x for x in re.findall(r'"name": *"([^"]+)"', r) if "x86" in x], r[:200] if "x86" not in r else "")
+        print(ow("ubus call system board | grep -E 'target|arch|version'; opkg print-architecture", check=False))
+        raise RuntimeError("no AmneziaWG packages for this release")
     print(ow("awg --version; modprobe amneziawg; cat /sys/module/amneziawg/version 2>/dev/null; true"))
     print(ow("(command -v apk >/dev/null && apk add luci-proto-wireguard || opkg install luci-proto-wireguard) 2>&1 | tail -5; wg --version", timeout=300, check=False))
     ow("/etc/init.d/rpcd restart; /etc/init.d/uhttpd restart; (sleep 1; /etc/init.d/network restart) >/dev/null 2>&1 &")
@@ -133,9 +138,9 @@ def one(p):
     got = till(lambda: hs(p) is not None, 60)
     seen = till(lambda: live(key), 30)
     res(got is not None and seen is not None, f"{p}: the port is open (one firewall rule) — the server connects by itself", f"{got}s, the panel shows it {seen}s later")
-    gw = re.search(r"^Address *= *(\d+\.\d+\.\d+)\.", c, re.M).group(1) + ".1"
-    ping = ow(f"ping -c 3 -W 2 {gw} | tail -2", check=False)
-    res(" 0% packet loss" in ping, f"{p}: the router sees the server inside the tunnel", " ".join(ping.split())[-120:])
+    # один сайт — в туннель: чей адрес он увидел
+    a = ow(f"ip route add {dv.RIP}/32 dev {IF[p]}; for i in 1 2 3 4 5 6; do wget -q -T 5 -O - 'http://{dv.RIP}/ow%7Ct%7C1' && break; sleep 2; done; ip route del {dv.RIP}/32 dev {IF[p]}", check=False)
+    res(name(a.strip()) == "E1", f"{p}: the router goes to a site through the tunnel — by the client's exit", name(a.strip()))
     return key
 
 
