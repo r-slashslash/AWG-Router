@@ -81,7 +81,7 @@ def fw(p):
 
 def prepare():
     say("booted in", boot())
-    print(ow(". /etc/openwrt_release; echo $DISTRIB_DESCRIPTION; uname -r; ip -br a"))
+    print(ow(". /etc/openwrt_release; echo $DISTRIB_DESCRIPTION; uname -r; ip -o addr"))
     ow(f"uci set network.wan.proto=static; uci set network.wan.ipaddr={WAN}; uci set network.wan.netmask=255.255.255.0; uci set network.wan.gateway=203.0.113.1; "
        "uci -q delete network.wan.dns; uci add_list network.wan.dns=1.1.1.1; uci add_list network.wan.dns=8.8.8.8; uci -q delete network.wan6; uci commit network; "
        "(sleep 1; /etc/init.d/network restart) >/dev/null 2>&1 &")
@@ -123,7 +123,7 @@ def one(p):
     show = ow(f"uci show network.{IF[p]}; uci show network | grep {PROTO[p]}_{IF[p]}", check=False)
     print(re.sub(r"(key(?:'?)=)'[^']*'", r"\1'…'", show))
     ow(f"ifup {IF[p]}", check=False)
-    up = till(lambda: IF[p] in ow("ip -br l", check=False), 30)
+    up = till(lambda: IF[p] in ow("ip -o link", check=False), 30)
     lp = ow(f"{'awg' if p == 'awg' else 'wg'} show {IF[p]} listen-port", check=False).strip()
     res(up is not None and lp == str(PORT[p]), f"{p}: the interface is up and listens on the port of the config", f"port {lp}")
     # порт у роутера закрыт (как из коробки): сервер не дозванивается, панель это говорит
