@@ -570,6 +570,16 @@ button.dev-line:hover, label.dev-line:hover { background: var(--surface-2); }
 .dev-new { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
 .dev-new input { flex: 1 1 0; min-width: 0; }
 .dev-new select { flex: none; width: auto; }
+.dev-new + div > .hint { margin: -2px 0 12px; color: var(--muted); font-size: .82rem; font-weight: 500; }
+/* выключенный протокол: «Включить …» под его выбором, «Сервер … выключен» в «Подключении» */
+.proto-off .check { margin: 6px 0 0; }
+.srv-off { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+#c-dial-row:not(:empty) { border-top: 1px solid var(--rule); margin-top: 14px; padding: 14px 0 2px; }
+#n-dial-row:not(:empty) { border-top: 1px solid var(--rule); padding-top: 14px; }
+#c-dial-row > .field-warn { margin: -4px 0 10px; }
+.dial-state { margin: -4px 0 12px; }
+.dial-state:empty { margin: 0; }
+.dial-state .dot { margin-inline-end: 6px; }
 .dev-pick { margin: 10px 0 14px; max-height: 46vh; overflow-y: auto; }
 .dev-pick input { width: 18px; height: 18px; flex: none; margin: 0; accent-color: var(--primary); }
 /* «Правила клиентов»: выходы своей балансировки клиента — нажатие открывает его окно */

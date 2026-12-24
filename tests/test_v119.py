@@ -144,7 +144,7 @@ class SyncShapingTest(unittest.TestCase):
             _tc_batch = eng_mod.Engine._tc_batch
             _ifb_source = eng_mod.Engine._ifb_source
             _clear_shaping = eng_mod.Engine._clear_shaping
-            shaping_plan = eng_mod.Engine.shaping_plan
+            shaping_plan, led = eng_mod.Engine.shaping_plan, eng_mod.Engine.led
 
             def _links(self, t):
                 return set(t.links)

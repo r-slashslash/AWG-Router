@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import http.client
@@ -80,6 +81,15 @@ NAME_MAX = 60
 class UserError(MsgError):
     pass
 
+
+# столько «Добавить клиента» ждёт сервер, который поднимается (этап 3.2, часть 4): как шапка и вкладка «Сервер» — до 20 с «запускается», потом «не
+# работает» (engine/server.PROBLEM_AFTER); 10 с на занятом сервере с одним ядром не хватало (тестовый VPS, режим хоста — 13)
+UP_SECS = 20.0
+ON_SECS = 45.0              # …и протокол, включённый вместе с клиентом: контейнер или служба, интерфейс, правила (там же — до 25)
+FAIL_SECS = 5.0             # причина известна и не проходит — дальше не ждать
+SERVER_DOWN = {"awg": "srv.no_awg", "wg": "srv.no_wg", "socks": "srv.no_socks"}
+# порт сервера занят другой программой — слова Docker (28 и новее, с docker-proxy, из своего списка портов)
+BUSY_AT = re.compile(r":(\d{1,5})(?:/udp)?(?:: bind)?(?: failed)?: (?:address already in use|port is already allocated)")
 
 TUNNEL_NAME = re.compile(r"[A-Za-z0-9_=+.-]{1,15}")
 
@@ -281,9 +291,9 @@ class ServerManager:
         if not t or not t.exists:
             raise UserError(Msg("srv.no_server"))
         if proto != "awg":
-            w = self._proto_server(proto)
+            w = self._proto_server(proto) or self._make_off(t, proto)
             if w is None:
-                raise UserError(Msg("srv.no_socks" if proto == "socks" else "srv.no_wg"))
+                raise UserError(Msg(SERVER_DOWN[proto]))
             return w
         return self._alive(server_of(t))
 
@@ -309,15 +319,137 @@ class ServerManager:
         """Сервер протокола, кроме AmneziaWG, которому сейчас можно писать клиентов: WireGuard — работающий; SOCKS5 —
         работающий вход или, пока он включён (подсеть известна: t.socks_net), его файлы на диске (t.socks_files) — и когда
         контейнер перезапускается: пользователи — это файл панели, а программа прочтёт его при запуске (как список
-        пользователей для правил, урок Ц1-02). Выключен — None."""
+        пользователей для правил, урок Ц1-02). Выключен — его файлы (_off); включён, а не работает WireGuard, или файлов
+        нет — None."""
         t = self.e.target
         s = server_of(t, proto)
         if s is not None:
             return self._alive(s)
         if proto == "socks" and isinstance(getattr(t, "socks_net", None), str) and t.socks_net:
             f = getattr(t, "socks_files", None)
-            s = f if isinstance(f, system.Target) else None
-        return s
+            return f if isinstance(f, system.Target) else None
+        return self._off(t, proto)
+
+    @staticmethod
+    def _off(t, proto: str) -> system.Target | None:
+        """Файлы выключенного WireGuard или SOCKS5 (Engine._off_server; этап 3.2, часть 4) — как AwgOff у AmneziaWG; включён — None."""
+        f = off.get(proto) if isinstance(off := getattr(t, "off", None), dict) else None
+        return f if isinstance(f, system.Target) else None
+
+    def _make_off(self, t, proto: str) -> system.Target | None:
+        """Клиента добавляют выключенному протоколу, у чьего сервера ещё нет файлов, — это SOCKS5 обновившихся с 1.26.0, которые его ни
+        разу не включали («записи нет»): выключен теперь записью, и файлы делаются сразу, как у новой установки (Engine._off_files) —
+        конфиг выдаётся и до включения."""
+        if getattr(t, "kind", None) not in ("router", "host") or protos.is_on(self.e.store.snapshot(), proto):
+            return None
+
+        def off(s):
+            protos.edit(s, proto)[protos.switch_key(proto)] = False
+        self.e.store.mutate(off)
+        self.e._off_files(proto, t, self.e.store.snapshot())
+        self.e._off_server(proto, t)
+        return self._off(t, proto)
+
+    # ------------------------------------------- «Добавить клиента» и сервер, который ещё не работает (этап 3.2, часть 4)
+    def _up(self, proto: str) -> bool:
+        """Можно ли сейчас записать клиента серверу: работает — или выключен (клиент ляжет в файл). Включён, а интерфейса ещё нет, — нет."""
+        t = self.e.target
+        if config.DRY_RUN or not isinstance(t, system.Target) or not t.exists:
+            return True                             # цели нет — скажет само добавление
+        s = self._alive(server_of(t)) if proto == "awg" else self._proto_server(proto)
+        on = self.e.store.peek(lambda st: protos.is_on(st, proto))
+        if s is None or s.kind == "off":
+            # включён, а цель прохода ещё «выключен» (режим хоста: службу проход только запускает) — клиент лёг бы в файл, который служба уже
+            # прочитала, и сервер его не знал бы. Остановленный руками, упавший и пропавший — файлы: ждать некого
+            return not on or s is not None and bool(s.hand or s.missing or s.down is not None)
+        if s.kind == "files":
+            return True
+        try:
+            return s.is_up()
+        except (system.SysError, OSError, subprocess.TimeoutExpired):
+            return False                            # контейнер как раз перезапускается
+
+    def wait_up(self, ps, secs: float | None = None) -> None:
+        """Сервер ещё поднимается (первые секунды после включения или перезапуска) — подождать его: раньше `awg syncconf` отказывал, всё
+        возвращалось назад, а человек видел техническую строку. Не дождались — отказ словами. Звать без замка движка: сервер поднимает
+        проход."""
+        till = time.monotonic() + (UP_SECS if secs is None else secs)
+        for p in ps:
+            while not self._up(p):
+                if time.monotonic() >= till:
+                    raise UserError(Msg(SERVER_DOWN[p]))
+                time.sleep(0.2)
+
+    @contextlib.contextmanager
+    def locked_up(self, ps):
+        """Замок движка — в миг, когда серверы ps готовы принять клиента. Между «готов» и замком успевает целый проход, и сервер, который он
+        видел ещё не запущенным, снова «не готов» (тестовый VPS: отказ через 4 с после включения WireGuard) — отпустить и ждать дальше, в
+        тот же срок."""
+        till = time.monotonic() + UP_SECS
+        while True:
+            self.wait_up(ps, max(0.0, till - time.monotonic()))
+            self.e.lock.acquire()
+            if all(self._up(p) for p in ps) or time.monotonic() >= till:
+                break
+            self.e.lock.release()
+            time.sleep(0.2)
+        try:
+            yield
+        finally:
+            self.e.lock.release()
+
+    def _switch(self, proto: str, on: bool) -> None:
+        """Выключатель протокола — тот же, что на вкладке «Сервер»."""
+        if proto == "awg":
+            self.update_server({"awg_on": on})
+        else:
+            {"wg": self.update_wg, "socks": self.update_socks}[proto]({"on": on})
+
+    def _why_down(self, proto: str, since: float) -> Msg | None:
+        """Почему сервер не включился — словами события, которым об этом сказал проход. Занятый порт — нашими словами: Docker говорит
+        об этом тремя строками с «HTTP 500» и «networking»."""
+        for ev in reversed(self.e.events):
+            if ev["t"] < since:
+                break
+            if ev["level"] == "error" and (m := ev["msg"]).key.startswith(f"ev.{proto}_"):
+                port = BUSY_AT.search(str(m.p.get("error") or "")) if proto != "socks" else None
+                return Msg(m.key, **{**m.p, "error": Msg("srv.port_busy", port=int(port[1]))}) if port else m
+        s = server_of(self.e.target) if proto == "awg" and self.e.target else None
+        return s.off_msg() if isinstance(s, system.AwgOff) and s.down is not None else None
+
+    def _wait_on(self, proto: str, since: float) -> None:
+        """Включённый протокол работает: так говорит проход (Engine.servers), интерфейс на месте, а порт прокси — у программы входа.
+        Причина известна и не проходит FAIL_SECS — ждать до конца срока незачем."""
+        till, bad = time.monotonic() + ON_SECS, None
+        while not ((self.e.servers or {}).get(proto) == "on" and self._up(proto)
+                   and (proto != "socks" or config.DRY_RUN or self.e.socks_open())):
+            now, why = time.monotonic(), self._why_down(proto, since)
+            bad = (bad or now) if why else None
+            if now >= till or bad and now - bad >= FAIL_SECS:
+                raise UserError(why or Msg(SERVER_DOWN[proto]))
+            time.sleep(0.2)
+
+    def with_on(self, ps, fn):
+        """Включить выключенные протоколы ps и сделать fn() — одним делом: «Добавить клиента», «+ Добавить устройство» и другой протокол
+        устройства с галочкой «Включить …». Сначала серверы, потом клиент: он появляется у работающего сервера тем же путём, что всегда, — и
+        так же не ходит никуда раньше правил со своим адресом. Не включился — выключен снова, и fn не звали (клиента нет); отказал fn —
+        выключается обратно то, что включили здесь: порт без клиента открытым не остаётся. Звать без замка движка."""
+        turned = []
+        try:
+            for p in ps:
+                if not protos.is_on(self.e.store.snapshot(), p):
+                    since = time.time()
+                    turned.append(p)
+                    self._switch(p, True)
+                    self._wait_on(p, since)
+            return fn()
+        except Exception:
+            for p in reversed(turned):
+                try:
+                    self._switch(p, False)
+                except Exception as e:  # noqa: BLE001 — не выключился: об этом скажет проход (ev.*_off_failed)
+                    log.warning("%s is not switched back off: %s", protos.TITLE[p], e)
+            raise
 
     def _servers(self) -> list[system.Target]:
         """Серверы всех протоколов, где сейчас записаны клиенты, — в порядке protos.PROTOS (AmneziaWG — первым)."""
@@ -480,6 +612,13 @@ class ServerManager:
                 out += self._list_one(sf, names, "socks", live_from=None)
             except Exception as e:  # noqa: BLE001
                 log.warning("SOCKS5 users: %s", e)
+        # выключенные WireGuard и SOCKS5 — из их файлов, с отметкой srv_off (правилам их не показывать: Engine.led; этап 3.2, часть 4)
+        for p in protos.PROTOS:
+            if (off := self._off(t, p)) is not None:
+                try:
+                    out += [{**c, "srv_off": True} for c in self._list_one(off, names, p, live_from=None)]
+                except Exception as e:  # noqa: BLE001
+                    log.warning("%s (off) clients: %s", protos.TITLE[p], e)
         return out
 
     def _list_one(self, srv: system.Target, names: bool, proto: str, live_from=False) -> list[dict]:
@@ -623,7 +762,8 @@ class ServerManager:
             if d["proto"] not in protos.PROTOS:
                 raise UserError(Msg("err.bad_value"))
         from . import socksbox
-        with self.e.lock:
+        # из change_proto — уже под замком, он дождался сам
+        with self.e.lock if swap else self.locked_up(list(dict.fromkeys(d["proto"] for d in devs))):
             st = self.e.store.snapshot()
             was = {c["public_key"]: c for c in getattr(self.e, "clients", None) or ()}
             mine = groups.members(st, groups.of(st, to)) if to else []
@@ -933,7 +1073,7 @@ class ServerManager:
             if lost := [pk for pk in pks if pk not in have]:
                 for p in protos.PROTOS:
                     if p != "awg" and self._proto_server(p) is None:
-                        raise UserError(Msg("srv.no_socks" if p == "socks" else "srv.no_wg"))
+                        raise UserError(Msg(SERVER_DOWN[p]))
             for pk in pks:
                 self._delete(pk, quiet=True, there=pk not in lost)
             self.e.event("info", Msg("ev.user_deleted", name=title))
@@ -1044,7 +1184,7 @@ class ServerManager:
         прежний ключ перестаёт работать. Место в списке, название, выход, правила, срок, лимит, посчитанный трафик и личная ссылка — те
         же. Новое — раньше, чем уходит прежнее: сервер отказал — всё как было; прежнее не удалилось — нового нет. Маскировка и входящий
         адрес у протоколов свои — как у всех. → новый ключ."""
-        with self.e.lock:
+        with self.locked_up([proto]):
             c = next((c for c in self.e.clients if c["public_key"] == pk), None)
             if c is None:
                 raise UserError(Msg("err.not_found"))

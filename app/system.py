@@ -127,7 +127,10 @@ def _docker_error(method: str, path: str, status: int, body: bytes) -> str:
 
 
 def docker_api(method: str, path: str, timeout: int = 10, body: dict | bytes | None = None):
-    """Запрос к Docker. body: dict — JSON, bytes — архив tar (PUT …/archive)."""
+    """Запрос к Docker. body: dict — JSON, bytes — архив tar (PUT …/archive). Любой запуск контейнера — сперва с проверкой его сети
+    (_net_back)."""
+    if method == "POST" and path.endswith("/start"):
+        _net_back(path[:-len("/start")])
     conn = _UnixHTTP(config.DOCKER_SOCK, timeout)
     try:
         if body is None:
@@ -149,6 +152,26 @@ def docker_api(method: str, path: str, timeout: int = 10, body: dict | bytes | N
 
 def docker_get(path: str):
     return docker_api("GET", path)
+
+
+def _net_back(path: str) -> None:
+    """Перед запуском контейнера с опубликованным портом: подключён ли он к своей основной сети. Docker 29.0–29.4 (он же — пакет
+    docker.io в Ubuntu), не получив порта (занят другой программой), отрывает от неё контейнер, и следующий запуск проходит — без сети
+    и без порта: «работает», а подключиться нельзя, и сам Docker этого не исправляет никогда (тестовый VPS, этап 3.2, часть 4; опыт
+    на шести версиях). Не вышло — запуск идёт как есть."""
+    try:
+        info = docker_get(path + "/json") or {}
+        hc = info.get("HostConfig") or {}
+        net = hc.get("NetworkMode") or "default"
+        net = "bridge" if net == "default" else net
+        have = (info.get("NetworkSettings") or {}).get("Networks")
+        if (info.get("State") or {}).get("Running") or not hc.get("PortBindings") or not isinstance(have, dict) or net in have \
+                or net in ("host", "none") or net.startswith("container:"):
+            return
+        docker_api("POST", f"/networks/{urllib.parse.quote(net)}/connect", body={"Container": info["Id"]})
+        log.warning("container %s had lost its network %s after a refused start: connected again", (info.get("Name") or path).lstrip("/"), net)
+    except (SysError, OSError, http.client.HTTPException, ValueError, KeyError) as e:
+        log.info("%s: is its network in place: %s", path, e)
 
 
 def docker_events(fn) -> None:
@@ -529,6 +552,7 @@ class HostTarget(Target):
         self.socks: Target | None = None
         self.socks_net: str | None = None
         self.socks_files: Target | None = None
+        self.off: dict[str, Target] = {}        # выключенные WireGuard и SOCKS5 — их файлы (Engine._off_server; этап 3.2, часть 4)
         # режим хоста (этап 2.4, часть 3в2): адреса «кабеля» входа SOCKS5 к хосту этого прохода (socksbox.cable_layout) —
         # адрес хоста в нём слушают DNS на сервере и посредник, через него страж ведёт пользователей
         self.socks_lay: dict | None = None
@@ -757,6 +781,14 @@ class WgFiles(Target):
     def dump(self) -> dict:
         raise SysError("WireGuard: files only, no running server")
 
+    def sync(self, sc: awgserver.ServerConf) -> None:
+        """Сервер выключен (этап 3.2, часть 4): клиента записали в файл — включённый прочитает его при запуске."""
+
+    def ns(self, cmd, **kw):
+        raise SysError("WireGuard: files only, no running server")
+
+    native = ns
+
 
 class SocksFiles(Target):
     """Файлы входа SOCKS5 в его папке на хосте (socksbox.host_dir; этап 2.4, часть 3б): файл панели (подсеть, порт,
@@ -777,6 +809,11 @@ class SocksFiles(Target):
 
     def dump(self) -> dict:
         return {}                                   # живых данных VPN у прокси нет (онлайн — stats программы, часть 4)
+
+    def ns(self, cmd, **kw):
+        raise SysError("SOCKS5: files only, no running server")
+
+    native = ns
 
     def sync(self, sc: awgserver.ServerConf) -> None:
         """Пользователи — программе сразу (этап 2.4, часть 3б2): файл её настроек и reload (socksbox.apply_users). Контейнер
@@ -1678,6 +1715,7 @@ class RouterTarget(Target):
         self.socks: Target | None = None
         self.socks_net: str | None = None
         self.socks_files: Target | None = None
+        self.off: dict[str, Target] = {}        # выключенные WireGuard и SOCKS5 — их файлы (Engine._off_server; этап 3.2, часть 4)
 
     @property
     def server(self) -> Target:

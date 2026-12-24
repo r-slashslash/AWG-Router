@@ -140,7 +140,7 @@ def _state_view() -> dict:
         pol = engine.policy_for(st, c["public_key"])
         out = engine.default_out(st, c["public_key"], pol)
         rows.append({
-            **c,
+            **{k: v for k, v in c.items() if k != "srv_off"},   # выключен ли сервер, браузер видит по protos_on — у всех протоколов
             "traffic": groups.device_view(st, engine.traffic, c["public_key"]),
             # новое устройство ждёт правил с его адресом (доли секунды — users.add_devices): оно не «отключено»
             **({"wait": True} if (st.get("devices") or {}).get(c["public_key"], {}).get("wait") else {}),

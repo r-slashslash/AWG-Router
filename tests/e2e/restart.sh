@@ -88,7 +88,7 @@ op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiej
 def call(m, p, body=None):
     r = urllib.request.Request(base + p, method=m, headers={"Content-Type": "application/json"},
                                data=json.dumps(body).encode() if body is not None else None)
-    return json.loads(op.open(r, timeout=30).read() or b"{}")
+    return json.loads(op.open(r, timeout=90).read() or b"{}")
 call("POST", "login", {"password": "$(envget PANEL_PASSWORD)"})
 m, p, b = sys.argv[1:4]
 print(json.dumps(call(m, p, json.loads(b) if b else None)))
@@ -291,7 +291,16 @@ else bad "SOCKS5, off, has no port or subnet after a new install"; fi
   && bad "the SOCKS5 port $socks_port listens while it is off" || ok "nothing listens on the SOCKS5 port"
 [ -n "$wg_port" ] && [ "$wg_port" != "$socks_port" ] && [ "$wg_port" != "$awg_port" ] && [ "$socks_port" != "$awg_port" ] \
   && ok "three different ports" || bad "the ports of the servers are not all different ($awg_port, $wg_port, $socks_port)"
-api PUT server '{"awg_on": true, "wg": {"on": true}}' >/dev/null || die "could not switch AmneziaWG and WireGuard on"
+# клиент — к выключенному протоколу (этап 3.2, часть 4): без «Включить …» конфиг выдаётся, а протокол как был; с ней включение и клиент —
+# одним запросом, и ответ приходит, когда сервер уже работает
+urlq() { python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"; }
+early=$(api POST users '{"name":"e2e-early","proto":"wg"}' | jq_py 'd["public_key"]') || die "could not add a client to WireGuard, which is off"
+[ "$(api GET "users/$(urlq "$early")/config" | jq_py '":'"$wg_port"'\n" in d["conf"] + "\n"')" = True ] \
+  && ok "a client added to WireGuard, which is off, has his config already" || bad "no config for a client of WireGuard, which is off"
+[ "$(api GET server | jq_py '(d.get("wg") or {}).get("on")')" = False ] && ok "and WireGuard is still off" || bad "adding a client switched WireGuard on"
+first=$(api POST users '{"name":"e2e-first","turn_on":["awg"]}' | jq_py 'd["public_key"]') || die "could not add a client together with switching AmneziaWG on"
+awg_up && ok "«Turn AmneziaWG on» with the first client: the answer comes when the server runs" || bad "AmneziaWG does not run after «Turn AmneziaWG on» with a client"
+api PUT server '{"wg": {"on": true}}' >/dev/null || die "could not switch WireGuard on"
 t=$(wait_for 90 awg_up) && ok "switched on in the panel: AmneziaWG is up (${t}s)" || die "AmneziaWG did not come up after switching it on"
 if [ "$MODE" = container ]; then
   [ "$(docker container inspect -f '{{.HostConfig.RestartPolicy.Name}}' amnezia-awg2 2>/dev/null)" = always ] \
@@ -304,6 +313,12 @@ fi
 wg_now=$(api GET server | jq_py '(d.get("wg") or {}).get("port") or ""')
 [ -n "$wg_port" ] && [ "$wg_now" = "$wg_port" ] && ok "WireGuard switched on on the port it had while off ($wg_port)" \
   || bad "WireGuard's port changed when it was switched on ($wg_port → $wg_now)"
+early_in() { # клиент, добавленный до включения, — у работающего сервера WireGuard
+  if [ "$MODE" = container ]; then docker exec awg-router-wg sh -c 'wg show awgw0 peers 2>/dev/null || awg show awgw0 peers'
+  else /usr/local/lib/awg-router/bin/wg show awgw0 peers 2>/dev/null || awg show awgw0 peers; fi 2>/dev/null | grep -xF "$early" >/dev/null
+}
+t=$(wait_for 60 early_in) && ok "the client added while WireGuard was off is on its server now (${t}s)" || bad "WireGuard does not know the client added while it was off"
+for k in "$early" "$first"; do api DELETE "users/$(urlq "$k")" >/dev/null || bad "could not delete a client"; done
 
 step "Panel and an exit without a connection (fallback: block)"
 wait_panel || die "the panel does not see the AmneziaWG server"

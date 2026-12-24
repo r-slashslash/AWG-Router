@@ -578,8 +578,10 @@ class TunnelsMixin:
             if r and alive and f and now - r.started >= FLAP_SECS:
                 self._up_fail.pop(uid, None)            # туннель держится — счёт неудач сначала
                 f = None
-            if r and pc.kind == "awg" and r.engine != how and alive:
-                self._stop_up(uid)                      # выбрали другой движок — перезапуск на нём
+            if r and pc.kind == "awg" and r.engine != how and alive and uid not in waits:
+                # выбрали другой движок — перезапуск на нём. Сервер AmneziaWG как раз включают или перезапускают (waits) — движок ещё не
+                # известен: живой туннель работает дальше, иначе его клиенты сидели бы без связи дважды (тестовый VPS: 6–30 с)
+                self._stop_up(uid)
                 r = None
             if r and (r.conf_hash != h or not alive):
                 if not alive:
@@ -1121,7 +1123,7 @@ class TunnelsMixin:
     def _own_traffic(self) -> set[str]:
         """Клиенты без счётчика VPN — пользователи SOCKS5 (решения Ч, Ч3б.07): их итоги, лимиты и «90 %» — из таблиц учёта и
         посредника (Traffic._add_out), а не из `awg show`."""
-        return {c["public_key"] for c in self.clients if c.get("proto") == "socks"}
+        return {c["public_key"] for c in self.led if c.get("proto") == "socks"}
 
     def _account(self, t: system.Target, st: dict) -> None:
         """Счётчики таблицы учёта → traffic. Ошибка здесь не мешает маршрутизации:
@@ -1163,7 +1165,7 @@ class TunnelsMixin:
             if ifn.startswith(pfx) and ifn[len(pfx):].isdigit():
                 return by_num.get(int(ifn[len(pfx):]))   # выход удалён — не считаем
             return "direct"
-        pk_of = {c["ip"]: c["public_key"] for c in self.clients if c.get("ip")}
+        pk_of = {c["ip"]: c["public_key"] for c in self.led if c.get("ip")}
         self.traffic.update_outs(counters, out_of, pk_of, fresh=fresh, now=now, own=self._own_traffic(), lost=self._lost["outs"])
 
     def _acct_sox(self, t: system.Target, data: dict, now: float) -> None:
@@ -1188,7 +1190,7 @@ class TunnelsMixin:
         берутся из настроек сейчас: после перестановки правил открытые соединения ещё со старым номером — их остаток
         уйдёт в правило, которое теперь на этом месте."""
         cache: dict[str, tuple | None] = {}
-        pk_of = {c["ip"]: c["public_key"] for c in self.clients if c.get("ip")}
+        pk_of = {c["ip"]: c["public_key"] for c in self.led if c.get("ip")}
 
         def of(ip: str, slot: int):
             if ip not in cache:
@@ -1210,7 +1212,7 @@ class TunnelsMixin:
         """Номера правил, которые сейчас могут стоять в метках: от 0 до наибольшего числа правил у клиента и «По
         умолчанию» (строки таблицы awgr_racct)."""
         n = max([len(self.policy_for(st, "@" + p)["rules"]) for p in protos.PROTOS]
-                + [len(self.policy_for(st, c["public_key"])["rules"]) for c in self.clients if c.get("ip")])
+                + [len(self.policy_for(st, c["public_key"])["rules"]) for c in self.led if c.get("ip")])
         return [*range(min(n, config.RULE_DEFAULT_SLOT)), config.RULE_DEFAULT_SLOT]
 
     def _account_rules(self, t: system.Target, st: dict) -> None:
@@ -1251,7 +1253,7 @@ class TunnelsMixin:
                 counters = {}
                 self._lost["rules"].clear()
         self.racct_state = "ok"
-        pk_of = {c["ip"]: c["public_key"] for c in self.clients if c.get("ip")}
+        pk_of = {c["ip"]: c["public_key"] for c in self.led if c.get("ip")}
         self.traffic.update_rules(counters, self.rule_keys(st), pk_of, fresh=fresh, now=now, own=self._own_traffic(), lost=self._lost["rules"])
 
     @staticmethod

@@ -348,7 +348,7 @@ class ManyConnectionsTest(unittest.TestCase):
         self.addCleanup(self.b.close)
         self.addCleanup(lambda: [ex.sessions.clear() for ex in self.b.prog.exits.values()])
         self.ips = [f"10.8.0.{i + 2}" for i in range(250)]
-        e = self.e = type("E", (sox.SoxMixin,), {})()
+        e = self.e = type("E", (sox.SoxMixin,), {"led": Engine.led})()
         e.sox, e.rt, e.clients = types.SimpleNamespace(), {}, [{"ip": ip} for ip in self.ips]
         self.t = mock.Mock()
         for p in (mock.patch.object(config, "DRY_RUN", False), mock.patch.object(sox, "SOX_CTL", self.b.ctl)):

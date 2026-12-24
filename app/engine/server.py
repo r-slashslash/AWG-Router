@@ -501,6 +501,26 @@ class ServerMixin:
             self.event("info", Msg("ev.wg_created" if proto == "wg" else "ev.socks_created", port=sc.port,
                                    net=str(sc.network.network) if sc.network else "?"))
 
+    def _off_server(self, proto: str, t: system.Target) -> None:
+        """Выключенный WireGuard или SOCKS5 — его файлы (t.off; этап 3.2, часть 4), как у выключенного AmneziaWG (system.AwgOff): его клиенты
+        видны в списке, конфиг им выдаётся, их добавляют, правят и удаляют, срок и лимит их отключают — всё на диске, включённый сервер
+        прочтёт. В правила, DNS, учёт и очереди они не попадают (Engine.led): подсети выключенного в правилах нет."""
+        from .. import socksbox, wginput
+        if not isinstance(getattr(t, "off", None), dict):
+            return
+        mod, known = wginput if proto == "wg" else socksbox, self.__dict__.setdefault("_off_hd", {})
+        hd = known.get(proto) or mod.host_dir()         # папка установки — вопрос Docker: один раз, а не каждый проход
+        if hd:
+            known[proto] = hd
+            if mod.read_conf(hd) is not None:
+                t.off[proto] = mod.files(hd)
+
+    def _on_server(self, proto: str, t: system.Target) -> None:
+        """Протокол включён: файлов «выключенного» у цели больше нет — и там, где включили между проходами (users.update_wg)."""
+        self.__dict__.setdefault("_off_seen", set()).discard(proto)
+        if isinstance(getattr(t, "off", None), dict):
+            t.off.pop(proto, None)
+
     def _sync_wg_input(self, t: system.Target, st: dict) -> None:
         """Вход WireGuard (этап 2.2, С21): его создаёт и ведёт панель — только когда маршрутизатор работает (этот проход
         его нашёл). Конфиг и файл стража — до контейнера, контейнер — к связи до запуска (wginput.ensure). Цель прохода
@@ -532,8 +552,9 @@ class ServerMixin:
             except Exception as e:  # noqa: BLE001 — остановить не вышло: его подсети и так нет в правилах маршрутизатора
                 self._wg_not_off(e)
             self._off_files("wg", t, st)            # новая установка: его файлы — сразу, без контейнера (часть 3в)
+            self._off_server("wg", t)
             return
-        self.__dict__.setdefault("_off_seen", set()).discard("wg")
+        self._on_server("wg", t)
         hd = wginput.host_dir()
         if self._wg_clash(t, t.client_net(), hd, wginput.stop):
             return
@@ -591,14 +612,15 @@ class ServerMixin:
                 if (self._socks_host_off(t) if host else socksbox.stop()):
                     log.info("SOCKS5 input: off — %s is stopped, its port is closed", config.SOCKS_NAME)
                     self.event("info", Msg("ev.socks_off"))
-                self._socks_fail = None
+                self._socks_fail = self._socks_port_fail = None     # включат снова, а порт всё ещё занят, — сказать снова
             except Exception as e:  # noqa: BLE001 — не остановился: его подсети нет в правилах, порта ему никто не даст
                 self._socks_failed(e)
             self._socks_gone()
             self._socks_fw_off()
             self._off_files("socks", t, st)         # новая установка: его файл — сразу, без контейнера (часть 3в)
+            self._off_server("socks", t)
             return
-        self.__dict__.setdefault("_off_seen", set()).discard("socks")
+        self._on_server("socks", t)
         hd = socksbox.host_dir()
         if host:
             awg_net = system._client_net(system.server_of(t))
@@ -1101,6 +1123,13 @@ class ServerMixin:
             self._socks_spare = (port, time.monotonic(), want, tuple(p for p in extra if p in self._socks_prog_udp))
         log.info("SOCKS5 input: port %s (TCP and UDP) is handed to the program: %s", port, ans)
 
+    def socks_open(self) -> bool:
+        """Порт прокси уже у программы входа: до этого вход запущен, а подключиться к нему ещё нельзя — и занят ли порт другой программой,
+        ещё не известно (панель открывает его после контейнера, правил и стража)."""
+        from .. import socksbox
+        sc = socksbox.read_conf(socksbox.host_dir())
+        return sc is not None and sc.port in (getattr(self, "_socks_prog_udp", None) or ())
+
     def _socks_silent(self, srv: system.Target, e: Exception) -> None:
         """Программа входа не ответила. Только что запущена (падение, `docker stop`, включение, новая подсеть — Ч2а2.02) —
         ждать её следующим обычным проходом до 10 с незачем: поток дождётся ответа и разбудит проход, который отдаст ей порт.
@@ -1147,11 +1176,13 @@ class ServerMixin:
                     log.info("WireGuard server: off — %s is stopped and doesn't start by itself", system.WG_UNIT)
                     self.event("info", Msg("ev.wg_off_host"))
                 self._wg_fail = self.wg_off_fail = None
+                self._wg_retry = 0.0                    # включат снова — это новая попытка, а не повтор той, что не удалась
             except Exception as e:  # noqa: BLE001 — остановить не вышло: awgw0 и так закрыт в правилах панели
                 self._wg_not_off(e)
             self._off_files("wg", t, st)            # новая установка: его файлы — сразу, без службы (часть 3в)
+            self._off_server("wg", t)
             return
-        self.__dict__.setdefault("_off_seen", set()).discard("wg")
+        self._on_server("wg", t)
         hd = wginput.host_dir()
         if self._wg_clash(t, system._client_net(t), hd, wginput.stop_host):
             return
@@ -1312,6 +1343,7 @@ class ServerMixin:
                     self.event("error", srv.off_msg())
             self._awg_hand = srv.key if hand else None
             return
+        self._awg_retry = 0.0                   # включат снова — это новая попытка, а не повтор той, что не удалась (_awg_host_up)
         if not isinstance(srv, system.AwgOff):
             return
         try:
