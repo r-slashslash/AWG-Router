@@ -30,6 +30,7 @@ from app.engine import dns as edns  # noqa: E402
 from app.i18n import Msg  # noqa: E402
 from app.web import HTTPError  # noqa: E402
 
+import test_checks  # noqa: E402
 import test_v127_dns as td  # noqa: E402
 import test_v127_p4 as tp4  # noqa: E402
 from test_v115 import TLSUpstreams, make_cert  # noqa: E402
@@ -210,14 +211,14 @@ class SaveTest(Demo):
 
     def test_backup(self):
         self.put(client_dns=[HET + "#" + HE_IP, "9.9.9.9"])
-        b = r_backup.make_backup()
-        self.assertEqual(b["state"]["settings"]["client_dns"], ["9.9.9.9"])
-        self.put(client_dns=["1.1.1.1"])
-        with mock.patch.object(panel.engine, "refresh_lists"):
-            r_backup.restore_backup(type("R", (), {"json": lambda s, *a: {"backup": b}})())
-        self.assertEqual(panel.store.snapshot()["settings"]["client_dns"], [HET + "#" + HE_IP, "9.9.9.9"])
+        self.assertEqual(r_backup.make_backup()["state"]["settings"]["client_dns"], ["9.9.9.9"])
+        st = test_checks.base()                     # своё состояние: в общем демо другие тесты оставляют списки
+        st["settings"].update(panel_dns=True, client_dns=[HET + "#" + HE_IP, "9.9.9.9"])
+        b = store.to_disk(st)
+        self.assertEqual(b["settings"]["client_dns"], ["9.9.9.9"])
+        self.assertEqual(r_backup.clean_backup_state(b)["settings"]["client_dns"], [HET + "#" + HE_IP, "9.9.9.9"])
         # копию правили руками: записи с именем без «DNS на сервере» — отказ, как при сохранении
-        st = store.from_disk(copy.deepcopy(b["state"]))
+        st = test_checks.base()
         st["settings"].update(client_dns=[HET], panel_dns=False)
         with self.assertRaises(HTTPError) as cm:
             r_backup.clean_backup_state(st)
@@ -561,6 +562,19 @@ class TimesTest(unittest.TestCase):
         self.assertFalse(p.stats["errors"])
         self.assertEqual(p.direct_fail_at, 0)
 
+    def test_one_lost_packet_is_not_silence(self):
+        net = Net()
+        net.lost = {"9.9.9.9": {"."}}                           # первый пакет UDP потерялся
+        p = proxy(net, upstreams=["9.9.9.9"], encrypt="plain")
+
+        async def go():
+            self.watched(p)
+            await self.tick(p)
+        run(go)
+        view = p._times_view()[0]
+        self.assertFalse(view[3])
+        self.assertIsNotNone(view[2])
+
     def test_answers_a_name_again(self):
         net = Net()
         net.mode = {"1.1.1.1": "rst"}
@@ -639,12 +653,20 @@ class ProbeTest(unittest.TestCase):
         cls.up = TLSUpstreams(cls.cert, key)
         cls.addClassCleanup(cls.up.close)
 
+    @staticmethod
+    def probe(*a, **kw):
+        async def go():
+            got = await dnsproxy.probe(*a, **kw)
+            await asyncio.sleep(0.1)                # соединения закрываются в цикле событий: иначе «ResourceWarning: unclosed»
+            return got
+        return asyncio.run(go())
+
     def test_modes_and_certificate(self):
         dot, doh = self.up.dot.server_address[1], self.up.doh.server_address[1]
-        got = asyncio.run(dnsproxy.probe(["tls://127.0.0.1"], "doh", port=dot, cafile=self.cert))
+        got = self.probe(["tls://127.0.0.1"], "doh", port=dot, cafile=self.cert)
         self.assertEqual(got, {"tls://127.0.0.1": {"mode": "dot", "enc": True, "cert": False, "plain": False}})
         named = "https://dns.example/dns-query#127.0.0.1"       # сертификат — на адрес, а имя — другое
-        got = asyncio.run(dnsproxy.probe([named, "127.0.0.1"], "doh", port=doh, cafile=self.cert))
+        got = self.probe([named, "127.0.0.1"], "doh", port=doh, cafile=self.cert)
         self.assertEqual(got[named], {"mode": "doh", "enc": False, "cert": True, "plain": False})
         self.assertEqual((got["127.0.0.1"]["enc"], got["127.0.0.1"]["cert"]), (True, False))
 

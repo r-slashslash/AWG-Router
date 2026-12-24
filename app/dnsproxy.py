@@ -1901,24 +1901,23 @@ class Proxy:
 
     async def _times_ask(self) -> None:
         """Спросить общие серверы, от которых давно нет ответа именам: контрольный запрос дважды — первый открывает соединение, время —
-        у второго. Тем же путём и способом, что имена; клиентам ни одно место не занято, ошибок и проверок не порождает."""
+        у второго; не ответил — ещё раз (один потерянный пакет — не «не отвечает»). Тем же путём и способом, что имена; ошибок и
+        проверок не порождает."""
         _TIMING.set(True)
         query, now = check_query(), time.monotonic()
         cq = parse_query(query)
 
         async def one(server: str, mark: int, tcp: bool):
+            async def once() -> bool:
+                try:
+                    return await asyncio.wait_for(self._ask(query, cq, mark, tcp, (), server), CHECK_TIMEOUT) is not None
+                except (OSError, asyncio.TimeoutError, ValueError):
+                    return False
             t = self._time(server, mark, tcp)
-            try:
-                for left in (1, 0):
-                    reply = await asyncio.wait_for(self._ask(query, cq, mark, tcp, (), server), CHECK_TIMEOUT)
-                    if reply is None:
-                        break
-                    if left:
-                        t.forget()                  # с рукопожатием — не время ответа
-                ok = reply is not None
-            except (OSError, asyncio.TimeoutError, ValueError):
-                ok = False
-            if not ok and t.ok_at < now:            # пока спрашивали, он ответил имени — на связи
+            if await once() or await once():
+                t.forget()                          # с рукопожатием — не время ответа
+                await once()
+            elif t.ok_at < now:                     # пока спрашивали, он ответил имени — на связи
                 t.fail_at = time.monotonic()
         todo = [(s, m, tcp) for s, m, tcp in self._main_ways()
                 if m is not None and now - max(self._time(s, m, tcp).ok_at, self._time(s, m, tcp).fail_at) > ASK_AFTER]
