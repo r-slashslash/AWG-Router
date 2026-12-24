@@ -601,9 +601,10 @@ class SupportLinkTest(unittest.TestCase):
 # ------------------------------------------------- слова: «контейнер AmneziaWG», без приложения AmneziaVPN (владелец 2026-12-04)
 class ContainerWordingTest(unittest.TestCase):
     """Сервер и его контейнер — «контейнер AmneziaWG» (поставленный не панелью — так и сказано), приложение AmneziaVPN не
-    упоминается; остаются только подсказки для устройства клиента (QR, ссылка vpn://, «установите приложение»)."""
+    упоминается; остаются только подсказки для устройства клиента (QR, ссылка vpn://, «установите приложение», какому приложению
+    подходит протокол — Р9, владелец 2026-12-07 06:31 и 2026-12-23 12:11)."""
 
-    PHONE_KEYS = {"cl.copy_link", "cl.qr_hint", "ex.config_hint", "share.step1", "srv.mtu_hint"}
+    PHONE_KEYS = {"cl.awg_hint", "cl.copy_link", "cl.qr_hint", "ex.config_hint", "share.step1", "srv.mtu_hint"}
 
     def test_panel_texts(self):
         import re
