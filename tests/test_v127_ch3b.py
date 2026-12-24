@@ -26,7 +26,7 @@ ROOT = os.path.join(HERE, "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, HERE)
 
-from app import awgserver, config, dnsaway, leave, movehost, selfupdate, system  # noqa: E402
+from app import awgserver, config, leave, movehost, selfupdate, system  # noqa: E402
 import test_v121f  # noqa: E402
 import test_v127_ch2 as c2  # noqa: E402
 import test_v127_p5 as p5  # noqa: E402
@@ -103,7 +103,7 @@ class InitPassTest(_InitBase):
         patch(self, mock.patch.object(e, "_others_wanted", return_value=wanted), mock.patch.object(e, "_runtime_checked", True, create=True),
               mock.patch.object(e, "_sync_wg_input", side_effect=lambda t, st: seen.append(t)),
               mock.patch.object(e, "_sync_socks_input"), mock.patch.object(system, "awg_switch_off_host", return_value=False),
-              mock.patch.object(system, "awg_off_load", return_value={}), mock.patch.object(dnsaway, "table_drop", return_value=True))
+              mock.patch.object(system, "awg_off_load", return_value={}))
         with contextlib.suppress(Exception):
             o.reconcile(t)
         return made, seen

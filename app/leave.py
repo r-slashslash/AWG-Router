@@ -204,28 +204,16 @@ def leave_host() -> int:
     return rc
 
 
-def away_drop() -> None:
-    """Откат ниже 1.27.0 в режиме хоста: DNS клиентов без панели (этап 2.4, часть 2д) — таблица на хосте (её поставила
-    остановка панели с «Вернуть всё напрямую») и файлы служб — прочь: прежняя версия их не знает и не уберёт. Режим
-    контейнера — с маршрутизатором и входом (dismantle)."""
-    from . import dnsaway, wginput
+def dns_moved() -> None:
+    """Откат ниже 1.27.0 в режиме хоста: на DNS клиентов ответит программа прежней панели — соединения DNS, начатые прежним
+    путём, прочь (Ч1б.03): клиент, который спрашивает с одного порта, шёл бы по ним и дальше. Режим контейнера — вместе со
+    стражем входа (dismantle)."""
+    from . import wginput
     try:
         t = system.HostTarget(config.AWG_IFACE or "awg0")
-        folders = [config.HOST_AWG_DIR]
-        try:
-            hd = wginput.host_dir()
-            if hd:
-                folders.append(hd)
-        except Exception:  # noqa: BLE001
-            pass
-        if not dnsaway.host_drop(t, folders):
-            print(f"Could not remove the table {dnsaway.TABLE} (nft does not answer): the DNS queries of the clients go past the "
-                  f"panel. Remove it by hand: nft delete table inet {dnsaway.TABLE}")
-        # и соединения DNS, начатые, пока таблица стояла: клиент, который спрашивает с одного порта, шёл бы по ним и дальше
-        nets = [n for n in (system._client_net(t), wginput.subnet()) if n]
-        routernet.flush_dns(t, nets)
-    except Exception as e:  # noqa: BLE001 — не мешает откату: без панели таблица разве что отдаёт DNS первому серверу
-        print(f"Could not remove the DNS of the clients without the panel: {_say(e)}")
+        routernet.flush_dns(t, [n for n in (system._client_net(t), wginput.subnet()) if n])
+    except Exception as e:  # noqa: BLE001 — не мешает откату
+        print(f"DNS connections of the clients keep their old way: {_say(e)}")
 
 
 def main(argv=None) -> int:
@@ -263,7 +251,7 @@ def main(argv=None) -> int:
             print(line)
         _awg_setting_on()
     if not a.free:
-        away_drop()
+        dns_moved()
         rev_drop()
         if config.AWG_MODE == "host":
             # режим хоста: кабель входа SOCKS5, пересылка и NAT его подсети (часть 3в2) — и когда контейнера входа уже нет

@@ -547,7 +547,6 @@ class HostServerTest(Shell):
     def server(self):
         self.touch("etc", "amnezia", "amneziawg", "awg0.conf")
         self.touch("etc", "amnezia", "amneziawg", "awgr-hold-awg0.nft")
-        self.touch("etc", "amnezia", "amneziawg", "awgr-away-awg0.nft")
         self.touch("etc", "amnezia", "amneziawg", "awgr-uninstall-stop", text="")
 
     def test_removed_for_good(self):

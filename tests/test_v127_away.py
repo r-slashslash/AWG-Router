@@ -1,13 +1,15 @@
-"""1.27.0, этап 2.4, часть 2д: DNS клиентов, когда панели нет (защита «В» владельца 2026-12-10 18:42; app/dnsaway.py).
+"""1.27.0, этап 3.2, часть 7: без панели запросов DNS клиентов нет (владелец 2026-12-23 12:13: «ничего мимо правил никогда не
+уходит»; защита «В» 2026-12-10 — ядро отдавало их первому серверу DNS без шифрования — отменена).
 
-С «DNS на сервере» в конфиге клиента — только адрес сервера в VPN (часть 2г, Chrome). Где панели нет, а клиенты работают
-дальше, там отвечать некому: «Вернуть всё напрямую» (остановка, обновление, запуск сервера или маршрутизатора без панели — оба
-режима) и сервер, оставленный удалением панели. Там запросы к адресу сервера уходят первому серверу из «Серверов DNS».
-Попутно: остановка с «Вернуть всё напрямую» стирала файл «до панели» маршрутизатора — после его перезапуска без панели клиенты
-ждали её, а не шли напрямую. Каждая защита проверена ломкой (скрипт вне репозитория)."""
+С «DNS на сервере» в конфиге клиента — только адрес сервера в VPN, отвечает программа панели. Панель остановлена с «Вернуть всё
+напрямую», обновляется, сервер или маршрутизатор запущен без неё, сервер оставлен удалением — на этом адресе не отвечает никто,
+и никакая строка правил, служба, скрипт или файл не отдаёт запрос дальше. Трафик с «Вернуть всё напрямую» идёт напрямую, как шёл:
+файл «до панели» маршрутизатора остаётся (без него после перезапуска клиенты ждали бы панель). Что имена не находятся — удаление
+говорит словами. Пакетами — test_v127_ch2.KernelPathTest, host_e2e.py, container_e2e.py."""
 import contextlib
 import io
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -23,15 +25,16 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app import config, dnsaway, leave, routernet, system, uninstall, wginput  # noqa: E402
+from app import config, leave, routernet, system, uninstall, wginput  # noqa: E402
 from app.engine import common as engine_common  # noqa: E402
 
 import test_v127_p62 as p62  # noqa: E402
 import test_v127_router as tr  # noqa: E402
 
-ROOT_NFT = os.geteuid() == 0 and shutil.which("nft") and shutil.which("unshare")
 S = "9.9.9.9"
 AWG_CONF = "[Interface]\nPrivateKey = x\nAddress = 10.8.1.1/24\nListenPort = 51820\n"
+# перенаправление куда угодно: в тексте правил без панели его не бывает
+SENT_ON = re.compile(r"\b(?:dnat|redirect|tproxy)\b|" + re.escape(S))
 
 
 def st(restore=True, dns=True, servers=(S, "1.1.1.1")):
@@ -50,67 +53,25 @@ def read(path):
         return f.read()
 
 
-# ------------------------------------------------------------------------- таблица и строка
-class RulesetTest(unittest.TestCase):
-    def test_server_only_with_dns_on_the_server(self):
-        self.assertIsNone(dnsaway.server(st(dns=False)))
-        self.assertEqual(dnsaway.server(st()), S)                           # первый из «Серверов DNS»
-        self.assertEqual(dnsaway.server(st(servers=())), "1.1.1.1")         # пусто — те, что панель пишет по умолчанию
+class NothingSentOn(unittest.TestCase):
+    def silent(self, text, where=""):
+        self.assertIsNone(SENT_ON.search(text or ""), (where, text))
 
-    def test_text(self):
-        text = dnsaway.ruleset(["awg0", "awgw0"], ["10.8.2.1", "10.8.1.1"], S)
-        self.assertTrue(text.startswith(f"table inet {dnsaway.TABLE}\ndelete table inet {dnsaway.TABLE}\n"))
-        self.assertIn("type nat hook prerouting priority dstnat + 10;", text)   # после перехвата панели и стража
-        self.assertIn('iifname { "awg0", "awgw0" } ip daddr { 10.8.1.1, 10.8.2.1 } tcp dport 53 '
-                      f"dnat ip to {S}:53", text)
-        one = dnsaway.ruleset(["awg0"], ["10.8.1.1"], S)
-        for p in ("udp", "tcp"):                # по одной: подмену порта для обоих сразу nft 0.9.3 (Ubuntu 20.04) не понимает
-            self.assertIn(f'\t\tiifname "awg0" ip daddr 10.8.1.1 {p} dport 53 dnat ip to {S}:53\n', one)
-        self.assertNotIn("th dport", one)
 
-    def test_nothing_to_redirect(self):
-        self.assertIsNone(dnsaway.ruleset(["awg0"], [], S))
-        self.assertIsNone(dnsaway.ruleset(["awg0"], [None, "bad"], S))
-        self.assertIsNone(dnsaway.ruleset(["awg0"], ["10.8.1.1"], None))
-        self.assertIsNone(dnsaway.ruleset(['a"b', "x y"], ["10.8.1.1"], S))         # имя не интерфейса — не в правило
-
-    def test_ipv6_ready(self):
-        """Правило «готово к IPv6»: адреса и сервер — любого вида, перенаправление — того же вида, что сервер."""
-        text = dnsaway.ruleset(["awg0"], ["10.8.1.1", "fd00::1"], "2001:db8::53")
-        self.assertIn("ip6 daddr fd00::1 tcp dport 53 dnat ip6 to [2001:db8::53]:53", text)
-        self.assertNotIn("10.8.1.1", text)
-        self.assertIsNone(dnsaway.ruleset(["awg0"], ["fd00::1"], S))
-
-    def test_router_text_as_before_without_dns(self):
-        """У маршрутизатора без «DNS на сервере» — тот же текст, что до части 2д."""
+# ------------------------------------------------------------------------- маршрутизатор
+class RouterTextTest(NothingSentOn):
+    def test_restore_is_only_the_address_change(self):
+        """«Вернуть всё напрямую»: подмена адреса клиентов на выходе в интернет — и больше ничего. Порт 53 страж входа ведёт к
+        адресу маршрутизатора, а там без панели не отвечает никто."""
         self.assertEqual(routernet.restore_ruleset("eth9"),
                          "table ip awgr\ndelete table ip awgr\ntable ip awgr {\n"
                          "\tchain c_postrouting {\n\t\ttype nat hook postrouting priority srcnat - 1; policy accept;\n"
                          '\t\toifname != { "eth9", "lo" } masquerade\n\t}\n}\n')
-        self.assertEqual(routernet.restore_ruleset("eth9", "10.255.255.242", None), routernet.restore_ruleset("eth9"))
-
-    def test_router_text_with_dns(self):
-        text = routernet.restore_ruleset("eth9", "10.255.255.242", S)
-        self.assertIn("chain c_away {\n\t\ttype nat hook prerouting priority dstnat + 10; policy accept;\n"
-                      f'\t\tiifname "eth9" ip daddr 10.255.255.242 udp dport 53 dnat to {S}:53\n'
-                      f'\t\tiifname "eth9" ip daddr 10.255.255.242 tcp dport 53 dnat to {S}:53\n',
-                      text)
-        self.assertIn('oifname != { "eth9", "lo" } masquerade', text)       # «напрямую» — как было
-        tok = routernet.restore_ruleset(routernet.LINK_TOKEN, "10.255.255.242", S)
-        self.assertIn(f'iifname "{routernet.LINK_TOKEN}" ip daddr', tok)       # файл «до панели»: имя подставит router.sh
-
-    @unittest.skipUnless(ROOT_NFT, "nft -c от root")
-    def test_kernel_accepts(self):
-        for text in (dnsaway.ruleset(["awg0", "awgw0"], ["10.8.1.1", "10.8.2.1"], S),
-                     routernet.restore_ruleset("eth9", "10.255.255.242", S),
-                     dnsaway.ruleset(["awg0"], ["fd00::1"], "2001:db8::53")):
-            p = subprocess.run(["unshare", "-n", "nft", "-c", "-f", "-"], text=True, capture_output=True, input=text)
-            self.assertEqual(p.returncode, 0, (p.stderr[-400:], text))
 
 
 # ------------------------------------------------------------------------- файлы «при запуске без панели»
-class HoldFilesTest(unittest.TestCase):
-    """Engine._save_hold: маршрутизатор — в своём файле «до панели», хост — файлы служб рядом с конфигами."""
+class HoldFilesTest(NothingSentOn):
+    """Engine._save_hold: что поставят маршрутизатор и службы хоста, запущенные без панели."""
 
     def setUp(self):
         self.d = tempfile.mkdtemp()
@@ -119,67 +80,34 @@ class HoldFilesTest(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
-    def host(self, wg=True):
+    def test_host(self):
         e = tr.eng()
         e.build_ruleset = mock.Mock(return_value="table ip awgr\n")
         e._vpn_addr = lambda t, p: {"awg": "10.8.1.1", "wg": "10.8.2.1"}.get(p)
         wgd = "/opt/awg-router/awg-server/wg"
-        e._wg_hold_paths = lambda t: (f"{wgd}/awgr-hold-awgw0.nft", f"{wgd}/awgr-hold6-awgw0.nft") if wg else None
+        e._wg_hold_paths = lambda t: (f"{wgd}/awgr-hold-awgw0.nft", f"{wgd}/awgr-hold6-awgw0.nft")
         t = mock.Mock(kind="host", iface="awg0", key="host:awg0", conf_path="/etc/amnezia/amneziawg/awg0.conf")
         t.host_path.side_effect = lambda p: self.d + p
         files = {}
         t.write_file.side_effect = lambda p, text, mode=0o600: files.__setitem__(p, text)
-        return e, t, files
-
-    def test_host_restore_writes_both_services(self):
-        e, t, files = self.host()
         e._save_hold(t, st())
-        a = files["/etc/amnezia/amneziawg/awgr-away-awg0.nft"]
-        self.assertEqual(a, files["/opt/awg-router/awg-server/wg/awgr-away-awgw0.nft"])   # одинаковые у обеих служб
-        self.assertIn('iifname { "awg0", "awgw0" } ip daddr { 10.8.1.1, 10.8.2.1 }', a)
-        self.assertIn(f"dnat ip to {S}:53", a)
+        # служба WireGuard без файла не запускается — он один, из одного комментария; больше не пишется ничего
+        self.assertEqual(files, {f"{wgd}/awgr-hold-awgw0.nft": wginput.HOLD_RESTORE})
+        self.silent(wginput.HOLD_RESTORE)
 
-    def test_host_new_servers_rewrite(self):
-        """Первый сервер DNS в правилах не виден — его смена меняет только этот файл (ключ записи с ним)."""
-        e, t, files = self.host(wg=False)
-        e._save_hold(t, st())
-        e._save_hold(t, st(servers=("8.8.8.8",)))
-        self.assertIn("dnat ip to 8.8.8.8:53", files["/etc/amnezia/amneziawg/awgr-away-awg0.nft"])
-
-    def test_host_removed_otherwise(self):
-        for state in (st(restore=False), st(dns=False)):
-            e, t, files = self.host()
-            for p in ("/etc/amnezia/amneziawg/awgr-away-awg0.nft", "/opt/awg-router/awg-server/wg/awgr-away-awgw0.nft"):
-                os.makedirs(os.path.dirname(self.d + p), exist_ok=True)
-                open(self.d + p, "w").close()
-            e._save_hold(t, state)
-            self.assertFalse(os.path.exists(self.d + "/etc/amnezia/amneziawg/awgr-away-awg0.nft"))
-            self.assertFalse(os.path.exists(self.d + "/opt/awg-router/awg-server/wg/awgr-away-awgw0.nft"))
-            self.assertFalse([p for p in files if "awgr-away" in p])
-
-    def router(self):
-        srv = tr.FakeSrv()
-        t = tr.FakeRouter(srv)
+    def test_router(self):
+        t = tr.FakeRouter(tr.FakeSrv())
         t.write_file = lambda p, text, mode=0o600: t.files.__setitem__(p, text)
         e = tr.eng()
         e._router_routes = lambda t: []
-        return e, t
-
-    def test_router_restore_hold(self):
-        e, t = self.router()
         e._save_hold(t, st())
-        hold = t.files[routernet.ROUTER_HOLD]
-        self.assertIn("chain c_away", hold)
-        self.assertIn(f'iifname "{routernet.LINK_TOKEN}" ip daddr {tr.LAY["router"]} '
-                      f"tcp dport 53 dnat to {S}:53", hold)
-        e._save_hold(t, st(servers=("8.8.8.8",)))
-        self.assertIn("dnat to 8.8.8.8:53", t.files[routernet.ROUTER_HOLD])
-        e._save_hold(t, st(dns=False))
-        self.assertEqual(t.files[routernet.ROUTER_HOLD], routernet.restore_ruleset())     # без DNS — как до части 2д
+        self.assertEqual(t.files[routernet.ROUTER_HOLD], routernet.restore_ruleset())
+        for p, text in t.files.items():
+            self.silent(text, p)
 
 
 # ------------------------------------------------------------------------- остановка панели и удаление
-class StopTest(unittest.TestCase):
+class StopTest(NothingSentOn):
     def setUp(self):
         os.makedirs(engine_common.RUN_DIR, exist_ok=True)
         for p in (mock.patch.object(config, "DRY_RUN", False), mock.patch.object(system, "gate_open"),
@@ -204,7 +132,7 @@ class StopTest(unittest.TestCase):
         e.store.snapshot.return_value = st()
         e.teardown = mock.Mock()
         e.shutdown()
-        e.teardown.assert_called_once_with(away=st())
+        e.teardown.assert_called_once_with(stay=st())
 
     def router_teardown(self, **kw):
         srv = tr.FakeSrv()
@@ -223,12 +151,13 @@ class StopTest(unittest.TestCase):
         return t, d, applied
 
     def test_router_stop_keeps_direct_after_a_restart(self):
-        """Остановка с «Вернуть всё напрямую»: в маршрутизаторе — подмена адреса и DNS первому серверу, и файл «до панели»
-        тот же — после его перезапуска без панели router.sh ставит его и берёт адрес готовности (раньше файл стирался)."""
-        t, d, applied = self.router_teardown(away=st())
-        self.assertTrue([a for a in applied if "masquerade" in a and f"dnat to {S}:53" in a], applied)
-        self.assertIn(f"dnat to {S}:53", t.files.get(routernet.ROUTER_HOLD, ""))
+        """Остановка с «Вернуть всё напрямую»: в маршрутизаторе — подмена адреса, и файл «до панели» тот же — после его
+        перезапуска без панели router.sh ставит его и берёт адрес готовности (до этапа 2.4, части 2д файл стирался). Имён нет."""
+        t, d, applied = self.router_teardown(stay=st())
+        self.assertTrue([a for a in applied if "masquerade" in a], applied)
         self.assertIn("masquerade", t.files.get(routernet.ROUTER_HOLD, ""))
+        for text in (*applied, *t.files.values()):
+            self.silent(text)
 
     def test_stop_is_not_a_crash(self):
         """Остановили сами — не падение: снова запущенные посредник и программа DNS — сразу, без паузы 60 с."""
@@ -236,14 +165,13 @@ class StopTest(unittest.TestCase):
         t = tr.FakeRouter(srv)
         e = self.bare(t)
         e._dns_retry = e._sni_retry = 1e12
-        e.teardown(away=st())
+        e.teardown(stay=st())
         self.assertEqual((e._dns_retry, e._sni_retry), (0.0, 0.0))
 
     def test_router_uninstall_drops_the_files(self):
         t, d, applied = self.router_teardown()
         self.assertFalse(os.path.exists(d + routernet.ROUTER_HOLD))
         self.assertNotIn(routernet.ROUTER_HOLD, t.files)
-        self.assertFalse([a for a in applied if "dnat" in a])
 
     def host_teardown(self, **kw):
         d = tempfile.mkdtemp()
@@ -259,173 +187,53 @@ class StopTest(unittest.TestCase):
                 return cp("[]")
 
             native = ns
-        t = T("awg0")
-        e = self.bare(t)
+        e = self.bare(T("awg0"))
         e._vpn_addr = lambda t, p: {"awg": "10.8.1.1"}.get(p)
         e._wg_hold_paths = lambda t: None
-        away = d + "/etc/amnezia/amneziawg/awgr-away-awg0.nft"
-        os.makedirs(os.path.dirname(away), exist_ok=True)
-        with open(away, "w") as f:
-            f.write("old")
         e.teardown(**kw)
-        return calls, away
+        return calls, d
 
-    def test_host_stop_applies_it(self):
-        calls, away = self.host_teardown(away=st())
-        got = [c[-1] for c in calls if c[:2] == ["nft", "-f"]]
-        self.assertTrue([g for g in got if f"dnat ip to {S}:53" in g and 'iifname "awg0" ip daddr 10.8.1.1' in g], calls)
-        with open(away) as f:
-            self.assertIn(f"dnat ip to {S}:53", f.read())          # и файл: служба ставит его, если запустится без панели
-
-    def test_host_uninstall_and_mode_switch_drop_it(self):
-        calls, away = self.host_teardown()
-        self.assertIn(["nft", "delete", "table", "inet", dnsaway.TABLE], calls)
-        self.assertFalse(os.path.exists(away))
+    def test_host_stop_puts_nothing(self):
+        for kw in ({"stay": st()}, {}):
+            calls, d = self.host_teardown(**kw)
+            self.assertEqual([c for c in calls if c[:2] == ["nft", "-f"]], [], kw)      # ни одной новой таблицы
+            self.assertEqual([f for _, _, fs in os.walk(d) for f in fs], [], kw)            # и ни одного файла служб
 
 
-class DropAwayTest(unittest.TestCase):
-    def test_after_the_panels_rules_host_only(self):
-        e = tr.eng()
-        with mock.patch.object(config, "DRY_RUN", False):
-            t = mock.Mock(kind="host")
-            e._drop_away(t)
-            t.ns.assert_called_once_with(["nft", "delete", "table", "inet", dnsaway.TABLE], check=False, timeout=15)
-            r = mock.Mock(kind="router")
-            e._drop_away(r)
-            r.ns.assert_not_called()
+# ------------------------------------------------------------------------- службы на хосте и start.sh
+class StartWithoutThePanelTest(NothingSentOn):
+    def test_units_only_load_the_rules_before_the_panel(self):
+        """Службы обоих серверов перед запуском грузят только файлы «до панели» (правила и IPv6)."""
+        for text in (system.UNIT_TEXT, wginput.unit_text("/opt/awg-router/awg-server/wg")):
+            pre = [ln for ln in text.splitlines() if ln.startswith("ExecStartPre=")]
+            self.assertEqual(len(pre), 2, pre)
+            self.assertEqual([set(re.findall(r"awgr-[a-z0-9]+-", ln)) for ln in pre], [{"awgr-hold-"}, {"awgr-hold6-"}])
+            self.silent(text)
 
-    def test_called_on_every_apply(self):
-        """Каждое применение правил панели (не раз на цель): сброс правил и запуск службы без панели ставят таблицу снова.
-        Таблица стоит после правил панели — по приоритету отвечает её программа, но таблица не должна оставаться."""
-        src = tr.read("app", "engine", "__init__.py")
-        a = src.index("self.applied_hash = h\n")
-        b = src.index("self._drop_away(t)", a)
-        self.assertLess(b - a, 2000)
-        self.assertNotIn("_away_key", src[a:b])
-
-
-# ------------------------------------------------------------------------- службы на хосте
-class UnitTest(unittest.TestCase):
-    """Строка ExecStartPre служб — настоящей оболочкой с поддельным nft: таблицы панели нет — файл встаёт; есть — нет;
-    отказ nft и нет файла — сервер всё равно запускается."""
-
-    def script(self, unit_text, needle):
-        line = next(ln for ln in unit_text.splitlines() if ln.startswith("ExecStartPre=-") and needle in ln)
-        body = line[len("ExecStartPre=-/bin/sh -c '"):]
-        return body[:body.rindex("'")].replace("$$", "$"), line
-
-    def run_it(self, script, arg, **env):
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d)
-        b = os.path.join(d, "bin")
-        os.makedirs(b)
-        with open(os.path.join(b, "nft"), "w") as f:
-            f.write('#!/bin/sh\necho "nft $*" >>"$LOG"\n[ "$1" = list ] && exit "${TABLE_RC:-1}"\n'
-                    '[ "$1" = -f ] && exit "${APPLY_RC:-0}"\nexit 0\n')
-        os.chmod(os.path.join(b, "nft"), 0o755)
-        log = os.path.join(d, "log")
-        open(log, "w").close()
-        r = subprocess.run(["/bin/sh", "-c", script, *([arg] if arg else [])],
-                           env={"PATH": b + ":/usr/bin:/bin", "LOG": log, **env}, capture_output=True, text=True)
-        with open(log) as f:
-            return r.returncode, f.read()
-
-    @unittest.skipUnless(shutil.which("sh"), "needs sh")
-    def test_awg_service(self):
-        script, line = self.script(system.UNIT_TEXT, "awgr-away-")
-        self.assertIn(f"{config.HOST_AWG_DIR}/awgr-away-%i.nft", line)
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d)
-        path = os.path.join(d, "awgr-away-awg0.nft")
-        open(path, "w").close()
-        script = script.replace(f"{config.HOST_AWG_DIR}/awgr-away-%i.nft", path)
-        rc, lg = self.run_it(script, None)
-        self.assertEqual(rc, 0)
-        self.assertIn(f"nft -f {path}", lg)
-        rc, lg = self.run_it(script, None, TABLE_RC="0")                 # правила панели стоят — не нужна
-        self.assertNotIn("nft -f", lg)
-        self.assertEqual(self.run_it(script, None, APPLY_RC="1")[0], 0)  # не встала — сервер всё равно запускается
-        os.unlink(path)
-        rc, lg = self.run_it(script, None)
-        self.assertEqual(rc, 0)
-        self.assertNotIn("nft -f", lg)
-
-    @unittest.skipUnless(shutil.which("sh"), "needs sh")
-    def test_wg_service(self):
-        hd = "/opt/awg-router/awg-server/wg"
-        script, line = self.script(wginput.unit_text(hd), "awgr-away-")
-        self.assertTrue(line.endswith(f'"{hd}/awgr-away-{config.WG_IFACE}.nft"'))
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d)
-        path = os.path.join(d, "away.nft")
-        open(path, "w").close()
-        rc, lg = self.run_it(script, path)
-        self.assertEqual(rc, 0)
-        self.assertIn(f"nft -f {path}", lg)
-        self.assertNotIn("nft -f", self.run_it(script, path, TABLE_RC="0")[1])
-        self.assertEqual(self.run_it(script, path, APPLY_RC="1")[0], 0)
-
-
-# ------------------------------------------------------------------------- свой контейнер: start.sh
-class StartShTest(unittest.TestCase):
-    def setUp(self):
-        self.s = tr.ScriptsTest("test_router_without_rules_has_no_ready")
-        self.s.setUp()
-        self.addCleanup(self.s.doCleanups)
-
-    def test_kept_by_uninstall(self):
-        """Без стража (панель удалена) — файл «DNS без панели» до сервера."""
-        a = self.s.input_dir(guard=False)
+    def test_own_container_kept_by_uninstall(self):
+        """Свой контейнер без стража (панель удалена): какие бы файлы ни лежали рядом с конфигом, ставятся только «до панели»."""
+        s = tr.ScriptsTest("test_router_without_rules_has_no_ready")
+        s.setUp()
+        self.addCleanup(s.doCleanups)
+        a = s.input_dir(guard=False)
         with open(os.path.join(a, "awgr-away-awg0.nft"), "w") as f:
             f.write("table inet awgr_away {}  # AWAY\n")
-        log = self.s.run_sh("start.sh", AWGR_AWG_DIR=a, FAKE_ADDRS="9: eth0    inet 172.18.0.2/16 scope global eth0")
-        self.assertIn("# AWAY", log)
-        self.assertLess(log.index("# AWAY"), log.index("awg-quick up"))
-
-    def test_not_with_the_guard(self):
-        a = self.s.input_dir(guard=True)
-        with open(os.path.join(a, "awgr-away-awg0.nft"), "w") as f:
-            f.write("table inet awgr_away {}  # AWAY\n")
-        log = self.s.run_sh("start.sh", AWGR_AWG_DIR=a,
-                            FAKE_ADDRS="9: eth1    inet 10.255.255.243/28 brd 10.255.255.255 scope global eth1")
-        self.assertNotIn("# AWAY", log)                                  # порт 53 клиентов ведёт страж
+        log = s.run_sh("start.sh", AWGR_AWG_DIR=a, FAKE_ADDRS="9: eth0    inet 172.18.0.2/16 scope global eth0")
+        self.assertIn("awg-quick up", log)
+        self.assertNotIn("# AWAY", log)
 
 
 # ------------------------------------------------------------------------- снятие устройства (удаление, откат)
-class DismantleTest(unittest.TestCase):
-    def setUp(self):
-        self.d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, self.d)
-        for p in (mock.patch.object(routernet, "input_dir", return_value=self.d),
-                  mock.patch.object(system, "docker_get", return_value=None),
-                  mock.patch.object(system, "docker_api"),
-                  mock.patch.object(system, "gate_open"),
-                  mock.patch.object(routernet, "outguard_drop"),
-                  mock.patch.object(wginput, "remove", return_value=[])):
-            p.start()
-            self.addCleanup(p.stop)
-        self.path = os.path.join(self.d, "awgr-away-awg0.nft")
-
-    def test_uninstall_writes_it(self):
-        done = routernet.dismantle("amnezia-awg2", None, away="TEXT")
-        with open(self.path) as f:
-            self.assertEqual(f.read(), "TEXT")
-        self.assertTrue([x for x in done if "DNS queries" in x])
-
-    def test_rollback_and_host_mode_drop_it(self):
-        for kw in ({"hold": ("a", "b")}, {}):
-            with open(self.path, "w") as f:
-                f.write("old")
-            routernet.dismantle("amnezia-awg2", None, away="TEXT" if kw else None, **kw)
-            self.assertFalse(os.path.exists(self.path), kw)
-
-    def test_clean_input_drops_the_table(self):
-        srv = tr.FakeSrv()
-        routernet.clean_input(srv)
-        self.assertIn(["nft", "delete", "table", "inet", dnsaway.TABLE], srv.calls)
-        srv = tr.FakeSrv()
-        routernet.clean_input(srv, keep=(("ip", config.NFT_TABLE),))
-        self.assertIn(["nft", "delete", "table", "inet", dnsaway.TABLE], srv.calls)
+class DismantleTest(NothingSentOn):
+    def test_leaves_nothing_next_to_the_config(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        with mock.patch.object(routernet, "input_dir", return_value=d), mock.patch.object(system, "docker_get", return_value=None), \
+                mock.patch.object(system, "docker_api"), mock.patch.object(system, "gate_open"), \
+                mock.patch.object(routernet, "outguard_drop"), mock.patch.object(wginput, "remove", return_value=[]):
+            done = routernet.dismantle("amnezia-awg2", None)
+        self.assertEqual(os.listdir(d), [])
+        self.assertFalse([x for x in done if "DNS" in x], done)
 
 
 def keep_hup(test):
@@ -435,19 +243,20 @@ def keep_hup(test):
     test.addCleanup(signal.signal, signal.SIGHUP, h)
 
 
-class UninstallTest(unittest.TestCase):
-    """app.uninstall: свой вход — файлом (dismantle), контейнер не панелью — строка, что вписать в конфиги, хост — файл и
-    таблица сейчас; сервер тоже уходит (AWGR_DROP) или «DNS на сервере» выключен — ничего."""
+class UninstallTest(NothingSentOn):
+    """app.uninstall с оставленным сервером: строка, что адрес DNS в конфигах клиентов больше не отвечает и нужен другой;
+    сервер тоже уходит (AWGR_DROP) или «DNS на сервере» выключен — ни слова."""
+    SAID = "DNS on the server is gone with the panel: 10.8.1.1 in the clients' configs answers no DNS queries any more"
 
     def setUp(self):
         keep_hup(self)
 
-    def container(self, own=True, state=None, drop=False):
+    def container(self, own=True, state=None, drop=False, conf=AWG_CONF):
         eng = mock.Mock()
         eng.remove_own_addrs.return_value = []
         eng.store.snapshot.return_value = state or st(restore=False)
         srv = mock.Mock(conf_path="/opt/amnezia/awg/awg0.conf", iface="awg0")
-        srv.read_file.return_value = AWG_CONF
+        srv.read_file.side_effect = [conf] if isinstance(conf, str) else conf
         out = io.StringIO()
         with mock.patch.object(uninstall.webfront, "remove"), \
                 mock.patch.object(uninstall, "Engine", return_value=eng), \
@@ -455,31 +264,32 @@ class UninstallTest(unittest.TestCase):
                 mock.patch.object(config, "AWG_MODE", "container"), \
                 mock.patch.object(routernet, "present", return_value=True), \
                 mock.patch.object(routernet, "input_dir", return_value="/srv/awg" if own else None), \
-                mock.patch.object(routernet, "dismantle", return_value=[]) as dis, \
+                mock.patch.object(routernet, "dismantle", return_value=[]), \
                 mock.patch.object(system, "find_amnezia_any", return_value="amnezia-awg2"), \
                 mock.patch.object(system, "_container_target", return_value=srv), \
                 mock.patch.object(system, "start_app_left", return_value=[]), \
                 mock.patch.object(system, "awg_on_left", return_value=[]), \
+                mock.patch.object(uninstall, "disabled_note"), \
                 mock.patch.dict(os.environ, {"AWGR_DROP": "1" if drop else "0"}), \
                 contextlib.redirect_stdout(out):
             self.assertEqual(uninstall.main(), 0)
-        return dis.call_args.kwargs.get("away"), out.getvalue()
+        return out.getvalue()
 
-    def test_own_container(self):
-        away, out = self.container()
-        self.assertIn(f'iifname "awg0" ip daddr 10.8.1.1 tcp dport 53 dnat ip to {S}:53', away)
+    def test_container(self):
+        for own in (True, False):
+            out = self.container(own=own)
+            self.assertEqual(out.count(self.SAID), 1, out)
+            self.assertIn("Put another DNS server into their configs", out)
+            self.silent(out)                                    # своих серверов вместо него удаление не ставит и не обещает
 
-    def test_not_made_by_the_panel(self):
-        away, out = self.container(own=False)
-        self.assertIsNone(away)
-        self.assertIn(f"name 10.8.1.1 as DNS get no names now. Give them configs with DNS = {S}", out)
+    def test_conf_not_read(self):
+        """Конфиг не прочитался — удаление идёт дальше, строка без адреса."""
+        self.assertIn("the server address in the clients' configs", self.container(conf=system.SysError("gone")))
 
     def test_nothing_when_the_server_goes_or_dns_is_off(self):
         for kw in ({"drop": True}, {"state": st(restore=False, dns=False)}):
-            for own in (True, False):
-                away, out = self.container(own=own, **kw)
-                self.assertIsNone(away, kw)
-                self.assertNotIn("Give them configs", out)
+            self.assertNotIn("DNS", self.container(**kw), kw)
+            self.assertNotIn("DNS", self.host(**kw)[2], kw)
 
     def host(self, drop=False, state=None):
         d = tempfile.mkdtemp()
@@ -494,7 +304,7 @@ class UninstallTest(unittest.TestCase):
                 return AWG_CONF
 
             def ns(s, cmd, **k):
-                calls.append((list(cmd), k.get("input")))
+                calls.append(list(cmd))
                 return cp()
         t = T("awg0")
         t.exists = True
@@ -509,25 +319,19 @@ class UninstallTest(unittest.TestCase):
                 mock.patch.object(wginput, "remove_host", return_value=[]), \
                 mock.patch.object(system, "discover", return_value=t), \
                 mock.patch.object(system, "awg_on_left", return_value=[]), \
+                mock.patch.object(uninstall, "stop_host_server"), \
                 mock.patch.dict(os.environ, {"AWGR_DROP": "1" if drop else "0"}), \
                 contextlib.redirect_stdout(out):
             self.assertEqual(uninstall.main(), 0)
         eng.teardown.assert_called_once_with()
-        path = d + "/etc/amnezia/amneziawg/awgr-away-awg0.nft"
-        text = read(path) if os.path.exists(path) else None
-        return text, [i for c, i in calls if c[:2] == ["nft", "-f"]], out.getvalue()
+        return calls, [f for _, _, fs in os.walk(d) for f in fs], out.getvalue()
 
-    def test_host_kept(self):
-        text, applied, out = self.host()
-        self.assertIn(f'iifname "awg0" ip daddr 10.8.1.1 tcp dport 53 dnat ip to {S}:53', text)
-        self.assertEqual(applied, [text])                                # и сейчас, не только при следующем запуске
-        self.assertIn(f"go to {S}", out)
-
-    def test_host_nothing(self):
-        for kw in ({"drop": True}, {"state": st(restore=False, dns=False)}):
-            text, applied, out = self.host(**kw)
-            self.assertIsNone(text, kw)
-            self.assertEqual(applied, [], kw)
+    def test_host(self):
+        calls, files, out = self.host()
+        self.assertEqual(out.count(self.SAID), 1, out)
+        self.silent(out)
+        self.assertEqual([c for c in calls if c[:2] == ["nft", "-f"]], [])
+        self.assertEqual(files, [])
 
     def test_installer_says_whether_the_server_goes(self):
         sh = tr.read("install.sh")
@@ -536,97 +340,55 @@ class UninstallTest(unittest.TestCase):
         self.assertLess(sh.index('[ "$CHOICE" = 2 ] && drop=1'), sh.index('-e AWGR_DROP="$drop"'))
 
 
-# ------------------------------------------------------------------------- откат, перенос на хост, служба WireGuard
+# ------------------------------------------------------------------------- откат, перенос на хост
 class LeaveTest(unittest.TestCase):
-    def test_rollback_drops_it_on_the_host(self):
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d)
-        calls = []
-
-        class T(system.HostTarget):
-            def host_path(s, p):
-                return d + p
-
-            def ns(s, cmd, **k):
-                calls.append(list(cmd))
-                return cp()
-        files = [d + config.HOST_AWG_DIR + "/awgr-away-awg0.nft", d + "/wg/awgr-away-awgw0.nft"]
-        for f in files:
-            os.makedirs(os.path.dirname(f), exist_ok=True)
-            open(f, "w").close()
-        with mock.patch.object(system, "HostTarget", T), mock.patch.object(wginput, "host_dir", return_value="/wg"):
-            leave.away_drop()
-        self.assertIn(["nft", "delete", "table", "inet", dnsaway.TABLE], calls)
-        self.assertFalse([f for f in files if os.path.exists(f)])
-
     def test_rollback_calls_it(self):
+        """Откат: на DNS клиентов ответит программа прежней панели — начатые соединения DNS прочь; переход в режим хоста — их
+        ведёт панель режима хоста."""
         keep_hup(self)
-        with mock.patch.object(leave, "away_drop") as ad, \
+        with mock.patch.object(leave, "dns_moved") as dm, \
                 mock.patch.object(wginput, "host_present", return_value=False), \
                 mock.patch.object(system, "awg_off_load", return_value={}), \
                 mock.patch.object(routernet, "present", return_value=False), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(leave.main([]), 0)
-        ad.assert_called_once_with()
-        with mock.patch.object(leave, "away_drop") as ad, \
+        dm.assert_called_once_with()
+        with mock.patch.object(leave, "dns_moved") as dm, \
                 mock.patch.object(routernet, "present", return_value=False), \
                 contextlib.redirect_stdout(io.StringIO()):
             leave.main(["--free"])
-        ad.assert_not_called()                      # переход в режим хоста: её ведёт панель режима хоста
+        dm.assert_not_called()
 
 
 class MoveHostTest(p62.HoldBeforeStartTest):
-    """Перенос «контейнер → хост» с «Вернуть всё напрямую»: файлов «до панели» нет, а «DNS без панели» — есть; возврат
-    неудачного переноса убирает его и таблицу, которую служба успела поставить."""
+    """Перенос «контейнер → хост» с «Вернуть всё напрямую» и «DNS на сервере»: рядом с конфигом — ни одного файла правил."""
 
-    def test_restore_writes_the_dns_file(self):
+    def test_restore_writes_no_rules(self):
         from app.store import Store
         Store().mutate(lambda s: s["settings"].update({"on_stop": "restore", "panel_dns": True, "client_dns": [S]}))
         self.addCleanup(lambda: Store().mutate(lambda s: s["settings"].update({"panel_dns": False})))
         p62.movehost.install(self.src)
-        away = self.host(config.HOST_AWG_DIR + "/awgr-away-awg0.nft")
-        self.assertIn(f'iifname "awg0" ip daddr 10.8.1.0 tcp dport 53 dnat ip to {S}:53', away)
-        self.assertIsNone(self.host(p62.HOLD))
-        self.cmds.clear()
-        p62.movehost.undo()
-        self.assertIsNone(self.host(config.HOST_AWG_DIR + "/awgr-away-awg0.nft"))
-        self.assertIn(["nft", "delete", "table", "inet", dnsaway.TABLE], self.cmds)
+        d = self.root + config.HOST_AWG_DIR
+        self.assertEqual([n for n in os.listdir(d) if n.endswith(".nft")], [])
 
 
-class WgRemoveHostTest(unittest.TestCase):
-    def test_its_file_goes(self):
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d)
-        hd = "/wg"
-        os.makedirs(d + hd)
-        f = d + hd + f"/awgr-away-{config.WG_IFACE}.nft"
-        open(f, "w").close()
-        with mock.patch.object(config, "HOST_ROOT", d), mock.patch.object(wginput, "host_present", return_value=True), \
-                mock.patch.object(wginput, "_host", side_effect=lambda cmd, **kw: cp(rc=int(cmd[:3] == ["ip", "link", "show"]))), \
-                mock.patch.object(wginput, "host_dir", return_value=hd), \
-                mock.patch.object(wginput, "_drop_programs", return_value=False):
-            wginput.remove_host()
-        self.assertFalse(os.path.exists(f))
+# ------------------------------------------------------------------------- код
+class NoSecondRoadTest(unittest.TestCase):
+    """Порт 53 клиентов в правилах — только к программе DNS панели (nftgen `c_dns`, страж входа): новое место, которое его куда-то
+    отдаёт, — сюда, и с ответом, кто там отвечает, когда панели нет."""
 
-
-# ------------------------------------------------------------------------- свой вход снова под панелью
-class GuardTakesOverTest(unittest.TestCase):
-    """Свой вход, оставленный удалением, снова под панелью (новая установка): со стражем файл «DNS без панели» — прочь."""
-
-    def test_own_input(self):
-        os.makedirs(engine_common.RUN_DIR, exist_ok=True)
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d)
-        srv = tr.FakeSrv(own=True)
-        srv.host_path = lambda p: d + p
-        path = d + "/opt/amnezia/awg/awgr-away-awg0.nft"
-        os.makedirs(os.path.dirname(path))
-        open(path, "w").close()
-        t = tr.FakeRouter(srv)
-        with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(system, "gate_open"):
-            tr.eng()._sync_guard(t, tr.st())
-        self.assertIn("/opt/amnezia/awg/awgr-guard-awg0.nft", srv.files)
-        self.assertFalse(os.path.exists(path))
+    def test_who_redirects_port_53(self):
+        found = set()
+        for base, _, names in os.walk(os.path.join(ROOT, "app")):
+            for n in names:
+                if n.endswith(".py"):
+                    text = read(os.path.join(base, n))
+                    if re.search(r"dport[^\n]{0,40}53[^\n]{0,40}dnat|dnat[^\n]{0,40}:53", text):
+                        found.add(n)
+        self.assertEqual(found, {"nftgen.py", "routernet.py"})
+        for n in ("install.sh", os.path.join("awg-server", "start.sh"), os.path.join("awg-server", "router.sh")):
+            self.assertIsNone(re.search(r"dport[^\n]{0,40}53\b", read(os.path.join(ROOT, n))), n)
+        self.assertFalse(os.path.exists(os.path.join(ROOT, "app", "dnsaway.py")))
 
 
 if __name__ == "__main__":

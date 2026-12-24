@@ -83,7 +83,7 @@ class RollbackTest(unittest.TestCase):
         self.addCleanup(signal.signal, signal.SIGHUP, h)
         out = io.StringIO()
         with mock.patch.object(config, "AWG_MODE", mode), mock.patch.object(wginput, "host_present", return_value=False), \
-                mock.patch.object(leave, "away_drop"), mock.patch.object(routernet, "present", return_value=False), \
+                mock.patch.object(leave, "dns_moved"), mock.patch.object(routernet, "present", return_value=False), \
                 mock.patch.object(system, "awg_off_load", return_value={}), mock.patch.object(socksbox, "host_down", return_value=[]), \
                 mock.patch.object(sox, "leave_host", **kw) as lh, contextlib.redirect_stdout(out):
             rc = leave.main(argv)

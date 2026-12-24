@@ -718,7 +718,7 @@ class LeaveHostModeTest(unittest.TestCase):
             es.enter_context(mock.patch.object(routernet, "present", return_value=True))
             es.enter_context(mock.patch.object(wginput, "host_present", return_value=False))
             es.enter_context(mock.patch.object(wginput, "remove", return_value=[]))
-            es.enter_context(mock.patch.object(leave, "away_drop"))
+            es.enter_context(mock.patch.object(leave, "dns_moved"))
             es.enter_context(mock.patch("app.socksbox.host_down", return_value=[]))
             es.enter_context(mock.patch("app.engine.sox.leave_host"))
             rm = es.enter_context(mock.patch("app.socksbox.remove", return_value=["the SOCKS5 input is removed"]))

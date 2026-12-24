@@ -51,7 +51,7 @@ import time
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="awgr-host-data-"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from app import awgconf, awgserver, config, dnsaway, groups, lists, nftgen, protos, socksbox, system, users, wginput  # noqa: E402
+from app import awgconf, awgserver, config, groups, lists, nftgen, protos, socksbox, system, users, wginput  # noqa: E402
 from app.engine import Engine  # noqa: E402
 from app.engine import common as ecommon  # noqa: E402
 from app.store import Store  # noqa: E402
@@ -2014,39 +2014,33 @@ def no_panel(eng, st, passes, wip, aip):
     htext = open(hold).read()
     check("«Вернуть всё напрямую»: файл «до панели» службы — без правил (одни комментарии)",
           htext == wginput.HOLD_RESTORE, htext[:200])
-    # этап 2.4, часть 2д (защита «В» владельца): файлы «DNS без панели» обеих служб — с обоими интерфейсами и адресами
     waddr, aaddr = wg_addr(), awg_addr(eng2)
-    aways = (os.path.join(config.HOST_AWG_DIR, dnsaway.FILE.format(iface="awg0")),
-             os.path.join(WG_DIR, dnsaway.FILE.format(iface=config.WG_IFACE)))
-    texts = [open(p).read() if os.path.exists(p) else "" for p in aways]
-    check("2.4, 2д: «Вернуть всё напрямую» с «DNS на сервере»: файлы «DNS без панели» у обеих служб, к первому серверу DNS",
-          texts[0] == texts[1] and 'iifname { "awg0", "awgw0" }' in texts[0] and waddr in texts[0] and aaddr in texts[0]
-          and f"dnat ip to {S_DNS}:53" in texts[0], texts)
     eng2.shutdown()
     r = sh("systemctl", "restart", system.WG_UNIT, timeout=60, check=False)
     got = wait_probe(WC_NS, ok_from(wip), "tcp", S_BLOCK, "8080", secs=40)
     check("«Вернуть всё напрямую», панели нет: служба запускается, клиент WireGuard идёт напрямую (и к «Блокировать»)",
           r.returncode == 0 and table() == "" and ok_from(wip)(got), (r.returncode, got))
-    away_no_panel(waddr, aaddr)
+    no_panel_no_names(((WC_NS, waddr, "WireGuard"), (AC_NS, aaddr, "AmneziaWG")), "панель остановлена")
+    # и службы, запущенные без панели (как после перезагрузки)
+    for unit in (system.WG_UNIT, "awg-quick@awg0"):
+        r = sh("systemctl", "restart", unit, timeout=60, check=False)
+        check(f"3.2, 7: {unit} запускается без панели", r.returncode == 0, r.stderr[-300:])
+    no_panel_no_names(((WC_NS, waddr, "WireGuard"), (AC_NS, aaddr, "AmneziaWG")), "службы запущены без панели")
     st.mutate(lambda s: s["settings"].pop("on_stop", None))
     eng3 = Engine(st)
     passes(4, e=eng3)
     got = probe(WC_NS, "tcp", S_BLOCK, "8080")
     check("панель снова: «Блокировать» — отказ", failed(got), got)
-    left = [p for p in aways if os.path.exists(p)]
-    check("2.4, 2д: панель снова — таблица «DNS без панели» убрана её проходом, файлы — тоже (не «Вернуть всё напрямую»)",
-          not away_table() and not left, (away_table()[-300:], left))
     for who, ns in (("WireGuard", WC_NS), ("AmneziaWG", AC_NS)):
         got = wait_probe(ns, lambda g: g == f"DNS rcode=0 {S_DIRECT}", "dns", "9.9.9.9", "plain.test", secs=30)
-        check(f"2.4, 2д: панель снова — DNS {who} снова перехвачен её программой", got == f"DNS rcode=0 {S_DIRECT}", got)
+        check(f"3.2, 7: панель снова — DNS {who} снова перехвачен её программой", got == f"DNS rcode=0 {S_DIRECT}", got)
     return eng3
 
 
 def uninstall_kept_host(eng, st, passes) -> None:
-    """Этап 2.4, часть 2д (защита «В» владельца 2026-12-10): удаление панели (настоящий app.uninstall) с оставленным сервером
-    AmneziaWG — в конфигах его клиентов с «DNS на сервере» только адрес сервера, программы больше нет: запросы к нему отвечает
-    первый сервер из «Серверов DNS» — сразу и после перезапуска службы без панели (файл рядом с конфигом, его ставит служба).
-    Новая установка (проход панели) убирает и таблицу, и файл: DNS снова у её программы."""
+    """Удаление панели (настоящий app.uninstall) с оставленным сервером AmneziaWG: в конфигах его клиентов с «DNS на сервере»
+    только адрес сервера, программы больше нет — запросы к нему не отвечаются и никуда не уходят, и после перезапуска службы без
+    панели (этап 3.2, часть 7); удаление говорит, что вписать. Новая установка (проход панели) — DNS снова у её программы."""
     import contextlib
     import io
     from app import uninstall
@@ -2054,7 +2048,6 @@ def uninstall_kept_host(eng, st, passes) -> None:
     st.mutate(lambda s: s["settings"].update({"panel_dns": True, "client_dns": [S_DNS], "panel_dns_enc": "plain"}))
     st.mutate(lambda s: s["settings"].pop("on_stop", None))
     aaddr = users.panel_dns_addr(awgserver.parse(open(f"{config.HOST_AWG_DIR}/awg0.conf").read()))
-    away = os.path.join(config.HOST_AWG_DIR, dnsaway.FILE.format(iface="awg0"))
     os.environ["AWGR_DROP"] = "0"
     # установщик сначала останавливает панель (`docker compose down`): её программа DNS больше не отвечает
     eng.shutdown()
@@ -2066,40 +2059,30 @@ def uninstall_kept_host(eng, st, passes) -> None:
     sk = socks_left()
     check("2.4, 3в2: удаление в режиме хоста — контейнера входа SOCKS5, его кабеля, пересылки и NAT на хосте нет",
           not any(sk.values()) and "SOCKS5 input" in out.getvalue(), sk)
-    text = open(away).read() if os.path.exists(away) else ""
-    check("2.4, 2д: удаление с оставленным сервером — правил панели нет, файл «DNS без панели» рядом с конфигом сервера",
-          rc == 0 and table() == "" and f'iifname "awg0" ip daddr {aaddr}' in text and f"dnat ip to {S_DNS}:53" in text,
-          (rc, table()[-200:], text))
-    got = wait_probe(AC_NS, lambda g: g == want, "dns", aaddr, "plain.test", secs=30)
-    check(f"2.4, 2д: панели нет — клиент AmneziaWG спрашивает адрес сервера ({aaddr}): отвечает первый сервер DNS",
-          got == want, got)
-    sh("nft", "delete", "table", "inet", dnsaway.TABLE, check=False)
-    got = probe(AC_NS, "dns", aaddr, "plain.test", timeout=8)
-    check("2.4, 2д: без таблицы ответа нет (тест видит дорогу)", not got.startswith("DNS rcode=0"), got)
+    said = f"{aaddr} in the clients' configs answers no DNS queries any more"
+    check("3.2, 7: удаление с оставленным сервером — правил панели нет, сказано, что нужен другой DNS",
+          rc == 0 and table() == "" and out.getvalue().count(said) == 1, (rc, table()[-200:], out.getvalue()[-600:]))
+    no_panel_no_names(((AC_NS, aaddr, "AmneziaWG"),), "панель удалена, сервер оставлен")
     r = sh("systemctl", "restart", "awg-quick@awg0", timeout=60, check=False)
-    got = wait_probe(AC_NS, lambda g: g == want, "dns", aaddr, "plain.test", secs=45)
-    check("2.4, 2д: сервер перезапущен без панели (как после перезагрузки) — таблицу поставила служба, имена отвечают",
-          r.returncode == 0 and bool(away_table()) and got == want, (r.returncode, away_table()[-200:], got))
-    # новая установка: проход панели убирает и таблицу, и файл
-    eng4 = Engine(st)
+    check("3.2, 7: оставленный сервер перезапускается (как после перезагрузки)", r.returncode == 0, r.stderr[-300:])
+    no_panel_no_names(((AC_NS, aaddr, "AmneziaWG"),), "оставленный сервер перезапущен")
+    eng4 = Engine(st)                       # новая установка
     passes(4, e=eng4)
-    check("2.4, 2д: панель снова (новая установка) — таблица и файл «DNS без панели» убраны",
-          not away_table() and not os.path.exists(away), (away_table()[-200:], os.path.exists(away)))
     got = wait_probe(AC_NS, lambda g: g == want, "dns", "9.9.9.9", "plain.test", secs=45)
-    check("2.4, 2д: панель снова — DNS клиента AmneziaWG перехвачен её программой", got == want, got)
-    # проверка Ч, Ч1б.01: таблица «DNS без панели» осталась при правилах панели (служба сервера поставила её одновременно с
-    # проходом) — на запрос к адресу сервера отвечает программа (сигнал Firefox — «нет такого имени»), а не первый сервер DNS
-    # прямо с хоста, мимо выхода клиента
-    sh("nft", "-f", "-", input=dnsaway.ruleset(["awg0"], [aaddr], S_DNS))
+    check("3.2, 7: панель снова — DNS клиента AmneziaWG перехвачен её программой", got == want, got)
+    # проверка Ч, Ч1б.01: чужое перенаправление порта 53 рядом с правилами панели — на запрос к адресу сервера отвечает программа
+    # (сигнал Firefox — «нет такого имени»), а не тот, к кому ведёт чужая таблица, прямо с хоста, мимо выхода клиента
+    sh("nft", "-f", "-", input="table inet awgr_e2e_nat {\n chain dns {\n  type nat hook prerouting priority dstnat + 10; policy accept;\n"
+       f'  iifname "awg0" ip daddr {aaddr} udp dport 53 dnat ip to {S_DNS}:53\n }}\n}}\n')
     try:
         got = [probe(AC_NS, "dns", a, CANARY) for a in (aaddr, "9.9.9.9")]
-        check("Ч1б.01: таблица осталась при правилах панели — DNS клиента у её программы", bool(away_table())
-              and all(g.startswith("DNS rcode=3") for g in got), got)
+        check("Ч1б.01: чужое перенаправление при правилах панели — DNS клиента у её программы",
+              all(g.startswith("DNS rcode=3") for g in got), got)
         sh("nft", "delete", "table", "ip", config.NFT_TABLE, check=False)
         got = wait_probe(AC_NS, lambda g: g == want, "dns", aaddr, CANARY, secs=8)
         check("…без правил панели ту же таблицу клиент видит (тест видит дорогу)", got == want, got)
     finally:
-        sh("nft", "delete", "table", "inet", dnsaway.TABLE, check=False)
+        sh("nft", "delete", "table", "inet", "awgr_e2e_nat", check=False)
 
 
 def wg_addr() -> str:
@@ -2107,31 +2090,36 @@ def wg_addr() -> str:
     return users.panel_dns_addr(wginput.read_conf(WG_DIR) or awgserver.ServerConf())
 
 
-def away_table() -> str:
-    return sh("nft", "list", "table", "inet", dnsaway.TABLE, check=False).stdout
+# сколько запросов DNS дошло до «интернета» стенда — в его сети: к любому адресу, порт 53
+ASKED = ("table inet awgr_e2e_q {\n chain i {\n  type filter hook input priority -10; policy accept;\n"
+         "  meta l4proto { udp, tcp } th dport 53 counter\n }\n}\n")
 
 
-def away_no_panel(waddr, aaddr) -> None:
-    """Этап 2.4, часть 2д (защита «В»): «Вернуть всё напрямую», панели нет — в конфигах с «DNS на сервере» только адрес
-    сервера, программы нет: запросы к нему — первому серверу из «Серверов DNS» (S_DNS отвечает plain.test адресом S_DIRECT).
-    Без таблицы ответа нет (тест видит дорогу); перезапуск служб без панели (как перезагрузка) — таблицу ставит служба."""
-    want = f"DNS rcode=0 {S_DIRECT}"
-    for who, ns, a in (("WireGuard", WC_NS, waddr), ("AmneziaWG", AC_NS, aaddr)):
-        got = wait_probe(ns, lambda g: g == want, "dns", a, "plain.test", secs=30)
-        check(f"2.4, 2д: панели нет — {who} спрашивает адрес сервера ({a}): отвечает первый сервер DNS", got == want, got)
-    # к любому другому адресу — как шёл («Вернуть всё напрямую»): у «интернета» стенда 9.9.9.9 нет — ответа нет
-    got = probe(WC_NS, "dns", "9.9.9.9", "plain.test", timeout=8)
-    check("2.4, 2д: DNS, вписанный в устройство, не перенаправлен (только запросы к адресу сервера)",
-          not got.startswith("DNS rcode=0"), got)
-    sh("nft", "delete", "table", "inet", dnsaway.TABLE, check=False)
-    got = probe(WC_NS, "dns", waddr, "plain.test", timeout=8)
-    check("2.4, 2д: без таблицы «DNS без панели» ответа нет (тест видит дорогу)", not got.startswith("DNS rcode=0"), got)
-    for unit, who, ns, a in ((system.WG_UNIT, "WireGuard", WC_NS, waddr), ("awg-quick@awg0", "AmneziaWG", AC_NS, aaddr)):
-        sh("nft", "delete", "table", "inet", dnsaway.TABLE, check=False)
-        r = sh("systemctl", "restart", unit, timeout=60, check=False)
-        got = wait_probe(ns, lambda g: g == want, "dns", a, "plain.test", secs=45)
-        check(f"2.4, 2д: служба {who} запустилась без панели — таблицу поставила она сама, DNS клиентов отвечает",
-              r.returncode == 0 and bool(away_table()) and got == want, (r.returncode, away_table()[-200:], got))
+def asked() -> int:
+    p = nx(SITE_NS, "nft", "-j", "list", "table", "inet", "awgr_e2e_q", check=False)
+    return sum(e["counter"]["packets"] for x in json.loads(p.stdout or "{}").get("nftables", [])
+               for e in (x.get("rule") or {}).get("expr", []) if "counter" in e)
+
+
+def no_panel_no_names(who, when) -> None:
+    """Этап 3.2, часть 7 (владелец 2026-12-23: «ничего мимо правил никогда не уходит»): панели нет, а клиенты работают — в их
+    конфигах с «DNS на сервере» только адрес сервера, и на нём не отвечает никто: ни ответа, ни одного запроса в «интернет»
+    (раньше ядро отдавало их первому серверу DNS без шифрования). Тест видит дорогу: тот же сервер DNS, спрошенный самим
+    устройством, отвечает — трафик с «Вернуть всё напрямую» и у оставленного сервера идёт напрямую."""
+    nx(SITE_NS, "nft", "-f", "-", input=ASKED)
+    try:
+        for ns, a, name in who:
+            want = f"DNS rcode=0 {S_DIRECT}"
+            got = wait_probe(ns, lambda g: g == want, "dns", S_DNS, "plain.test", secs=45)
+            n = asked()
+            check(f"3.2, 7: {when} — {name}: DNS, вписанный в устройство, отвечает (тест видит дорогу)", got == want and n > 0, (got, n))
+            got = [probe(ns, "dns", a, f"n{i}.plain.test", timeout=8) for i in range(3)]
+            check(f"3.2, 7: {when} — {name}: на адрес сервера ({a}) не отвечает никто, в «интернет» — ни одного запроса",
+                  not any(g.startswith("DNS") for g in got) and asked() == n, (got, asked() - n))
+        left = re.findall(r".*dport 53\b.*dnat.*", sh("nft", "list", "ruleset", check=False).stdout)
+        check(f"3.2, 7: {when} — перенаправления порта 53 на хосте нет", not left, left)
+    finally:
+        nx(SITE_NS, "nft", "delete", "table", "inet", "awgr_e2e_q", check=False)
 
 
 def no_kernel_wg(eng, passes, wpk):

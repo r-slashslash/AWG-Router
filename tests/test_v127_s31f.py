@@ -719,7 +719,7 @@ class OldKernelTest(unittest.TestCase):
         texts = [nftgen.generate(["awg0"], {}, [sox, awg], pol, {}, 10443, quic=True, labels=True, limits={0: (1, 1)},
                                  addrs={1: {"ip": "192.0.2.5", "dev": "eth0", "nat": "snat"}}, dns_to="10.8.1.1", host_nft=host, link=link)
                  for host, link in ((True, None), (False, {"subnets": ["10.8.1.0/24"], "net": lay["subnet"]}))]
-        texts += [routernet.restore_ruleset("eth1", lay["router"], "1.1.1.1"),
+        texts += [routernet.restore_ruleset("eth1"),
                   routernet.guard_ruleset("awg0", lay, "10.8.1.0/24", nat_direct=True, dns_to=lay["router"], direct_dns=["172.29.172.254"], link="eth1", c2c=True)]
         seen = 0
         for text in texts:
