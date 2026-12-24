@@ -742,6 +742,8 @@ def dns_named():
         with open(conf, "w") as f:
             json.dump({"listen": "10.8.1.1", "port": port, "clients": "10.8.1.0/24", "upstreams": ups, "encrypt": "plain",
                        "default": default, "routes": routes, "upstream_port": up_port, "ca_file": crt, "stats": stats, "watch": watch}, f)
+        if os.path.exists(watch):                   # от прошлого случая: свежий — «вкладку ещё смотрят»
+            os.unlink(watch)
         before = asked()
         p = subprocess.Popen(["nsenter", "--net=/var/run/netns/amz", "--", sys.executable, "-I", proxy_py, conf],
                              stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
