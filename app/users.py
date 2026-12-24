@@ -393,10 +393,11 @@ class ServerManager:
         return s.off_msg() if isinstance(s, system.AwgOff) and s.down is not None else None
 
     def _wait_on(self, proto: str, since: float) -> None:
-        """Включённый протокол работает: так говорит проход (Engine.servers), и интерфейс на месте. Причина известна и не проходит FAIL_SECS —
-        ждать до конца срока незачем."""
+        """Включённый протокол работает: так говорит проход (Engine.servers), интерфейс на месте, а порт прокси — у программы входа.
+        Причина известна и не проходит FAIL_SECS — ждать до конца срока незачем."""
         till, bad = time.monotonic() + ON_SECS, None
-        while not ((self.e.servers or {}).get(proto) == "on" and self._up(proto)):
+        while not ((self.e.servers or {}).get(proto) == "on" and self._up(proto)
+                   and (proto != "socks" or config.DRY_RUN or self.e.socks_open())):
             now, why = time.monotonic(), self._why_down(proto, since)
             bad = (bad or now) if why else None
             if now >= till or bad and now - bad >= FAIL_SECS:

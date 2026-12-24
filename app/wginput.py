@@ -646,9 +646,23 @@ def _conf_or_none() -> awgserver.ServerConf | None:
 
 def start_host(srv) -> None:
     """Включить и запустить службу (С7: включён — поднимается и после перезагрузки) и открыть порт в ufw, если он включён.
-    Звать только когда правила панели с интерфейсом WireGuard уже стоят. Интерфейс, оставшийся без службы, — сначала прочь."""
-    system.unit_ready(_host, system.WG_UNIT, config.WG_IFACE, _conf_or_none())
-    _host(["systemctl", "enable", "--now", system.WG_UNIT], timeout=60)
+    Звать только когда правила панели с интерфейсом WireGuard уже стоят. Интерфейс, оставшийся без службы, — сначала прочь.
+    Запустился ли — по интерфейсу и его порту, как у AmneziaWG (system.awg_switch_on_host): `enable --now` отвечает «готово» и про
+    службу, которая не поднялась. Порт занят другой программой — панель писала «запущен» каждые полсекунды, шапка была зелёной, а
+    сервера не было (стенд этапа 3.2, часть 4). Не поднялся — исключение с причиной, служба остановлена: следующая попытка — начисто."""
+    sc = _conf_or_none()
+    system.unit_ready(_host, system.WG_UNIT, config.WG_IFACE, sc)
+    why = None
+    try:
+        _host(["systemctl", "enable", "--now", system.WG_UNIT], timeout=60)
+        up = srv._iface_now()
+    except (system.SysError, OSError, subprocess.SubprocessError) as e:
+        up, why = False, e
+    if not up:
+        _host(["systemctl", "stop", "--no-block", system.WG_UNIT], check=False, timeout=10)
+        if sc is not None and sc.port in system.udp_held():
+            raise system.SysError(Msg("srv.port_busy", port=sc.port)) from None
+        raise why or system.SysError(Msg("sys.unit_not_up", unit=system.WG_UNIT))
     try:
         system.open_firewall_udp(srv, awgserver.parse(srv.read_file(srv.conf_path) or "").port)
     except Exception as e:  # noqa: BLE001 — ufw не ответил: сервер работает, порт откроет человек
