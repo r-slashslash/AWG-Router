@@ -171,11 +171,12 @@ class ContainerRestartTest(Base):
         self.assertEqual(self.in_rules(self.t, self.st), (True, "block"))
 
     def test_off_lists_none(self):
-        """Выключенный сервер: клиентов WireGuard в списке нет (подсети в правилах тоже) — как было."""
+        """Выключенный сервер: клиентов WireGuard правила не ведут (подсети в правилах тоже нет); с этапа 3.2, часть 4 они есть в списке."""
         with mock.patch.object(wginput, "stop", return_value=False):
             self.e._sync_wg_input(self.t, tw.st(wg={"on": False}))
         self.assertIsNone(self.t.wg_files)
-        self.assertEqual(self.in_rules(self.t, self.st), (False, None))
+        self.assertEqual(self.in_rules(self.t, self.st), (True, None))
+        self.assertEqual([c["public_key"] for c in self.e.led if c["public_key"] == PK], [])
 
 
 # ------------------------------------------------------------------------------------- Ц2-01: режим хоста

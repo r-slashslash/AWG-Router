@@ -17,7 +17,7 @@ os.environ.setdefault("PANEL_PASSWORD", "test-password")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app import awgserver, config, groups, limits, panel, protos, socksbox, system, users, wginput  # noqa: E402
+from app import config, limits, panel, protos, socksbox, system, users, wginput  # noqa: E402
 from app.api import clients as api, state as api_state  # noqa: E402
 from app.engine import Engine  # noqa: E402
 from app.i18n import Msg  # noqa: E402
@@ -441,7 +441,6 @@ class TogetherTest(Off):
         self.assertEqual(self.log, [("socks", True), ("socks", False)])
 
     def test_the_switch_is_the_tabs_own(self):
-        mock.patch.stopall
         srv = users.ServerManager(mock.Mock())
         with mock.patch.object(srv, "update_server") as a, mock.patch.object(srv, "update_wg") as w, mock.patch.object(srv, "update_socks") as s:
             for p in protos.PROTOS:

@@ -240,7 +240,7 @@ def engine():
         _ifb_source = eng_mod.Engine._ifb_source
         _clear_shaping = eng_mod.Engine._clear_shaping
         _links = eng_mod.Engine._links
-        shaping_plan = eng_mod.Engine.shaping_plan
+        shaping_plan, led = eng_mod.Engine.shaping_plan, eng_mod.Engine.led
     e = E()
     e.rt = {f"u{n}": SimpleNamespace(num=n, iface=f"awgr{n}", target_key=Target.key) for n in (1, 2)}
     e.clients = [{"ip": "10.8.1.2", "public_key": "A"}, {"ip": "10.8.1.3", "public_key": "B"},
