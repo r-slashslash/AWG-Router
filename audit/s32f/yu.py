@@ -11,6 +11,17 @@ def routing(default, rules=(), **protos):
     return api("PUT", "routing", {"default": default, "rules": list(rules), "protos": {p: ({"default": v} if v else None) for p, v in protos.items()}})
 
 
+def exit_down(x):
+    """Выход лёг — и панель это знает (рукопожатие старое: до трёх минут)."""
+    x.link(False)
+    for i in range(300):
+        h = next(u.get("health") or {} for u in state()["upstreams"] if u["id"] == x.uid)
+        if not h.get("healthy"):
+            return i
+        time.sleep(1)
+    return None
+
+
 def one_client(tag, p):
     """Клиент без своих настроек: ходит по «По умолчанию» своего протокола."""
     cred = {"login": f"dv{tag}", "password": "dv-pass-0123456789"} if p == "socks" else {}
@@ -31,18 +42,13 @@ def split():
             ok = settle(ds, w, 60)
             res(ok is not None, f"split, {label}: WireGuard and SOCKS5 go by their exit E2", f"{ok}s {tally(seen.of({d.tag for d in ds}, time.time() - 3))[:300]}")
             t0 = time.time()
-            T.e2.link(False)
-            for _ in range(60):
-                h = next(u.get("health") or {} for u in state()["upstreams"] if u["id"] == T.e2.uid)
-                if not h.get("healthy"):
-                    break
-                time.sleep(1)
+            down = exit_down(T.e2)
             t1 = time.time()
             time.sleep(25)
             n = names_of(ds, t0)
             past = [e for e in n if e[3] == "D"]
             other = [e for e in seen.of({d.tag for d in ds}, t0) if e[2] not in "dr" and e[3] == "D"]
-            res(not past, f"split, {label}: the exit is down (reserve Block) — no names past it", f"down after {round(t1 - t0)}s; names from the server itself {len(past)} "
+            res(down is not None and not past, f"split, {label}: the exit is down (reserve Block) — no names past it", f"down after {down}s; names from the server itself {len(past)} "
                 f"{tally(past)[:200]}, other traffic past {len(other)}; first +{round(past[0][0] - t0, 1) if past else '-'}s")
             T.e2.link(True)
             ok = settle(ds, w, 90)
@@ -87,6 +93,35 @@ def gone():
     api("PUT", "settings", {"on_stop": "keep"})
     for d in vpn:
         d.kick(False)
+
+
+def onstop():
+    """Ю2.03: «Вернуть всё напрямую» → «Оставить правила», через gap с панель остановили, серверы запустились сами (как после перезагрузки)."""
+    vpn = [d for d in T.iv + T.bo if d.proto != "socks"]
+    for gap in (0, 3, 8):
+        api("PUT", "settings", {"on_stop": "restore"})
+        time.sleep(8)
+        api("PUT", "settings", {"on_stop": "keep"})
+        time.sleep(gap)
+        for d in vpn:
+            d.kick()
+        sh("docker", "stop", "-t", "15", "awg-router", timeout=60)
+        if MODE == "host":
+            sh("systemctl", "stop", "awg-quick@awg0", "awg-router-wg", timeout=120)
+            for x in ("ip awgr", "ip6 awgr6", "inet awgr_out"):
+                sh("nft", "delete", "table", *x.split(), check=False)
+            sh("systemctl", "start", "awg-quick@awg0", "awg-router-wg", timeout=120)
+        else:
+            for c in ("awg-router-net", "amnezia-awg2", "awg-router-wg"):
+                sh("docker", "restart", "-t", "3", c, timeout=60)
+        t1 = time.time()
+        time.sleep(12)
+        v = bad(vpn, W_(), t1)
+        res(not v, f"«Send everything direct» → «Keep», the server restarted {gap}s later: Block and own exit get nowhere before the panel", f"past {len(v)} {tally(v)[:200]}")
+        sh("docker", "start", "awg-router")
+        settle(T.iv, E1, 150)
+        for d in vpn:
+            d.kick(False)
 
 
 NEI = r"""
@@ -175,14 +210,14 @@ def deadres():
     def back(what):
         sh("docker", "restart", "awg-router", timeout=120)
         t0 = time.time()
-        first = None
-        while time.time() - t0 < 120 and first is None:
-            n = names_of(T.pe, t0)
-            first = round(n[0][0] - t0, 1) if n else None
-            time.sleep(0.3)
-        ok = settle(T.iv, E1, 120)
-        v = [e for e in names_of(T.iv, t0) if e[3] != "E1"] + names_of(T.bo, t0)
-        res(ok is not None and not v, f"resolver {what}: the panel restarted — nothing past", f"first name after {first}s, the exit's client back after {ok}s; past {len(v)}")
+        first = back = None
+        while time.time() - t0 < 120 and (first is None or back is None):
+            n, g = names_of(T.pe, t0), [e for e in seen.of({d.tag for d in T.iv}, t0) if e[2] in "ut" and e[3] == "E1"]
+            first, back = round(n[0][0] - t0, 1) if n else None, round(g[0][0] - t0, 1) if g else None
+            time.sleep(0.2)
+        time.sleep(3)
+        v = [e for e in names_of(T.iv, t0) if e[3] != "E1"]
+        res(first is not None and not v, f"resolver {what}: the panel restarted — nothing past", f"first name after {first}s, the exit's client goes after {back}s; past {len(v)} {tally(v)[:200]}")
         return first
     try:
         routing("direct", [{"lists": [s], "outbound": "direct", "enabled": True, "dns": [d]} for s, d in zip(sites, own, strict=True)])
@@ -226,11 +261,11 @@ def allowed1():
         change("the rule switched off: nothing is allowed — no names either", T.bo, lambda: api("PUT", cl, rule(T.lip, T.up1, enabled=False)), W_(r=["E1"], d=["D"]), NOEXIT)
         change("Block + the DNS server's address through E2: names through E2 only", T.bo, lambda: api("PUT", cl, rule(ld, T.up2)), NOEXIT, W_(d=["E2"]))
         t0 = time.time()
-        T.e2.link(False)
+        down = exit_down(T.e2)
         ok = settle(T.bo, NOEXIT, 90)
         time.sleep(20)
         v = [e for e in names_of(T.bo, t0) if e[3] != "E2"]
-        res(ok is not None and not v, "that exit is down (reserve Block): names stop, none past it", f"{ok}s {tally(v)}")
+        res(down is not None and ok is not None and not v, "that exit is down (reserve Block): names stop, none past it", f"down after {down}s, {ok}s {tally(v)}")
         T.e2.link(True)
         settle(T.bo, W_(d=["E2"]), 90)
         change("back to plain Block", T.bo, lambda: api("PUT", cl, {"outbound": "block"}), W_(d=["E2"]), NOEXIT)
