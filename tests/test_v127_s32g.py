@@ -325,11 +325,39 @@ class WaitTest(unittest.TestCase):
         seen = []
         free = lambda: seen.append(not e.lock._is_owned())  # noqa: E731
         with mock.patch.object(users.ServerManager, "wait_up", lambda s, ps, secs=None: (seen.append(list(ps)), free())), \
-                mock.patch.object(e.store, "snapshot", side_effect=RuntimeError("дальше не нужно")):
+                mock.patch.object(users.ServerManager, "_up", lambda s, p: True), mock.patch.object(e.store, "snapshot", side_effect=RuntimeError("дальше не нужно")):
             for fn in (lambda: e.srv.add_client("Анна", "wg"), lambda: e.srv.change_proto("K", "wg")):
                 with self.assertRaises((RuntimeError, UserError)):
                     fn()
         self.assertEqual(seen[:4], [["wg"], True, ["wg"], True])
+
+
+class LockTest(Off):
+    def test_ready_is_asked_again_under_the_lock(self):
+        """Между «готов» и замком прошёл целый проход, и сервер снова не готов — не отказ, а ждать дальше, отпустив замок."""
+        e, ups, held = self.e, [True, False], []
+
+        def up(s, p):
+            if e.lock._is_owned():
+                return ups.pop()
+            return True
+        with mock.patch.object(users.ServerManager, "_up", up), \
+                mock.patch.object(users.ServerManager, "wait_up", lambda s, ps, secs=None: held.append((e.lock._is_owned(), list(ps), secs <= users.UP_SECS))):
+            pk = e.srv.add_client("Анна", "wg")
+        self.assertIsNotNone(self.peer(pk))
+        self.assertEqual((ups, held), ([], [(False, ["wg"], True)] * 2))
+        self.assertFalse(e.lock._is_owned())
+
+    def test_the_time_is_one(self):
+        """Готов — не готов по кругу: конец срока — дальше решает само добавление, а не вечное ожидание."""
+        t0 = time.monotonic()
+        with mock.patch.object(users, "UP_SECS", 0.3), mock.patch.object(users.ServerManager, "_up", lambda s, p: not self.e.lock._is_owned()):
+            with self.e.srv.locked_up(["wg"]):
+                self.assertTrue(self.e.lock._is_owned())
+        self.assertLess(time.monotonic() - t0, 2)
+        with self.assertRaises(RuntimeError), self.e.srv.locked_up([]):
+            raise RuntimeError
+        self.assertFalse(self.e.lock._is_owned())
 
 
 class SwitchedOnForRealTest(unittest.TestCase):
@@ -636,7 +664,7 @@ class TogetherTest(Off):
     def test_working_means_the_interface_too(self):
         """Проход сказал «работает», а интерфейса уже нет — ждать дальше."""
         ups = [True, False, False]
-        with mock.patch.object(users.ServerManager, "_up", lambda s, p: ups.pop()), mock.patch.object(users.ServerManager, "wait_up"):
+        with mock.patch.object(users.ServerManager, "_up", lambda s, p: ups.pop() if ups else True), mock.patch.object(users.ServerManager, "wait_up"):
             api.add_user(Req({"name": "Анна", "proto": "wg", "turn_on": ["wg"]}))       # wait_up — своё ожидание у создания клиента
         self.assertEqual(ups, [])
 
