@@ -65,6 +65,7 @@ AWG Router 让你的 AmneziaWG 服务器成为级联的入口（中转服务器�
 **客户端**
 - 添加、重命名、停用和删除客户端。
 - 通过二维码、`.conf` 文件或 AmneziaVPN 应用的 `vpn://` 链接连接设备。
+- 一个客户端可以有多台设备：使用 AmneziaWG 的手机、使用 WireGuard 的路由器、通过 SOCKS5 代理的浏览器——最多 32 台，每台有自己的密钥和配置。出口、规则、有效期、限额和个人链接共用，流量合并计算，在列表中只占一行。可以在 **添加客户端** 时一并添加设备，也可以之后在客户端窗口中添加（**管理 → 添加设备**）；在那里还可以把已有客户端变成另一个客户端的设备（**从客户端中选择**），或让设备重新成为独立客户端（**分离**）。
 - 不是在面板中创建的客户端同样会显示并可管理。面板无法显示它们的配置，因为私钥只保存在设备上。
 - 停用的客户端以注释形式保留在配置中，其地址不会被他人占用。
 - 每个客户端的本月和累计流量，重启后不会清零。在线客户端在列表中还会显示当前速度（下载和上传）。可按名称、地址、流量或活动排序。
@@ -73,7 +74,7 @@ AWG Router 让你的 AmneziaWG 服务器成为级联的入口（中转服务器�
 - 如果 AmneziaWG 服务器的接口消失而容器仍在运行（例如内存不足时内核终止了 `amneziawg-go`），面板会自动重启服务器并通过 Telegram 通知你。也可以在 **服务器 → 重启 AWG 服务器** 中手动重启。
 - 有效期和流量限额（每月或总计）。到期或用完时客户端会自动停用；每月限额在 1 日 00:00 UTC 清零（面板会显示对应的您当地时间），客户端会重新启用。到期前 3 天和用量达到 90% 时会发出提醒，客户端列表中的 **即将到期** 筛选可显示哪些客户端快到期。
 - 速度限制（未设置时关闭）：所有客户端合计的上限、单个客户端的上限和每个出口的上限，下载和上传分开设置。在合计上限内，速度在正在下载的客户端之间平均分配。连接不会断开，只是网速变慢，负载下延迟也不会升高。
-- 个人链接：对方打开链接即可下载配置或扫描二维码，并查看自己的流量和有效期，无需登录面板。客户端创建后链接即已存在，同一个密钥也是该客户端的 Telegram 机器人邀请：他在机器人中看到相同的内容并获取自己的配置，看不到面板的其他内容；还可以选择让机器人提醒他到期时间和限额（**系统 → Telegram**）。两者都在客户端窗口的**连接**中；那里的**更新**会同时更换两者。
+- 个人链接：对方打开链接即可下载配置或扫描二维码（有多台设备时先选择设备），并查看自己的流量和有效期，无需登录面板。客户端创建后链接即已存在，同一个密钥也是该客户端的 Telegram 机器人邀请：他在机器人中看到相同的内容并获取自己的配置，看不到面板的其他内容；还可以选择让机器人提醒他到期时间和限额（**系统 → Telegram**）。两者都在客户端窗口的**连接**中；那里的**更新**会同时更换两者。
 - 浅色和深色主题，页眉中有日/夜按钮。浏览器标签页显示服务器地址或你为它取的名称（**系统 → 设置 → 服务器名称**）——同时打开多个服务器时很方便。
 
 <p align="center">
@@ -96,7 +97,7 @@ AWG Router 让你的 AmneziaWG 服务器成为级联的入口（中转服务器�
 - 域名规则可指向任意出口（AmneziaWG、SOCKS5、直连或阻止）：列表中的 `example.com` 同时匹配它的所有子域名，也可以填写整个域名区（`.cn`、`.ru`、`.net`）；也可以粘贴现成列表的链接（普通域名列表、dnsmasq、hosts、Adblock、v2ray）。服务器从 HTTPS、HTTP 或 HTTP/3 连接开头的网站名称（TCP 443 和 80、UDP 443）识别网站。经 SOCKS5 时把名称交给代理，由代理自己解析地址，因此运营商的 DNS 污染不受影响；经 AmneziaWG 和直连时，连接发往设备从自己的 DNS 得到的地址；服务器上的 DNS 会经规则的出口解析这些名称——地址不会被篡改，并且靠近出口。客户端的 DNS 和配置都不变。这类规则在地址规则之前检查。同一所有者的域名（`google.com` 和 `youtube.com`）请放在同一个列表中：浏览器可能通过已与其中一个网站建立的连接打开另一个网站，后者就会按前者的规则走。
 - 策略中的规则按「匹配什么 → 去哪里」显示：左边是它的列表（`域名 work (20)`、出口自己的网站按第一个域名显示 `youtube.com +19`、`俄罗斯、中国 +1`、`办公室 (12 个网络)`），然后是出口——宽屏上紧跟在列表之后，手机上位于右边缘；若出口放不下，只显示第一个列表和 `+N`；规则自己的名称以灰色小字显示在上方；已关闭的规则留在原位，显示为灰色并带删除线。
 - 出口窗口先选择类型（AmneziaWG 或 SOCKS5）。SOCKS5 有单独的地址、端口、用户名和密码字段（它们组成连接字符串，粘贴的字符串也会自动填入字段）。两种类型的经此出口的路由都在同一窗口设置：网站（域名）、域名列表和网络列表，或全部流量。保存为普通的全局规则；已关闭的规则、规则名称和顺序保持不变。
-- 每个客户端都可以有自己的出口和规则：它们替代全局规则，并在同一个规则窗口中设置。所有这些规则也集中在 **路由 → 客户端规则** 中，可在那里添加、修改和删除。
+- 每个客户端都可以有自己的出口，或在您勾选的出口之间使用自己的负载均衡（客户端窗口中的 **路由 → 负载均衡**），也可以有自己的规则：它们替代全局设置，规则在同一个规则窗口中设置。所有这些规则也集中在 **路由 → 客户端规则** 中，可在那里添加、修改和删除。
 - **负载均衡**（可选），代替默认出口：每个客户端分配到所选出口中最空闲的一个；负载按出口的信道带宽（出口窗口中的 **负载均衡用带宽**）或其速度限制计算。只有当信道连续几分钟占用超过一半时才会迁移客户端，已打开的连接不会断开；出口故障时其客户端会立即迁移。重启后，每个客户端都会回到原来的出口。规则和客户端自己的出口照常生效。
 - **规则内的负载均衡**：把规则的出口选为 **负载均衡** 并勾选出口，规则的客户端会以同样的方式分配到这些出口。如果一个都不可用，规则的流量会被阻止（或走您选择的路径）。
 - **按规则统计流量**：在 **路由** 中每条规则和 **默认** 下方显示其所有客户端本月的下载和上传量；客户端窗口显示该客户端按各条规则的流量（本月和上月）。规则窗口显示本月按该规则用量最多的客户端。
@@ -402,14 +403,14 @@ DRY_RUN=1 PANEL_PASSWORD=demo DATA_DIR=./demo python3 -m app.main       # 无需
 <td align="center" valign="top" width="33%"><a href="https://github.com/xiaomiiraqly-alt"><img src="https://github.com/xiaomiiraqly-alt.png?size=128" width="72" alt=""><br><b>xiaomiiraqly-alt</b></a><br>🐛 🔍<br><sub>通过 80 端口上的 Web 服务器进行 Let's Encrypt 验证 <a href="https://github.com/r-slashslash/AWG-Router/issues/21">#21</a></sub></td>
 </tr>
 <tr>
-<td align="center" valign="top" width="33%"><a href="https://github.com/MacSergey"><img src="https://github.com/MacSergey.png?size=128" width="72" alt=""><br><b>MacSergey</b></a><br>💡<br><sub>客户端配置中的多个服务器地址 <a href="https://github.com/r-slashslash/AWG-Router/issues/37">#37</a>、浏览器标签页中的服务器名称 <a href="https://github.com/r-slashslash/AWG-Router/issues/38">#38</a></sub></td>
+<td align="center" valign="top" width="33%"><a href="https://github.com/MacSergey"><img src="https://github.com/MacSergey.png?size=128" width="72" alt=""><br><b>MacSergey</b></a><br>💡<br><sub>客户端配置中的多个服务器地址 <a href="https://github.com/r-slashslash/AWG-Router/issues/37">#37</a>、浏览器标签页中的服务器名称 <a href="https://github.com/r-slashslash/AWG-Router/issues/38">#38</a>、多台设备共用一套规则 <a href="https://github.com/r-slashslash/AWG-Router/discussions/92">#92</a>、客户端自己的负载均衡 <a href="https://github.com/r-slashslash/AWG-Router/discussions/93">#93</a></sub></td>
 <td align="center" valign="top" width="33%"><a href="https://github.com/Alex4003"><img src="https://github.com/Alex4003.png?size=128" width="72" alt=""><br><b>Alex4003</b></a><br>💡<br><sub>规则内的负载均衡 <a href="https://github.com/r-slashslash/AWG-Router/issues/53">#53</a>, 按规则统计流量 <a href="https://github.com/r-slashslash/AWG-Router/issues/54">#54</a></sub></td>
 <td align="center" valign="top" width="33%"><a href="https://github.com/zabit-z"><img src="https://github.com/zabit-z.png?size=128" width="72" alt=""><br><b>zabit-z</b></a><br>💡<br><sub>通过 Cloudflare DNS 获取 Let's Encrypt 证书 <a href="https://github.com/r-slashslash/AWG-Router/pull/51">#51</a></sub></td>
 </tr>
 <tr>
 <td align="center" valign="top" width="33%"><a href="https://github.com/damirqa-work"><img src="https://github.com/damirqa-work.png?size=128" width="72" alt=""><br><b>damirqa-work</b></a><br>🐛<br><sub>安装程序错误中说明 Docker Compose 未能安装的原因 <a href="https://github.com/r-slashslash/AWG-Router/issues/57">#57</a></sub></td>
 <td align="center" valign="top" width="33%"><a href="https://github.com/OhSirius"><img src="https://github.com/OhSirius.png?size=128" width="72" alt=""><br><b>OhSirius</b></a><br>💻<br><sub>机器人「状态」屏幕上的处理器核心数和负载 <a href="https://github.com/r-slashslash/AWG-Router/pull/72">#72</a>，在机器人中更换客户端的出口 <a href="https://github.com/r-slashslash/AWG-Router/pull/77">#77</a></sub></td>
-<td align="center" valign="top" width="33%"><a href="https://github.com/aarpro"><img src="https://github.com/aarpro.png?size=128" width="72" alt=""><br><b>aarpro</b></a><br>💡<br><sub>按信道带宽进行负载均衡，仅在信道拥挤时才迁移客户端 <a href="https://github.com/r-slashslash/AWG-Router/issues/89">#89</a>，按名称填写加密 DNS 服务器 <a href="https://github.com/r-slashslash/AWG-Router/issues/96">#96</a></sub></td>
+<td align="center" valign="top" width="33%"><a href="https://github.com/aarpro"><img src="https://github.com/aarpro.png?size=128" width="72" alt=""><br><b>aarpro</b></a><br>💡<br><sub>按信道带宽进行负载均衡，仅在信道拥挤时才迁移客户端 <a href="https://github.com/r-slashslash/AWG-Router/issues/89">#89</a>，按名称填写加密 DNS 服务器 <a href="https://github.com/r-slashslash/AWG-Router/issues/96">#96</a>，一个客户端多台设备 <a href="https://github.com/r-slashslash/AWG-Router/issues/88">#88</a></sub></td>
 </tr>
 <tr>
 <td align="center" valign="top" width="33%"><a href="https://github.com/Dimon41248"><img src="https://github.com/Dimon41248.png?size=128" width="72" alt=""><br><b>Dimon41248</b></a><br>🐛<br><sub>默认为「阻止」的客户端也能使用服务器上的 DNS <a href="https://github.com/r-slashslash/AWG-Router/issues/65">#65</a></sub></td>

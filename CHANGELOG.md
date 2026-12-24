@@ -5,14 +5,14 @@ it grows, so every user-visible change gets a new version.
 
 ## 1.27.0 — unreleased
 
-In progress (branch `v1.27.0`): plain WireGuard and a SOCKS5 proxy next to AmneziaWG — their servers are in, in both
-modes, with settings, speed limits and backups of their own on the **Server** tab and the same DNS for clients as
-AmneziaWG, and rules and **Default** of their own. Exits: SOCKS5 ones on a program of the panel's own, ones with a WireGuard
-config on the kernel's own WireGuard, exits whose server calls in, a spare address of an exit's server, and load balancing
-that keeps clients on their exits. The clients of both servers in the panel and the bot (and the tick for a server that
-calls a client) come with the next stage; an own port for an additional incoming address comes later. The independent
-check of these servers, of DNS and of the installer (147 findings, 2026-12-16) and the narrow check of its fixes (37,
-2026-12-18) are worked into the items below. Most important first.
+In progress (branch `v1.27.0`): plain WireGuard and a SOCKS5 proxy next to AmneziaWG, in both modes — servers with
+settings, speed limits, backups, rules and a **Default** of their own, the same DNS for clients as AmneziaWG, and
+clients in the panel, on their own page and in the bot; a client can have several devices. Exits: SOCKS5 ones on a
+program of the panel's own, ones with a WireGuard config on the kernel's own WireGuard, exits whose server calls in, a
+spare address of an exit's server, and load balancing that keeps clients on their exits. An own port for an additional
+incoming address comes with the next stage. The independent checks of the servers, DNS and the installer (147
+findings, 2026-12-16) and of the exits (48, 2026-12-22), and the narrow checks of their fixes (37 and 7), are worked
+into the items below. Most important first.
 
 - **Uninstall with "Remove them too" no longer lets clients past the exits.** `awg-router uninstall` took the panel's
   rules off before it stopped the AmneziaWG server on the host, and for about a second and a half its clients went
@@ -107,8 +107,9 @@ check of these servers, of DNS and of the installer (147 findings, 2026-12-16) a
   in seconds instead of the 2–3 minutes the server would take to call again by itself. A rollback to 1.26.0
   doesn't know such exits: their clients, with load balancing too, wait instead of going direct (those of a switched-off one
   go by its fallback, as before the rollback), and the port is closed by the rollback and by an uninstall.
-  The other side too: the server can call a client of its own, AmneziaWG or WireGuard — give the client's address or name
-  and port. The server gets `Endpoint` and `PersistentKeepalive = 25` for that client without a restart; a name is looked
+  The other side too: the server can call a client of its own, AmneziaWG or WireGuard — tick **The server connects to this
+  client by itself** in the client window (**Connect**) or in **New client** and give the client's address or name and port. The
+  window says when the server got through, or that it can't. The server gets `Endpoint` and `PersistentKeepalive = 25` for that client without a restart; a name is looked
   up again every minute, and a new address takes over at once, still without a restart; when the server calls an address
   where nobody answers any more, it goes back to the one given. The client's config then has `ListenPort` and no
   `Endpoint` — the config of a reverse exit on the other panel, or of a router with a public address. The client is an
@@ -183,8 +184,9 @@ check of these servers, of DNS and of the installer (147 findings, 2026-12-16) a
   the exits); when off, its service is stopped and disabled. A rollback and `awg-router uninstall` remove the service
   (its keys and clients stay), and so does a switch back to container mode with `awg-router reconfigure` — the panel
   makes its container from the same keys, so client configs keep working. The server is off after a new install and on
-  after an update; it costs about 2 MB of memory. For now its clients are added through the API (`POST /api/users`
-  with `"proto": "wg"`); the client windows in the panel come with the next stages. DNS for its clients is the same as
+  after an update; it costs about 2 MB of memory. Its clients are added on **Clients** like any
+  other, or through the API (`POST /api/users` with `"proto": "wg"`); their config is a plain WireGuard one, a `.conf` file or
+  a QR code. DNS for its clients is the same as
   for AmneziaWG's, as before 1.27.0: one set of DNS servers, DNS on the server and its encryption for every server,
   and one DNS program answers the clients of both (in container mode in the router), with one copy of the domain lists
   in memory. Switching one server off or on changes only whom the program answers: the other server's clients lose no
@@ -224,7 +226,8 @@ check of these servers, of DNS and of the installer (147 findings, 2026-12-16) a
   **Clients** like any other client, or through the API (`POST /api/users` with `"proto": "socks"`, a login and a password
   of your own or random ones; the answer has a `tg://socks` link). The client window has the QR code and the Telegram
   link, the server, login and password to copy and **New password**; the client's own page and the bot give the same. A
-  login and a password of your own go into the device's window (**Management**), both saved together or not at all.
+  login and a password of your own go into the device's window (**Manage**), both saved together or not at all. The list, the
+  client's page and the bot show whether it is connected now, or when it last was.
 - **Default and rules of their own for every server.** With two or three servers on, **Routing** shows a **Default** row for
   each of them — AmneziaWG, WireGuard, SOCKS5 — with its own exit or its own load balancing, its own "If all exits are
   unavailable" and its own traffic of the month: phones on AmneziaWG can go through the Netherlands and routers on WireGuard
@@ -235,6 +238,25 @@ check of these servers, of DNS and of the installer (147 findings, 2026-12-16) a
   what goes through it and for whom ("Through this exit: …", load balancing included, instead of "Used by"), and **Route
   check** answers for "Any WireGuard client". One server on — everything looks as before. After a rollback to 1.26.0, which has
   one Default and rules for everyone, a rule not for AmneziaWG is switched off there, and works again after the next update.
+- **One client, several devices** (#88, aarpro; #92, MacSergey). A person's phone, router and browser no longer need a
+  client each: a client can have up to 32 devices, each with a name, protocol (AmneziaWG, WireGuard or SOCKS5), key
+  and config of its own, and they share the rest — the exit, the rules, the end date, the limits, the personal link
+  and **Disable client**. The person counts once: the traffic is that of all the devices together, load balancing
+  gives them all one exit, so sites see one address, and a speed limit over devices of different protocols goes to
+  those that are downloading now. **New client** takes several devices at once. In the client window (**Manage**)
+  **Add device** makes a new one or takes in an existing client (**From clients**): its key and config stay, its rules
+  and limits become those of its new client, and its old personal link stops working; **Separate** makes a device a
+  client again. A device can be switched off by itself, renamed, and moved to another protocol with a new key and
+  config. The list shows such a client as one line, with the devices under an arrow, and has filters by protocol when
+  clients use more than one; the client's own page and the bot ask which device. A client with one device looks and
+  works as before. In a rollback to 1.26.0 every device becomes a client with the same exit, rules and limits (the
+  whole traffic limit each; those that had used it up stay off), and after coming back they are one client again.
+- **A server is switched on together with a client.** **Add client**, **Add device** and a device's protocol offer all
+  three protocols, also those that are off. Under one that is off stands **Turn … on**, ticked from the start: the
+  server starts first, and the client is added once it works; if it doesn't start (its port is taken), it is off
+  again, no client is made, and the panel says why. Without the tick the client is added to the server that is off,
+  with its config at once. Clients of a server that is off stay in the list, marked **server off**: their configs,
+  names, end dates and deletion work as usual.
 - **Load balancing that survives a restart and moves clients only when a channel is tight** (#89, aarpro). After a server
   reboot every balanced client ended up on the exit that answered first and stayed there — 30, 0 and 0 clients on three
   working exits; after a panel restart or update — 15, 15 and 0 (so it was before, too). Now the panel remembers who was on
@@ -249,6 +271,11 @@ check of these servers, of DNS and of the installer (147 findings, 2026-12-16) a
   moves drop from over a hundred a day to a few. A new client goes where there will be more room with its own traffic,
   heavy clients are placed first, the traffic is the average of about five minutes, and load balancing of Default and of
   rules see each other's choices at once (three rules could pick the same exit together).
+- **Load balancing of a client's own** (#93, MacSergey). In the client window (**Route**) the exit can be **Load
+  balancing**: the exits it uses and **If all exits are unavailable**, as in a rule. Until now it took a rule of the
+  client's own with the list `0.0.0.0/0`; such rules go on working. A client that follows the balancing of everyone
+  now reads **Default “Load balancing”** there, not the name of the exit for when all are down. After a rollback,
+  1.26.0 leads such a client through one of its exits, one that doesn't fall back to Direct if there is such.
 - **The Server tab per server.** At the top of **Server** you pick the protocol — AmneziaWG, WireGuard or SOCKS5 — and
   below it are all of that server's settings and nothing of the others': its switch, where it runs and whether it is
   running, what its client configs get as DNS, its incoming and outgoing addresses, port, subnet, MTU, keepalive (for
@@ -400,7 +427,8 @@ check of these servers, of DNS and of the installer (147 findings, 2026-12-16) a
   "Running" while the AmneziaWG, WireGuard or SOCKS5 server was down: now they name it after 20 seconds, and say when
   every server is off. When another program takes the AmneziaWG port first after a reboot, the panel says that the port
   is taken, keeps the other servers and their exits working, lets you change the port on **Server**, and starts the
-  container by itself within a minute after the port is free. **Server** follows its servers by itself: "starting…" after **Save** until the server is up,
+  container by itself within a minute after the port is free — with its network, which Docker 29.0–29.4 (Ubuntu's
+  `docker.io` too) takes away from a container whose port was refused. **Server** follows its servers by itself: "starting…" after **Save** until the server is up,
   then every change of its state, without touching what you are typing. "The exit stopped working" in Telegram says
   where its clients went — through which exit, directly, or that they have no internet because the fallback is Block;
   a server that doesn't start comes with the reason, once, not every 10 seconds.
