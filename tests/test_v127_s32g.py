@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -20,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from app import config, limits, panel, protos, socksbox, system, users, wginput  # noqa: E402
 from app.api import clients as api, state as api_state  # noqa: E402
-from app.engine import Engine  # noqa: E402
+from app.engine import Engine, server as eng_server  # noqa: E402
 from app.i18n import Msg  # noqa: E402
 from app.users import UserError  # noqa: E402
 
@@ -265,6 +266,8 @@ class WaitTest(unittest.TestCase):
         self.slept = 0
 
     def sleep(self, s):
+        if threading.current_thread() is not threading.main_thread():
+            return REAL_SLEEP(s)                        # поток, оставшийся от другого теста: не наш счёт
         self.slept += 1
         if self.slept == 3:
             self.later()
@@ -296,7 +299,7 @@ class WaitTest(unittest.TestCase):
             with self.assertRaises(UserError) as c:
                 self.e.srv.wait_up([p], secs=0)
             self.assertEqual(c.exception.msg.key, key)
-        self.assertEqual(users.UP_SECS, 10)
+        self.assertEqual(users.UP_SECS, eng_server.PROBLEM_AFTER)       # «не работает» — не раньше, чем это скажет сама панель
 
     def test_switched_off_needs_no_wait(self):
         self.on = {"wg": {"on": False}, "socks": {"on": False}}
@@ -632,14 +635,13 @@ class TogetherTest(Off):
 
     def test_working_means_the_interface_too(self):
         """Проход сказал «работает», а интерфейса уже нет — ждать дальше."""
-        ups = iter([False, False, True])
-        with mock.patch.object(users.ServerManager, "_up", lambda s, p: next(ups)), mock.patch.object(time, "sleep") as z, \
-                mock.patch.object(users.ServerManager, "wait_up"):          # у создания клиента своё ожидание
-            api.add_user(Req({"name": "Анна", "proto": "wg", "turn_on": ["wg"]}))
-        self.assertEqual(z.call_count, 2)
+        ups = [True, False, False]
+        with mock.patch.object(users.ServerManager, "_up", lambda s, p: ups.pop()), mock.patch.object(users.ServerManager, "wait_up"):
+            api.add_user(Req({"name": "Анна", "proto": "wg", "turn_on": ["wg"]}))       # wait_up — своё ожидание у создания клиента
+        self.assertEqual(ups, [])
 
 
-REAL_SWITCH = users.ServerManager._switch
+REAL_SWITCH, REAL_SLEEP = users.ServerManager._switch, time.sleep
 
 
 # ============================================================================================ окна
