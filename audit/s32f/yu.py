@@ -408,3 +408,77 @@ def killj():
             api("DELETE", f"users/{q(d.key)}", quiet=True)
             d.down()
         res(not viol, f"«From clients» of a blocked guest, the panel {how} ×{n}: nothing past", f"past {len(viol)} {tally(viol)[:200]}; {tail[:8]}; before the join, after his own PUT: {early[:12]}")
+
+
+def alive_peers(p):
+    """Кого работающий сервер пускает сейчас: {ключ: адреса} — спрошено у интерфейса, а не у панели."""
+    dev = "awg0" if p == "awg" else "awgw0"
+    for name in ["", *sh("docker", "ps", "--format", "{{.Names}}", check=False).stdout.split()]:
+        pid = sh("docker", "inspect", "-f", "{{.State.Pid}}", name, check=False).stdout.strip() if name else ""
+        for tool in ("awg", "wg"):
+            for pre in ([["docker", "exec", name], ["docker", "exec", "awg-router", "nsenter", "-t", pid, "-n"], ["nsenter", "-t", pid, "-n"]] if name else [[]]):
+                try:
+                    r = sh(*pre, tool, "show", dev, "allowed-ips", check=False)
+                except OSError:
+                    continue
+                if r.returncode == 0 and r.stdout.strip():
+                    return {x.split()[0]: x.split()[1] for x in r.stdout.splitlines() if len(x.split()) > 1}
+    return None
+
+
+def killsync():
+    """Панель убита между записью файла сервера и командой работающему серверу: удалённый, отключённый и прежний ключ живут дальше — сколько и куда ходят."""
+    prep_new()
+    note(f"live peers seen: awg {len(alive_peers('awg') or [])}, wg {len(alive_peers('wg') or [])}")
+    n = max(8, int(os.environ.get("N", "8")))
+    import random as _r
+    R = _r.Random(5)
+    for what in ("delete", "off", "proto"):
+        for p in ("wg", "awg"):
+            left, past, cut, first = 0, [], 0, None
+            for i in range(n):
+                tag = f"s{what[0]}{p[0]}{i}{int(time.time()) % 100000}"
+                d, _ = fast_vpn(tag, p, lambda c: api("POST", f"devices/{q(T.boris)}", {"name": f"S{i}", "proto": p}))
+                time.sleep(1.5)
+                req = {"delete": ("DELETE", f"users/{q(d.key)}", None), "off": ("PUT", f"users/{q(d.key)}", {"enabled": False}), "proto": ("PUT", f"device-proto/{q(d.key)}", {"proto": "awg" if p == "wg" else "wg"})}[what]
+                a = Api()
+                a("GET", "state")
+                got = {}
+
+                def go():
+                    try:
+                        got["r"] = a(*req)
+                    except Exception as e:  # noqa: BLE001
+                        got["e"] = str(e)[:60]
+                conf = sh("docker", "inspect", "-f", "{{.State.Pid}}", "awg-router", check=False).stdout.strip()
+                th = threading.Thread(target=go)
+                th.start()
+                time.sleep((2 + i * 60 / n) / 1000 if what != "proto" else (10 + i * 180 / n) / 1000)
+                try:
+                    os.kill(int(conf), 9)
+                except (ValueError, OSError) as e:
+                    note(f"kill: {e}")
+                th.join()
+                time.sleep(1)
+                sh("docker", "start", "awg-router", check=False)
+                api.op = None
+                state()
+                settle(T.iv, E1, 120)
+                t1 = time.time()
+                time.sleep(6)
+                live = alive_peers(p) or {}
+                row = next((c for c in state()["clients"] if c["public_key"] == d.key), None)
+                cut += "e" in got
+                gone = row is None or not row.get("enabled")
+                if gone and d.key in live:
+                    left += 1
+                    v = bad([d], NONE, t1)
+                    past += v
+                    first = first or f"{'cut' if 'e' in got else 'answered'}, in the panel: {'no such device' if row is None else 'off'}, {len(v)} past in 6 s"
+                d.kick(False)
+                api("POST", "users", {"name": f"Heal{i}", "proto": p}, quiet=True)          # любая правка того же сервера — команда ему целиком
+                for c in state()["clients"]:
+                    if c["public_key"] == d.key or re.match(r"(Heal|S)\d+$", c.get("name") or "") or re.match(r"S\d+$", c.get("device") or ""):
+                        api("DELETE", f"users/{q(c['public_key'])}", quiet=True)
+                d.down()
+            res(not left, f"the panel killed in the middle of «{what}» ({p}) ×{n}, cut {cut}: the server lets in only those the panel shows", f"still let in {left}; past {len(past)} {tally(past)[:160]}; {first}")
