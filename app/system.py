@@ -127,7 +127,10 @@ def _docker_error(method: str, path: str, status: int, body: bytes) -> str:
 
 
 def docker_api(method: str, path: str, timeout: int = 10, body: dict | bytes | None = None):
-    """Запрос к Docker. body: dict — JSON, bytes — архив tar (PUT …/archive)."""
+    """Запрос к Docker. body: dict — JSON, bytes — архив tar (PUT …/archive). Любой запуск контейнера — сперва с проверкой его сети
+    (_net_back)."""
+    if method == "POST" and path.endswith("/start"):
+        _net_back(path[:-len("/start")])
     conn = _UnixHTTP(config.DOCKER_SOCK, timeout)
     try:
         if body is None:
@@ -149,6 +152,26 @@ def docker_api(method: str, path: str, timeout: int = 10, body: dict | bytes | N
 
 def docker_get(path: str):
     return docker_api("GET", path)
+
+
+def _net_back(path: str) -> None:
+    """Перед запуском контейнера с опубликованным портом: подключён ли он к своей основной сети. Docker 29.0–29.4 (он же — пакет
+    docker.io в Ubuntu), не получив порта (занят другой программой), отрывает от неё контейнер, и следующий запуск проходит — без сети
+    и без порта: «работает», а подключиться нельзя, и сам Docker этого не исправляет никогда (тестовый VPS, этап 3.2, часть 4; опыт
+    на шести версиях). Не вышло — запуск идёт как есть."""
+    try:
+        info = docker_get(path + "/json") or {}
+        hc = info.get("HostConfig") or {}
+        net = hc.get("NetworkMode") or "default"
+        net = "bridge" if net == "default" else net
+        have = (info.get("NetworkSettings") or {}).get("Networks")
+        if (info.get("State") or {}).get("Running") or not hc.get("PortBindings") or not isinstance(have, dict) or net in have \
+                or net in ("host", "none") or net.startswith("container:"):
+            return
+        docker_api("POST", f"/networks/{urllib.parse.quote(net)}/connect", body={"Container": info["Id"]})
+        log.warning("container %s had lost its network %s after a refused start: connected again", (info.get("Name") or path).lstrip("/"), net)
+    except (SysError, OSError, http.client.HTTPException, ValueError, KeyError) as e:
+        log.info("%s: is its network in place: %s", path, e)
 
 
 def docker_events(fn) -> None:
