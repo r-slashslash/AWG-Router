@@ -30,6 +30,7 @@ jobs:
           want = re.search(r"go:([A-Za-z0-9_,-]+);", os.environ["MSG"]).group(1).split(",")
           only = re.search(r"dv:([a-z0-9,]+);", os.environ["MSG"])
           n = re.search(r"n:(\d+);", os.environ["MSG"])
+          want = [x for x in want if x != "none"]
           assert not [x for x in want if x != "all" and x not in {j["id"] for j in jobs}], want
           jobs = [j for j in jobs if ("all" in want and j["id"] != "try") or j["id"] in want]
           for j in jobs:
@@ -97,6 +98,41 @@ jobs:
         run: |
           sudo tail -n 30 /root/dv/site.err 2>/dev/null
           for c in awg-router awg-router-net amnezia-awg2 awg-router-wg awg-router-socks; do echo "== $c"; sudo docker inspect -f '{{.State.Status}} {{.RestartCount}}' $c; done; sudo tail -n 60 /opt/awg-router/data/*.log 2>/dev/null | cut -c1-200
+
+  owrt:     # часть 4: сервер панели сам звонит настоящему роутеру OpenWrt в QEMU (слово «ow:yes»)
+    needs: images
+    if: contains(github.event.head_commit.message, 'ow:yes')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {ow: "25.12.7", mode: container}
+          - {ow: "24.10.8", mode: host}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    name: owrt ${{ matrix.ow }}
+    env:
+      ST: sudo env MODE=${{ matrix.mode }} LABEL=ow PANEL_REF=${{ needs.images.outputs.panel }} bash audit/s32f/st.sh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Install the panel
+        run: |
+          $ST install new
+          $ST logson
+      - name: Boot OpenWrt
+        run: sudo env OW=${{ matrix.ow }} bash audit/ow/vm.sh
+      - name: Stand
+        run: |
+          sudo pip3 install -q --break-system-packages selenium
+          sudo env MODE=${{ matrix.mode }} CHROMEWEBDRIVER=$CHROMEWEBDRIVER python3 audit/ow/ow.py ${{ matrix.ow }}
+      - name: Pictures
+        if: always()
+        run: sudo rm -f /root/ow/shots/*pasted*; sudo cp -r /root/ow/shots shots || true; sudo chmod -R a+rX shots || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        if: always()
+        with:
+          name: shots-${{ matrix.ow }}
+          path: shots
 
   mut:      # новые сетевые проверки на сломанном коде: обязаны покраснеть (слово «mut:yes»)
     if: contains(github.event.head_commit.message, 'mut:yes')
