@@ -242,6 +242,24 @@ class EnginePendingTest(unittest.TestCase):
                 e._sync_upstreams(t, st)
             self.assertEqual([c.args[1] for c in su.call_args_list], started)
 
+    def test_a_live_exit_does_not_wait(self):
+        """Сервер AmneziaWG включают или перезапускают: чем он пойдёт, ещё не видно — работающий на модуле выход не трогать (1.27.0, этап 3.2,
+        часть 4: его клиенты теряли связь дважды — сейчас и когда сервер поднялся)."""
+        from test_v115 import conf
+        e = self.e
+        st = {"upstreams": [{"id": "ua", "name": "A", "num": 1, "config": conf("203.0.113.7:51820", awg=True)}]}
+        t = mock.Mock(key="k", pid=1)
+        for pending, stopped in ((True, []), (False, ["ua"])):
+            h = e.up_hash(e.parsed(st["upstreams"][0]), 0)
+            e.rt = {"ua": mock.Mock(num=1, target_key="k", kind="awg", iface="awgr1", proc=None, engine="kernel", conf_hash=h, started=time.time())}
+            e._up_fail = {}
+            with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(e, "_links", return_value={"awgr1"}), \
+                    mock.patch.object(e, "exit_engine", return_value="go"), mock.patch.object(e, "engine_pending", return_value=pending), \
+                    mock.patch.object(e, "exit_mark", return_value=0), mock.patch.object(e, "_start_up"), \
+                    mock.patch.object(e, "_stop_up", side_effect=lambda uid: e.rt.pop(uid, None)) as down:
+                e._sync_upstreams(t, st)
+            self.assertEqual([c.args[0] for c in down.call_args_list], stopped)
+
 
 class PrefetchTest(unittest.TestCase):
     """Имена из Endpoint нескольких выходов разбираются разом: по очереди три неразрешимых имени держали бы

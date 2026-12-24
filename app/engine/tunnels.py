@@ -578,8 +578,10 @@ class TunnelsMixin:
             if r and alive and f and now - r.started >= FLAP_SECS:
                 self._up_fail.pop(uid, None)            # туннель держится — счёт неудач сначала
                 f = None
-            if r and pc.kind == "awg" and r.engine != how and alive:
-                self._stop_up(uid)                      # выбрали другой движок — перезапуск на нём
+            if r and pc.kind == "awg" and r.engine != how and alive and uid not in waits:
+                # выбрали другой движок — перезапуск на нём. Сервер AmneziaWG как раз включают или перезапускают (waits) — движок ещё не
+                # известен: живой туннель работает дальше, иначе его клиенты сидели бы без связи дважды (тестовый VPS: 6–30 с)
+                self._stop_up(uid)
                 r = None
             if r and (r.conf_hash != h or not alive):
                 if not alive:
