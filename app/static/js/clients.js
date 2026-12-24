@@ -702,9 +702,10 @@ function editClient(id, section = null, dev = null, bal = false) {
     btn.disabled = true;
     try {
       for (const x of calls) {
-        await api("PUT", "dial/" + encodeURIComponent(x.public_key), { dial: dialWant(dialOf(x)) });
+        const to = dialWant(dialOf(x));
+        await api("PUT", "dial/" + encodeURIComponent(x.public_key), { dial: to });
         dialAt.set(x.public_key, Date.now());
-        dials.delete(x.public_key);
+        x.dial = to ? { ...x.dial, to } : null;         // дальше что-то не сохранилось — окно остаётся, а это уже сохранено
       }
       const name = $("#c-name").value.trim();
       if (name && name !== c.name) await api("PUT", "users/" + encodeURIComponent(c.id), { name });
