@@ -482,3 +482,115 @@ def killsync():
                         api("DELETE", f"users/{q(c['public_key'])}", quiet=True)
                 d.down()
             res(not left, f"the panel killed in the middle of «{what}» ({p}) ×{n}, cut {cut}: the server lets in only those the panel shows", f"still let in {left}; past {len(past)} {tally(past)[:160]}; {first}")
+
+
+def panel_kill():
+    pid = sh("docker", "inspect", "-f", "{{.State.Pid}}", "awg-router", check=False).stdout.strip()
+    try:
+        os.kill(int(pid), 9)
+    except (ValueError, OSError) as e:
+        note(f"kill: {e}")
+
+
+def panel_up():
+    time.sleep(1.5)
+    sh("docker", "start", "awg-router", check=False)
+    api.op = None
+    return state()
+
+
+def in_step(p):
+    """Кого пускает сервер — те же, кого показывает панель включёнными; → (лишние, недостающие) по ключам."""
+    live = set(alive_peers(p) or {})
+    want = {c["public_key"] for c in state()["clients"] if c["proto"] == p and c["enabled"]}
+    return [k[:6] for k in live - want], [k[:6] for k in want - live]
+
+
+def killrest():
+    """Панель убита посреди восстановления копии (со всеми серверами): никто не пошёл мимо, никто не остался закрытым, серверы и панель согласны."""
+    prep_new()
+    full = {"backup": api("GET", "backup"), "server": True, "server_wg": True, "server_socks": True}
+    n = max(8, int(os.environ.get("N", "8")))
+    for d in T.iv[:2] + T.bo:
+        d.kick()
+    viol, shut, apart, seen_, ev = [], [], [], collections.Counter(), collections.Counter()
+    for i in range(n):
+        late = api("POST", f"devices/{q(T.boris)}", {"name": f"L{i}", "proto": ("wg", "awg")[i % 2]})["public_key"]
+        time.sleep(1.5)
+        got, a = {}, Api()
+        a("GET", "state")
+
+        def go():
+            try:
+                got["r"] = a("POST", "restore", full)
+            except Exception as e:  # noqa: BLE001
+                got["e"] = str(e)[:80]
+        t0 = time.time()
+        th = threading.Thread(target=go)
+        th.start()
+        time.sleep((0.02, 0.05, 0.1, 0.2, 0.3, 0.45, 0.6, 0.8, 1.0, 1.3, 1.7, 2.2)[i % 12])
+        panel_kill()
+        th.join()
+        st = panel_up()
+        ok = settle(T.iv, E1, 60)
+        time.sleep(5)
+        viol += bad(T.iv, E1, t0) + bad(T.bo, NONE, t0)
+        seen_["answered" if "r" in got else "cut"] += 1
+        ev.update({m for m in re.findall(r"ev\.restore\w*", json.dumps(st.get("events") or api("GET", "events", quiet=True) or ""))})
+        if ok is None:
+            shut.append((i, "answered" if "r" in got else "cut"))
+            api("POST", "restore", full, quiet=True)
+            settle(T.iv, E1, 90)
+        for p in ("awg", "wg"):
+            x = in_step(p)
+            if x != ([], []):
+                apart.append((i, p, x))
+        api("DELETE", f"users/{q(late)}", quiet=True)
+        time.sleep(1)
+    res(not viol, f"the panel killed in the middle of a restore ×{n}: nothing past", f"past {len(viol)} {tally(viol)[:300]}; {dict(seen_)}")
+    res(not shut, "…the client with an exit is back on it by itself within 60 s", f"not back: {shut}; said: {dict(ev)}")
+    res(not apart, "…the servers let in those the panel shows", str(apart)[:400])
+    api("POST", "restore", full)
+    settle(T.iv, E1, 90)
+    whole("after the restores")
+    for d in T.iv[:2] + T.bo:
+        d.kick(False)
+
+
+def killon():
+    """«+ Добавить» с «Включить» выключенному протоколу, панель убита посреди: сервер работает — и клиент есть; нет клиента — порт не слушает никто."""
+    prep_new()
+    n = max(6, int(os.environ.get("N", "8")))
+    for p in ("wg", "awg"):
+        viol, odd, seen_ = [], [], collections.Counter()
+        for i in range(n):
+            setp(p, False)
+            time.sleep(2)
+            was = {c["public_key"] for c in state()["clients"]}
+            got, a, t0 = {}, Api(), time.time()
+            a("GET", "state")
+
+            def go():
+                try:
+                    got["r"] = a("POST", f"devices/{q(T.boris)}", {"name": f"O{i}", "proto": p, "turn_on": [p]})
+                except Exception as e:  # noqa: BLE001
+                    got["e"] = str(e)[:80]
+            th = threading.Thread(target=go)
+            th.start()
+            time.sleep((0.05, 0.2, 0.5, 0.9, 1.4, 2.0, 3.0, 4.5)[i % 8])
+            panel_kill()
+            th.join()
+            panel_up()
+            time.sleep(12)
+            st = state()
+            new = [c for c in st["clients"] if c["public_key"] not in was]
+            on = ((st.get("servers") or {}).get(p) or "?")
+            seen_[f"{'answered' if 'r' in got else 'cut'}: server {on}, device {'yes' if new else 'no'}"] += 1
+            viol += bad(T.iv, E1, t0) + bad(T.bo, NONE, t0)
+            if on == "on" and in_step(p) != ([], []):
+                odd.append((i, in_step(p)))
+            for c in new:
+                api("DELETE", f"users/{q(c['public_key'])}", quiet=True)
+            setp(p, True)
+            settle([d for d in T.iv if d.proto == p], E1, 60)
+        res(not viol and not odd, f"«+ Add» with «Turn on» ({p}), the panel killed in the middle ×{n}: nothing past, the server and the panel agree", f"past {len(viol)} {tally(viol)[:200]}; {odd}; {dict(seen_)}")
