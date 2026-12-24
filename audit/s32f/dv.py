@@ -395,6 +395,9 @@ class Exit:
 
 
 def mask(x):
+    """Адреса — прочь: журналы GitHub видны всем, а адрес тестового VPS (и IPv6) — секрет."""
+    x = re.sub(r"(?i)(?<![\w:])(?=[0-9a-f:]*[0-9a-f][0-9a-f:]*)(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?:/\d+)?(?![\w:])",
+               lambda m: m[0] if re.fullmatch(r"\d\d:\d\d:\d\d", m[0]) else "<ip6>", x)
     return re.sub(r"(\d{1,3}\.){3}\d{1,3}", "<ip>", x)
 
 
