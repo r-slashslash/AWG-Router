@@ -97,7 +97,7 @@ jobs:
         if: always()
         run: |
           sudo tail -n 30 /root/dv/site.err 2>/dev/null
-          for c in awg-router awg-router-net amnezia-awg2 awg-router-wg awg-router-socks; do echo "== $c"; sudo docker inspect -f '{{.State.Status}} {{.RestartCount}}' $c; done; sudo tail -n 60 /opt/awg-router/data/*.log 2>/dev/null | cut -c1-200
+          for c in awg-router awg-router-net amnezia-awg2 awg-router-wg awg-router-socks; do echo "== $c"; sudo docker inspect -f "{{.State.Status}} {{.RestartCount}}" $c || true; done
 
   owrt:     # часть 4: сервер панели сам звонит настоящему роутеру OpenWrt в QEMU (слово «ow:yes»)
     needs: images
@@ -123,8 +123,8 @@ jobs:
         run: sudo env OW=${{ matrix.ow }} bash audit/ow/vm.sh
       - name: Stand
         run: |
-          sudo pip3 install -q --break-system-packages selenium
-          sudo env MODE=${{ matrix.mode }} CHROMEWEBDRIVER=$CHROMEWEBDRIVER python3 audit/ow/ow.py ${{ matrix.ow }}
+          python3 -m venv /tmp/sel && /tmp/sel/bin/pip install -q selenium
+          sudo env MODE=${{ matrix.mode }} SELPY=/tmp/sel/bin/python CHROMEWEBDRIVER=$CHROMEWEBDRIVER python3 audit/ow/ow.py ${{ matrix.ow }}
       - name: Pictures
         if: always()
         run: sudo rm -f /root/ow/shots/*pasted*; sudo cp -r /root/ow/shots shots || true; sudo chmod -R a+rX shots || true

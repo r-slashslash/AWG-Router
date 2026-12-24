@@ -117,7 +117,7 @@ def one(p):
     path = f"/root/ow/{p}.conf"
     with open(os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o644), "w") as f:
         f.write(c)
-    x = subprocess.run([sys.executable, f"{HERE}/luci.py", IF[p], PROTO[p], path, "/root/ow/shots"], capture_output=True, text=True, timeout=300)
+    x = subprocess.run([os.environ["SELPY"], f"{HERE}/luci.py", IF[p], PROTO[p], path, "/root/ow/shots"], capture_output=True, text=True, timeout=300)
     print(x.stdout[-3500:], x.stderr[-1500:])
     res("LUCI ok" in x.stdout, f"{p}: the router's own page takes the config as it is (Load configuration)", (x.stdout.strip().splitlines() or ["?"])[-1])
     show = ow(f"uci show network.{IF[p]}; uci show network | grep {PROTO[p]}_{IF[p]}", check=False)
