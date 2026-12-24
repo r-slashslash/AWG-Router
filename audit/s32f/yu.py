@@ -599,3 +599,31 @@ def killon():
 def rest6():
     """Пауза 6 минут: средняя скорость выхода за 5 минут успевает забыть прошлую загрузку."""
     time.sleep(360)
+
+
+def thin2():
+    """Э1.06 по порядку: какая по счёту загрузка медленная и что с ней через 5–9 и 9–20 с."""
+    sox()
+    d = T.iv[0]
+    for x in T.iv:
+        x.halt()
+    api("PUT", f"clients/{q(T.ivan)}", {"outbound": f"up:{T.sx}"})
+    time.sleep(6)
+    d.kick()
+    got = []
+    for page in (True, False):
+        for i in range(30):
+            box = {}
+            th = threading.Thread(target=lambda b=box: b.update(nt(d.ns, "down", SITE, "1", "14", "5")))
+            th.start()
+            if page:
+                nx(d.ns, sys.executable, "-I", "-c", PAGE, SITE, "30", "100000", check=False)
+            th.join()
+            got.append(round(box.get("mbps", -1)))
+            time.sleep(0.7)
+        res(min(got[-30:]) >= max(got[-30:]) / 4, f"30 downloads in a row, {'each beside a page' if page else 'alone'}: none is slow", f"in order: {got[-30:]}")
+    d.kick(False)
+    api("PUT", f"clients/{q(T.ivan)}", {"outbound": T.up1})
+    for x in T.iv:
+        x.start()
+    settle(T.iv, E1, 60)
