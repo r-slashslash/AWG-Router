@@ -85,6 +85,8 @@ UP_SECS = 10.0              # столько «Добавить клиента»
 ON_SECS = 30.0              # …и протокол, включённый вместе с клиентом: контейнер или служба, интерфейс, правила
 FAIL_SECS = 5.0             # причина известна и не проходит — дальше не ждать
 SERVER_DOWN = {"awg": "srv.no_awg", "wg": "srv.no_wg", "socks": "srv.no_socks"}
+# порт сервера занят другой программой — слова Docker (28 и новее, с docker-proxy, из своего списка портов)
+BUSY_AT = re.compile(r":(\d{1,5})(?:/udp)?(?:: bind)?(?: failed)?: (?:address already in use|port is already allocated)")
 
 TUNNEL_NAME = re.compile(r"[A-Za-z0-9_=+.-]{1,15}")
 
@@ -383,12 +385,14 @@ class ServerManager:
             {"wg": self.update_wg, "socks": self.update_socks}[proto]({"on": on})
 
     def _why_down(self, proto: str, since: float) -> Msg | None:
-        """Почему сервер не включился — словами события, которым об этом сказал проход."""
+        """Почему сервер не включился — словами события, которым об этом сказал проход. Занятый порт — нашими словами: Docker говорит
+        об этом тремя строками с «HTTP 500» и «networking»."""
         for ev in reversed(self.e.events):
             if ev["t"] < since:
                 break
-            if ev["level"] == "error" and ev["msg"].key.startswith(f"ev.{proto}_"):
-                return ev["msg"]
+            if ev["level"] == "error" and (m := ev["msg"]).key.startswith(f"ev.{proto}_"):
+                port = BUSY_AT.search(str(m.p.get("error") or "")) if proto != "socks" else None
+                return Msg(m.key, **{**m.p, "error": Msg("srv.port_busy", port=int(port[1]))}) if port else m
         s = server_of(self.e.target) if proto == "awg" and self.e.target else None
         return s.off_msg() if isinstance(s, system.AwgOff) and s.down is not None else None
 
