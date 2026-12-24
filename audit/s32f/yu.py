@@ -361,3 +361,50 @@ def spd():
     for d in who:
         d.start()
     settle(who, E1, 60)
+
+
+def killj():
+    """«мимо» у killp в «Из клиентов»: гость с «Блокировать» — правила встали, проверено; потом join, панель убита; когда именно пришло мимо."""
+    prep_new()
+    n = max(8, int(os.environ.get("N", "8")))
+    for how in ("not killed", "killed"):
+        viol, tail, early = [], [], []
+        for i in range(n):
+            p = ("wg", "awg")[i % 2]
+            tag = f"j{how[0]}{i}{int(time.time()) % 100000}"
+            k = api("POST", "users", {"name": f"Guest{i}", "proto": p})["public_key"]
+            api("PUT", f"clients/{q(k)}", {"outbound": "block"})
+            t_put = time.time()
+            d = Dev(tag, p, fast=True).start(k)
+            time.sleep(6)
+            early += [round(e[0] - t_put, 2) for e in bad([d], NONE, 0)]        # до своего прохода правила гостя ещё не стоят — это не «Из клиентов»
+            t0, box = time.time(), {}
+
+            def go():
+                try:
+                    box["r"] = Api()("POST", f"devices/{q(T.boris)}", {"from": d.key})
+                except Exception as e:  # noqa: BLE001
+                    box["e"] = str(e)[:60]
+            th = threading.Thread(target=go)
+            th.start()
+            time.sleep((0.0, 0.05, 0.1, 0.2, 0.3, 0.5, 0.8, 1.2)[i % 8])
+            t1 = time.time()
+            if how == "killed":
+                sh("docker", "kill", "awg-router")
+                th.join()
+                time.sleep(1.5)
+                sh("docker", "start", "awg-router")
+                api.op = None
+                state()
+            th.join()
+            settle(T.iv, E1, 120)
+            time.sleep(4)
+            v = bad([d], NONE, t0)
+            viol += v
+            if v:
+                row = next((c for c in state()["clients"] if c["public_key"] == d.key), {})
+                tail.append(f"{p}: {[round(e[0] - t1, 2) for e in v][:6]} с от убийства, {'ответила' if 'r' in box else 'нет ответа'}, теперь {row.get('policy', {}).get('outbound')}")
+            d.kick(False)
+            api("DELETE", f"users/{q(d.key)}", quiet=True)
+            d.down()
+        res(not viol, f"«From clients» of a blocked guest, the panel {how} ×{n}: nothing past", f"past {len(viol)} {tally(viol)[:200]}; {tail[:8]}; before the join, after his own PUT: {early[:12]}")
