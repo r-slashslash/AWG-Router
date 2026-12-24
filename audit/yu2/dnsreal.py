@@ -14,6 +14,7 @@ import time
 
 SRC = os.path.abspath(sys.argv[1])
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
+os.environ["PYTHONUNBUFFERED"] = "1"            # как в образе панели: проба выходит через os._exit
 sys.path.insert(0, SRC)
 from app import dnsaddr  # noqa: E402
 
@@ -38,7 +39,7 @@ pr = None
 def start(**kw):
     global pr
     stop()
-    cfg = {"listen": "127.0.0.1", "port": PORT, "clients": "127.0.0.0/8", "stats": f"{D}/stats.json", "encrypt": "doh", "default": T, "routes": {}, **kw}
+    cfg = {"listen": "127.0.0.1", "port": PORT, "clients": "127.0.0.0/8", "stats": f"{D}/stats.json", "watch": f"{D}/watch", "encrypt": "doh", "default": T, "routes": {}, **kw}
     json.dump(cfg, open(f"{D}/dns.json", "w"))
     pr = subprocess.Popen([sys.executable, f"{SRC}/app/dnsproxy.py", f"{D}/dns.json"], stdout=open(f"{D}/log", "a"), stderr=subprocess.STDOUT)
     import socket
@@ -97,14 +98,41 @@ def med(v, p=.5):
     return round(1000 * v[min(len(v) - 1, int(len(v) * p))]) if v else None
 
 
-def err():
-    time.sleep(0.2)
-    pr.send_signal(signal.SIGTERM)          # счётчики — раз в 15 с: последняя ошибка — из прямой пробы ниже
-    pr.wait(8)
+async def told():
+    """Что говорит о себе программа: последняя ошибка и время сервера, как на вкладке."""
+    open(f"{D}/watch", "a").close()
+    os.utime(f"{D}/watch")
+    await asyncio.sleep(2.3)
+    os.unlink(f"{D}/watch")
+    try:
+        s = json.load(open(f"{D}/stats.json"))
+    except (OSError, ValueError):
+        return "?", None, {}
+    return s.get("last_error"), (s.get("times") or [[0, 0, None]])[0][2], {k: s.get(k) for k in ("srv_checks", "srv_failed", "busy", "client_full", "inflight_full", "hedges", "hedge_won", "join_full", "errors") if s.get(k)}
+
+
+def control(full):
+    """Тот же сервер без нашего кода: curl (HTTP/2) или openssl (DoT)."""
+    ip, rest = full.split("#")[-1] if "#" in full else "", full.split("#")[0]
+    host = rest.split("://")[-1].split("/")[0]
+    if rest.startswith("https"):
+        r = subprocess.run(["curl", "-s", "-o", "/dev/null", "-m", "8", "--http2", "-w", "%{http_code} http/%{http_version} %{time_total}s %{errormsg}", *(["--resolve", f"{host}:443:{ip}"] if ip else []),
+                            "-H", "accept: application/dns-message", rest + "?dns=AAABAAABAAAAAAAAA3d3dwdleGFtcGxlA2NvbQAAAQAB"], capture_output=True, text=True)
+        return "curl GET: " + r.stdout.strip()[:120]
+    r = subprocess.run(["timeout", "8", "openssl", "s_client", "-connect", f"{ip or host}:853", "-servername", host, "-verify_return_error", "-brief"], input="", capture_output=True, text=True)
+    return "openssl: " + " ".join((r.stdout + r.stderr).split())[:120]
 
 
 async def main():
     ips = dnsaddr.lookup(dnsaddr.names(ONE), timeout=10)
+    import socket
+    many = {}
+    for n in dnsaddr.names(ONE):
+        try:
+            many[n] = len({a[4][0] for a in socket.getaddrinfo(n, None, socket.AF_INET, socket.SOCK_STREAM)})
+        except OSError:
+            pass
+    print("RESULT note адресов у имени:", many, flush=True)
     print("RESULT note имена серверов, которых резолвер не нашёл:", [n for n in dnsaddr.names(ONE) if n not in ips] or "нет", flush=True)
     good = []
     for e in ONE:
@@ -119,12 +147,15 @@ async def main():
                 took.append(t)
             page = await asyncio.gather(*(c.ask(n, "ios") for n in r.sample(NAMES, 25)))
             got.update(x[0] for x in page)
+            why, shown, _ = await told()
             stop()
             p = subprocess.run([sys.executable, f"{SRC}/app/dnsproxy.py", "--probe"], input=json.dumps({"servers": [full], "mode": enc}), capture_output=True, text=True).stdout.strip()
             ok = got["ok"] == 37
             good += [full] * (ok and enc == "-")
+            if len(sys.argv) > 2 and sys.argv[2] == "quick" and ok:
+                continue
             print(f"RESULT {'ok  ' if ok else 'FAIL'} {e} {enc if enc != '-' else ''} | {dict(got)} | мс: по одному {med(took)}, страница p90 {med([x[1] for x in page], .9)} | проба при сохранении "
-                  f"{ {k: v for k, v in (list(json.loads(p).values()) or [{}])[0].items()} if p.startswith('{') else p[:80]}", flush=True)
+                  f"{ {k: v for k, v in (list(json.loads(p).values()) or [{}])[0].items()} if p.startswith('{') else p[:80]} | на «Сервере» {shown} мс" + ("" if ok else f" | ошибка: {why} | {control(full)}"), flush=True)
     # четыре настоящих, первые k — «чёрная дыра» (192.0.2.x молчит на SYN), имена — как у людей
     hole = [f"https://hole{i}.example/dns-query#192.0.2.{i}" for i in range(1, 4)]
     for k in (0, 1, 2, 3):
@@ -154,7 +185,9 @@ async def main():
         xs = [(a, *(await f)) for a, f in tasks]
         for lo, hi in ((0, 6), (6, 12)):
             x = [y for y in xs if lo <= y[0] < hi]
-            print(f"RESULT note 300 новых имён в секунду, молчащих впереди {k}, {lo}–{hi} с: {collections.Counter(y[1] for y in x)}, p50 {med([y[2] for y in x])} p95 {med([y[2] for y in x], .95)} мс", flush=True)
+            if lo == 0:
+                counts = (await told())[2]
+            print(f"RESULT note 300 новых имён в секунду, молчащих впереди {k}, {lo}–{hi} с: {collections.Counter(y[1] for y in x)}, p50 {med([y[2] for y in x])} p95 {med([y[2] for y in x], .95)} мс; счётчики {counts}", flush=True)
         stop()
 try:
     asyncio.run(main())
