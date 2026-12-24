@@ -133,6 +133,42 @@ while True:
     os.replace(sys.argv[4] + ".tmp", sys.argv[4])
     s.sendto(a_reply(d, [sys.argv[3]]), a)
 """
+# сервер DoT: сертификат — на имя (dns.test); сколько имён и сколько контрольных «. NS» пришло — в файл argv[4]
+DNS_TLS = r"""
+import json,os,socketserver,ssl,struct,sys,threading
+sys.path.insert(0, os.getcwd())
+from tests.test_v115 import a_reply
+host, port, ip, path, cert, key = sys.argv[1:]
+n, lock = {"names": 0, "checks": 0}, threading.Lock()
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(cert, key)
+def save():
+    with open(path + ".tmp", "w") as f:
+        json.dump(n, f)
+    os.replace(path + ".tmp", path)
+class H(socketserver.BaseRequestHandler):
+    def handle(self):
+        try:
+            with ctx.wrap_socket(self.request, server_side=True) as c:
+                f = c.makefile("rb")
+                while True:
+                    head = f.read(2)
+                    if len(head) < 2:
+                        return
+                    d = f.read(struct.unpack("!H", head)[0])
+                    dot = d[12:13] == b"\0"
+                    with lock:
+                        n["checks" if dot else "names"] += 1
+                        save()
+                    r = a_reply(d, [] if dot else [ip])
+                    c.sendall(struct.pack("!H", len(r)) + r)
+        except OSError:
+            pass
+class S(socketserver.ThreadingTCPServer):
+    allow_reuse_address = daemon_threads = True
+s = S((host, int(port)), H)
+save()
+s.serve_forever()
+"""
 # запросы к dnsproxy.py в amz: кто ответил — по адресу в ответе (argv[3]: {адрес: кто}), REFUSED, другой код
 DNS_WHO = r"""
 import json,socket,struct,sys
@@ -619,6 +655,8 @@ def dns_block():
              servers=("8.8.8.8",)), engine(), "direct", (2, 0, 0, 0), False),
             ("«Блокировать», 8.8.8.8 — правилом через выход", state(rules=[{"lists": ["g"], "outbound": "up:de"}],
              servers=("8.8.8.8",)), engine(), "exit", (0, 2, 0, 0), False),
+            ("3.2, 7: «Блокировать», не разрешено ничего — отказ, наружу ничего", state(
+             rules=[{"lists": ["g"], "outbound": "block"}], servers=("8.8.8.8", "77.88.8.8")), engine(), "REFUSED", (0, 0, 0, 0), False),
             ("временный блок: выход «По умолчанию» подключается", state(default="up:de", servers=("8.8.8.8",)),
              engine(healthy=(), connecting=("de",)), "REFUSED", (0, 0, 0, 0), False),
             ("временный блок: выход правила к 8.8.8.8 подключается",
@@ -657,11 +695,108 @@ def dns_block():
     return results
 
 
+def dns_named():
+    """#96 (1.27.0): общий сервер DNS записью с именем — «tls://dns.test». Адрес находит панель (Engine.dns_servers), запросы —
+    настоящий dnsproxy.py в amz к настоящим DoT-серверам на 8.8.8.8: «в интернете» (inet) и за выходом (up1). «Блокировать» и
+    правило с 8.8.8.8 через выход — имена через выход; адреса у имени нет — программа не спрашивает никого (раньше искала бы имя
+    у этих же серверов); сертификат не на это имя — отказ; вкладку «Сервер» смотрят — сервер спрашивается сам и только путём
+    клиентов (через выход), мимо него — ничего."""
+    from unittest import mock
+    from app import config, dnsaddr
+    from app.engine import dns as edns
+    from tests.test_v127_dns import engine, state
+    d = tempfile.mkdtemp()
+    up_port, port = 5354, 5302
+    crt, key = os.path.join(d, "c.pem"), os.path.join(d, "k.pem")
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2",
+                    "-subj", "/CN=dns.test", "-addext", "subjectAltName=DNS:dns.test", "-keyout", key, "-out", crt],
+                   capture_output=True, check=True)
+    who = {"203.0.113.1": "direct", "203.0.113.2": "exit"}
+    files = [os.path.join(d, ns) for ns in ("inet", "up1")]
+    srvs = [subprocess.Popen(["nsenter", f"--net=/var/run/netns/{ns}", "--", sys.executable, "-c", DNS_TLS, "8.8.8.8", str(up_port),
+                              ip, os.path.join(d, ns), crt, key]) for ns, ip in (("inet", "203.0.113.1"), ("up1", "203.0.113.2"))]
+    for _ in range(50):
+        if all(os.path.exists(f) for f in files):
+            break
+        time.sleep(0.1)
+    panel_apply({"rules": [(["ru"], "direct")], "default": "block"}, {}, dns_to="10.8.1.1")
+    proxy_py = os.path.join(os.path.dirname(__file__), "..", "app", "dnsproxy.py")
+    stats, watch = os.path.join(d, "stats.json"), os.path.join(d, "watch")
+
+    def asked():
+        time.sleep(0.3)
+        out = []
+        for f in files:
+            with open(f) as h:
+                out.append(json.load(h))
+        return out
+
+    def run(st, found, names, watched=False):
+        """→ (кто ответил, [имён в интернете, за выходом], [контрольных там же], времена ответа)."""
+        e = engine()
+        with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(dnsaddr, "lookup", return_value=found), \
+                mock.patch.object(edns, "DNS_NAMES", os.path.join(tempfile.mkdtemp(), "n.json")):
+            default, routes = e.dns_routes(st)
+            ups = e.dns_servers(st)
+        conf = os.path.join(d, "dns.json")
+        with open(conf, "w") as f:
+            json.dump({"listen": "10.8.1.1", "port": port, "clients": "10.8.1.0/24", "upstreams": ups, "encrypt": "plain",
+                       "default": default, "routes": routes, "upstream_port": up_port, "ca_file": crt, "stats": stats, "watch": watch}, f)
+        if os.path.exists(watch):                   # от прошлого случая: свежий — «вкладку ещё смотрят»
+            os.unlink(watch)
+        before = asked()
+        p = subprocess.Popen(["nsenter", "--net=/var/run/netns/amz", "--", sys.executable, "-I", proxy_py, conf],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+        try:
+            for _ in range(50):
+                if sh("amz", sys.executable, "-c", f"import socket; socket.create_connection(('10.8.1.1', {port}), 0.3)"
+                      ).returncode == 0:
+                    break
+                time.sleep(0.1)
+            got = json.loads(sh("amz", sys.executable, "-c", DNS_WHO, str(port), ",".join(names), json.dumps(who),
+                                timeout=120).stdout) if names else time.sleep(0 if watched else 4) or []
+            times = None
+            if watched:
+                for _ in range(8):
+                    with open(watch, "a"):
+                        os.utime(watch)
+                    time.sleep(1)
+                with open(stats) as f:
+                    times = json.load(f).get("times")
+            now = asked()
+            return got, [b["names"] - a["names"] for a, b in zip(before, now)], [b["checks"] - a["checks"] for a, b in zip(before, now)], times
+        finally:
+            p.terminate()
+            p.wait(10)
+    results, one, ip = [], ("tls://dns.test",), {"dns.test": "8.8.8.8"}
+    block = state(rules=[{"lists": ["g"], "outbound": "up:de"}], servers=one)
+    try:
+        got, n, _, _ = run(block, ip, ["a96.example", "b96.example"])
+        print(f"    #96: «Блокировать», адрес имени — правилом через выход → {got}, имён (интернет, выход): {n}")
+        results.append(check("#96: имена — к серверу по имени через выход, мимо — ничего", (got, n) == (["exit", "exit"], [0, 2])))
+        got, n, c, _ = run(state("direct", servers=one), {}, ["c96.example"])
+        print(f"    #96: адреса у имени нет → {got}, имён: {n}, проверок: {c}")
+        results.append(check("#96: имя без адреса — не спрашивается никто", (got, n, c) == (["rc2"], [0, 0], [0, 0])))
+        got, n, c, _ = run(state("direct", servers=("tls://other.test",)), {"other.test": "8.8.8.8"}, ["d96.example"])
+        results.append(check("#96: сертификат не на это имя — отказ, имя не ушло", (got, n) == (["rc2"], [0, 0])))
+        got, n, c, times = run(state("up:de", servers=one), ip, [], watched=True)
+        print(f"    #96: вкладку смотрят, имён нет → проверок (интернет, выход): {c}, время: {times}")
+        results.append(check("#96: время ответа — своим вопросом и только путём клиентов", c[0] == 0 and c[1] >= 2 and
+                             bool(times) and times[0][0] == "tls://dns.test" and times[0][2] is not None and not times[0][3]))
+        got, n, c, _ = run(state("up:de", servers=one), ip, [])
+        results.append(check("#96: вкладку не смотрят — своих вопросов нет", (n, c) == ([0, 0], [0, 0])))
+    finally:
+        for s in srvs:
+            s.kill()
+            s.wait()
+    return results
+
+
 def main():
-    if sys.argv[1:] == ["dns"]:                             # только DNS: П31 (до и после: P31_DNSPROXY) и #65
+    if sys.argv[1:] == ["dns"]:                             # только DNS: П31 (до и после: P31_DNSPROXY), #65 и #96
         procs = setup()
         try:
-            results = dns_path_check() + dns_block()
+            results = dns_path_check() + dns_block() + dns_named()
         finally:
             for p in procs:
                 p.kill()
@@ -760,6 +895,7 @@ def main():
         results += docker_ports()
         results += dns_path_check()
         results += dns_block()
+        results += dns_named()
         # туннель исчез (упал amneziawg-go): маршрут по таблице → unreachable, утечки нет
         panel_apply(g, {})
         with NetNS("amz") as ip:

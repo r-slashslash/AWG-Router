@@ -1,6 +1,6 @@
 """1.27.0, #65: DNS на сервере у клиента с «По умолчанию — Блокировать». Имена ищутся тем путём, которым правила клиента
 вели бы трафик к самим серверам DNS; если и там блок — с самого сервера («Напрямую»). Временный блок (выход подключается
-или лежит, его резерв «Блокировать») — отказ, как раньше. Каждый тест краснеет на коде до исправления (2d46a6d) или на
+или лежит, его резерв «Блокировать») — отказ, как раньше. Не разрешено ничего — тоже отказ (этап 3.2, часть 7). Каждый тест краснеет на коде до исправления (2d46a6d) или на
 сломанной защите — проверено ломкой."""
 import os
 import sys
@@ -14,7 +14,7 @@ os.environ.setdefault("PANEL_PASSWORD", "test-password")
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 
-from app import config, lists, nftgen  # noqa: E402
+from app import config, lists, nftgen, system  # noqa: E402
 from app.engine import Engine  # noqa: E402
 
 # сети списков по адресам; yt — список доменов: правила по доменам к адресу сервера DNS отношения не имеют, даже если бы
@@ -91,9 +91,30 @@ class Base(unittest.TestCase):
 class BlockDefaultTest(Base):
     """«По умолчанию — Блокировать» по настройкам: путь — как правила вели бы трафик к серверам DNS."""
 
-    def test_no_rules_direct(self):
-        # #65 как было у автора: правил к серверам DNS нет — с самого сервера, а не отказ во всех именах
-        self.assertEqual(self.routes(state())[0], DIRECT)
+    def test_no_rules_refused(self):
+        # не разрешено ничего — имена незачем: отказ, а не «Напрямую» (владелец 2026-12-24 08:14)
+        self.assertIsNone(self.routes(state())[0])
+
+    def test_nothing_allowed_refused(self):
+        # правила есть, но все — «Блокировать» или не действуют (выключено, без списков): то же
+        for rules in ([{"lists": ["cf"], "outbound": "block"}, {"lists": ["yt"], "outbound": "block"}],
+                      [{"lists": ["ru"], "outbound": "direct", "enabled": False}], [{"lists": [], "outbound": "direct"}]):
+            self.assertIsNone(self.routes(state(rules=rules))[0], rules)
+
+    def test_one_rule_that_allows_is_enough(self):
+        # разрешает — по настройке, а не по тому, что работает сейчас: выход лежит, балансировка без выходов, лимит кончился,
+        # список сайтов (по нему сервер DNS не выбирается) — имена ищутся, как решено в #65
+        for r in ({"lists": ["ru"], "outbound": "direct"}, {"lists": ["ru"], "outbound": "up:sx"}, {"lists": ["yt"], "outbound": "direct"},
+                  {"lists": ["ru"], "outbound": "block", "balance": ["de", "nl"]},
+                  {"lists": ["ru"], "outbound": "up:de", "quota": 1, "quota_action": "block"}):
+            e = engine(healthy=())
+            e.traffic.rule_used.return_value = 11
+            self.assertEqual(self.routes(state(rules=[{"lists": ["cf"], "outbound": "block"}, r]), e)[0], DIRECT, r)
+
+    def test_private_server_asked_even_then(self):
+        # сервер DNS в домашней сети — туда клиенту можно при любых правилах; следующий, в интернете, не спрашивается
+        self.assertEqual(self.routes(state(servers=("10.0.0.53",)))[0], DIRECT)
+        self.assertEqual(self.routes(state(servers=("10.0.0.53", "1.1.1.1")))[0], each(("10.0.0.53", DIRECT)))
 
     def test_country_rule_direct(self):
         # правило «Напрямую» для своей страны по адресам (1.1.1.1 в него не входит) — имена с сервера
@@ -122,7 +143,8 @@ class BlockDefaultTest(Base):
         self.assertEqual(self.routes(st)[0], each(("8.8.8.8", mark(1))))
 
     def test_all_servers_blocked_direct(self):
-        st = state(rules=[{"lists": ["cf"], "outbound": "block"}])
+        # к серверам DNS — блок, но сайты своей страны разрешены: без имён они не открылись бы (#65)
+        st = state(rules=[{"lists": ["cf"], "outbound": "block"}, {"lists": ["ru"], "outbound": "direct"}])
         self.assertEqual(self.routes(st)[0], DIRECT)
 
     def test_domain_rule_ignored(self):
@@ -143,7 +165,7 @@ class BlockDefaultTest(Base):
 
     def test_direct_from_main_address(self):
         # «Напрямую» — с основного исходящего адреса, как трафик «Напрямую»
-        st = state(settings={"out_hosts": ["198.51.100.7"], "out_main": "198.51.100.7"})
+        st = state(settings={"out_hosts": ["198.51.100.7"], "out_main": "198.51.100.7"}, rules=[{"lists": ["q"], "outbound": "direct"}])
         e = engine()
         e._addr_live = {3: {"ip": "198.51.100.7"}}
         e.addr_state = lambda ip: "ok"
@@ -151,7 +173,7 @@ class BlockDefaultTest(Base):
 
     def test_main_address_down_refused(self):
         # основной исходящий адрес не работает — «Напрямую» в блоке (временно): отказ, а не адрес системы
-        st = state(settings={"out_hosts": ["198.51.100.7"], "out_main": "198.51.100.7"})
+        st = state(settings={"out_hosts": ["198.51.100.7"], "out_main": "198.51.100.7"}, rules=[{"lists": ["q"], "outbound": "direct"}])
         e = engine()
         e._addr_live = {3: {"ip": "198.51.100.7"}}
         e.addr_state = lambda ip: "failed"
@@ -210,13 +232,13 @@ class ClientPolicyTest(Base):
         st = state(default="up:de", clients={PK: {"outbound": "block"}})
         default, routes = self.routes(st, engine(clients=[(PK, IP)]))
         self.assertEqual(default, mark(1))
-        self.assertEqual(routes, {IP: DIRECT})
+        self.assertEqual(routes, {IP: None})            # и отказ — ключом в путях: без ключа клиент шёл бы общим путём
 
     def test_own_rules(self):
         st = state(default="block", clients={PK: {"rules_mode": "custom", "rules": [
             {"id": "c1", "lists": ["cf"], "outbound": "up:nl", "enabled": True}]}})
         default, routes = self.routes(st, engine(clients=[(PK, IP)]))
-        self.assertEqual(default, DIRECT)
+        self.assertIsNone(default)                      # у общей политики правил нет — отказ, у клиента — его путь
         self.assertEqual(routes, {IP: mark(2)})
 
     def test_general_rules_not_for_own(self):
@@ -225,7 +247,7 @@ class ClientPolicyTest(Base):
                    clients={PK: {"rules_mode": "custom", "rules": []}})
         default, routes = self.routes(st, engine(clients=[(PK, IP)]))
         self.assertEqual(default, mark(1))
-        self.assertEqual(routes, {IP: DIRECT})
+        self.assertEqual(routes, {IP: None})
 
 
 class RouteCheckTest(Base):
@@ -245,6 +267,15 @@ class RouteCheckTest(Base):
     def test_block_default_via_rule_exit(self):
         got, m = self.check(state(rules=[{"lists": ["cf"], "outbound": "up:nl"}]), engine())
         self.assertEqual((got, m), (("203.0.113.9", "up:nl"), nftgen.mark_for(2)))
+
+    def test_nothing_allowed_has_no_path(self):
+        # не разрешено ничего — имя клиента не ищется ни одним путём (адрес для проверки панель возьмёт сама, своим запросом)
+        e = engine()
+        e.store, e.target = mock.Mock(snapshot=lambda: state()), mock.Mock(exists=True, pid=7)
+        with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(Engine, "dns_via_mark") as via:
+            with self.assertRaises(system.SysError):
+                e.resolve_name(None, "example.com")
+        via.assert_not_called()
 
     def test_temporary_block_has_no_path(self):
         from app import system

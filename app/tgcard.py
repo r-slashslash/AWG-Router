@@ -548,7 +548,7 @@ SERVER_ICON = {"awg": "shield", "wg": "lock", "socks": "plug"}
 def status(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
     """«Состояние» без строки «Хост». d: ok, bad (какой сервер лежит: awg, wg, socks, dns), all_off, version, latest, servers
     ({протокол: server_words и port} по порядку), online_by ({протокол: (в сети, всего)}; пусто — одна строка online, total),
-    v4, v4_state, v6, dns (None — выключен; state, names — адреса в конфигах клиентов, encrypt, queries, cached, upstream_error),
+    v4, v4_state, v6, dns (None — выключен; state, names — адреса в конфигах клиентов, modes, queries, cached, upstream_error),
     uptime (с), memory (занято, всего в байтах — уже (число, ключ) у каждого), cores (число или None), load (готовая строка
     «0.14 · 0.11 · 0.09» из tgbot.fmt_load или «—»), month (число, ключ)."""
     servers, online_by = d.get("servers") or {}, d.get("online_by") or {}
@@ -604,8 +604,11 @@ def status(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
     elif dns.get("state") != "on":
         dval = sval([_p(tx, "ps_dns_err")], RED)
     else:
-        mode = {"doh": "DoH", "dot": "DoT"}.get(dns.get("encrypt") or "plain")
-        word = ("a", mode) if mode else _p(tx, "st_dns_plain")
+        # способов бывает два: цифры — «Шифрованием запросов DNS», запись с именем — как вписана (#96)
+        how = []
+        for m in dns.get("modes") or [dns.get("encrypt") or "plain"]:
+            word = {"doh": ("a", "DoH"), "dot": ("a", "DoT")}.get(m) or _p(tx, "st_dns_plain")
+            how += [("a", ", "), word] if how else [word]
         names = [("a", _ascii(x)) for x in dns.get("names") or []]
         if dns.get("upstream_error"):
             dsub = [Seg("sub", ORANGE, [_p(tx, "ps_dns_upfail")])]
@@ -615,14 +618,14 @@ def status(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
         addrs = []
         for x in names:
             addrs += [("a", ", "), x] if addrs else [x]
-        dval = sval([*addrs, ("a", " · "), word] if addrs else [word])
+        dval = sval([*addrs, ("a", " · "), *how] if addrs else how)
         free = W - 2 * PAD_X - 40 - 2 * GAP - VALUE_GAP
         if addrs and p.width(dval) > free - max(p.width(lab("ps_dns")), p.width(dsub) if dsub else 0):
             # адресов два (AmneziaWG и WireGuard) или рядом длинные счётчики: способ — мелкой строкой под адресами, адреса —
             # крупно, как поместятся
             sizes = [[Seg(x, INK, addrs)] for x in SHOST_STYLES]
             dval = next((x for x in sizes if p.width(x) <= free - max(p.width(lab("ps_dns")), p.width(dsub) if dsub else 0)), sizes[-1])
-            dway = [Seg("sub", GRAY, [word])]
+            dway = [Seg("sub", GRAY, how)]
     rows.append(("compass", "ps_dns", dval, dsub, dway))
     up = d.get("uptime")
     if up is None:

@@ -28,7 +28,7 @@ sys.path.insert(0, HERE)
 
 from app.engine import Engine  # noqa: E402
 from app.engine import routes as routes_mod  # noqa: E402
-from app import config, ctflush, dnsaway, i18n, leave, nftgen, routernet, selfupdate, socksbox, system, uninstall, users, wginput  # noqa: E402
+from app import config, ctflush, i18n, leave, nftgen, routernet, selfupdate, socksbox, system, uninstall, users, wginput  # noqa: E402
 import test_v121f  # noqa: E402
 import test_v127_away as aw  # noqa: E402
 import test_v127_awgoff as ta  # noqa: E402
@@ -518,7 +518,7 @@ class GoneHostTest(unittest.TestCase):
               mock.patch.object(config, "AWG_INIT_PORT", 0),
               mock.patch.object(e, "_sync_wg_input", side_effect=lambda t, st: seen.append(t)),
               mock.patch.object(e, "_sync_socks_input"), mock.patch.object(system, "awg_switch_off_host", return_value=False),
-              mock.patch.object(system, "awg_off_load", return_value={}), mock.patch.object(dnsaway, "table_drop", return_value=True))
+              mock.patch.object(system, "awg_off_load", return_value={}))
         with contextlib.suppress(Exception):
             o.reconcile(t)
         return t, seen
@@ -729,20 +729,25 @@ class KernelPathTest(unittest.TestCase):
     def is_(self, case, want):
         self.assertEqual(self.got[case], want, f"{case}: {self.got}")
 
-    def test_left_over_table_takes_nothing(self):
-        """Ч1б.01: таблица «DNS без панели» осталась при правилах панели — отвечает программа, а не первый сервер мимо выхода."""
+    def test_foreign_redirect_takes_nothing(self):
+        """Ч1б.01: чужое перенаправление порта 53 рядом с правилами панели — отвечает программа, а не кто-то мимо выхода."""
         self.is_("panel, the server", "program")
         self.is_("panel, another DNS", "program")
-        self.is_("left over, the server", "program")
-        self.is_("left over, another DNS", "program")
-        self.is_("no panel, the server", "first")
+        self.is_("foreign, the server", "program")
+        self.is_("foreign, another DNS", "program")
+
+    def test_no_panel_no_names(self):
+        """Панели нет — на адрес сервера не отвечает никто, и дальше запрос не уходит (этап 3.2, часть 7)."""
+        self.is_("no panel, the server", "none")
+        self.is_("no panel, the server, sent on", 0)
 
     def test_one_socket_moves_with_the_panel(self):
         """Ч1б.03: клиент, который спрашивает с одного порта, — туда же, куда новые сокеты; без сброса — прежним путём."""
-        self.is_("one socket, panel back, not flushed", "first")
+        self.is_("one socket, no panel", "internet")            # DNS, вписанный в устройство: «Вернуть всё напрямую»
+        self.is_("one socket, panel back, not flushed", "internet")
         self.is_("one socket, panel back", "program")
-        self.is_("one socket, panel stopped, not flushed", "program")
-        self.is_("one socket, panel stopped", "first")
+        self.is_("one socket, panel stopped, not flushed", "none")
+        self.is_("one socket, panel stopped", "internet")
 
     def test_other_connections_live(self):
         """Сброс — только DNS: соединение другой программы клиента идёт, как шло."""
@@ -915,7 +920,8 @@ class FlushDnsTest(unittest.TestCase):
         f.assert_called_with(g.srv, [tsb.NET])
 
     def test_uninstall_in_host_mode(self):
-        """Удаление с оставленным сервером: программы больше нет, DNS ведёт таблица — и спрашивающим с одного порта тоже."""
+        """Удаление с оставленным сервером: программы больше нет — начатое к ней соединение DNS прочь: DNS, вписанный в
+        устройство, идёт сразу."""
         t = mock.Mock(exists=True, conf_path="/etc/amnezia/amneziawg/awg0.conf", iface="awg0")
         t.name = "host"
         t.read_file.return_value = tr.CONF
@@ -923,37 +929,34 @@ class FlushDnsTest(unittest.TestCase):
         eng.remove_own_addrs.return_value = []
         aw.keep_hup(self)
         order = []
-        t.ns.side_effect = lambda cmd, **kw: order.append("table")
         with mock.patch.object(uninstall.webfront, "remove"), mock.patch.object(uninstall, "Engine", return_value=eng), \
                 mock.patch.object(routernet, "drop_tunnels"), \
                 mock.patch.object(uninstall, "Store"), mock.patch.object(config, "AWG_MODE", "host"), \
                 mock.patch.object(socksbox, "remove", return_value=[]), mock.patch.object(wginput, "remove_host", return_value=[]), \
                 mock.patch.object(system, "discover", return_value=t), mock.patch.object(uninstall, "awg_left", return_value=[]), \
-                mock.patch.object(uninstall, "away_of", return_value=("TEXT", "10.8.1.1", "1.1.1.1")), \
                 mock.patch.object(uninstall, "disabled_note"), mock.patch.dict(os.environ, {"AWGR_DROP": "0"}), \
                 mock.patch.object(routernet, "flush_dns", side_effect=lambda t, nets: order.append(nets)), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(uninstall.main(), 0)
-        self.assertEqual(order, ["table", ["10.8.1.0/24"]])
+        self.assertEqual(order, [["10.8.1.0/24"]])
 
 
 class StopFlushTest(unittest.TestCase):
     """Остановка: сброс — после новой таблицы и коротким сроком (Docker даёт 10 с), и только когда панель уходит с «Вернуть всё
     напрямую»."""
 
-    def run_teardown(self, t, away):
+    def run_teardown(self, t, stay):
         e = tr.eng()
         e.target, e.lock = t, mock.MagicMock()
         for n in ("_stop_all", "_stop_sni", "_stop_dns", "_clear_shaping", "_input_rule", "_drop_hold", "_save_router_hold"):
             setattr(e, n, mock.Mock())
-        e._away_host_on = lambda t, st: t.calls.append(["AWAY"])
         e._router_routes = lambda t: []
         e.store = mock.Mock(snapshot=lambda: {"upstreams": []})
         with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(system, "gate_open"), \
-                mock.patch.object(system, "app_autostart_back"), mock.patch.object(dnsaway, "host_drop") as self.dropped, \
+                mock.patch.object(system, "app_autostart_back"), \
                 mock.patch.object(routernet, "flush_dns",
                                   side_effect=lambda t, nets, timeout: t.calls.append(["FLUSH", nets, timeout])):
-            e.teardown(away=away)
+            e.teardown(stay=stay)
         return t.calls
 
     def host(self):
@@ -973,40 +976,20 @@ class StopFlushTest(unittest.TestCase):
 
     def test_host(self):
         calls = self.run_teardown(self.host(), {"settings": {"on_stop": "restore"}})
-        self.assertLess(calls.index(["AWAY"]), calls.index(["FLUSH", ["10.8.1.0/24"], 3]))
-        self.assertEqual(self.dropped.call_args.kwargs, {"tries": 1})       # повтор после 15 с молчания nft не уложился бы
+        gone = next(i for i, c in enumerate(calls) if c[:5] == ["nft", "delete", "table", "ip", config.NFT_TABLE])
+        self.assertLess(gone, calls.index(["FLUSH", ["10.8.1.0/24"], 3]))       # после ухода правил панели: иначе записи заведутся снова
 
     def test_uninstall_does_it_itself(self):
         self.assertFalse([c for c in self.run_teardown(self.host(), None) if c[0] == "FLUSH"])
 
 
-# ------------------------------------------------------------------------------ Ч1б.01: откат и таблица «DNS без панели»
-class AwayDropTest(unittest.TestCase):
-    def drop(self, *answers):
-        t = mock.Mock()
-        t.ns.side_effect = list(answers)
-        return dnsaway.table_drop(t), t.ns.call_count
-
-    def test_gone_or_never_was(self):
-        self.assertEqual(self.drop(cp()), (True, 1))
-        self.assertEqual(self.drop(cp(rc=1, err="Error: No such file or directory")), (True, 1))
-
-    def test_silence_is_not_gone(self):
-        hang = subprocess.TimeoutExpired("nft", 15)
-        self.assertEqual(self.drop(hang, cp()), (True, 2))
-        self.assertEqual(self.drop(hang, hang), (False, 2))
-        self.assertEqual(self.drop(cp(rc=1, err="Device or resource busy"), cp(rc=1, err="busy")), (False, 2))
-
-    def test_rollback_says_it(self):
-        for gone in (True, False):
-            out = io.StringIO()
-            with mock.patch.object(dnsaway, "host_drop", return_value=gone), mock.patch.object(wginput, "host_dir", return_value=None), \
-                    mock.patch.object(system, "_client_net", return_value="10.8.1.0/24"), \
-                    mock.patch.object(wginput, "subnet", return_value=None), \
-                    mock.patch.object(routernet, "flush_dns") as f, contextlib.redirect_stdout(out):
-                leave.away_drop()
-            self.assertEqual("nft delete table inet awgr_away" in out.getvalue(), not gone)
-            f.assert_called_once()                          # и записи DNS, начатые при таблице
+# ------------------------------------------------------------------------------ Ч1б.03: откат в режиме хоста
+class RollbackFlushTest(unittest.TestCase):
+    def test_dns_connections_go(self):
+        with mock.patch.object(wginput, "subnet", return_value="10.8.2.0/24"), mock.patch.object(system, "_client_net", return_value="10.8.1.0/24"), \
+                mock.patch.object(routernet, "flush_dns") as f:
+            leave.dns_moved()
+        self.assertEqual(f.call_args.args[1], ["10.8.1.0/24", "10.8.2.0/24"])
 
 
 # ------------------------------------------------------------------------------------ Ч2б.04: мост связи и br_netfilter

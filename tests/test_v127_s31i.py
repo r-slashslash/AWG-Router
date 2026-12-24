@@ -590,7 +590,7 @@ class LeaveTest(unittest.TestCase):
                 mock.patch.object(config, "AWG_MODE", "host"), mock.patch.object(routernet, "present", return_value=False), \
                 mock.patch.object(system, "find_amnezia_any", return_value=None), mock.patch.object(system, "discover", return_value=t), \
                 mock.patch("app.socksbox.remove", return_value=[]), mock.patch("app.wginput.remove_host", return_value=[]), \
-                mock.patch.object(uninstall, "away_of", return_value=(None, None, None)), mock.patch.object(uninstall, "awg_left", return_value=[]), \
+                mock.patch.object(uninstall, "awg_left", return_value=[]), \
                 mock.patch.object(uninstall, "disabled_note"), mock.patch.object(uninstall.signal, "signal", create=True), \
                 mock.patch.object(routernet, "drop_tunnels", side_effect=lambda x: drop(x.name)), contextlib.redirect_stdout(out):
             return uninstall.main(), out.getvalue()

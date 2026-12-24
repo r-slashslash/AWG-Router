@@ -22,7 +22,7 @@ import subprocess
 import threading
 import time
 
-from .. import awgconf, awgserver, balance, config, dnsaway, domains, hostnet, limits, lists, nftgen, protos, routernet, system
+from .. import awgconf, awgserver, balance, config, domains, hostnet, limits, lists, nftgen, protos, routernet, system
 from ..i18n import Msg, msg_of
 from ..store import TEXT_KINDS, Store
 from ..traffic import Traffic
@@ -818,10 +818,6 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                 # таблица «фильтра по DNS» прежнего выпуска (до 1.27.0: в режиме хоста — на самом хосте) — прочь, раз на
                 # цель и только после своего набора: её цепочка ставила пакетам клиентов бит, который правила 1.26.0 снимали
                 self._drop_old_dom(t)
-                # DNS клиентов «когда панели нет» (этап 2.4, часть 2д): её поставили остановка с «Вернуть всё напрямую» или
-                # служба сервера при запуске без панели — правила панели стоят, отвечает её программа. Каждым применением
-                # (не раз на цель): сброс правил и перезапуск службы без панели ставят её снова
-                self._drop_away(t)
                 dns_by = (t.key, self.dns_targets(t, st))
                 if not present or dns_by != getattr(self, "_dns_by", None):
                     self._dns_moved(t)      # панель запущена, правила сбрасывали, «DNS на сервере» переключили (Ч1б.03)
@@ -994,13 +990,14 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
         if getattr(self, "_srv_up", True):
             self._settle = None
 
-    def teardown(self, away: dict | None = None) -> None:
-        """Полностью убирает следы панели (как будто её не было). away — состояние панели, когда это остановка с «Когда
+    def teardown(self, stay: dict | None = None) -> None:
+        """Полностью убирает следы панели (как будто её не было). stay — состояние панели, когда это остановка с «Когда
         панель останавливают → Вернуть всё напрямую» (shutdown), а не удаление или уход из режима хоста: без панели всё
         работает дальше — маршрутизатор сохраняет свой файл «до панели» (подмена адреса клиентов: после его перезапуска или
         перезагрузки без панели клиенты идут напрямую, а не ждут её — до части 2д этапа 2.4 файл стирался, и маршрутизатор
-        без него не брал адрес готовности), и DNS клиентов к адресу сервера уходит первому серверу из «Серверов DNS»
-        (dnsaway, защита «В» владельца 2026-12-10)."""
+        без него не брал адрес готовности). Трафик — напрямую, а «DNS на сервере» отвечать некому: имён у клиентов нет, пока
+        панель не вернётся, и их запросы никуда не уходят (владелец 2026-12-23: «ничего мимо правил никогда не уходит»; до
+        этапа 3.2, части 7 ядро отдавало их первому серверу DNS без шифрования)."""
         with self.lock:
             t = self.target
             self._stop_all()
@@ -1011,8 +1008,6 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
             if t:
                 self._clear_shaping(t)
                 self._drop_hold(t)
-                if getattr(t, "kind", None) == "host" and not config.DRY_RUN:
-                    dnsaway.host_drop(t, [d for d, _ in self._away_files(t)], tries=1)    # и файлы «DNS без панели» — их напишет away ниже
                 if not config.DRY_RUN:
                     try:
                         system.app_autostart_back()     # контейнер приложения AmneziaVPN снова запускается сам (Л10.01)
@@ -1023,14 +1018,14 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                 put = False
                 if router:
                     # маршрутизатор без правил панели: «Вернуть всё напрямую» — подмена адреса клиентов на выходе в интернет
-                    # (и DNS клиентов к адресу маршрутизатора — первому серверу DNS, когда это остановка). Одной транзакцией
+                    # одной транзакцией
                     # вместо таблицы панели (restore_ruleset начинается с delete table) и раньше остальных таблиц: до этапа 2.4,
                     # части 2д2 таблицу панели сначала удаляли, и в этот миг маршрутизатор пропускал клиентов без подмены
                     # адреса — соединение, начатое в нём, получало запись conntrack «без подмены» и после правил шло с адресом
                     # клиента (таблица хоста awgr_out его отбрасывала): поток UDP висел, пока шлёт, TCP — до 2 минут
                     p6 = os.path.join(RUN_DIR, "ruleset-restore.nft")
                     with open(p6, "w") as f:
-                        f.write(routernet.restore_ruleset(t.iface, *(self._away_router(t, away) or (None, None))))
+                        f.write(routernet.restore_ruleset(t.iface))
                     put = getattr(t.ns(["nft", "-f", p6], check=False, timeout=30), "returncode", 1) == 0
                 if not put:
                     t.ns(["nft", "delete", "table", "ip", config.NFT_TABLE], check=False)
@@ -1039,14 +1034,12 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                 t.ns(["nft", "delete", "table", "ip", nftgen.RACCT_TABLE], check=False)   # учёт по правилам (1.24.0)
                 t.ns(["nft", "delete", "table", "ip6", "awgr6"], check=False)      # server.V6_TABLE
                 if router:
-                    if away is not None:
+                    if stay is not None:
                         try:
-                            self._save_router_hold(t, away, True)
+                            self._save_router_hold(t, stay, True)
                         except Exception as e:  # noqa: BLE001 — без файла маршрутизатор после перезапуска ждёт панель
                             log.warning("router rules «before the panel» on a stop: %s", e)
-                elif t.kind == "host" and away is not None and not config.DRY_RUN:
-                    self._away_host_on(t, away)
-                if away is not None and not config.DRY_RUN:
+                if stay is not None and not config.DRY_RUN:
                     self._dns_moved(t, timeout=3)       # срок — из 10 с, которые Docker даёт на остановку
                 self._dns_by = None
                 self._v6_key = None
@@ -1078,7 +1071,7 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                 except ValueError:
                     pass
                 routernet.flush_exits(t, self._nets_of_clients(t), range(config.MARK_BASE + 1, config.MARK_BASE + config.MAX_UPSTREAMS + 1),
-                                      [ip for _, ip in self._tunnel_ips(away)], timeout=3)
+                                      [ip for _, ip in self._tunnel_ips(stay)], timeout=3)
                 self._addr_live, self._addr_routes = {}, None
             self.applied_hash = None
 
@@ -1088,7 +1081,7 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
         self.traffic.save()
         st = self.store.snapshot()
         if st["settings"].get("on_stop") == "restore":
-            self.teardown(away=st)
+            self.teardown(stay=st)
         else:
             with self.lock:
                 self._stop_all()

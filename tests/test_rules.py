@@ -264,7 +264,9 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                 dl = next(l["id"] for l in panel.store.snapshot()["lists"] if l["kind"] == "domains")
                 panel.store.mutate(lambda s: s["routing"]["rules"].append(
                     {"id": "r_dnstest", "lists": [dl], "outbound": "direct", "enabled": True, "comment": "",
-                     "dns": ["tls://dns.google", "77.88.8.8"]}))
+                     "dns": ["tls://dns.google#8.8.8.8", "77.88.8.8"]}))
+                # «Серверы DNS» с записью по имени (1.27.0, #96): в «client_dns» копии — цифры, весь список — рядом
+                panel.store.mutate(lambda s: s["settings"].update(client_dns=["tls://ordns.he.net#74.82.42.42", "9.9.9.9"]))
                 # правило «только для …» (1.27.0, этап 3.1): на диске и в копии — settings.rule_protos
                 panel.store.mutate(lambda s: s["routing"]["rules"].append(
                     {"id": "r_wgtest", "lists": ["ru"], "outbound": "direct", "enabled": True, "comment": "", "protos": ["wg"]}))
@@ -295,6 +297,7 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                                                                                    "extra_hosts", "out_hosts", "own_src",
                                                                                    "docker_visible", "wg", "awg_on",
                                                                                    "socks")])
+                panel.store.mutate(lambda s: s["settings"].update(client_dns=st0["settings"].get("client_dns") or ["1.1.1.1"]))
                 panel.store.mutate(lambda s: s["settings"].update({"wg": st0["settings"]["wg"]})
                                    if "wg" in st0["settings"] else None)
                 panel.store.mutate(lambda s: s["settings"].update({"socks": st0["settings"]["socks"]})
@@ -320,7 +323,9 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
         norm = lambda p: re.sub(r"\[\d+\]", "[]", re.sub(r"\.[A-Za-z0-9+/]{43}=", ".<pk>", re.sub(
             r"shares\.[\w-]{20,}", "shares.<tok>", p)))
         self.assertIn("outbound_src", json.dumps(st))       # в копии адрес — рядом с "direct", как поймёт 1.24.0
-        self.assertIn('"dns_all"', json.dumps(st))          # и DoT своего DNS — рядом с обычными адресами
+        for k in ('"dns_all"', '"dns_at"', '"client_dns_all"'):
+            self.assertIn(k, json.dumps(st))                # и DoT своего DNS и общих серверов — рядом с обычными адресами
+        self.assertEqual(new["settings"]["client_dns"], ["tls://ordns.he.net#74.82.42.42", "9.9.9.9"])
         self.assertEqual(st["settings"]["rule_protos"], {"r_wgtest": {"protos": ["wg"], "on": True}})
         self.assertEqual([r.get("protos") for r in new["routing"]["rules"] if r["id"] == "r_wgtest"], [["wg"]])
         lost = {norm(p) for p in walk(st, dnsaddr.to_disk(srcaddr.to_disk(protos.to_disk(new))))} - self.DROPPED

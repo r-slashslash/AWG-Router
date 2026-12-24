@@ -2052,8 +2052,7 @@ class Bot:
             return [tr(L, "st_dns_off")]
         if d.get("state") != "on":
             return [tr(L, "st_dns_err")]
-        enc = d.get("encrypt") or "plain"
-        mode = {"doh": "DoH", "dot": "DoT"}.get(enc) or tr(L, "st_dns_plain")
+        mode = ", ".join({"doh": "DoH", "dot": "DoT"}.get(m) or tr(L, "st_dns_plain") for m in d.get("modes") or [d.get("encrypt") or "plain"])
         # адреса — те, что стоят в конфигах клиентов, а не где слушает программа: в режиме контейнера это связь маршрутизатора
         names = ", ".join(d.get("names") or [])
         out = [tr(L, "st_dns_on", addr=names, mode=mode) if names else tr(L, "st_dns_run", mode=mode)]

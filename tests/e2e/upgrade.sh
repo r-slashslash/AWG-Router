@@ -479,7 +479,7 @@ ours_left() { # что от новой версии на машине: конт�
   docker ps -a --format '{{.Names}}' | grep -E '^awg-router-(net|wg|socks)$'
   docker network ls --format '{{.Name}}' | grep -x awgr-link; docker volume ls --format '{{.Name}}' | grep -x awgr-router
   ls /etc/systemd/system/awg-router-wg.service 2>/dev/null
-  nft list tables 2>/dev/null | grep -E 'awgr_(out|gate|sport|away)'
+  nft list tables 2>/dev/null | grep -E 'awgr_(out|gate|sport)'
   ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | cut -d@ -f1 | grep -E '^(awgw0|awgs0|awlink0)$'
   # дорога выходов SOCKS5 (этап 3.1): «к клиентам» ведёт main, метка выхода во входе хоста, дорога в саму машину
   ip rule show 2>/dev/null | grep '^19990:'; iptables -S INPUT 2>/dev/null | grep -E -- '--mark 0x2000/0xffffff00|-i awg[ws]0 '

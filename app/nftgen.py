@@ -1098,8 +1098,8 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
 
     if dns_rules:
         # к адресу DNS на сервере (у каждого интерфейса — его сервера); у всех один — одной строкой, как до 1.27.0. И запрос
-        # к самому этому адресу (Ч1б.01): решает первая цепочка, сделавшая NAT, — иначе таблица «DNS без панели» (dnsaway),
-        # оставшаяся при правилах панели, уводила его первому серверу DNS мимо программы и выхода клиента
+        # к самому этому адресу (Ч1б.01): решает первая цепочка, сделавшая NAT, — иначе чужое перенаправление порта 53 на
+        # этом сервере уводило бы его мимо программы и выхода клиента
         dns = "\n".join(f'\t\t{c}{p} dport 53 dnat to {a}:53'
                         for c, a in dns_rules for p in ("udp", "tcp"))
         out.append(f"\tchain c_dns {{\n\t\ttype nat hook prerouting priority dstnat; policy accept;\n{dns}\n\t}}")

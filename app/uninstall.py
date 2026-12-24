@@ -18,7 +18,7 @@ import os
 import signal
 import sys
 
-from . import awgserver, config, dnsaway, routernet, system, uitext, users, webfront
+from . import awgserver, config, routernet, system, uitext, users, webfront
 from .engine import Engine
 from .i18n import msg_of
 from .store import Store
@@ -64,24 +64,19 @@ def main() -> int:
                 srv = system._container_target(name)
             except system.SysError as e:
                 print(f"AmneziaWG container {name}: {uitext.text('en', msg_of(e))}")   # текст, не ключ (Х1-05)
-        # DNS клиентов оставленного сервера (этап 2.4, часть 2д, защита «В»): свой вход — файлом, его ставит start.sh без стража;
-        # поставленный не панелью — строка, что вписать в конфиги
-        own, text, addr, dns = False, None, None, None
+        # адрес сервера в VPN — для строки о DNS клиентов (ниже): читать до того, как вход перезапустят
+        conf = None
         try:
             d = routernet.input_dir(name) if name else None
-            own = bool(d)
             conf = srv.read_file(srv.conf_path) if srv is not None else _read(os.path.join(d, "awg0.conf")) if d else None
-            text, addr, dns = away_of(eng.store.snapshot(), conf, srv.iface if srv is not None else "awg0")
-        except Exception as e:  # noqa: BLE001 — удаление идёт дальше: у клиентов просто нет имён без панели (как до части 2д)
-            print(f"DNS of the clients without the panel: {uitext.text('en', msg_of(e))}")
+        except Exception:  # noqa: BLE001 — удаление идёт дальше: строка без адреса
+            pass
         # «убрать и сервер» (Н22): свой вход — не перезапуск своим NAT (до docker rm установщика клиенты шли бы мимо выходов), а
         # остановка
-        for line in routernet.dismantle(name, srv, away=text if own else None, restart=not dropping(), stop=dropping()):
+        for line in routernet.dismantle(name, srv, restart=not dropping(), stop=dropping()):
             print(sentence(line))
-        if name and not own and dns and not dropping():
-            print(f"DNS on the server goes with the panel: the clients of {name} whose configs name "
-                  f"{addr or 'the server'} as DNS get no names now. Give them configs with DNS = {dns} (the first of the "
-                  "DNS servers in the panel's settings) or another DNS server")
+        if name:
+            dns_note(eng.store.snapshot(), conf)
         # контейнер приложения, который стоит только из-за выключенного панелью автозапуска (перезагрузка без панели), — как
         # запустил бы его Docker: панели больше не будет (этап 2.2, часть 2б)
         for line in system.start_app_left():
@@ -141,24 +136,15 @@ def main() -> int:
         print(f"Could not remove the tunnels to exits: {uitext.text('en', msg_of(e))}")
     rev_drop(eng)
     print(f"Routing rules removed from {eng.target.name}")
-    # DNS клиентов оставленного сервера (этап 2.4, часть 2д, защита «В»): файл рядом с конфигом — его ставит служба при
-    # каждом запуске (system.UNIT_TEXT: таблицы панели больше нет), и сейчас
     t = eng.target
-    try:
-        text, addr, dns = away_of(eng.store.snapshot(), t.read_file(t.conf_path), t.iface)
-    except Exception as e:  # noqa: BLE001 — удаление идёт дальше (как до части 2д: без панели у клиентов нет имён)
-        text, addr, dns = None, None, None
-        print(f"DNS of the clients without the panel: {uitext.text('en', msg_of(e))}")
-    if text:
+    if not dropping():
+        # DNS отвечал клиентам программой панели — начатые к ней соединения прочь (Ч1б.03): DNS, вписанный в устройство, идёт сразу
+        routernet.flush_dns(t, [system._client_net(t)])
         try:
-            t.write_file(dnsaway.file_path(os.path.dirname(t.conf_path), t.iface), text, 0o600)
-            t.ns(["nft", "-f", "-"], input=text, timeout=30)
-            routernet.flush_dns(t, [system._client_net(t)])     # спрашивающие с одного порта — тоже сразу (Ч1б.03)
-            print(f"DNS queries of the clients to the server's own address ({addr}) go to {dns} (the first of the DNS "
-                  "servers in the panel's settings) without the panel")
-        except Exception as e:  # noqa: BLE001
-            print(f"Could not set up DNS of the clients without the panel: {e}. Their configs name {addr} as DNS — give "
-                  f"them configs with DNS = {dns}")
+            conf = t.read_file(t.conf_path)
+        except Exception:  # noqa: BLE001 — строка без адреса
+            conf = None
+        dns_note(eng.store.snapshot(), conf)
     for line in awg_left():                 # выключенный в панели AmneziaWG — снова включён (этап 2.3, часть 1б)
         print(line)
     if not dropping():
@@ -228,18 +214,18 @@ def _read(path: str) -> str | None:
         return None
 
 
-def away_of(st: dict, conf: str | None, iface: str) -> tuple[str | None, str | None, str | None]:
-    """DNS клиентов сервера, оставленного удалением (dnsaway; этап 2.4, часть 2д): с «DNS на сервере» в их конфигах только
-    адрес сервера в VPN, а программы DNS панели больше нет — запросы к нему первому серверу из «Серверов DNS». → (таблица
-    или None, адрес сервера в VPN, сервер DNS); сервер убирают (AWGR_DROP) или «DNS на сервере» выключен — (None, …, None)."""
-    dns = None if dropping() else dnsaway.server(st)
+def dns_note(st: dict, conf: str | None) -> None:
+    """Клиенты сервера, оставленного удалением: с «DNS на сервере» в их конфигах — только адрес сервера в VPN, а программы DNS
+    панели больше нет. Имена у них не находятся, и искать другую дорогу сами не станем (владелец 2026-12-23: «ничего мимо
+    правил никогда не уходит») — сказать, что вписать. Сервер убирают (AWGR_DROP) или «DNS на сервере» выключен — ничего."""
+    if dropping() or not (st.get("settings") or {}).get("panel_dns"):
+        return
     try:
         addr = users.panel_dns_addr(awgserver.parse(conf or ""))
     except Exception:  # noqa: BLE001
         addr = None
-    if not dns:
-        return None, addr, None
-    return (dnsaway.ruleset([iface], [addr], dns) if addr else None), addr, dns
+    print(f"DNS on the server is gone with the panel: {addr or 'the server address'} in the clients' configs answers no DNS "
+          "queries any more, so sites don't open by name. Put another DNS server into their configs")
 
 
 def disabled_note(t) -> None:

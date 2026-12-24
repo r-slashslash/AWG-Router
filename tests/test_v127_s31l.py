@@ -545,7 +545,7 @@ class LeaveTest(unittest.TestCase):
         keep.start()
         self.addCleanup(keep.stop)
         for argv, n in (([], 1), (["--free"], 0)):              # --free — переход в режим хоста: туннели ведёт панель режима хоста
-            with mock.patch.object(leave, "rev_drop") as rd, mock.patch.object(leave, "away_drop"), \
+            with mock.patch.object(leave, "rev_drop") as rd, mock.patch.object(leave, "dns_moved"), \
                     mock.patch.object(wginput, "host_present", return_value=False), \
                     mock.patch.object(system, "awg_off_load", return_value={}), \
                     mock.patch.object(routernet, "present", return_value=False), contextlib.redirect_stdout(io.StringIO()):

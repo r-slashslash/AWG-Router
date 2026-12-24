@@ -29,7 +29,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app import awgserver, config, dnsaway, nftgen, routernet, socksbox, system  # noqa: E402
+from app import awgserver, config, nftgen, routernet, socksbox, system  # noqa: E402
 
 import test_v127_router as tr  # noqa: E402
 
@@ -609,14 +609,6 @@ class DnsHostTest(unittest.TestCase):
     def test_handler_and_dns_answer_users(self):
         self.assertIn(NET, self.e.client_subnets(self.t, ("10.8.1.1", "10.8.1.0/24")))
 
-    def test_away(self):
-        self.e._wg_hold_paths = mock.Mock(return_value=None)
-        self.e._vpn_addr = mock.Mock(side_effect=lambda t, p: "10.8.1.1" if p == "awg" else None)
-        text = self.e._away_host_text(self.t, st(on_stop="restore", panel_dns=True, client_dns=["9.9.9.9"]))
-        self.assertIn(S, text)
-        self.assertIn(HOST_END, text)
-        self.assertEqual(text, dnsaway.ruleset(["awg0", S], ["10.8.1.1", HOST_END], "9.9.9.9"))
-
     def test_input_rules_removed(self):
         cmds = []
         self.t.native = lambda cmd, **kw: cmds.append(cmd) or cp()
@@ -673,7 +665,7 @@ class LeaveHostTest(unittest.TestCase):
     def test_rollback_host(self):
         from app import leave, wginput
         with mock.patch.object(config, "AWG_MODE", "host"), mock.patch.object(wginput, "host_present", return_value=False), \
-                mock.patch.object(leave, "away_drop"), mock.patch.object(routernet, "present", return_value=False), \
+                mock.patch.object(leave, "dns_moved"), mock.patch.object(routernet, "present", return_value=False), \
                 mock.patch.object(socksbox, "host_down", return_value=["the cable is removed"]) as hd, \
                 mock.patch("app.engine.sox.leave_host"), contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(leave.main([]), 0)

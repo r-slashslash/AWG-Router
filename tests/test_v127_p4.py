@@ -288,7 +288,7 @@ class PageTest(unittest.TestCase):
         for f in ("client_dns", "panel_dns", "panel_dns_enc"):
             self.assertIn(f'data-field="{f}" id="s-', dns_wg)
             self.assertNotIn(f'data-field="wg.{f}"', wg)
-        self.assertIn('value="1.1.1.1"', dns_wg)
+        self.assertIn('id="s-dns" dir="ltr">1.1.1.1</textarea>', dns_wg)
         self.assertIn('srv.panel_dns_hint{"addr":"10.8.1.1, 10.8.2.1"}', dns_wg)     # адреса в конфигах всех протоколов
         self.assertNotIn("srv.dns_servers", wg.split('<div class="field proto-pick">', 1)[1])
         # адреса протокола — справа, в своём блоке (Р30): у WireGuard — его

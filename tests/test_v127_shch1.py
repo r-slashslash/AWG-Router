@@ -513,11 +513,11 @@ class PortClosedOnStopTest(unittest.TestCase):
         with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(revexit, "fw_drop", return_value=[]) as drop, \
                 mock.patch.multiple(e, _stop_all=mock.DEFAULT, _stop_sni=mock.DEFAULT, _stop_dns=mock.DEFAULT, _input_rule=mock.DEFAULT,
                                     _sox_input=mock.DEFAULT, _dns_moved=mock.DEFAULT, _nets_of_clients=mock.Mock(return_value=[]),
-                                    _tunnel_ips=mock.Mock(return_value=[]), _away_router=mock.Mock(return_value=None),
+                                    _tunnel_ips=mock.Mock(return_value=[]),
                                     _save_router_hold=mock.DEFAULT, create=True), \
                 mock.patch.object(system, "gate_open"), mock.patch.object(system, "app_autostart_back"), \
                 mock.patch.object(routernet, "flush_exits"):
-            e.teardown(away={"settings": {}})
+            e.teardown(stay={"settings": {}})
         return e, drop
 
     def test_closed_and_forgotten(self):

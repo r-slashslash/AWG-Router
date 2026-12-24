@@ -195,8 +195,20 @@ function addrConfirmText(c) {
     to: c.to === "system" ? addrOf("direct@system") : c.to, where: tm(c.moved) + more(c.moved_n, c.moved.length) }));
   if (c.removed) parts.push(t("addr.confirm_removed", { where: tm(c.removed) + more(c.removed_n, c.removed.length) }));
   if (c.clients) parts.push(t("addr.confirm_clients", { where: tm(c.clients) + more(c.clients_n, c.clients.length) }));
-  // «DNS на сервере» с DoH/DoT, а адреса шифрования не умеют, но без него отвечают (Л2.05)
-  if (c.dns_enc) parts.push(t("srv.confirm_dns_enc", { addrs: c.dns_enc.join(sep("list")), mode: t("srv.pdns_mode_" + c.dns_mode) }));
+  // «DNS на сервере»: сервер DNS своим способом не отвечает — DoH или DoT не умеет (Л2.05), сертификат не его, запись с именем молчит
+  // (#96); без имён клиенты, только если не отвечает ни один
+  if (c.dns_enc) {
+    const by = new Map();
+    for (const x of c.dns_enc) {
+      const k = (x.cert ? "srv.confirm_dns_cert" : "srv.confirm_dns_enc") + " " + x.mode;
+      by.set(k, [...(by.get(k) || []), x.server]);
+    }
+    const said = [...by].map(([k, addrs]) => {
+      const [key, mode] = k.split(" ");
+      return t(key, { addrs: addrs.join(sep("list")), mode: t("srv.pdns_mode_" + mode) });
+    });
+    parts.push([...said, ...(c.dns_rest ? [] : [t("srv.confirm_dns_none")]), t("srv.confirm_dns_save")].join(" "));
+  }
   return parts.join("\n\n");
 }
 

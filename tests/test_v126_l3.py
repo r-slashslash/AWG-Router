@@ -95,7 +95,8 @@ class NoNewConfigsOnDnsTest(unittest.TestCase):
         srv = read("app", "static", "js", "server.js")
         warns = srv.split("function srvFieldWarns", 1)[1].split("\n}\n", 1)[0]
         self.assertIn('show("w-pdns", !!SRV.panel_dns && !pdns);', warns)       # только при выключении
-        self.assertIn("const dnsMoved = !pdns && d0.join() !== d1.join();", warns)
+        # сравниваются цифры: записи с именем (1.27.0, #96) в конфиги не идут
+        self.assertIn('const dnsMoved = !pdns && d0.filter((x) => !x.includes("://")).join() !== ips.join();', warns)
         js = "".join(read("app", "static", "js", f) for f in ("routing.js", "overview.js"))
         self.assertNotIn("panelDnsAsk", js)                     # вопроса не было и у кнопок стран (их нет с 1.27.0)
         self.assertNotIn("cp.dns_confirm", read("app", "static", "i18n.js"))

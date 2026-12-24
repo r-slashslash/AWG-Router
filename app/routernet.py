@@ -720,16 +720,14 @@ def parse_guard_header(text: str) -> dict:
 
 
 # --------------------------------------------------------------------------------- маршрутизатор
-def restore_ruleset(link: str = LINK_TOKEN, router_ip: str | None = None, dns: str | None = None) -> str:
+def restore_ruleset(link: str = LINK_TOKEN) -> str:
     """«Когда панель останавливают → Вернуть всё напрямую» (on_stop = restore): без панели всё должно идти напрямую — в
-    маршрутизаторе это подмена адреса клиентов на его выходе в интернет, без правил панели. dns — с «DNS на сервере» (этап
-    2.4, часть 2д, защита «В»): страж входа ведёт порт 53 клиентов к адресу маршрутизатора router_ip, а программы DNS без
-    панели нет — запросы оттуда первому серверу из «Серверов DNS» (dnsaway.chain). Без dns — без этой цепочки. Подмена — всему, что уходит не
+    маршрутизаторе это подмена адреса клиентов на его выходе в интернет, без правил панели. С «DNS на сервере» страж входа
+    ведёт порт 53 клиентов к адресу маршрутизатора, а программы DNS без панели нет: имён у клиентов нет, и запросы дальше не
+    уходят (владелец 2026-12-23: «ничего мимо правил никогда не уходит»). Подмена — всему, что уходит не
     в связь: интерфейса, откуда пришёл пакет, ядро до 5.7 здесь не помнит (nftgen.link_chains), а свой адрес на свой же — не подмена."""
-    from . import dnsaway
     T = "awgr"
     return (f"table ip {T}\ndelete table ip {T}\ntable ip {T} {{\n"
-            + dnsaway.chain(link, router_ip, dns) +
             "\tchain c_postrouting {\n\t\ttype nat hook postrouting priority srcnat - 1; policy accept;\n"
             f'\t\toifname != {{ "{link}", "lo" }} masquerade\n\t}}\n}}\n')
 
@@ -818,10 +816,9 @@ def clean_input(srv, keep=()) -> None:
     rule). Обновление с 1.26.0: у контейнера, поставленного не панелью, сеть та же (Engine._clean_input); откат и удаление
     — заодно, если панель 1.27.0 ещё не успела. Повторно — безвредно. keep — таблицы, которые только что поставили
     (откат: правила «до панели» прежнего вида уже на месте прежних)."""
-    from . import dnsaway, nftgen
-    # и DNS клиентов «когда панели нет» (этап 2.4, часть 2д): свой вход, оставленный удалением, ставил её сам (start.sh)
+    from . import nftgen
     for fam, tab in (("ip", config.NFT_TABLE), ("ip", nftgen.OLD_DOM_TABLE), ("ip", nftgen.ACCT_TABLE),
-                     ("ip", nftgen.RACCT_TABLE), ("ip6", "awgr6"), ("inet", dnsaway.TABLE)):
+                     ("ip", nftgen.RACCT_TABLE), ("ip6", "awgr6")):
         if (fam, tab) not in keep:
             srv.ns(["nft", "delete", "table", fam, tab], check=False)
     drop_tunnels(srv)
@@ -988,7 +985,7 @@ def input_dir(name: str) -> str | None:
 
 
 def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, restart: bool = True,
-              strict: bool = False, away: str | None = None, stop: bool = False) -> list[str]:
+              strict: bool = False, stop: bool = False) -> list[str]:
     """Снять устройство 1.27.0: всё снова в контейнере AmneziaWG, как до маршрутизатора. Откат ниже 1.27.0 (app.leave:
     hold — правила «до панели» прежнего вида, их и IPv6) и удаление панели или переход в режим хоста (hold=None: без
     панели вход ничего не блокирует).
@@ -999,9 +996,7 @@ def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, r
     делает NAT сам — перезапуск ему не нужен. Входы SOCKS5 (этап 2.4, часть 3в) и WireGuard (этап 2.2) — первыми и
     целиком (socksbox.remove, wginput.remove): прежняя версия и жизнь без панели их не знают, а у входа SOCKS5 — открытый
     порт, на котором программа принимает логины, а вошедшим идти некуда; не убрался — откат (strict) не идёт дальше,
-    удаление и режим хоста идут (их установщик снимет его сам, router_down). away — DNS клиентов без панели (удаление с оставленным сервером, этап 2.4,
-    часть 2д: dnsaway.ruleset): свой вход получает его файлом рядом с конфигом, start.sh без стража ставит его до сервера;
-    без away файл прочь (откат: прежняя версия его не знает). stop — удаление «убрать и сервер» (этап 2.4, часть 6б2, Н22): свой
+    удаление и режим хоста идут (их установщик снимет его сам, router_down). stop — удаление «убрать и сервер» (этап 2.4, часть 6б2, Н22): свой
     вход не перезапускается, а останавливается, и раньше, чем снят страж, — его сейчас же уберёт установщик. → что сделано, строками для установщика."""
     from . import socksbox, system, wginput
     q = urllib.parse.quote
@@ -1071,20 +1066,6 @@ def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, r
                     os.unlink(os.path.join(d, n.format(iface=iface)))
                 except FileNotFoundError:
                     pass
-        from . import dnsaway
-        ap = dnsaway.file_path(d, iface)
-        if away and not hold:
-            fd = os.open(ap + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w") as f:
-                f.write(away)
-            os.replace(ap + ".tmp", ap)
-            done.append(f"DNS queries of the clients of {name} to the server's own address go to the first DNS server "
-                        f"of the panel's settings without it ({os.path.basename(ap)} next to its config)")
-        else:
-            try:
-                os.unlink(ap)
-            except FileNotFoundError:
-                pass
     if name:
         try:
             system.docker_api("POST", f"/networks/{q(config.LINK_NAME)}/disconnect",

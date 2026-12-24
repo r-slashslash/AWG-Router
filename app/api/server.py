@@ -21,6 +21,8 @@ SERVER_FIELDS = {"srv.bad_host": "public_host", "srv.bad_extra_host": "extra_hos
                  "srv.out_in_clients": "out_hosts", "srv.in_in_clients": "extra_hosts",
                  "srv.out_main_removed": "out_main",
                  "srv.bad_client_host": "client_host", "srv.bad_dns": "client_dns", "srv.dns_v6": "client_dns",
+                 "srv.dns_h3": "client_dns", "srv.dns_need_ip": "client_dns",
+                 "srv.dns_name": "client_dns", "err.rule_dns_self": "client_dns",
                  "srv.bad_mtu": "client_mtu", "srv.bad_keepalive": "client_keepalive",
                  "srv.bad_keepalive_one": "client_keepalive",
                  "srv.bad_dns_enc": "panel_dns_enc",
@@ -79,7 +81,7 @@ def update_status(req):
 # ------------------------------------------------------------------- server
 @app.get("/api/server")
 def get_server(req):
-    return user_errors(engine.srv.server_view)
+    return user_errors(lambda: engine.srv.server_view(watch=True))
 
 
 def proto_field(proto: str, m) -> str:

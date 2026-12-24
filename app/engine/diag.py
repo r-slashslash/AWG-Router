@@ -11,7 +11,6 @@ import sys
 from .. import awgconf, config, groups, nftgen, srcaddr, system
 from ..i18n import Msg
 from ..store import Store
-from ..users import client_dns
 from .common import APP_DIR
 
 PROBE = os.path.join(APP_DIR, "probe.py")
@@ -68,7 +67,7 @@ class DiagMixin:
             raise system.SysError(Msg("tr.no_dns_path"))
         eff = self.resolve(self.default_out(st, pk), st, proto=self.proto_of(pk))
         # серверы DNS — общие (один DNS на все протоколы, этап 2.4, часть 2б): их спрашивает DNS на сервере
-        paths = self.dns_paths(st, pk, eff, self._dns_route_fn(st), client_dns(st["settings"]))
+        paths = self.dns_paths(st, pk, eff, self._dns_route_fn(st), self.dns_servers(st))
         for path, e in paths:
             via = "direct"
             if isinstance(e, nftgen.Addr):

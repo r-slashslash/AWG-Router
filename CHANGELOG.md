@@ -292,18 +292,28 @@ check of these servers, of DNS and of the installer (147 findings, 2026-12-16) a
   names only the server's address (twice: a client app may read a `DNS` line only when it has two addresses). Configs
   issued earlier keep working; for DNS on the server to work in Chrome on a device, give it a new config — turning DNS
   on the server on says so in orange under the tick. Firefox with DoH on by default asks for `use-application-dns.net`
-  first: DNS on the server now answers "no such name" itself, and Firefox leaves its DoH off. Where no panel runs and
-  clients go on working — with **Send everything direct** while the panel is stopped or updating (also after a reboot)
-  and on a server kept by `awg-router uninstall` — queries to the server's address go straight to the first of the
-  **DNS servers** (plain DNS), as the second address did before; for an AmneziaWG container the panel didn't make, the
-  uninstall says which DNS to put into its clients' configs.
+  first: DNS on the server now answers "no such name" itself, and Firefox leaves its DoH off. Where no
+  panel runs, nobody answers DNS at the server's address — with **Send everything direct** while the panel is stopped
+  or updating, and on a server kept by `awg-router uninstall`, too: sites don't open by name until the panel runs or the
+  clients' configs name another DNS server (the uninstall says so). The second address used to answer there.
+- **Encrypted DNS servers by name** (#96, aarpro). **Server → DNS servers** takes up to four entries, mixed as you
+  like: an IPv4, `https://name[:port]/path` (DoH) or `tls://name[:port]` (DoT). Some servers answer encrypted queries
+  by name only (Hurricane Electric, Control D), and a personal DNS (NextDNS, an AdGuard DNS profile) is a name or a
+  path — none of them could be entered. The order is the priority; each server is asked as written, and **DNS query
+  encryption** is only about the entries in numbers. The panel finds the name's address itself and remembers it for
+  the time when the server's own DNS doesn't answer; `#address` at the end of the entry sets it by hand. The
+  certificate is always checked against the name, and an entry with a name is never asked unencrypted. Under the field
+  each server shows whether it answers and how fast, on the path most names take. Without **DNS on the server**
+  clients get only the IPv4 entries, unencrypted: the panel says so, and at least one is needed then. Before saving,
+  every server is asked its own way, and the panel says when the certificate is the reason. After a rollback, 1.26.0
+  keeps the IPv4 entries; if there were none, it uses `1.1.1.1` and `1.0.0.1`.
 - **DNS on the server answers clients whose Default is Block** (#65). Such a client got a refusal (REFUSED) for every
   name outside the domain rules, so a site that an address rule sent Direct (the own country's networks with
   everything else blocked) did not open by name. Now each server of the **DNS servers** field, in order, is asked the
   way the client's address rules would take traffic to that server itself: through an exit, Direct or Direct from an
   address — `77.88.8.8` Direct and `8.8.8.8` through an exit, each its own way. A server the rules block (no rule, or a
   Block rule) is not asked; when every server is blocked — all of them Direct from the server, from the main outgoing
-  address. A temporary block stays a refusal, as before, and the servers after it aren't asked: Default's exit
+  address; a client whose rules allow nothing at all is refused, as before. A temporary block stays a refusal, as before, and the servers after it aren't asked: Default's exit
   connecting or down with the fallback Block, Default balancing with every exit down, a server's rule whose exit is
   connecting or down or whose monthly limit is used up with Block, the main outgoing address not working — names never
   leave past an exit. **Route check** looks a name up the same way. Domain rules are not considered for the

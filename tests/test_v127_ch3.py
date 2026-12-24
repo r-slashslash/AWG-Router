@@ -23,7 +23,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, HERE)
 
-from app import config, dnsaway, routernet, selfupdate, socksbox, system, uninstall, wginput  # noqa: E402
+from app import config, routernet, selfupdate, socksbox, system, uninstall, wginput  # noqa: E402
 import test_v127_newinstall as tn  # noqa: E402
 import test_v127_p5 as p5  # noqa: E402
 import test_v127_p6 as p6  # noqa: E402
@@ -741,7 +741,7 @@ class ModuleAgainTest(unittest.TestCase):
         self.discover.assert_not_called()
         self.assertNotIn("CLOSED", self.calls)
         self.assertIn(("POST", "/containers/amnezia-awg2/restart"), self.calls)     # снова свой NAT
-        self.assertTrue(os.path.exists(dnsaway.file_path(self.dir, "awg0")), out)    # и «DNS без панели» (Н14)
+        self.assertIn("Put another DNS server into their configs", out)     # и что вписать клиентам (Н14)
         self.assertNotIn("nothing to clean", out)
 
     def test_drop_stops_it(self):

@@ -350,7 +350,9 @@ function bindUpdate() {
   };
   $$("[data-update]").forEach((b) => b.onclick = async () => {
     const v = S.version || {};
-    const stop = (S.settings.on_stop || "keep") === "restore" ? "sy.update_confirm_restore" : "sy.update_confirm_keep";
+    // «Вернуть всё напрямую» с «DNS на сервере»: трафик идёт, а имён без панели нет — сказать до обновления
+    const stop = (S.settings.on_stop || "keep") !== "restore" ? "sy.update_confirm_keep"
+      : S.settings.panel_dns ? "sy.update_confirm_restore_dns" : "sy.update_confirm_restore";
     if (!await ask(t(stop, { version: v.latest || "?", setting: t("sy.on_stop") }), { from: b, warn: true })) return;
     b.disabled = true;
     try {

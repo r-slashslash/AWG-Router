@@ -410,10 +410,10 @@ class OwnBalanceTest(Engines):
                         (self.engine(u1="connecting", u2="stale"), None)):
             e._balance(st)
             self.assertEqual(e.dns_routes(st)[1].get(sb.IPS["a5"], "general"), want)
-        st["clients"]["a5"] = {"outbound": "block"}                     # а так — его имена спрашиваются с сервера
+        st["clients"]["a5"] = {"outbound": "block"}                     # не разрешено ничего — тоже отказ (этап 3.2, часть 7)
         e = self.engine()
         e._balance(st)
-        self.assertEqual(e.dns_routes(st)[1].get(sb.IPS["a5"], "general"), "general")
+        self.assertIsNone(e.dns_routes(st)[1].get(sb.IPS["a5"], "general"))
 
     def test_domain_rule_with_a_closed_exit_stays(self):
         """Клиент со своей балансировкой — не «По умолчанию — Блокировать»: лишнее правило по сайтам убирается, как у всех."""

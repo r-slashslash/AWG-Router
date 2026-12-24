@@ -17,7 +17,7 @@ import secrets
 import subprocess
 import time
 
-from . import awgconf, awgserver, config, cps, groups, hostnet, protos, srcaddr, system
+from . import awgconf, awgserver, config, cps, dnsaddr, groups, hostnet, protos, srcaddr, system
 from .awgserver import ServerConf
 from .i18n import Msg, MsgError, msg_of
 
@@ -27,10 +27,16 @@ DEFAULT_DNS = ["1.1.1.1", "1.0.0.1"]
 
 
 def client_dns(s: dict) -> list[str]:
-    """DNS для клиентов. В туннеле только IPv4, поэтому IPv6-адреса (сохранённые до 1.6.0)
-    в конфиги не попадают: такой DNS у клиента не ответит."""
-    dns = [d for d in s.get("client_dns") or [] if ":" not in d]
-    return dns or DEFAULT_DNS
+    """«Серверы DNS» — по порядку, как вписаны (dnsaddr: IPv4, https://…, tls://…; #96); не вписано ничего — DEFAULT_DNS. В туннеле
+    только IPv4, поэтому IPv6-адреса (сохранённые до 1.6.0) пропускаются: такой DNS у клиента не ответит."""
+    dns = [d for d in s.get("client_dns") or [] if "://" in d or ":" not in d]
+    return dns or list(DEFAULT_DNS)
+
+
+def dns_ips(s: dict) -> list[str]:
+    """Из «Серверов DNS» — только цифры: их понимают конфиги клиентов и программа входа SOCKS5 («DNS на сервере» выключен, без
+    шифрования). Без «DNS на сервере» хоть одни цифры есть всегда (check_dns_pair) — DEFAULT_DNS здесь только у пустого поля."""
+    return [d for d in client_dns(s) if dnsaddr.address(d) == d] or list(DEFAULT_DNS)
 
 
 DNS_ENC = ("doh", "dot", "plain")
@@ -40,6 +46,13 @@ def dns_encrypt(s: dict) -> str:
     """Шифрование запросов DNS на сервере: doh (по умолчанию), dot или plain."""
     v = s.get("panel_dns_enc")
     return v if v in DNS_ENC else "doh"
+
+
+def dns_modes(s: dict) -> list[str]:
+    """Какими способами спрашиваются «Серверы DNS» — по порядку, без повторов: цифры — «Шифрование запросов DNS», запись с
+    именем — как вписана (#96)."""
+    enc = dns_encrypt(s)
+    return list(dict.fromkeys(dnsaddr.mode(d) or enc for d in client_dns(s)))
 
 
 def panel_dns_addr(sc: ServerConf) -> str | None:
@@ -62,11 +75,10 @@ def profile_dns(s: dict, sc: ServerConf, live: str | None = None) -> list[str]:
     приложение AmneziaVPN (5.1.1.10) берёт DNS из конфига, только если в строке DNS два адреса IPv4 (файл и QR), и пустой
     второй (ссылка vpn://) заполняет своим 1.0.0.1 — то есть снова адресом Cloudflare; приложения AmneziaWG и WireGuard и
     wg-quick повтор просто не замечают. Цена (принята владельцем): второго адреса на случай «панели нет» больше нет.
-    Выключен — серверы из настроек, как было. live — адрес, на котором DNS панели уже слушает (с интерфейса); пока его нет —
+    Выключен — серверы из настроек, только цифры (dns_ips). live — адрес, на котором DNS панели уже слушает (с интерфейса); пока его нет —
     из Address сервера."""
-    dns = client_dns(s)
     addr = (live or panel_dns_addr(sc)) if s.get("panel_dns") else None
-    return [addr, addr] if addr else dns
+    return [addr, addr] if addr else dns_ips(s)
 
 
 def dns_shown(dns: list[str] | None) -> list[str] | None:
@@ -163,26 +175,36 @@ def check_public_host(v) -> str:
 
 
 def check_client_dns(value, old_v6: bool = False) -> list[str]:
-    """DNS для клиентов: не больше четырёх IPv4 — строкой (через запятую или пробел) или списком. В туннеле только
-    IPv4: IPv6 — ошибка, а в копиях до 1.6.0 (old_v6) такие адреса молча пропускаются."""
+    """«Серверы DNS»: до четырёх записей (dnsaddr: IPv4, https://…, tls://…) — строкой (через запятую или пробел) или списком. В
+    туннеле только IPv4: IPv6 — ошибка, а в копиях до 1.6.0 (old_v6) такие адреса молча пропускаются. Вписано больше — первые
+    четыре, как и раньше (в форме и в копии одинаково — владелец 2026-11-16)."""
     if isinstance(value, list):
         items = [str(d).strip() for d in value]
     elif old_v6:                   # в копии DNS всегда списком
         raise UserError(Msg("err.bad_value"))
     else:
         items = re.split(r"[,\s]+", str(value or ""))
-    out = []
-    for d in filter(None, items):
-        try:
-            a = ipaddress.ip_address(d)
-        except ValueError:
-            raise UserError(Msg("srv.bad_dns", value=d)) from None
-        if a.version != 4:
-            if old_v6:
-                continue
-            raise UserError(Msg("srv.dns_v6", value=d))
-        out.append(d)
-    return out[:4]
+    items = [d for d in items if d and not (old_v6 and _is_v6(d))]
+    try:
+        return dnsaddr.entries(items, len(items), shared=True)[:dnsaddr.SHARED_MAX]
+    except dnsaddr.DnsAddrError as e:
+        key = {"v6": "srv.dns_v6", "h3": "srv.dns_h3"}.get(e.why, "srv.bad_dns")
+        raise UserError(Msg(key, value=e.value)) from None
+
+
+def _is_v6(s: str) -> bool:
+    try:
+        return ipaddress.ip_address(s).version == 6
+    except ValueError:
+        return False
+
+
+def check_dns_pair(s: dict) -> None:
+    """Без «DNS на сервере» клиенты спрашивают серверы сами, а они понимают только цифры: записей цифрами нет — отказ, а не молча
+    1.1.1.1 вместо вписанного (#96)."""
+    dns = s.get("client_dns") or []
+    if dns and not s.get("panel_dns") and not any(map(dnsaddr.is_plain, dns)):
+        raise UserError(Msg("srv.dns_need_ip"))
 
 
 def check_dns_enc(v) -> str:
@@ -555,10 +577,11 @@ class ServerManager:
         d = getattr(self.e, "dns_state", None) or {}       # подделки тестов без DnsMixin
         return d.get("listen") if d.get("state") == "on" else None
 
-    def _dns_view(self) -> dict | None:
-        """Программа DNS на сервере для «Сервера» (одна на все протоколы; подделки тестов без DnsMixin — нет)."""
+    def _dns_view(self, watch: bool = False) -> dict | None:
+        """Программа DNS на сервере для «Сервера» (одна на все протоколы; подделки тестов без DnsMixin — нет). watch — вкладка
+        открыта: время ответа — у каждого сервера (Engine.dns_view)."""
         f = getattr(self.e, "dns_view", None)
-        return f() if callable(f) else None
+        return f(watch=watch) if callable(f) else None
 
     def profile(self, st: dict, sc: ServerConf, pk: str | None = None, proto: str = "awg") -> awgserver.ClientProfile:
         s = st["settings"]
@@ -1566,14 +1589,14 @@ class ServerManager:
     # -------------------------------------------------------------- сервер
     VIEW_WAIT = 5.0             # с: сколько вкладка «Сервер» ждёт проход, когда процесса сервера уже нет
 
-    def server_view(self) -> dict:
-        """Вкладка «Сервер». Процесса сервера уже нет, а Docker о нём ничего не сказал (упал, запускается, остановлен между двумя
+    def server_view(self, watch: bool = False) -> dict:
+        """Вкладка «Сервер» (watch — она открыта у человека: _dns_view). Процесса сервера уже нет, а Docker о нём ничего не сказал (упал, запускается, остановлен между двумя
         проходами) — подождать проход, он найдёт цель заново, и только потом «Сервер не найден» (Ч2б2.16). Ждать — без замка
         движка: проходу нужен он же."""
         end = time.monotonic() + self.VIEW_WAIT
         while True:
             try:
-                return self._server_view()
+                return self._server_view(watch)
             except UserError:
                 t = self.e.target
                 s = server_of(t) if t else None
@@ -1582,7 +1605,7 @@ class ServerManager:
             self.e.trigger()
             time.sleep(0.25)
 
-    def _server_view(self) -> dict:
+    def _server_view(self, watch: bool = False) -> dict:
         st = self.e.store.snapshot()
         t = self.e.target
         if not t:
@@ -1640,7 +1663,7 @@ class ServerManager:
             # строка «DNS в конфигах» (Р2; этап 2.3, часть 4): то, что выдаётся в конфигах его клиентов, — той же функцией
             "dns_configs": dns_shown(profile_dns(s, sc, self._dns_live())),
             # DNS на сервере — одна программа на все протоколы (этап 2.4, часть 2б): общий блок над выбором протокола (Р30)
-            "panel_dns_state": self._dns_view(),
+            "panel_dns_state": self._dns_view(watch),
             # адреса DNS на сервере в конфигах клиентов каждого включённого протокола (подсказка общего блока)
             "panel_dns_addrs": self._dns_addrs(st, sc),
             "panel_dns_enc": dns_encrypt(s),
@@ -2006,6 +2029,29 @@ class ServerManager:
             patch["panel_dns_enc"] = check_dns_enc(body["panel_dns_enc"])
         return patch
 
+    def _dns_names(self, st: dict, patch: dict) -> None:
+        """Новые «Серверы DNS» вместе с тем, что уже сохранено: без «DNS на сервере» нужны цифры (check_dns_pair); адрес самого DNS на
+        сервере — отказ (спрашивал бы сам себя), адрес имени не нашёлся — тоже: программа DNS берёт его готовым (Engine.dns_servers).
+        Имена, которые уже стоят, не ищутся: другое поле сохраняется и без интернета."""
+        old = st.get("settings") or {}
+        if all(patch.get(k, old.get(k)) == old.get(k) for k in ("client_dns", "panel_dns")):
+            return
+        cur = {**old, **patch}
+        check_dns_pair(cur)
+        dns = cur.get("client_dns") or []
+        have = set(old.get("client_dns") or [])
+        names = dnsaddr.names(e for e in dns if e not in have)
+        found = getattr(self.e, "dns_lookup", lambda n, fresh=False: {x: "?" for x in n})(names, fresh=True) if names else {}
+        lost = next((n for n in names if not found.get(n)), None)
+        if lost:
+            raise UserError(Msg("srv.dns_name", value=lost))
+        if cur.get("panel_dns"):
+            # выключен — на этом адресе может отвечать своя программа DNS владельца сервера: её и впишут клиентам
+            mine = set(getattr(self.e, "dns_own_addrs", lambda: ())())
+            hit = next((e for e in dns if (dnsaddr.address(e) or found.get(dnsaddr.host(e))) in mine), None)
+            if hit:
+                raise UserError(Msg("err.rule_dns_self", value=dnsaddr.bare(hit)))
+
     def _tidy(self, st: dict, proto: str) -> None:
         """После записи полей протокола (внутри Store.mutate): пустое — прочь (нет записи — умолчание), DNS на сервере
         без записанного шифрования — с тем, с которым он работает, свой адрес клиента, которого больше нет ни у одного
@@ -2124,6 +2170,7 @@ class ServerManager:
             # поля, свои у каждого протокола (С10): та же проверка, что у WireGuard (_section_patch); DNS — общий (_dns_patch)
             settings_patch.update(self._section_patch("awg", body, cur))
             settings_patch.update(self._dns_patch(body))
+            self._dns_names(cur, settings_patch)
             if "out_hosts" in body or "extra_hosts" in body or body.get("address"):
                 self._not_clients_net(sc, body, settings_patch, cur, others=self._other_nets("awg"))
             # браузер 1.25.0 сначала спрашивает (confirm: false), потом сохраняет (confirm: true); прежний — сохраняет
@@ -2324,18 +2371,20 @@ class ServerManager:
         """«DNS на сервере» с DoH или DoT, а адрес сервера DNS шифрования не умеет (DNS страны или провайдера: DNSPod,
         Shecan), но без него отвечает — спросить до сохранения (Л2.05): иначе DNS на сервере не получал ни одного ответа.
         Вопрос, а не отказ: шифрованный DNS бывает заблокирован, и честный адрес тогда тоже «не отвечает». Спрашивается,
-        только когда что-то из этого меняется (включили, другое шифрование, другие адреса). DNS — общий (settings)."""
+        только когда что-то из этого меняется (включили, другое шифрование, другие адреса). DNS — общий (settings).
+        Запись с именем (#96) — своим способом; молчит — спросить всегда: без шифрования её не спрашивает никто.
+        → {"dns_enc": [{"server", "mode", "cert": дело в сертификате}], "dns_rest": отвечает ли хоть один из остальных}."""
         old = st.get("settings") or {}
         new = {**old, **patch}
-        mode = dns_encrypt(new)
-        if not new.get("panel_dns") or mode not in ("doh", "dot"):
+        mode, servers = dns_encrypt(new), client_dns(new)
+        if not new.get("panel_dns") or not set(dns_modes(new)) - {"plain"}:
             return None
-        servers = client_dns(new)
-        if old.get("panel_dns") and dns_encrypt(old) == mode and client_dns(old) == servers:
+        if old.get("panel_dns") and dns_modes(old) == dns_modes(new) and client_dns(old) == servers:
             return None
-        bad = [a for a, (enc, plain) in getattr(self.e, "dns_probe", lambda s, m: {})(servers, mode).items()
-               if plain and not enc]
-        return {"dns_enc": bad, "dns_mode": mode} if bad else None
+        got = getattr(self.e, "dns_probe", lambda s, m: {})(servers, mode)
+        bad = [{"server": dnsaddr.bare(s), "mode": x["mode"], "cert": x["cert"]} for s, x in got.items()
+               if not x["enc"] and (x["plain"] or not dnsaddr.is_plain(s))]
+        return {"dns_enc": bad, "dns_rest": any(x["enc"] for x in got.values())} if bad else None
 
     def _addr_changes(self, st: dict, patch: dict, proto: str = "awg") -> dict | None:
         """Что изменится от новых адресов протокола, — до сохранения (вопрос в полосе «Сохранить»): убранный с машины

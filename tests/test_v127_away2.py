@@ -59,7 +59,7 @@ class RestoreSwapTest(unittest.TestCase):
     def test_router_table_swapped_in_one_transaction(self):
         """Таблица панели — ни мига без подмены адреса: её сменяет таблица «напрямую» одной транзакцией (delete table внутри
         файла), отдельной команды delete нет; и это первое, что трогает таблицы маршрутизатора."""
-        calls = self.stop(tr.FakeRouter(tr.FakeSrv()), away=ta.st())
+        calls = self.stop(tr.FakeRouter(tr.FakeSrv()), stay=ta.st())
         self.assertNotIn(TABLE, calls)
         nft = [c for c in calls if c[:1] == ["nft"]]
         self.assertEqual(nft[0][:2], ["nft", "-f"], nft)
@@ -68,20 +68,20 @@ class RestoreSwapTest(unittest.TestCase):
         self.assertIn("masquerade", text)
 
     def test_without_dns_the_same(self):
-        """И без «DNS на сервере» (таблица без перенаправления DNS) — то же: одна транзакция."""
-        calls = self.stop(tr.FakeRouter(tr.FakeSrv()), away=ta.st(dns=False))
+        """И без «DNS на сервере» — то же: одна транзакция."""
+        calls = self.stop(tr.FakeRouter(tr.FakeSrv()), stay=ta.st(dns=False))
         self.assertNotIn(TABLE, calls)
         self.assertEqual([c for c in calls if c[:1] == ["nft"]][0][:2], ["nft", "-f"])
 
     def test_failed_swap_still_takes_the_panel_table(self):
         """Таблица «напрямую» не встала — таблица панели всё равно уходит, как до части 2д2 (панели больше нет)."""
-        calls = self.stop(FailingRouter(tr.FakeSrv()), away=ta.st())
+        calls = self.stop(FailingRouter(tr.FakeSrv()), stay=ta.st())
         self.assertIn(TABLE, calls)
         self.assertLess(next(i for i, c in enumerate(calls) if c[:2] == ["nft", "-f"]), calls.index(TABLE))
 
     def test_host_unchanged(self):
         """Режим хоста — таблица панели уходит, как была (там подмена адреса — PostUp сервера, не таблица панели)."""
-        calls, away = self.host_teardown(away=ta.st())
+        calls, _ = self.host_teardown(stay=ta.st())
         self.assertTrue([c for c in calls if c[:5] == TABLE], calls)
 
 
@@ -89,8 +89,7 @@ class UninstallLinesTest(unittest.TestCase):
     def test_first_letter_only(self):
         self.assertEqual(uninstall.sentence("the WireGuard input awg-router-wg is removed"),
                          "The WireGuard input awg-router-wg is removed")
-        self.assertEqual(uninstall.sentence("DNS queries of the clients of amnezia-awg2 go to the first DNS server"),
-                         "DNS queries of the clients of amnezia-awg2 go to the first DNS server")
+        self.assertEqual(uninstall.sentence("DNS on the server is gone with the panel"), "DNS on the server is gone with the panel")
         self.assertEqual(uninstall.sentence(""), "")
 
     def test_no_capitalize_in_uninstall(self):
