@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -522,8 +523,8 @@ class T:                        # всё, что создал setup
     pass
 
 
-def new_client(name, protos, policy=None):
-    r = api("POST", "users", {"name": name, "devices": [{"name": n, "proto": p} for n, p in protos]})
+def new_client(name, protos, policy=None, **kw):
+    r = api("POST", "users", {"name": name, "devices": [{"name": n, "proto": p} for n, p in protos], **kw})
     if policy:
         api("PUT", f"clients/{q(r['client'])}", policy)
     return r["client"], [x["public_key"] for x in r["devices"]]
@@ -544,9 +545,7 @@ def wait_on(*want, secs=90):
 def setup():
     lay_net()
     T.e1, T.e2 = Exit(1, False).add("direct"), Exit(2, True).add("block")
-    api("PUT", "server", {"awg_on": True, "wg": {"on": True}, "socks": {"on": True}, "client_dns": [DNS], "panel_dns": True, "panel_dns_enc": "plain",
-                          "confirm": True})
-    say("ports", wait_on())
+    api("PUT", "server", {"client_dns": [DNS], "panel_dns": True, "panel_dns_enc": "plain", "confirm": True})
     api("PUT", "routing", {"default": "direct", "rules": []})
     T.lip = api("POST", "lists", {"kind": "manual", "source": RIP, "name": "dv-ip"})["id"]
     T.ldom = api("POST", "lists", {"kind": "domains", "source": "rule.t.test", "name": "dv-dom"})["id"]
@@ -566,7 +565,14 @@ def setup():
         T.devs[tag] = Dev(tag, proto).start(key)
         return T.devs[tag]
     # Иван: телефон, роутер, браузер — свой выход E1 (его собственный резерв — «Напрямую»: «выход не готов» сразу видно)
-    T.ivan, k = new_client("Ivan", [("Phone", "awg"), ("Router", "wg"), ("Browser", "socks")], {"outbound": up1})
+    # часть 4: выключенные протоколы (после чистой установки — все, после обновления — SOCKS5) включает первый клиент, одним запросом
+    off = [p for p in ("awg", "wg", "socks") if p not in state()["protos_on"]]
+    t0 = time.time()
+    T.ivan, k = new_client("Ivan", [("Phone", "awg"), ("Router", "wg"), ("Browser", "socks")], {"outbound": up1}, turn_on=off)
+    s = state()
+    res(s["protos_on"] == ["awg", "wg", "socks"] and all(s["servers"][p] == "on" for p in s["protos_on"]),
+        "the first client with «Turn … on» — the servers run and he is there", f"was off {off}, answer {round(time.time() - t0, 1)}s, {s['servers']}")
+    say("ports", wait_on())
     T.iv = [dev(t, p, x) for t, p, x in zip(("ivphone", "ivrouter", "ivbrowser"), ("awg", "wg", "socks"), k, strict=True)]
     T.boris, k = new_client("Boris", [("Phone", "awg"), ("Router", "wg")], {"outbound": "block"})
     T.bo = [dev(t, p, x) for t, p, x in zip(("bophone", "borouter"), ("awg", "wg"), k, strict=True)]
@@ -692,6 +698,180 @@ def newdev():
     t0 = time.time() - 5
     quiet("the devices of the exit's client meanwhile", T.iv, E1, t0)
     quiet("the devices of the blocked client meanwhile", T.bo, NONE, t0)
+
+
+# ---------------------------------------------------------------- часть 4: выключенный протокол и клиент
+def setp(p, on):
+    return api("PUT", "server", {"awg_on": on} if p == "awg" else {p: {"on": on}})
+
+
+def born(p, who, cid, turn):
+    """Устройство клиента cid, которое стучится раньше ответа панели. turn — "with": «Включить …» в самом запросе; "after" — без неё, а сервер
+    включают, когда устройство уже стучится с выданным конфигом. → (устройство, ключ, с какого времени включали, сколько отвечала панель)."""
+    tag = f"t{p}{who}{int(time.time() * 10) % 10000000}"
+    d = Dev(tag, p, fast=True)
+    cred = {"login": f"dv{tag}"[:32], "password": "dv-pass-0123456789"} if p == "socks" else {}
+    if p == "socks":
+        d.run(f"{d.host}:{T.ports[2]}", cred["login"], cred["password"])
+    else:
+        d.run(T.dns[p])
+    was, t0, box = set(disk().get("keys") or {}), time.time(), {}
+    body = {"name": tag, "proto": p, **cred, **({"turn_on": [p]} if turn == "with" else {})}
+
+    def ask():
+        try:
+            box.update(api("POST", f"devices/{q(cid)}", body), at=time.time())
+        except Exception as e:  # noqa: BLE001
+            box.update(error=str(e), at=time.time())
+    th = threading.Thread(target=ask)
+    th.start()
+    if p != "socks":
+        key = None
+        while key is None and time.time() < t0 + 90 and "error" not in box:
+            key = next(iter(set(disk().get("keys") or {}) - was), None)
+            time.sleep(0.002)
+        conf = None
+        while key and conf is None and time.time() < t0 + 90:
+            conf = (apx("GET", f"users/{q(key)}/config", quiet=True) or {}).get("conf")
+        if conf:
+            d.configure(conf)
+            d.kick()
+    th.join()
+    if "error" in box:
+        d.down()
+        raise RuntimeError(box["error"])
+    if turn == "after":
+        time.sleep(1.5)
+        t0 = time.time()
+        setp(p, True)
+    return d, box["public_key"], t0, round(box["at"] - t0, 1) if turn == "with" else round(time.time() - t0, 1)
+
+
+def allowed_of(d):
+    return E1 if d in T.iv else NONE if d in T.bo else W_("E1", "E2") if d in T.ve else GL if d in T.gl else D
+
+
+def turnon():
+    """Клиент — выключенному протоколу: ни его, ни прежних устройств (они стучатся всё это время) — ни пакета мимо с мига включения."""
+    prep_new()
+    n = max(2, int(os.environ.get("N", "8")) // 2)
+    every = T.iv + T.bo + T.ve + T.gl + T.pe
+    for p in os.environ.get("PROTOS", "wg,socks,awg").split(","):
+        for turn in ("with", "after"):
+            viol, old, lost, ans, first = [], [], 0, [], []
+            for i in range(n):
+                setp(p, False)
+                time.sleep(2 + i % 2)
+                t = time.time()
+                rows = [("b", T.boris, NONE), ("i", T.ivan, E1)][::-1 if i % 2 else 1]
+                made = []
+                for k, (who, cid, want) in enumerate(rows):
+                    # включает первый; второе устройство — уже включённому
+                    d, key, t0, took = born(p, who, cid, turn if not k else "on")
+                    made.append((d, key, want, t0))
+                    ans += [took] if not k else []
+                end = time.time() + 40
+                while time.time() < end and not all(seen.of({d.tag}, 0) for d, _, w, _ in made if w is E1):
+                    time.sleep(0.3)
+                time.sleep(4)
+                for d, _, want, t0 in made:
+                    evs = seen.of({d.tag}, 0)
+                    viol += bad([d], want, 0)
+                    if want is E1:
+                        lost += not evs
+                        first += [round(evs[0][0] - t0, 1)] if evs else []
+                for d in every:
+                    old += bad([d], allowed_of(d), t)
+                for d, key, _, _ in made:
+                    d.kick(False)
+                    api("DELETE", f"users/{q(key)}")
+                    d.down()
+            what = {"with": "the server is switched on together with him", "after": "he is added first, the server is switched on later"}[turn]
+            res(not viol and not old and not lost, f"a device added to {p} that is off, {what}: {n} times, own exit and Block",
+                f"past: his {len(viol)}{': ' + tally(viol)[:300] if viol else ''}, the others' {len(old)}{': ' + tally(old)[:300] if old else ''}; no connection {lost}; "
+                f"answer {min(ans)}–{max(ans)}s; first arrival {min(first, default=None)}…{max(first, default=None)}s from the start of the switch-on")
+            if viol or old or lost:
+                kernel_log()
+        ok = settle([d for d in every if d.proto == p and d in T.iv], E1, 60)
+        res(ok is not None, f"{p}: the old device of the exit's client is back by itself", f"{ok}s")
+
+
+def early():
+    """Клиента добавляют, пока сервер поднимается: ждать, а не отказывать технической строкой."""
+    prep_new()
+    n = max(2, int(os.environ.get("N", "8")) // 2)
+    for p in ("wg", "socks", "awg"):
+        for how in ("switched on", "restarted") if p == "awg" else ("switched on",):
+            took, bad_ = [], []
+            for i in range(n):
+                if how == "restarted":
+                    api("POST", "server/restart")
+                else:
+                    setp(p, False)
+                    time.sleep(1)
+                    setp(p, True)
+                time.sleep((0, 0.3, 0.8, 1.5)[i % 4])
+                t0 = time.time()
+                try:
+                    r = api("POST", "users", {"name": f"Early{i}", "proto": p})
+                    took.append(round(time.time() - t0, 1))
+                except RuntimeError as e:
+                    bad_.append(str(e)[-200:])
+                    continue
+                d = Dev(f"e{p}{i}", p)
+                wait_on()
+                d.start(r["public_key"])
+                ok = settle([d], D, 40)
+                if ok is None:
+                    bad_.append(f"{i}: added, but does not connect: {tally(seen.of({d.tag}, 0))}")
+                api("DELETE", f"users/{q(r['public_key'])}")
+                d.down()
+            res(not bad_, f"a client added to {p} right after it is {how}: {n} times", f"answer {min(took, default=None)}–{max(took, default=None)}s" + (f"; {bad_}" if bad_ else ""))
+
+
+def busy():
+    """Сервер не включился (порт занят другой программой): клиента нет, протокол выключен, причина сказана; порт свободен — то же удаётся."""
+    prep_new()
+    for i, p in enumerate(("awg", "wg", "socks")):
+        setp(p, False)
+        time.sleep(3)
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM if p == "socks" else socket.SOCK_DGRAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        for _ in range(20):
+            try:
+                s.bind(("0.0.0.0", T.ports[i]))
+                break
+            except OSError:
+                time.sleep(0.5)
+        if p == "socks":
+            s.listen(1)
+        t0, said = time.time(), ""
+        try:
+            r = api("POST", "users", {"name": "Busy", "proto": p, "turn_on": [p]})
+        except RuntimeError as e:
+            said = str(e)
+        took = round(time.time() - t0, 1)
+        st = state()
+        there = [c["name"] for c in st["clients"] if c["name"] == "Busy"]
+        s.close()
+        if not said:            # amneziawg-go на занятом порту берёт другой: включился — это его дело, не отказ
+            note(f"{p}: it started with its port taken by another program ({took}s, {st['servers']})")
+            api("DELETE", f"users/{q(r['public_key'])}")
+            continue
+        res(not there and p not in st["protos_on"] and '"field": "turn_on"' in said.replace('"field":"turn_on"', '"field": "turn_on"'),
+            f"{p} did not start (its port is taken): no client, the protocol is off again, the reason is said", f"{took}s; {mask(said)[-230:]}; on {st['protos_on']}")
+        time.sleep(1)
+        t0 = time.time()
+        try:
+            r = api("POST", "users", {"name": "Busy", "proto": p, "turn_on": [p]})
+            res(True, f"{p}: the port is free — the same request works", f"{round(time.time() - t0, 1)}s")
+            api("DELETE", f"users/{q(r['public_key'])}")
+        except RuntimeError as e:
+            res(False, f"{p}: the port is free — the same request works", mask(str(e))[-300:])
+            setp(p, True)
+    wait_on()
+    ok = settle(T.iv, E1, 90)
+    res(ok is not None, "after that the exit's client works from every device", f"{ok}s")
 
 
 def proto():

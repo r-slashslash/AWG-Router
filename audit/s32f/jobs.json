@@ -95,5 +95,59 @@
   "inst": "new",
   "one": 1,
   "dv": "basic,newdev,newdev,newdev"
+ },
+ {
+  "id": "p4c",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,turnon,early,busy"
+ },
+ {
+  "id": "p4h",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,turnon,early,busy"
+ },
+ {
+  "id": "p4cu",
+  "mode": "container",
+  "inst": "upd",
+  "dv": "basic,turnon,early,busy"
+ },
+ {
+  "id": "p4hu",
+  "mode": "host",
+  "inst": "upd",
+  "dv": "basic,turnon,early,busy"
+ },
+ {
+  "id": "p4c20",
+  "mode": "container",
+  "inst": "upd",
+  "os": "ubuntu-22.04",
+  "docker": "20.10",
+  "dv": "basic,turnon,early,busy"
+ },
+ {
+  "id": "p4h20",
+  "mode": "host",
+  "inst": "upd",
+  "os": "ubuntu-22.04",
+  "docker": "20.10",
+  "dv": "basic,turnon,early,busy"
+ },
+ {
+  "id": "p4c1",
+  "mode": "container",
+  "inst": "new",
+  "one": 1,
+  "dv": "basic,turnon,early"
+ },
+ {
+  "id": "p4h1",
+  "mode": "host",
+  "inst": "new",
+  "one": 1,
+  "dv": "basic,turnon,early"
  }
 ]

@@ -19,7 +19,7 @@ mkarch() { # архив кода с IMAGES на образ ветки
 inst() { # $1 архив, $2 имя журнала
   mkdir -p "$DIR" && tar -xzf "$1" --strip-components=1 -C "$DIR" || exit 1
   AWGR_INSTALL="$MODE" AWGR_ACCESS=ssh AWGR_ENGINE=go bash "$DIR/install.sh" </dev/null >"$A/logs/$2.log" 2>&1; local rc=$?
-  hide_secrets "$DIR"; tail -n 6 "$A/logs/$2.log" | sed -E 's/([0-9]{1,3}\.){3}[0-9]{1,3}/<ip>/g'; echo "install $2 ($MODE): rc=$rc"; [ "$rc" = 0 ] || exit 1
+  hide_secrets "$DIR"; echo "install $2 ($MODE): rc=$rc"; [ "$rc" = 0 ] || exit 1
 }
 case "$1" in
   install)
@@ -29,7 +29,7 @@ case "$1" in
       curl -fsSL --retry 5 -o "$A/from.tgz" "$REL_URL" || exit 1
       inst "$A/from.tgz" from
       AWGR_SRC_URL="file://$A/branch.tgz" awg-router update </dev/null >"$A/logs/update.log" 2>&1; rc=$?
-      tail -n 6 "$A/logs/update.log"; echo "update: rc=$rc"; [ "$rc" = 0 ] || exit 1
+      echo "update: rc=$rc"; [ "$rc" = 0 ] || exit 1
     else inst "$A/branch.tgz" new; fi
     docker ps --format '{{.Names}} {{.Status}}' ;;
   logson)       # журнал панели (по умолчанию его нет): только для стенда
