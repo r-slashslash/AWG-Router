@@ -74,6 +74,7 @@ class HostRoot:
         es_ = contextlib.ExitStack()
         for p in (mock.patch.object(config, "HOST_ROOT", self.root), mock.patch.object(config, "WG_HOST_DIR", HD),
                   mock.patch.object(wginput, "_host", side_effect=self.host),
+                  mock.patch.object(system.WgHostTarget, "native", lambda s, cmd, **kw: self.host(cmd, **kw)),
                   mock.patch.object(system, "open_firewall_udp", side_effect=lambda t, port: self.log.append(("ufw", port))),
                   mock.patch.object(system, "genkey", return_value=("k" * 43 + "=", "p" * 43 + "=")),
                   mock.patch.object(wginput, "udp_ports_in_use", return_value=set())):

@@ -268,9 +268,9 @@ class WgHostTest(unittest.TestCase):
 
     def host(self, **kw):
         h = Host(**kw)
-        p = mock.patch.object(wginput, "_host", side_effect=h)
-        p.start()
-        self.addCleanup(p.stop)
+        for p in (mock.patch.object(wginput, "_host", side_effect=h), mock.patch.object(system.WgHostTarget, "native", lambda s, cmd, **k: h(cmd, **k))):
+            p.start()
+            self.addCleanup(p.stop)
         return h
 
     def test_hung_switch(self):

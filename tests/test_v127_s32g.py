@@ -17,7 +17,7 @@ os.environ.setdefault("PANEL_PASSWORD", "test-password")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app import awgserver, config, groups, limits, panel, protos, socksbox, system, users, wginput  # noqa: E402
+from app import config, limits, panel, protos, socksbox, system, users, wginput  # noqa: E402
 from app.api import clients as api, state as api_state  # noqa: E402
 from app.engine import Engine  # noqa: E402
 from app.i18n import Msg  # noqa: E402
@@ -28,6 +28,7 @@ import test_v127_s32c as s32c  # noqa: E402
 import test_v127_s32e as s32e  # noqa: E402
 import test_v127_socks2 as s2  # noqa: E402
 import test_v127_wg as tw  # noqa: E402
+import test_v127_wg3 as wg3  # noqa: E402
 from node_page import page  # noqa: E402
 
 Req, st, row, ivan, TEXT, CONF, NOW = s32c.Req, s32e.st, s32e.row, s32e.ivan, s32e.TEXT, s32e.CONF, s32e.NOW
@@ -327,6 +328,101 @@ class WaitTest(unittest.TestCase):
         self.assertEqual(seen[:4], [["wg"], True, ["wg"], True])
 
 
+class SwitchedOnForRealTest(unittest.TestCase):
+    """«Включён» — это сервер работает на своём порту (стенд части 4: порт заняла другая программа)."""
+
+    def setUp(self):
+        p = mock.patch.object(config, "DRY_RUN", False)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def wg_host(self, up, listens=4242):
+        """systemd отвечает «готово» всегда — так делает настоящий `enable --now`."""
+        h = wg3.HostRoot(self)
+        real = h.host
+
+        def host(cmd, **kw):
+            if cmd[:3] == ["ip", "link", "show"]:
+                h.log.append(tuple(cmd))
+                return wg3.cp("", 0 if up and h.active else 1)
+            if cmd[1:2] == ["show"] and cmd[-1] == "listen-port":
+                return wg3.cp(f"{listens}\n")
+            return real(cmd, **kw)
+        for q in (mock.patch.object(wginput, "_host", side_effect=host), mock.patch.object(system.WgHostTarget, "native", lambda s, cmd, **kw: host(cmd, **kw))):
+            q.start()
+            self.addCleanup(q.stop)
+        return h
+
+    def start(self, held=()):
+        with mock.patch.object(system, "udp_held", return_value=set(held)):
+            wginput.start_host(system.WgHostTarget(wg3.HD))
+
+    def test_wireguard_on_the_host_did_not_start(self):
+        """Служба не поднялась, а systemctl ответил «готово»: раньше — «запущен» каждые полсекунды и зелёная шапка."""
+        for held, key in (({4242}, "srv.port_busy"), ((), "sys.unit_not_up")):
+            h = self.wg_host(up=False)
+            with self.assertRaises(system.SysError) as c:
+                self.start(held)
+            self.assertEqual(c.exception.msg.key, key)
+            self.assertEqual(h.calls("systemctl")[-1], ("systemctl", "stop", "--no-block", system.WG_UNIT))
+            self.assertNotIn(("ufw", 4242), h.log)
+
+    def test_wireguard_on_a_foreign_port(self):
+        """Ядро без WireGuard: amneziawg-go на занятом порту берёт случайный — это тоже «не поднялся»."""
+        self.wg_host(up=True, listens=35568)
+        with self.assertRaises(system.SysError) as c:
+            self.start({4242})
+        self.assertEqual(c.exception.msg.key, "srv.port_busy")
+
+    def test_wireguard_started(self):
+        h = self.wg_host(up=True)
+        self.start({4242})                                      # порт держит сам сервер
+        self.assertIn(("ufw", 4242), h.log)
+        self.assertEqual(h.calls("systemctl", "stop"), [])
+
+    def test_switched_on_again_is_a_new_try(self):
+        """Не поднялся, выключили и включили снова: не ждать паузу между попытками (WG_HOST_RETRY)."""
+        e = tr.eng()
+        e.wake, e._off_files, e._off_server = mock.Mock(), mock.Mock(), mock.Mock()
+        far = e._wg_retry = e._awg_retry = time.time() + 60
+        t = wg3.host_target()
+        with mock.patch.object(wginput, "stop_host", return_value=False):
+            e._sync_wg_host(t, tw.st(wg={"on": False}))
+        self.assertEqual(e._wg_retry, 0.0)
+        e._sync_awg_switch(t, tr.st())
+        self.assertEqual(e._awg_retry, far)                     # включён — пауза идёт
+        e._sync_awg_switch(t, tr.st(awg_on=False))
+        self.assertEqual(e._awg_retry, 0.0)
+
+    def test_a_taken_proxy_port_is_said_again(self):
+        e = tr.eng()
+        e._off_files, e._off_server, e._socks_fw_off = mock.Mock(), mock.Mock(), mock.Mock()
+        e._socks_port_said(1080, OSError("занят"))
+        e._socks_port_said(1080, OSError("занят"))
+        self.assertEqual(e.event.call_count, 1)
+        with mock.patch.object(socksbox, "stop", return_value=False):
+            e._sync_socks_input(tr.FakeRouter(tr.FakeSrv()), tr.st())
+        e._socks_port_said(1080, OSError("занят"))
+        self.assertEqual(e.event.call_count, 2)
+
+    def test_the_proxy_has_its_port(self):
+        """Вход запущен, а порта у программы ещё нет — не «работает»: занят порт другой программой, узнают только при передаче."""
+        e = tr.eng()
+        with mock.patch.object(socksbox, "read_conf", return_value=types.SimpleNamespace(port=1080)):
+            for ports, want in ((None, False), (set(), False), ({1081}, False), ({1080, 1081}, True)):
+                e._socks_prog_udp = ports
+                self.assertIs(e.socks_open(), want)
+        with mock.patch.object(socksbox, "read_conf", return_value=None):
+            self.assertFalse(e.socks_open())
+        srv = users.ServerManager(types.SimpleNamespace(servers={"socks": "on"}, events=[], target=None, socks_open=lambda: False))
+        with mock.patch.object(srv, "_up", return_value=True), mock.patch.object(users, "ON_SECS", 0.3), self.assertRaises(UserError) as c:
+            srv._wait_on("socks", time.time())
+        self.assertEqual(c.exception.msg.key, "srv.no_socks")
+        srv.e.socks_open = lambda: True
+        with mock.patch.object(srv, "_up", return_value=True):
+            srv._wait_on("socks", time.time())
+
+
 class TogetherTest(Off):
     """«Включить …» вместе с клиентом: всё или ничего."""
 
@@ -441,7 +537,6 @@ class TogetherTest(Off):
         self.assertEqual(self.log, [("socks", True), ("socks", False)])
 
     def test_the_switch_is_the_tabs_own(self):
-        mock.patch.stopall
         srv = users.ServerManager(mock.Mock())
         with mock.patch.object(srv, "update_server") as a, mock.patch.object(srv, "update_wg") as w, mock.patch.object(srv, "update_socks") as s:
             for p in protos.PROTOS:

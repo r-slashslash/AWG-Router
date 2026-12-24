@@ -612,7 +612,7 @@ class ServerMixin:
                 if (self._socks_host_off(t) if host else socksbox.stop()):
                     log.info("SOCKS5 input: off — %s is stopped, its port is closed", config.SOCKS_NAME)
                     self.event("info", Msg("ev.socks_off"))
-                self._socks_fail = None
+                self._socks_fail = self._socks_port_fail = None     # включат снова, а порт всё ещё занят, — сказать снова
             except Exception as e:  # noqa: BLE001 — не остановился: его подсети нет в правилах, порта ему никто не даст
                 self._socks_failed(e)
             self._socks_gone()
@@ -1123,6 +1123,13 @@ class ServerMixin:
             self._socks_spare = (port, time.monotonic(), want, tuple(p for p in extra if p in self._socks_prog_udp))
         log.info("SOCKS5 input: port %s (TCP and UDP) is handed to the program: %s", port, ans)
 
+    def socks_open(self) -> bool:
+        """Порт прокси уже у программы входа: до этого вход запущен, а подключиться к нему ещё нельзя — и занят ли порт другой программой,
+        ещё не известно (панель открывает его после контейнера, правил и стража)."""
+        from .. import socksbox
+        sc = socksbox.read_conf(socksbox.host_dir())
+        return sc is not None and sc.port in (getattr(self, "_socks_prog_udp", None) or ())
+
     def _socks_silent(self, srv: system.Target, e: Exception) -> None:
         """Программа входа не ответила. Только что запущена (падение, `docker stop`, включение, новая подсеть — Ч2а2.02) —
         ждать её следующим обычным проходом до 10 с незачем: поток дождётся ответа и разбудит проход, который отдаст ей порт.
@@ -1169,6 +1176,7 @@ class ServerMixin:
                     log.info("WireGuard server: off — %s is stopped and doesn't start by itself", system.WG_UNIT)
                     self.event("info", Msg("ev.wg_off_host"))
                 self._wg_fail = self.wg_off_fail = None
+                self._wg_retry = 0.0                    # включат снова — это новая попытка, а не повтор той, что не удалась
             except Exception as e:  # noqa: BLE001 — остановить не вышло: awgw0 и так закрыт в правилах панели
                 self._wg_not_off(e)
             self._off_files("wg", t, st)            # новая установка: его файлы — сразу, без службы (часть 3в)
@@ -1335,6 +1343,7 @@ class ServerMixin:
                     self.event("error", srv.off_msg())
             self._awg_hand = srv.key if hand else None
             return
+        self._awg_retry = 0.0                   # включат снова — это новая попытка, а не повтор той, что не удалась (_awg_host_up)
         if not isinstance(srv, system.AwgOff):
             return
         try:
