@@ -472,10 +472,12 @@ class StatusTest(Base):
             self.assertEqual(self.e.server_states(now=100.0 + 60)["awg"], "down")
 
     def test_online_by_protocol(self):
-        """SOCKS5 — счётом самой программы входа (рукопожатий у него нет); протокол один — одна строка без имени."""
+        """У каждого протокола — по его клиентам (этап 3.2, часть 5: у SOCKS5 тоже — когда был подключён, говорит программа входа); протокол
+        один — одна строка без имени."""
         now = time.time()
-        c = [{"proto": p, "enabled": True, "live": {"handshake": h}} for p, h in (("awg", now), ("awg", 0), ("wg", now))] + [{"proto": "socks", "enabled": True, "live": None}] * 4
-        by = lambda **st: self.bot._online_by_proto(c, {p: {"state": s, **({"online": 3} if p == "socks" else {})} for p, s in st.items()}, now)
+        c = [{"proto": p, "enabled": True, "live": {"handshake": h}} for p, h in (("awg", now), ("awg", 0), ("wg", now))] + [
+            {"proto": "socks", "enabled": True, "live": h} for h in [None] + [{"handshake": now - 60}] * 3]
+        by = lambda **st: self.bot._online_by_proto(c, {p: {"state": s} for p, s in st.items()}, now)
         self.assertEqual(by(awg="on", wg="down", socks="on"), {"awg": (1, 2), "wg": (1, 1), "socks": (3, 4)})
         self.assertEqual(by(awg="on", wg="off", socks="off"), {})
 

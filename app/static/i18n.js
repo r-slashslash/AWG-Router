@@ -893,7 +893,7 @@ Object.assign(I18N.ru, {
   "cl.download": "Скачать .conf", "cl.copy_link": "Копировать ссылку vpn://", "cl.copy_conf": "Копировать конфиг",
   "cl.show_conf": "Показать конфиг", "cl.qr_too_big": "Конфиг слишком большой для QR-кода.",
   "cl.no_config": "Клиент создан не в панели: конфига здесь нет.",
-  "cl.warn_host": "Входящий адрес сервера не задан — конфиг не подключится.",
+  "cl.warn_host": "Входящий адрес сервера не задан — подключиться не получится.",
   "cl.disable": "Отключить клиента", "cl.enable": "Включить клиента",
   "cl.disable_btn": "Отключить", "cl.enable_btn": "Включить",
   "cl.delete": "Удалить клиента",
@@ -1001,7 +1001,7 @@ Object.assign(I18N.en, {
   "cl.download": "Download .conf", "cl.copy_link": "Copy vpn:// link", "cl.copy_conf": "Copy config",
   "cl.show_conf": "Show config", "cl.qr_too_big": "The config is too large for a QR code.",
   "cl.no_config": "Created outside the panel: no config here.",
-  "cl.warn_host": "The server's incoming address is not set — the config won't connect.",
+  "cl.warn_host": "The server's incoming address is not set — it won't connect.",
   "cl.disable": "Disable client", "cl.enable": "Enable client",
   "cl.disable_btn": "Disable", "cl.enable_btn": "Enable",
   "cl.delete": "Delete client",
@@ -1109,7 +1109,7 @@ Object.assign(I18N.zh, {
   "cl.download": "下载 .conf", "cl.copy_link": "复制 vpn:// 链接", "cl.copy_conf": "复制配置",
   "cl.show_conf": "显示配置", "cl.qr_too_big": "配置太大，无法生成二维码。",
   "cl.no_config": "该客户端不是在面板中创建的：此处没有配置。",
-  "cl.warn_host": "尚未设置服务器入站地址——配置无法连接。",
+  "cl.warn_host": "尚未设置服务器入站地址——无法连接。",
   "cl.disable": "停用客户端", "cl.enable": "启用客户端",
   "cl.disable_btn": "停用", "cl.enable_btn": "启用",
   "cl.delete": "删除客户端",
@@ -1217,7 +1217,7 @@ Object.assign(I18N.fa, {
   "cl.download": "دانلود فایل پیکربندی", "cl.copy_link": "کپی لینک AmneziaVPN", "cl.copy_conf": "کپی پیکربندی",
   "cl.show_conf": "نمایش پیکربندی", "cl.qr_too_big": "پیکربندی برای کد QR بزرگ است.",
   "cl.no_config": "بیرون از پنل ساخته شده: پیکربندی اینجا نیست.",
-  "cl.warn_host": "آدرس ورودی سرور تعیین نشده — پیکربندی وصل نمی‌شود.",
+  "cl.warn_host": "آدرس ورودی سرور تعیین نشده — اتصال برقرار نمی‌شود.",
   "cl.disable": "غیرفعال کردن کلاینت", "cl.enable": "فعال کردن کلاینت",
   "cl.disable_btn": "غیرفعال کردن", "cl.enable_btn": "فعال کردن",
   "cl.delete": "حذف کلاینت",
@@ -4400,6 +4400,12 @@ Object.assign(I18N.ru, {
   "cl.server_off": "Сервер {proto} выключен.", "cl.srv_off": "сервер выключен", "cl.dial": "Сервер сам подключается к этому клиенту",
   "cl.dial_addr": "Адрес клиента", "cl.dial_hint": "IP или имя и порт. Порт UDP на устройстве должен быть открыт из интернета.",
   "cl.dial_ok": "Сервер дозвонился {ago}", "cl.dial_no": "Сервер не может дозвониться",
+  // клиент SOCKS5: окно и личная страница (часть 5)
+  "cl.copy_tg": "Копировать ссылку для Telegram", "cl.sx_server": "Сервер и порт", "cl.sx_login": "Логин", "cl.sx_pass": "Пароль",
+  "cl.sx_url": "Одной строкой", "cl.sx_new": "Новый пароль", "cl.link_host": "Адрес в ссылке", "cl.need_link": "Клиенту понадобится новая ссылка.",
+  "cl.sx_ask": "Сменить пароль? Соединения оборвутся, прежняя ссылка перестанет работать.",
+  "share.open_tg": "Открыть в Telegram", "share.sx_step1": "Для Telegram — отсканируйте QR-код камерой телефона или откройте ссылку.",
+  "share.sx_step2": "Для других программ — сервер, порт, логин и пароль ниже.",
 });
 Object.assign(I18N.en, {
   "dv.title": "Devices", "dv.add": "Add device", "dv.name": "Name", "dv.proto": "Protocol",
@@ -4418,6 +4424,11 @@ Object.assign(I18N.en, {
   "cl.server_off": "The {proto} server is off.", "cl.srv_off": "server off", "cl.dial": "The server connects to this client by itself",
   "cl.dial_addr": "Client address", "cl.dial_hint": "IP or name and port. The device's UDP port must be open from the internet.",
   "cl.dial_ok": "The server got through {ago}", "cl.dial_no": "The server can't get through",
+  "cl.copy_tg": "Copy the Telegram link", "cl.sx_server": "Server and port", "cl.sx_login": "Login", "cl.sx_pass": "Password",
+  "cl.sx_url": "As one line", "cl.sx_new": "New password", "cl.link_host": "Address in the link", "cl.need_link": "The client will need a new link.",
+  "cl.sx_ask": "Change the password? Connections drop, the old link stops working.",
+  "share.open_tg": "Open in Telegram", "share.sx_step1": "For Telegram — scan the QR code with the phone's camera or open the link.",
+  "share.sx_step2": "For other apps — the server, port, login and password below.",
 });
 Object.assign(I18N.zh, {
   "dv.title": "设备", "dv.add": "添加设备", "dv.name": "名称", "dv.proto": "协议",
@@ -4436,6 +4447,11 @@ Object.assign(I18N.zh, {
   "cl.server_off": "{proto} 服务器已关闭。", "cl.srv_off": "服务器已关闭", "cl.dial": "由服务器主动连接此客户端",
   "cl.dial_addr": "客户端地址", "cl.dial_hint": "IP 或域名加端口。设备的 UDP 端口须可从互联网访问。",
   "cl.dial_ok": "服务器已接通：{ago}", "cl.dial_no": "服务器无法接通",
+  "cl.copy_tg": "复制 Telegram 链接", "cl.sx_server": "服务器和端口", "cl.sx_login": "用户名", "cl.sx_pass": "密码",
+  "cl.sx_url": "单行形式", "cl.sx_new": "新密码", "cl.link_host": "链接中的地址", "cl.need_link": "该客户端需要新链接。",
+  "cl.sx_ask": "更换密码？连接会断开，旧链接将失效。",
+  "share.open_tg": "在 Telegram 中打开", "share.sx_step1": "用于 Telegram：用手机相机扫描二维码或打开链接。",
+  "share.sx_step2": "其他应用：使用下方的服务器、端口、用户名和密码。",
 });
 Object.assign(I18N.fa, {
   "dv.title": "دستگاه‌ها", "dv.add": "افزودن دستگاه", "dv.name": "نام دستگاه", "dv.proto": "پروتکل",
@@ -4454,6 +4470,11 @@ Object.assign(I18N.fa, {
   "cl.server_off": "سرور {proto} خاموش است.", "cl.srv_off": "سرور خاموش", "cl.dial": "سرور خودش به این کلاینت وصل می‌شود",
   "cl.dial_addr": "آدرس کلاینت", "cl.dial_hint": "IP یا نام و درگاه. درگاه UDP دستگاه باید از اینترنت باز باشد.",
   "cl.dial_ok": "سرور وصل شد: {ago}", "cl.dial_no": "سرور نمی‌تواند وصل شود",
+  "cl.copy_tg": "کپی لینک تلگرام", "cl.sx_server": "سرور و درگاه", "cl.sx_login": "نام کاربری", "cl.sx_pass": "رمز عبور",
+  "cl.sx_url": "در یک خط", "cl.sx_new": "رمز جدید", "cl.link_host": "آدرس در لینک", "cl.need_link": "کلاینت به لینک تازه نیاز خواهد داشت.",
+  "cl.sx_ask": "رمز عوض شود؟ اتصال‌ها قطع می‌شود و لینک قبلی از کار می‌افتد.",
+  "share.open_tg": "باز کردن در تلگرام", "share.sx_step1": "برای تلگرام: کد QR را با دوربین گوشی اسکن کنید یا لینک را باز کنید.",
+  "share.sx_step2": "برای برنامه‌های دیگر: سرور، درگاه، نام کاربری و رمز زیر.",
 });
 
 /* Разделители: перечисление, фразы, ссылки */

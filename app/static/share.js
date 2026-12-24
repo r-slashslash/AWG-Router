@@ -112,6 +112,20 @@ window.addEventListener("resize", () => {
 });
 window.addEventListener("awgr-theme", redrawQrs);     // кнопка «день/ночь» или смена темы системы
 
+/** пользователь SOCKS5 (этап 3.2, часть 5): всё, чем подключиться к прокси; пароль открыт — страница его собственная. На телефоне QR-кода нет
+    (своим экраном его не отсканировать), на компьютере — есть: телефоном (.share-pc) */
+const socksRows = (cfg) => [["cl.sx_server", cfg.at], ["cl.sx_login", cfg.login], ["cl.sx_pass", cfg.password], ["cl.sx_url", cfg.url]];
+const socksHtml = (cfg) => `
+        <ol class="share-steps share-pc"><li>${esc(t("share.sx_step1"))}</li><li>${esc(t("share.sx_step2"))}</li></ol>
+        <div class="connect">
+          <div class="qr-box share-pc">${qrImage(cfg.link)}</div>
+          <div class="connect-actions">
+            <a class="btn primary" id="s-tg" href="${esc(cfg.link)}">${esc(t("share.open_tg"))}</a>
+            <button class="btn" id="s-link">${esc(t("cl.copy_tg"))}</button>
+            <div class="sx-rows">${socksRows(cfg).map(([k, v], i) => `<div><span><span class="small muted">${esc(t(k))}</span><bdi class="mono" dir="ltr">${esc(v)}</bdi></span><button type="button" class="btn sm" data-sx="${i}" aria-label="${esc(t("btn.copy"))}: ${esc(t(k))}">${esc(t("btn.copy"))}</button></div>`).join("")}</div>
+          </div>
+        </div>`;
+
 const TOKEN = location.pathname.split("/").filter(Boolean).pop();
 let D = null, ERR = null;
 let DEV = null;                 // выбранное устройство (клиент из нескольких, #88): его ключ
@@ -140,7 +154,7 @@ function render() {
   document.title = D ? `${t("share.title")} · AWG Router` : "AWG Router";      // без имени клиента
   if (ERR) { $("#main").innerHTML = `<div class="panel empty"><p>${esc(ERR)}</p></div>`; return; }
   if (!D) { $("#main").innerHTML = `<p class="muted">${esc(t("probe.checking"))}</p>`; return; }
-  const cfg = D.config, me = (D.devices || []).find((x) => x.id === D.device);
+  const cfg = D.config, socks = !!cfg && cfg.proto === "socks", me = (D.devices || []).find((x) => x.id === D.device);
   $("#main").innerHTML = `
     <section class="section">
       <h1 class="share-title">${esc(t("share.title"))}</h1>
@@ -150,7 +164,7 @@ function render() {
       <div class="section-head"><h2>${esc(t("share.conn"))}</h2></div>
       <div class="panel panel-pad">
         <div id="share-devs"></div>
-        ${cfg ? `
+        ${socks ? socksHtml(cfg) : cfg ? `
         <ol class="share-steps"><li>${esc(t("share.step1"))}</li><li>${esc(t("share.step2"))}</li></ol>
         <div class="connect">
           <div class="qr-box">${qrImage(cfg.conf)}</div>
@@ -163,7 +177,10 @@ function render() {
         </div>` : `<div class="notice">${esc(t(me && me.off ? "toast.dev_off" : "share.no_config"))}</div>`}
       </div>
     </section>`;
-  if (cfg) {
+  if (socks) {
+    $("#s-link").onclick = () => copyText(cfg.link);
+    $("#main").querySelectorAll("[data-sx]").forEach((b) => { b.onclick = () => copyText(socksRows(cfg)[+b.dataset.sx][1]); });
+  } else if (cfg) {
     $("#s-dl").onclick = () => download(cfg.filename, cfg.conf);
     if (cfg.link) $("#s-link").onclick = () => copyText(cfg.link);
     $("#s-copy").onclick = () => copyText(cfg.conf);
@@ -177,8 +194,8 @@ function drawDevs() {
   box.innerHTML = `<div class="dev-chips">${devs.map((x) => `<button type="button" class="dev-chip" data-dv="${esc(x.id)}" aria-pressed="${x.id === D.device}"><span class="dot ${x.handshake && D.now - x.handshake < 180 ? "ok" : ""}"></span><bdi>${esc(x.name)}</bdi></button>`).join("")}</div>`;
   box.querySelectorAll("[data-dv]").forEach((b) => { b.onclick = () => { DEV = b.dataset.dv; load(true); }; });
 }
-/** что нарисовано, кроме состояния и точек «в сети»: устройство добавили, удалили, отключили — страница заново */
-const drawn = () => D && JSON.stringify([D.device, (D.devices || []).map((x) => [x.id, x.name, x.off]), !!D.config]);
+/** что нарисовано, кроме состояния и точек «в сети»: устройство добавили, удалили, отключили, у прокси новый пароль — страница заново */
+const drawn = () => D && JSON.stringify([D.device, (D.devices || []).map((x) => [x.id, x.name, x.off]), !!D.config, (D.config || {}).url]);
 
 async function load(first) {
   const dev = DEV;

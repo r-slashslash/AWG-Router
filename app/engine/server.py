@@ -35,6 +35,7 @@ AWG_DOWN_SAY = 600       # с: контейнер AmneziaWG падает по к
 WG_HOST_RETRY = 60       # с: служба WireGuard на хосте не запустилась — следующая попытка не раньше
 SOCKS_WAIT = 15          # с: столько ждать первого ответа только что запущенной программы входа SOCKS5 (_socks_wait)
 SOCKS_MUTE = 25          # с: программа входа SOCKS5 молчит дольше (третий обычный проход) — событие
+SEEN_STEP = 60           # с: «был подключён» пользователя SOCKS5 сдвигается не чаще («в сети» — 180 с)
 PROBLEM_AFTER = 20       # с: сервер не работает дольше — шапка панели и бот говорят об этом (перезапуск — не мигает)
 SERVER_PAUSES = (60, 120, 300, 600, 1800)   # паузы между попытками поднять сервер, если не помогает, с
 KERNEL_GIVE_UP = 2       # столько перезапусков сервер не поднялся на модуле ядра — панель переводит его на amneziawg-go
@@ -1084,6 +1085,8 @@ class ServerMixin:
                          socksbox.control(srv.hd, {"op": "reload"}))
             except (OSError, ValueError) as e:
                 log.info("SOCKS5 input: reload: %s", e)
+        else:
+            self._socks_ask_seen(srv.hd)
         if not ready:
             return                  # новый порт занят другой программой, а прежний у программы ещё есть: сверены только настройки
         res, fresh = getattr(self, "_socks_spare", None), getattr(self, "_socks_fresh", False)
@@ -1122,6 +1125,30 @@ class ServerMixin:
         if not set(extra) <= self._socks_prog_udp:      # запасной успели занять: файрвол его больше не открывает
             self._socks_spare = (port, time.monotonic(), want, tuple(p for p in extra if p in self._socks_prog_udp))
         log.info("SOCKS5 input: port %s (TCP and UDP) is handed to the program: %s", port, ans)
+
+    def _socks_ask_seen(self, hd: str) -> None:
+        """Кто из пользователей SOCKS5 подключён и когда был последний раз — вместо рукопожатий VPN (этап 3.2, часть 5): «в сети» в
+        списке, окне, боте и на личной странице. Спрашивается по адресам, помнится по ключу: адрес удалённого достанется другому, а
+        ключ — никому; у программы, у которой в силе не наш файл, не спрашивается вовсе — там адрес может быть ещё прежнего. Время
+        сдвигается не чаще раза в SEEN_STEP: иначе у подключённого оно новое каждый проход, и браузер перерисовывал бы вкладку.
+        Программа не ответила — остаётся, что знали."""
+        from .. import socksbox
+        if not getattr(self, "clients", None):
+            return
+        mine = {c["ip"]: c["public_key"] for c in self.led if c.get("proto") == "socks" and c.get("enabled")}
+        try:
+            got = socksbox.seen(hd, list(mine)) if mine else {}
+        except (OSError, ValueError) as e:
+            log.info("SOCKS5 input: who is connected: %s", e)
+            return
+        now, was = int(time.time()), getattr(self, "socks_seen", None) or {}
+        new = {pk: now - int(got[ip]) for ip, pk in mine.items() if ip in got}
+        here = {c["public_key"] for c in self.clients}
+        self.socks_seen = {pk: t for pk, t in was.items() if pk in here} | {
+            pk: t for pk, t in new.items() if abs(t - was.get(pk, 0)) >= SEEN_STEP}     # часы перевели назад — тоже сдвиг
+        for c in self.clients:                  # сразу, а не со списком следующего прохода
+            if c["public_key"] in new:
+                c["live"] = {"handshake": self.socks_seen[c["public_key"]]}
 
     def socks_open(self) -> bool:
         """Порт прокси уже у программы входа: до этого вход запущен, а подключиться к нему ещё нельзя — и занят ли порт другой программой,

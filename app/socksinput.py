@@ -68,6 +68,8 @@ app.socksinput`) и в панель ничего не импортирует: п
       у них открыты соединения CONNECT;
   {"op": "cut", "conns": [[адрес пользователя, адрес сайта], …]} → {"ok": true, "cut": N} — сбросить эти соединения: у них
       сменился путь (Ч6.27), остальные соединения пользователя живут;
+  {"op": "seen", "users": [адрес пользователя, …]} → {"ok": true, "seen": {адрес пользователя: секунд назад}} — когда был подключён:
+      0 — соединение открыто сейчас; кто не входил с запуска программы — того нет;
   {"op": "stats"} → счётчики, порты, сколько пользователей подключено, неверные пароли за сутки, отпечаток файла настроек в
       силе (conf).
 """
@@ -272,7 +274,7 @@ DUMMY_SALT = "00" * 16            # неизвестный логин — хеш
 
 # --------------------------------------------------------------------------------- настройки
 class User:
-    __slots__ = ("login", "salt", "hash", "addr", "sessions", "assocs", "cache", "asking", "held")
+    __slots__ = ("login", "salt", "hash", "addr", "sessions", "assocs", "cache", "asking", "held", "seen")
 
     def __init__(self, login: str, salt: str, hash_: str, addr: str):
         self.login, self.salt, self.hash, self.addr = login, salt, hash_, addr
@@ -281,6 +283,7 @@ class User:
         self.cache: dict = {}         # имя → (адреса по порядку проб | None, до какого времени, код отказа)
         self.asking: dict = {}        # имя → future идущего запроса (одинаковые не спрашиваются дважды)
         self.held = 0                 # байт во всех его датаграммах, которые ждут разбора имён (Ш2.05)
+        self.seen: float | None = None          # когда закрылось его последнее соединение (открыто сейчас — sessions)
 
     def same(self, o: "User") -> bool:
         return (self.salt, self.hash, self.addr) == (o.salt, o.hash, o.addr)
@@ -869,6 +872,7 @@ class Session:
                 pass
         if self.user is not None:
             self.user.sessions.discard(self)
+            self.user.seen = time.monotonic()
         self.srv.sessions.discard(self)
 
 
@@ -2140,7 +2144,7 @@ class Server:
         for login, old in self.users.items():
             n = new.users.get(login)
             if n is not None and n.same(old):
-                n.sessions, n.assocs, n.held = old.sessions, old.assocs, old.held
+                n.sessions, n.assocs, n.held, n.seen = old.sessions, old.assocs, old.held, old.seen
                 if new.dns == self.conf.dns:
                     n.cache, n.asking = old.cache, old.asking
                 for s in n.sessions:
@@ -2159,6 +2163,8 @@ class Server:
                 drop += 1
             for f in list(old.asking.values()):
                 f.cancel()                # и его запросы имён: дальше они шли бы с его адреса уже без его правил (Ч3а.05)
+            if n is not None:
+                n.seen = old.seen         # новый пароль или адрес — человек тот же
         self.conf, self.users = new, new.users
         for b in self.binds.values():
             b.dsts.clear()                # проверка назначения — по новым настройкам (другая подсеть пользователей; Н28)
@@ -2176,6 +2182,13 @@ class Server:
         want = {str(a) for a in users}
         got = {u.addr: sorted({s.site for s in u.sessions if s.site}) for u in self.users.values() if u.addr in want}
         return {a: x for a, x in got.items() if x}
+
+    def seen(self, users) -> dict[str, int]:
+        """Когда эти пользователи были подключены: секунд назад, 0 — соединение открыто сейчас (этап 3.2, часть 5: «в сети» и
+        «последнее подключение» — рукопожатий, как у VPN, у прокси нет). Не входил с запуска программы — его здесь нет."""
+        want, now = {str(a) for a in users}, time.monotonic()
+        return {u.addr: 0 if u.sessions else int(now - u.seen) for u in self.users.values()
+                if u.addr in want and (u.sessions or u.seen is not None)}
 
     def cut(self, conns) -> int:
         """Сбросить открытые соединения CONNECT, у которых сменился путь (Ч6.27): conns — [адрес пользователя, адрес сайта].
@@ -2302,6 +2315,8 @@ class Server:
             return self.reload()
         if op == "sites":
             return {"ok": True, "sites": self.sites(req.get("users") or [])}
+        if op == "seen":
+            return {"ok": True, "seen": self.seen(req.get("users") or [])}
         if op == "cut":
             return {"ok": True, "cut": self.cut(req.get("conns") or [])}
         if op == "stats":

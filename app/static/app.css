@@ -522,6 +522,15 @@ dialog #toasts { top: 12px; bottom: auto; }
 /* конфиг целиком, без прокрутки: длинные строки переносятся (копируется и скачивается текст без переносов) */
 .connect-actions details pre { margin-top: 8px; max-height: none; overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 560px) { .qr-box { margin-inline: auto; } }
+/* подключение к прокси SOCKS5 по частям: подпись, значение (длинное переносится), «Копировать» */
+.sx-rows { border: 1px solid var(--rule); border-radius: 9px; overflow: hidden; }
+.sx-rows > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; }
+.sx-rows > div + div { border-top: 1px solid var(--rule); }
+.sx-rows > div > span { display: grid; gap: 1px; min-width: 0; justify-items: start; }
+.sx-rows bdi.mono { white-space: normal; overflow-wrap: anywhere; font-weight: 500; }
+.sx-rows .btn { flex: none; }
+.sx-new { margin-bottom: 14px; }      /* ниже — черта «Личной ссылки» */
+a.btn { text-decoration: none; }
 /* ---------- устройства клиента (#88) ---------- */
 /* список: кнопки протоколов над таблицей, стрелка у клиента и строки его устройств */
 .cl-protos { margin-bottom: 12px; max-width: 100%; }
@@ -639,6 +648,8 @@ label.btn { cursor: pointer; }
 .share-title { font-size: 1.6rem; margin: 6px 0 4px; letter-spacing: -.01em; }
 .share-state { margin: 0 0 14px; }
 .share-steps { margin: 0 0 16px; padding-inline-start: 22px; display: grid; gap: 4px; }
+/* QR-код для Telegram — на экране, который можно отсканировать телефоном; на самом телефоне — «Открыть в Telegram» */
+@media (max-width: 560px), (hover: none) and (pointer: coarse) { .share-pc { display: none; } }
 bdi.mono { white-space: nowrap; }
 .warn-text { color: var(--warn); }
 /* Предупреждение у поля (1.27.0, Р21, владелец 2026-12-04): «Клиентам понадобятся новые конфиги» и такие же — оранжевое

@@ -217,7 +217,7 @@ class ShareTest(s32c.Server):
         w = self.info(cid, pks[1])
         self.assertEqual((w["device"], w["config"]["link"]), (pks[1], None))
         self.assertNotEqual(w["config"]["conf"], d["config"]["conf"])
-        self.assertIsNone(self.info(cid, pks[2])["config"])                 # окно пользователя SOCKS5 — часть 5
+        self.assertTrue(self.info(cid, pks[2])["config"]["link"].startswith("tg://socks?"))
 
     def test_not_somebody_elses(self):
         cid, pks = self.ivan()

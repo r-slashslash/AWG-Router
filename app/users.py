@@ -605,11 +605,11 @@ class ServerManager:
             except Exception as e:  # noqa: BLE001
                 log.warning("WireGuard clients: %s", e)
         # пользователи SOCKS5 (этап 2.4, часть 3б) — тем же путём: из файла входа на диске, пока его подсеть известна
-        # (t.socks_net: вход включён), при любом состоянии контейнера; живых данных VPN у прокси нет
+        # (t.socks_net: вход включён), при любом состоянии контейнера; вместо рукопожатий — когда был подключён (_socks_live)
         sf = getattr(t, "socks_files", None) if isinstance(getattr(t, "socks_net", None), str) else None
         if isinstance(sf, system.Target):
             try:
-                out += self._list_one(sf, names, "socks", live_from=None)
+                out += self._list_one(sf, names, "socks", live_from=self._socks_live() if live else None)
             except Exception as e:  # noqa: BLE001
                 log.warning("SOCKS5 users: %s", e)
         # выключенные WireGuard и SOCKS5 — из их файлов, с отметкой srv_off (правилам их не показывать: Engine.led; этап 3.2, часть 4)
@@ -621,13 +621,19 @@ class ServerManager:
                     log.warning("%s (off) clients: %s", protos.TITLE[p], e)
         return out
 
+    def _socks_live(self) -> dict[str, dict]:
+        """Живые данные пользователей SOCKS5 — в том же поле, что у VPN, но без счётчиков (rx, tx): их трафик — из таблиц учёта."""
+        seen = getattr(self.e, "socks_seen", None)
+        return {pk: {"handshake": t} for pk, t in seen.items()} if isinstance(seen, dict) else {}
+
     def _list_one(self, srv: system.Target, names: bool, proto: str, live_from=False) -> list[dict]:
-        """live_from — чей dump брать (False — самого srv; None — ничей: сервер не работает, живых данных нет)."""
+        """live_from — чей dump брать (False — самого srv; None — ничей: сервер не работает, живых данных нет) или готовые живые данные."""
+        from . import socksbox
         sc, rows = self.load(srv, names)
         names = {r["clientId"]: r.get("userData") or {} for r in rows}
         src = srv if live_from is False else live_from
         try:
-            live = src.dump() if src is not None else {}
+            live = src if isinstance(src, dict) else src.dump() if src is not None else {}
         except Exception as e:  # noqa: BLE001
             log.warning("%s", e)
             live = {}
@@ -641,7 +647,8 @@ class ServerManager:
                 "public_key": p.public_key, "ip": p.ip, "enabled": p.enabled,
                 "name": ud.get("clientName") or "", "created": ud.get("creationDate") or "",
                 "live": live.get(p.public_key) if p.enabled else None,
-                "has_config": p.public_key in keys, "proto": proto,
+                # есть ли что выдать: у VPN — закрытый ключ, у пользователя SOCKS5 — логин и пароль (этап 3.2, часть 5)
+                "has_config": all(socksbox.login_of(p)) if proto == "socks" else p.public_key in keys, "proto": proto,
                 # клиент из нескольких устройств (groups.py): номер клиента и имя устройства
                 **({"client": whose[p.public_key][0], "client_name": whose[p.public_key][1],
                     # имён из файла нет (names=False, файл не прочитался) — из записи панели
@@ -747,8 +754,7 @@ class ServerManager:
         записью, не записался второй — у первого всё назад. → ключи.
 
         VPN — закрытый ключ в `keys`; пользователь SOCKS5 (этап 2.4, часть 3б2; Р28) — логин 8 и пароль 20 случайных знаков, номер —
-        видом ключа клиента VPN, `keys` не пишется (конфига VPN нет — окно SOCKS5 в части 5), «впервые подключился» (await_first) — тоже:
-        живых рукопожатий у прокси нет. Личная ссылка — сразу у каждого нового клиента (1.22.0), одна на клиента.
+        видом ключа клиента VPN, `keys` не пишется (вместо конфига VPN — ссылка, логин и пароль: _socks_config). Личная ссылка — сразу у каждого нового клиента (1.22.0), одна на клиента.
 
         **Новое устройство клиента со своим выходом или правилами создаётся отключённым** (wait): сервер узнаёт его раньше, чем встанут
         правила с его адресом, и эти доли секунды оно шло бы по «По умолчанию» протокола — мимо выхода клиента, и с «Блокировать».
@@ -809,7 +815,7 @@ class ServerManager:
                 for _, _, pk, priv, _ in made:
                     if priv:
                         st.setdefault("keys", {})[pk] = priv
-                        st.setdefault("await_first", {})[pk] = now      # сообщить, когда подключится впервые (limits.first_seen)
+                    st.setdefault("await_first", {})[pk] = now      # сообщить, когда подключится впервые (limits.first_seen)
                 cid, rest = made[0][2], made[1:]
                 if to:
                     cid, rest = groups.of(st, to), made
@@ -1099,6 +1105,7 @@ class ServerManager:
             st.get("cps", {}).pop(pk, None)
             st.get("chost", {}).pop(pk, None)
             st.get("dial", {}).pop(pk, None)      # клиента нет — и строк в конфиге: звонить некому
+            (st.get("lhost") or {}).pop(pk, None)
             st.get("await_first", {}).pop(pk, None)
             st["shares"] = {k: v for k, v in st.get("shares", {}).items() if v.get("pk") != pk}
             return left
@@ -1381,7 +1388,7 @@ class ServerManager:
             self.e.store.mutate(clear)
 
     def _socks_config(self, st: dict, sc: ServerConf, rows: list[dict], p) -> dict:
-        """Что нужно для подключения к прокси (этап 2.4, часть 3б2; окно клиента, личная страница и бот — этап 3.2, Р28): не
+        """Что нужно для подключения к прокси (этап 2.4, часть 3б2; окно клиента, личная страница и бот — этап 3.2, часть 5, Р28): не
         конфиг VPN, а адрес и порт, логин, пароль, ссылка tg://socks (Telegram) и «одной строкой» socks5://. Адрес —
         входящий адрес протокола (client_host); в ссылках — одной функцией (awgserver.url_host: IPv6 — в скобках, у
         tg://socks — без)."""
@@ -1390,13 +1397,14 @@ class ServerManager:
         host = self.client_host(st, pk, "socks") or "SERVER_IP"
         warn, local = not self.client_host(st, pk, "socks"), []
         if not protos.socks_accept(st)["internet"]:
-            # одна «Из локальной сети» (Р28): снаружи порт молчит — адрес для программ на самом сервере (127.0.0.1); адрес
-            # сервера в локальной сети — в списке (выбор в окне клиента — этап 3.2)
+            # одна «Из локальной сети» (Р28): снаружи порт молчит — 127.0.0.1 (программы на самом сервере) или выбранный в окне клиента
+            # адрес сервера в локальной сети («Адрес в ссылке», lhost); его больше нет у сервера — снова 127.0.0.1
             local = socksbox.local_hosts()
-            host, warn = local[0], False
+            own = (st.get("lhost") or {}).get(pk)
+            host, warn = own if own in local else local[0], False
         login, pw = socksbox.login_of(p)
         return {"name": self._name(rows, pk) or p.ip, "proto": "socks", "conf": None, "filename": None,
-                "server": host, "port": sc.port, "login": login, "password": pw,
+                "server": host, "port": sc.port, "at": f"{awgserver.url_host(host)}:{sc.port}", "login": login, "password": pw,
                 "link": socksbox.tg_link(host, sc.port, login, pw), "url": socksbox.proxy_url(host, sc.port, login, pw),
                 "warn_host": warn, "local_hosts": local}
 

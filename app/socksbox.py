@@ -660,7 +660,7 @@ def hand_port(hd: str, port: int, udp=(), got: dict | None = None) -> dict:
             s.close()
 
 
-PART = 1000                       # адресов (пар) в одном сообщении «sites» и «cut» (оно — до socksinput.CTL_MAX байт)
+PART = 1000                       # адресов (пар) в одном сообщении «sites», «seen» и «cut» (оно — до socksinput.CTL_MAX байт)
 
 
 def sites(hd: str, users: list[str]) -> list[tuple[str, str]]:
@@ -670,6 +670,15 @@ def sites(hd: str, users: list[str]) -> list[tuple[str, str]]:
     for i in range(0, len(users), PART):
         got = (control(hd, {"op": "sites", "users": users[i:i + PART]}) or {}).get("sites") or {}
         out += [(a, d) for a, x in got.items() for d in x]
+    return out
+
+
+def seen(hd: str, users: list[str]) -> dict[str, int]:
+    """{адрес пользователя SOCKS5: сколько секунд назад был подключён (0 — сейчас)}; не входил с запуска программы — нет. Программа
+    прежнего образа такого сообщения не знает — пусто."""
+    out = {}
+    for i in range(0, len(users), PART):
+        out.update((control(hd, {"op": "seen", "users": users[i:i + PART]}, timeout=2) or {}).get("seen") or {})
     return out
 
 

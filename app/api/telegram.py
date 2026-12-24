@@ -216,7 +216,7 @@ def _bot_host_info() -> dict:
     servers = {
         "awg": {"version": sv.get("version") or "", "port": sv.get("port")},
         "wg": {"port": wg.get("port")},
-        "socks": {"port": sx.get("port"), "accept": protos.socks_accept(st), "online": int(sx.get("online") or 0)}}
+        "socks": {"port": sx.get("port"), "accept": protos.socks_accept(st)}}
     for p, v in servers.items():
         # цели нет вовсе — о серверах проход ничего не знает: выключенные — по настройкам, остальные лежат
         v["state"] = states.get(p) or ("down" if protos.is_on(st, p) else "off")

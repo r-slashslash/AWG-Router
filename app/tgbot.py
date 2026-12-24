@@ -69,7 +69,7 @@ TEXTS = {
         "kbd_off": "Управление из Telegram выключено в панели.",
         "b_add": "➕ Новый клиент", "b_backup": "💾 Копия", "b_list": "‹ Клиенты",
         "b_refresh": "🔄 Обновить", "b_on": "▶️ Включить", "b_off": "⏸ Выключить",
-        "b_config": "📱 Конфиг", "b_share": "🔗 Личная ссылка", "b_days": "+30 дней",
+        "b_config": "📱 Конфиг", "b_conn": "📱 Подключение", "b_share": "🔗 Личная ссылка", "b_days": "+30 дней",
         "b_gb": "+10 ГБ", "b_client": "👤 Клиент", "b_check": "🔍 Проверить «{name}»",
         "b_update": "⬆️ Обновить до {version}", "b_update_go": "✅ Да, обновить", "b_cancel": "Отмена",
         "st_default": "⭐ По умолчанию: {out}",
@@ -100,6 +100,8 @@ TEXTS = {
         "u_mb": "МБ", "u_gb": "ГБ", "u_tb": "ТБ",
         "ok_on": "▶️ «{name}» включён", "ok_off": "⏸ «{name}» выключен",
         "ok_days": "✅ «{name}» действует до {date}", "ok_gb": "✅ «{name}»: лимит {gb} ГБ",
+        "sx_done": "📱 Подключение отправлено.", "sx_caption": "📲 Отсканируйте QR-код камерой телефона или откройте ссылку.",
+        "sx_text": "{link}\n\nСервер и порт: <code>{at}</code>\nЛогин: <code>{login}</code>\nПароль: <code>{password}</code>\nОдной строкой: <code>{url}</code>",
         "cfg_link": "Ключ для приложения AmneziaVPN:",
         "cfg_qr_big": "Конфиг не помещается в QR-код.",
         "share": "🔗 Личная ссылка <b>{name}</b>:\n{url}",
@@ -216,7 +218,7 @@ TEXTS = {
         "kbd_off": "Control from Telegram is turned off in the panel.",
         "b_add": "➕ New client", "b_backup": "💾 Backup", "b_list": "‹ Clients",
         "b_refresh": "🔄 Refresh", "b_on": "▶️ Turn on", "b_off": "⏸ Turn off",
-        "b_config": "📱 Config", "b_share": "🔗 Personal link", "b_days": "+30 days",
+        "b_config": "📱 Config", "b_conn": "📱 Connection", "b_share": "🔗 Personal link", "b_days": "+30 days",
         "b_gb": "+10 GB", "b_client": "👤 Client", "b_check": "🔍 Check “{name}”",
         "b_update": "⬆️ Update to {version}", "b_update_go": "✅ Yes, update", "b_cancel": "Cancel",
         "st_default": "⭐ Default: {out}",
@@ -247,6 +249,8 @@ TEXTS = {
         "u_mb": "MB", "u_gb": "GB", "u_tb": "TB",
         "ok_on": "▶️ “{name}” is on", "ok_off": "⏸ “{name}” is off",
         "ok_days": "✅ “{name}” works until {date}", "ok_gb": "✅ “{name}”: limit {gb} GB",
+        "sx_done": "📱 Connection sent.", "sx_caption": "📲 Scan the QR code with the phone's camera or open the link.",
+        "sx_text": "{link}\n\nServer and port: <code>{at}</code>\nLogin: <code>{login}</code>\nPassword: <code>{password}</code>\nAs one line: <code>{url}</code>",
         "cfg_link": "Key for the AmneziaVPN app:",
         "cfg_qr_big": "The config doesn't fit into a QR code.",
         "share": "🔗 Personal link for <b>{name}</b>:\n{url}",
@@ -361,7 +365,7 @@ TEXTS = {
         "kbd_off": "已在面板中关闭通过 Telegram 控制。",
         "b_add": "➕ 新建客户端", "b_backup": "💾 备份", "b_list": "‹ 客户端",
         "b_refresh": "🔄 刷新", "b_on": "▶️ 启用", "b_off": "⏸ 停用",
-        "b_config": "📱 配置", "b_share": "🔗 个人链接", "b_days": "+30 天",
+        "b_config": "📱 配置", "b_conn": "📱 连接", "b_share": "🔗 个人链接", "b_days": "+30 天",
         "b_gb": "+10 GB", "b_client": "👤 客户端", "b_check": "🔍 检查「{name}」",
         "b_update": "⬆️ 更新到 {version}", "b_update_go": "✅ 是的，更新", "b_cancel": "取消",
         "st_default": "⭐ 默认：{out}",
@@ -392,6 +396,8 @@ TEXTS = {
         "u_mb": "MB", "u_gb": "GB", "u_tb": "TB",
         "ok_on": "▶️ 「{name}」已启用", "ok_off": "⏸ 「{name}」已停用",
         "ok_days": "✅ 「{name}」有效期至 {date}", "ok_gb": "✅ 「{name}」：限额 {gb} GB",
+        "sx_done": "📱 连接信息已发送。", "sx_caption": "📲 用手机相机扫描二维码或打开链接。",
+        "sx_text": "{link}\n\n服务器和端口: <code>{at}</code>\n用户名: <code>{login}</code>\n密码: <code>{password}</code>\n单行形式: <code>{url}</code>",
         "cfg_link": "AmneziaVPN 应用的密钥：",
         "cfg_qr_big": "配置太长，无法生成二维码。",
         "share": "🔗 <b>{name}</b> 的个人链接：\n{url}",
@@ -505,7 +511,7 @@ TEXTS = {
         "kbd_off": "کنترل از تلگرام در پنل خاموش شد.",
         "b_add": "➕ کلاینت تازه", "b_backup": "💾 پشتیبان", "b_list": "کلاینت‌ها ›",
         "b_refresh": "🔄 تازه‌سازی", "b_on": "▶️ فعال کردن", "b_off": "⏸ غیرفعال کردن",
-        "b_config": "📱 پیکربندی", "b_share": "🔗 پیوند شخصی", "b_days": "+۳۰ روز",
+        "b_config": "📱 پیکربندی", "b_conn": "📱 اتصال", "b_share": "🔗 پیوند شخصی", "b_days": "+۳۰ روز",
         "b_gb": "+۱۰ گیگابایت", "b_client": "👤 کلاینت", "b_check": "🔍 بررسی «{name}»",
         "b_update": "⬆️ به‌روزرسانی به {version}", "b_update_go": "✅ بله، به‌روزرسانی کن", "b_cancel": "لغو",
         "st_default": "⭐ پیش‌فرض: {out}",
@@ -536,6 +542,8 @@ TEXTS = {
         "u_mb": "مگابایت", "u_gb": "گیگابایت", "u_tb": "ترابایت",
         "ok_on": "▶️ «{name}» فعال شد", "ok_off": "⏸ «{name}» غیرفعال شد",
         "ok_days": "✅ «{name}» تا {date} معتبر است", "ok_gb": "✅ «{name}»: سقف {gb} گیگابایت",
+        "sx_done": "📱 اطلاعات اتصال فرستاده شد.", "sx_caption": "📲 کد QR را با دوربین گوشی اسکن کنید یا لینک را باز کنید.",
+        "sx_text": "{link}\n\nسرور و درگاه: <code>{at}</code>\nنام کاربری: <code>{login}</code>\nرمز عبور: <code>{password}</code>\nدر یک خط: <code>{url}</code>",
         "cfg_link": "کلید برای برنامهٔ AmneziaVPN:",
         "cfg_qr_big": "پیکربندی در QR جا نمی‌شود.",
         "share": "🔗 پیوند شخصی <b>{name}</b>:\n{url}",
@@ -799,6 +807,13 @@ def vpn_key(L: str, link: str) -> str:
     return tr(L, "cfg_link") + "\n<pre>" + html.escape(link) + "</pre>"
 
 
+def send_socks(token: str, cid: str, L: str, cfg: dict, via: str) -> None:
+    """Подключение к прокси SOCKS5 (Р28; этап 3.2, часть 5) — вместо конфига: QR ссылки и сообщение со ссылкой tg://socks (Telegram
+    открывает её по нажатию сам) и всем, что вписывают в другие программы, — каждое копируется отдельно."""
+    notify.send_photo(token, cid, qr.png(cfg["link"]), tr(L, "sx_caption"), via, html=True)
+    notify.send(token, cid, tr(L, "sx_text", **{k: cfg[k] for k in ("link", "at", "login", "password", "url")}), via, html=True)
+
+
 # пометки выходов (владелец 2026-12-05): как сервер подключается к выходу; порядок в списке — этот же, внутри пометки — как на вкладке
 TAGS = {"awg": "AWG", "wg": "WG", "socks": "SOCKS"}
 DOTS = {"up": "🟢", "wait": "🟠", "quota": "🟠", "down": "🔴", "off": "⚪"}     # те же цвета, что у точек картинки «Выходы»
@@ -1025,12 +1040,15 @@ class Bot:
             lines += ["", tr(L, "cd_app")]
         row = [(tr(L, "b_refresh"), "me:r")]
         if d.get("has_config"):
-            row.append((tr(L, "b_config"), "me:c"))
+            row.append((tr(L, "b_conn" if d.get("proto") == "socks" else "b_config"), "me:c"))
         self._client_send(c, cid, "\n".join(lines), kb(row), msg)
 
     def client_config(self, c: dict, cid: str, L: str, tok: str) -> None:
         d = self.ops.share_info(tok, True) or {}
         cfg = d.get("config")
+        if cfg and cfg.get("proto") == "socks":
+            send_socks(c["token"], cid, L, cfg, c["via"])
+            return
         if not cfg or not cfg.get("conf"):
             self._client_send(c, cid, tr(L, "cd_app"))
             return
@@ -1709,8 +1727,8 @@ class Bot:
             elif op == "cfg":
                 self._toast(c, qid)
                 qid = ""
-                self.send_config(c, arg)
-                self.show_client(c, arg, None, tr(L, "cfg_done"))      # меню — под файлами
+                done = self.send_config(c, arg)
+                self.show_client(c, arg, None, tr(L, done))            # меню — под файлами
             elif op == "sh":
                 self.show_client(c, arg, msg, self.do_share(c, arg))
             elif op == "dl":
@@ -1921,15 +1939,14 @@ class Bot:
 
     def _online_by_proto(self, clients: list, servers: dict, now: float) -> dict[str, tuple[int, int]]:
         """«Онлайн» по протоколам (Р23, Р29): {протокол: (в сети, всего)} включённых; включён один — пусто: строка одна, без имени.
-        У пользователей SOCKS5 рукопожатий нет — кто подключён, говорит сама программа входа."""
+        Считается по клиентам у всех, и у SOCKS5 (Engine.socks_seen): то же число, что в меню и списке."""
         ps = [p for p, v in servers.items() if v.get("state") != "off"]
         if len(ps) < 2:
             return {}
         out = {}
         for p in ps:
             mine = [x for x in clients if (x.get("proto") or "awg") == p]
-            n = servers[p].get("online")
-            out[p] = (sum(1 for x in mine if self._online(x, now)) if n is None else n, len(mine))
+            out[p] = (sum(1 for x in mine if self._online(x, now)), len(mine))
         return out
 
     @staticmethod
@@ -2049,7 +2066,7 @@ class Bot:
             lines.append("")
             lines.append(tr(L, "cd_app"))
         # ряды — решение владельца 2026-12-10: подключение, выход, продление (только если есть срок или лимит), выключить и удалить
-        row1 = [(tr(L, "b_config"), "cfg:" + pk)] if x.get("has_config") else []
+        row1 = [(tr(L, "b_conn" if x.get("proto") == "socks" else "b_config"), "cfg:" + pk)] if x.get("has_config") else []
         row1.append((tr(L, "b_share"), "sh:" + pk))
         more = []
         if lim.get("expires"):
@@ -2277,7 +2294,8 @@ class Bot:
             time.sleep(0.5)
         return None
 
-    def send_config(self, c: dict, pk: str) -> None:
+    def send_config(self, c: dict, pk: str) -> str:
+        """Конфиг клиента (у SOCKS5 — ссылка, логин и пароль) в чат. → ключ строки «отправлено»."""
         L = c["lang"]
         try:
             cfg = self.ops.client_config(pk)
@@ -2289,6 +2307,10 @@ class Bot:
                 raise BotError("gone") from None
             raise
         name = cfg.get("name") or pk[:8]
+        if cfg.get("proto") == "socks":
+            send_socks(c["token"], c["chat_id"], L, cfg, c["via"])
+            self.ops.audit(Msg("tg.act_config", name=name))
+            return "sx_done"
         # без имени клиента (ВЛ3, 1.26.0): QR — с той же подписью, что получает сам клиент, файл — без подписи (имя
         # файла и так 8 цифр, users.conf_label); строка «QR не поместился» — когда она нужна
         caption = ""
@@ -2302,6 +2324,7 @@ class Bot:
         if cfg.get("link"):
             self._send(c, vpn_key(L, cfg["link"]))
         self.ops.audit(Msg("tg.act_config", name=name))
+        return "cfg_done"
 
     def do_share(self, c: dict, pk: str) -> str:
         """Личная ссылка — строкой в карточке клиента."""

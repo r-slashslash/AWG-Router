@@ -388,6 +388,11 @@ def _clean_backup_state(new: dict) -> dict:
     for pk, h in obj("chost").items():
         st["chost"][pk] = at(f"chost.{pk[:12]}", lambda: checks.client_key(pk) and checks.host_text(h))
 
+    # «Адрес в ссылке» пользователя SOCKS5 при одной «Из локальной сети»: нет такого у этого сервера — в ссылке 127.0.0.1
+    for pk, h in obj("lhost").items():
+        v = at(f"lhost.{pk[:12]}", lambda: checks.client_key(pk) and checks.link_host(h))
+        st.setdefault("lhost", {})[pk] = v
+
     # сервер звонит клиенту сам (сторона B обратного выхода, этап 3.1, часть 6б): та же проверка, что у API; IPv6 — как в копии (работает
     # ли он здесь, решает проход: на этом сервере такого звонка просто не будет). Снятое и ещё не убранное ("") копии не нужно
     for pk, h in obj("dial").items():

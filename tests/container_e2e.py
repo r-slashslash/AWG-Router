@@ -1800,6 +1800,11 @@ def socks_users(results, eng, passes, in_ns, port) -> None:
             if got_b.startswith("SITE2") and HOST_IP not in got_b:
                 break
             time.sleep(2)
+        # «в сети» (этап 3.2, часть 5): когда был подключён, говорит сама программа входа; кто ещё не входил — никогда
+        passes(1)
+        live = {x["public_key"]: (x.get("live") or {}).get("handshake") for x in eng.clients}
+        results.append(("3.2: кто из пользователей SOCKS5 подключён — от самой программы входа: вошёл — сейчас, не входил — никогда",
+                        bool(live.get(b)) and abs(time.time() - live[b]) < 90 and live.get(c) is None, {k: live.get(k) for k in users_}))
         n0, r0 = s2(), rc2()
         got_a = socks_get(port, la, pa, SITE2_IP)
         n1, r1 = s2(), rc2()

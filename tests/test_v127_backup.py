@@ -570,6 +570,7 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
         # звонок по последнему адресу идёт и после отката
         dpk = awg.peers[0].public_key
         b["state"]["dial"] = {dpk: "home.example.net:4500"}
+        b["state"]["lhost"] = {key(): "192.168.1.10"}               # «Адрес в ссылке» пользователя SOCKS5 (этап 3.2, часть 5) — незнакомое
         sc_b = awgserver.parse(b["server"]["files"]["awg0.conf"])
         sc_b.peer(dpk).extra = [("Endpoint", "198.51.100.4:4500"), ("PersistentKeepalive", "25")]
         b["server"]["files"]["awg0.conf"] = sc_b.render()
@@ -625,6 +626,7 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
         self.assertEqual([x.public_key for x in got.peers], [x.public_key for x in awg.peers])
         self.assertEqual(got.peer(dpk).extra, [("Endpoint", "198.51.100.4:4500"), ("PersistentKeepalive", "25")])
         self.assertNotIn("dial", st)
+        self.assertNotIn("lhost", st)
         # сервер WireGuard прошлый выпуск не знает — его папка как была; вход SOCKS5 — тоже (раздел server_socks не читается)
         self.assertEqual(rd(os.path.join(self.hd, "awgw0.conf")), wg0)
         self.assertEqual(rd(os.path.join(sd, "socks.conf")), "[Interface]\nAddress = 10.8.6.1/24\nListenPort = 4888\n")

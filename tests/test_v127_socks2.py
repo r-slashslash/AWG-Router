@@ -152,17 +152,17 @@ class AddTest(Base):
         self.assertEqual((f["dns"], f["accept"], f["own"], f["subnet"]),
                          (DNS, {"internet": True, "local": False}, OWN, NET))
 
-    def test_no_vpn_key_and_no_first_handshake_wait(self):
+    def test_no_vpn_key(self):
         pk = self.add()
         st = self.e.store.snapshot()
         self.assertNotIn(pk, st.get("keys", {}))
-        self.assertNotIn(pk, st.get("await_first", {}))
+        self.assertIn(pk, st.get("await_first", {}))        # «подключился впервые» — по программе входа (этап 3.2, часть 5)
         self.assertTrue(any(v.get("pk") == pk for v in st.get("shares", {}).values()))   # личная ссылка — как у всех
 
     def test_listed_as_socks(self):
         pk = self.add()
         got = [c for c in self.e.srv.list_clients(self.e.target) if c["public_key"] == pk]
-        self.assertEqual([(c["proto"], c["has_config"]) for c in got], [("socks", False)])
+        self.assertEqual([(c["proto"], c["has_config"]) for c in got], [("socks", True)])
 
     def test_while_the_container_restarts_files_only(self):
         """Контейнер перезапускается (работающего входа нет, подсеть известна): пользователь — в файлы; программа не
@@ -336,14 +336,13 @@ class ConfigTest(Base):
         self.assertEqual(socksbox.proxy_url("vpn.example", 1, "u@", "p:/"), "socks5://u%40:p%3A%2F@vpn.example:1")
 
     def test_personal_page_and_bot_show_no_vpn_config(self):
-        """До этапа 3.2 личная страница и бот не показывают пользователю SOCKS5 конфиг VPN (has_config — нет)."""
+        """Личная страница и бот дают пользователю SOCKS5 его ссылку, а не конфиг VPN (этап 3.2, часть 5; подробно — test_v127_s32h)."""
         from app.api import clients
         pk = self.add()
         tok = next(k for k, v in self.e.store.snapshot()["shares"].items() if v.get("pk") == pk)
         self.e.clients = self.e.srv.list_clients(self.e.target)
         d = clients.share_info(tok)
-        self.assertIsNone(d["config"])
-        self.assertFalse(d["has_config"])
+        self.assertEqual((d["config"]["proto"], d["config"]["conf"], d["has_config"]), ("socks", None, True))
 
 
 # ======================================================================================== программа и проход

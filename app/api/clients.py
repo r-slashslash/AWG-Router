@@ -216,16 +216,19 @@ def share_info(token: str, config: bool = True, device: str | None = None) -> di
     cs = [here[k] for k in pks if k in here]
     if not cs:
         return None
-    c = here.get(device) or next((x for x in cs if x["enabled"] and x["public_key"] in have), None) or next((x for x in cs if x["enabled"]), cs[0])
+    proto = lambda x: x.get("proto") or "awg"
+    gives = lambda x: x["public_key"] in have or proto(x) == "socks" and bool(x.get("has_config"))      # есть ли что выдать
+    c = here.get(device) or next((x for x in cs if x["enabled"] and gives(x)), None) or next((x for x in cs if x["enabled"]), cs[0])
     pk = c["public_key"]
-    has_key = pk in have and pk not in off
+    has_key = gives(c) and pk not in off
     traf = store.peek(lambda st: groups.view(st, engine.traffic, who)) if groups.is_cid(who) else engine.traffic.view(pk)
     cfg = None
     if has_key and config:
         try:
             cfg = engine.srv.client_config(pk)
-            cfg.pop("warn_host", None)
-            cfg.pop("name", None)                  # имя клиента ему не показываем (1.22.0)
+            # имя клиента ему не показываем (1.22.0), и адреса сервера в его локальной сети — тоже: это выбор владельца
+            for k in ("warn_host", "name", "local_hosts"):
+                cfg.pop(k, None)
         except Exception:  # noqa: BLE001
             cfg = None
     many = groups.is_cid(who)
@@ -238,7 +241,7 @@ def share_info(token: str, config: bool = True, device: str | None = None) -> di
             "handshake": max((x.get("live") or {}).get("handshake") or 0 for x in cs) or None, "config": cfg,
             # разбивка по выходам — только в панели: на публичной странице она ни к чему
             "traffic": {k: v for k, v in traf.items() if k != "by_out"},
-            "limits": limits.view(lim), "has_config": has_key}
+            "limits": limits.view(lim), "has_config": has_key, "proto": proto(c)}
 
 
 @app.put("/api/clients/{pk:path}")
@@ -441,7 +444,7 @@ def _create(devs: list[dict], title: str | None = None, to: str | None = None) -
     for pk, d in zip(pks, devs):
         got = {}
         if d["proto"] == "socks":
-            # логин и пароль — в ответе (окно клиента SOCKS5 с ними — этап 3.2): адрес, порт, логин, пароль, ссылки
+            # логин и пароль — в ответе (окно берёт их из GET …/config): адрес, порт, логин, пароль, ссылки
             cfg = user_errors(lambda pk=pk: engine.srv.client_config(pk))
             got = {k: cfg.get(k) for k in ("server", "port", "login", "password", "link", "url")}
         out.append({"public_key": pk, **got})
@@ -530,7 +533,7 @@ def device_proto(req, pk):
 
 @app.post("/api/socks-password/{pk:path}")    # не «/users/{pk}/password»: номер пользователя с «/» — :path
 def socks_password(req, pk):
-    """«Новый пароль» пользователя SOCKS5 (этап 2.4, часть 3б2; кнопка — этап 3.2): прежний перестаёт работать сразу —
+    """«Новый пароль» пользователя SOCKS5 (этап 2.4, часть 3б2; кнопка в окне клиента — этап 3.2, часть 5): прежний перестаёт работать сразу —
     программа входа обрывает соединения только его. Тело {"password": …} — свой (С28, часть 4), без него — случайный.
     → {"login", "password"}."""
     key = _pk(pk)
@@ -542,9 +545,33 @@ def socks_password(req, pk):
     return user_errors(lambda: engine.srv.socks_password(key, pw))
 
 
+@app.put("/api/socks-host/{pk:path}")
+def socks_host(req, pk):
+    """«Адрес в ссылке» пользователя SOCKS5 (Р28; этап 3.2, часть 5): {"host"} — какой из адресов сервера в локальной сети стоит в его ссылке,
+    пока в «Принимать подключения» одна «Из локальной сети» (socksbox.local_hosts). Первый (127.0.0.1) — и так: записи нет."""
+    from .. import socksbox
+    key = _pk(pk)
+    body = req.json()
+    if not any(c["public_key"] == key and c.get("proto") == "socks" for c in engine.clients):
+        bad("err.not_found", 404)
+    here = socksbox.local_hosts()
+    with checks.field("host"):
+        host = checks.link_host(body.get("host") if isinstance(body, dict) else None, here)
+
+    def fn(st):
+        m = {**(st.get("lhost") or {}), key: host}
+        if host == here[0]:
+            del m[key]
+        st.pop("lhost", None)
+        if m:
+            st["lhost"] = m
+    store.mutate(fn)
+    return {"ok": True, "host": host}
+
+
 @app.put("/api/socks-login/{pk:path}")
 def socks_login(req, pk):
-    """Свой логин пользователя SOCKS5 (С28; поле в «Управлении» окна клиента — этап 3.2): латиница, цифры, «.», «_», «-», до
+    """Свой логин пользователя SOCKS5 (С28; только через API — в принятом макете окна поля нет): латиница, цифры, «.», «_», «-», до
     32 знаков, у двух — не одинаковый. Соединения с прежним логином обрываются. → {"login", "password"}."""
     key = _pk(pk)
     body = req.json()

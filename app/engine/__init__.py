@@ -82,6 +82,7 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
         self.rt: dict[str, UpRT] = {}
         self.health: dict[str, dict] = {}
         self.clients: list[dict] = []
+        self.socks_seen: dict[str, int] = {}    # пользователь SOCKS5 (ключ) → когда был подключён (_socks_ask_seen; этап 3.2, часть 5)
         self.applied_hash: str | None = None
         self._hold_key: tuple | None = None      # с чем записан файл правил «до панели» (_save_hold)
         self._hold_ok: dict[str, bool] = {}      # контейнер сервера сам ставит эти правила при запуске

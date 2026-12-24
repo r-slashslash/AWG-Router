@@ -186,7 +186,7 @@ class Traffic:
                         self._dirty = True
                     continue
                 live = c.get("live")
-                if not live:
+                if not live or "rx" not in live:        # у пользователя SOCKS5 счётчика нет: его трафик — из таблиц учёта (own=)
                     continue
                 cur = [int(live.get("rx") or 0), int(live.get("tx") or 0)]
                 d = self.data.setdefault(pk, _rec())

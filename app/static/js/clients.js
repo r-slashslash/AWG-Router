@@ -284,14 +284,20 @@ function leaveOk() {
 /** Свой адрес сервера в конфиге клиента (#37): «как у всех» и адреса с вкладки «Сервер».
  *  Выбора нет, пока у сервера один адрес. */
 function hostSelect(id, cur, proto = "awg") {
+  const socks = proto === "socks", ac = ((S.settings || {}).socks || {}).accept || {};
+  if (socks && ac.internet === false && ac.local !== false) return "";       // одна «Из локальной сети»: в ссылке не входящий адрес, а local_hosts
   const H = ((S.hosts || {}).by_proto || {})[proto] || S.hosts || {}, choices = (H.choices || []).filter((h) => h !== H.default);
   if (!choices.length && !cur) return "";
   const opts = [["", t("cl.host_default", { v: H.default || "—" })], ...choices.map((h) => [h, h])];
   if (cur && !opts.some(([v]) => v === cur)) opts.push([cur, cur]);
-  return `<label class="field"><span>${esc(t("cl.host"))}</span>
+  return `<label class="field"><span>${esc(t(socks ? "cl.link_host" : "cl.host"))}</span>
     <select id="${id}" dir="auto">${opts.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
-    ${id === "c-host" ? `<span class="field-warn" id="c-host-warn" hidden>${esc(t("cl.need_config"))}</span>` : ""}</label>`;
+    ${id === "c-host" ? `<span class="field-warn" id="c-host-warn" hidden>${esc(t(socks ? "cl.need_link" : "cl.need_config"))}</span>` : ""}</label>`;
 }
+/** Подключение к прокси по частям — для программ, которые ссылку Telegram не понимают (Р28): [подпись, что копируется, что видно]. Пароль —
+    точками, и на самой странице его нет */
+const socksRows = (cfg) => [["cl.sx_server", cfg.at, cfg.at], ["cl.sx_login", cfg.login, cfg.login], ["cl.sx_pass", cfg.password, "•".repeat(20)],
+  ["cl.sx_url", cfg.url, cfg.url.replace(/^(socks5:\/\/[^:@]*:)[^@]*@/, "$1••••@")]];
 
 /** Растровая картинка, где каждый модуль — целое число физических пикселей (не меньше 3):
  *  SVG с дробным или даже целым размером сканер AmneziaWG на Android читает плохо или не читает.
@@ -483,7 +489,7 @@ function editClient(id, section = null, dev = null, bal = false) {
       sel.disabled = true;
       try {
         const r = await api("PUT", "hosts/" + encodeURIComponent(my.public_key), { host: sel.value });
-        my.host = r.host; changed.host.add(my.public_key); toast(t("cl.host_saved"));
+        my.host = r.host; changed.host.add(my.public_key); toast(t(my.proto === "socks" ? "cl.need_link" : "cl.host_saved"));
         if (shown(my)) { $("#c-host-warn").hidden = false; loadConnect(); }
         refresh();
       } catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); sel.value = my.host || ""; }
@@ -550,6 +556,7 @@ function editClient(id, section = null, dev = null, bal = false) {
     try {
       const cfg = await api("GET", `users/${encodeURIComponent(my.public_key)}/config`);
       if (!shown(my)) return;
+      if (my.proto === "socks") { drawSocks(my, cfg); return; }
       box.innerHTML = `
         ${cfg.warn_host ? `<div class="notice warn">${esc(t("cl.warn_host"))}</div>` : ""}
         <div class="connect">
@@ -565,6 +572,55 @@ function editClient(id, section = null, dev = null, bal = false) {
       if (cfg.link) $("#c-link").onclick = () => copyText(cfg.link);
       $("#c-copy").onclick = () => copyText(cfg.conf);
     } catch (e) { if (shown(my)) box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+  };
+  /* пользователь SOCKS5 (Р28; этап 3.2, часть 5): QR и ссылка для Telegram, то же по частям, «Новый пароль» */
+  const drawSocks = (my, cfg) => {
+    const box = $("#c-conn"), rows = socksRows(cfg);
+    drawLinkHost(my, cfg);
+    box.innerHTML = `
+      ${cfg.warn_host ? `<div class="notice warn">${esc(t("cl.warn_host"))}</div>` : ""}
+      <div class="connect">
+        <div class="qr-box">${qrImage(cfg.link)}</div>
+        <div class="connect-actions">
+          <button class="btn" id="c-link">${esc(t("cl.copy_tg"))}</button>
+          <div class="sx-rows">${rows.map(([k, , show], i) => `<div><span><span class="small muted">${esc(t(k))}</span><bdi class="mono" dir="ltr">${esc(show)}</bdi></span><button type="button" class="btn sm" data-sx="${i}" aria-label="${esc(t("btn.copy"))}: ${esc(t(k))}">${esc(t("btn.copy"))}</button></div>`).join("")}</div>
+          <div class="sx-new"><button type="button" class="btn sm" id="c-pass">${esc(t("cl.sx_new"))}</button></div>
+        </div>
+      </div>`;
+    $("#c-link").onclick = () => copyText(cfg.link);
+    $$("#c-conn [data-sx]").forEach((b) => b.onclick = () => copyText(rows[+b.dataset.sx][1]));
+    $("#c-pass").onclick = async () => {
+      const btn = $("#c-pass");
+      if (!await ask(t("cl.sx_ask"), { from: btn })) return;
+      btn.disabled = true;
+      try {
+        await api("POST", "socks-password/" + encodeURIComponent(my.public_key), {});
+        toast(t("cl.need_link"));
+        if (shown(my)) loadConnect();
+      } catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); btn.disabled = false; }
+    };
+  };
+  /* «Адрес в ссылке»: одна «Из локальной сети» — снаружи порт закрыт, и в ссылке 127.0.0.1 (программы на самом сервере) или адрес сервера в
+     его локальной сети. Сохраняется сразу, как входящий адрес: он на том же месте, и QR-код под ним — уже с новым */
+  const drawLinkHost = (my, cfg) => {
+    const box = $("#c-host-box"), hosts = cfg.local_hosts || [];
+    if (hosts.length < 2) { if ($("#c-lhost")) box.innerHTML = ""; return; }
+    if (!$("#c-lhost")) {
+      box.innerHTML = `<label class="field"><span>${esc(t("cl.link_host"))}</span><select id="c-lhost">${hosts.map((h) => `<option value="${esc(h)}">${esc(h)}</option>`).join("")}</select>
+        <span class="field-warn" id="c-host-warn" hidden>${esc(t("cl.need_link"))}</span></label>`;
+      $("#c-lhost").onchange = async (e) => {
+        const sel = e.target;
+        sel.disabled = true;
+        try {
+          await api("PUT", "socks-host/" + encodeURIComponent(my.public_key), { host: sel.value });
+          changed.host.add(my.public_key); toast(t("cl.need_link"));
+          if (shown(my)) await loadConnect();
+        } catch (err) { if (!(err instanceof AuthError)) toast(err.message, true); if (shown(my)) await loadConnect(); }
+        sel.disabled = false;
+      };
+    }
+    $("#c-lhost").value = cfg.server;
+    $("#c-host-warn").hidden = !changed.host.has(my.public_key);
   };
   /* сервер показанного устройства выключен: конфиг выдаётся и так (его можно отправить заранее), рядом — «Включить» */
   const drawOff = () => {

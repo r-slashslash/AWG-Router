@@ -16,7 +16,7 @@ import copy
 import math
 import re
 
-from . import awgconf, config, cps, dnsaddr, dohttp, domains, groups, limits, lists, notify, protos, shaping, srcaddr, users
+from . import awgconf, config, cps, dnsaddr, dohttp, domains, groups, limits, lists, notify, protos, shaping, socksinput, srcaddr, users
 from .i18n import Msg, MsgError
 from .store import ID_RE, Store, new_id
 from .web import HTTPError
@@ -616,6 +616,14 @@ def client_host(v, choices) -> str:
     if v is None or v == "":
         return ""
     if not isinstance(v, str) or v not in choices:
+        bad("err.bad_value")
+    return v
+
+
+def link_host(v, here=None) -> str:
+    """«Адрес в ссылке» пользователя SOCKS5 при одной «Из локальной сети» (этап 3.2, часть 5; Р28): адрес из локальной сети сервера
+    или 127.0.0.1. here — какие у сервера есть сейчас (API); у копии их не спрашивают: нет такого здесь — действует 127.0.0.1."""
+    if not isinstance(v, str) or "%" in v or not socksinput.is_local(v) or (here is not None and v not in here):
         bad("err.bad_value")
     return v
 
