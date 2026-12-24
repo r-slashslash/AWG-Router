@@ -594,3 +594,8 @@ def killon():
             setp(p, True)
             settle([d for d in T.iv if d.proto == p], E1, 60)
         res(not viol and not odd, f"«+ Add» with «Turn on» ({p}), the panel killed in the middle ×{n}: nothing past, the server and the panel agree", f"past {len(viol)} {tally(viol)[:200]}; {odd}; {dict(seen_)}")
+
+
+def rest6():
+    """Пауза 6 минут: средняя скорость выхода за 5 минут успевает забыть прошлую загрузку."""
+    time.sleep(360)
