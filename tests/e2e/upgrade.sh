@@ -400,7 +400,9 @@ own_check() { # $1 после чего, $2 — порта быть не долж
     w=$(duo_who 3); [ -n "$w" ] && break; [ -n "${2:-}" ] && [ "$i" -ge 8 ] && break; sleep 1
   done
   if [ -n "${2:-}" ]; then
-    [ -z "$w" ] || fail "$1: port $OWNPORT of a version that knows nothing of it still leads to the server: $w"
+    [ -z "$w" ] || { grep -s "dport=$OWNPORT " /proc/net/nf_conntrack; nft list ruleset 2>/dev/null | grep -w "$OWNPORT"; ss -Hlnup 2>/dev/null | grep -w "$OWNPORT"
+      ip netns exec "$(duo_ns 3)" "$CLIW/awg" show e2ed3w | grep -E 'port|endpoint|handshake'; grep "own ports" "$DIR/data/router.log" | tail -2
+      fail "$1: port $OWNPORT of a version that knows nothing of it still leads to the server (try $i): $w"; }
     ok "$1: the own port of the address is closed"; return 0
   fi
   [ -n "$w" ] || { nft list table inet awgr_in 2>&1 | head -20; fail "$1: a client that calls the address's own port doesn't get through"; }

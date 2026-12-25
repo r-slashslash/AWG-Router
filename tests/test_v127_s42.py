@@ -421,7 +421,8 @@ class SettingsTest(ApiTest):
         _, _, uid = self.exits()
         b = backup.make_backup()
         b = b.get("state", b)
-        b["lists"] = []                                     # списки, оставшиеся от других тестов, — не об этом
+        # списки, правила и клиенты, оставшиеся от других тестов, — не об этом
+        b.update(lists=[], routing={"default": "direct", "rules": []}, clients={})
         self.assertEqual(b["settings"][inaddr.KEY], {A2: {"awg": 443}})
         self.put(main=False, ports={"awg": 444})
         new = backup.clean_backup_state(json.loads(json.dumps(b)))
