@@ -9,9 +9,9 @@ In progress (branch `v1.27.0`): plain WireGuard and a SOCKS5 proxy next to Amnez
 settings, speed limits, backups, rules and a **Default** of their own, the same DNS for clients as AmneziaWG, and
 clients in the panel, on their own page and in the bot; a client can have several devices. Exits: SOCKS5 ones on a
 program of the panel's own, ones with a WireGuard config on the kernel's own WireGuard, exits whose server calls in, a
-spare address of an exit's server, and load balancing that keeps clients on their exits. An own port for an additional
-incoming address comes with the next stage. The independent checks of the servers, DNS and the installer (147
-findings, 2026-12-16), of the exits (48, 2026-12-22) and of clients with several devices (38, 2026-12-25), and the
+spare address of an exit's server, and load balancing that keeps clients on their exits. An additional incoming address
+can have its own port or be a server that forwards here. The independent checks of the servers, DNS and the installer
+(147 findings, 2026-12-16), of the exits (48, 2026-12-22) and of clients with several devices (38, 2026-12-25), and the
 narrow checks of their fixes (37 and 7), are worked into the items below. Most important first.
 
 - **Uninstall with "Remove them too" no longer lets clients past the exits.** `awg-router uninstall` took the panel's
@@ -123,7 +123,21 @@ narrow checks of their fixes (37 and 7), are worked into the items below. Most i
   up again every minute, and a new address takes over at once, still without a restart; when the server calls an address
   where nobody answers any more, it goes back to the one given. The client's config then has `ListenPort` and no
   `Endpoint` — the config of a reverse exit on the other panel, or of a router with a public address. The client is an
-  ordinary client for rules, limits and traffic.
+  ordinary client for rules, limits and traffic. When this server has several incoming addresses, **The exit server connects
+  to** in the exit window lists them with the port: the exit's server is given the one picked there, and the panel knocks
+  from the same one.
+- **An own port for an incoming address, and servers that forward here** (#58, tsrman). **Routing → Server addresses** → an
+  additional incoming address: **Port for AmneziaWG**, **Port for WireGuard** (empty — the server's port) and **This is another
+  server (forwarding)**. A client ticked there gets the address with that port in the config, QR code, `vpn://` link, on the
+  personal page and from the bot; the server itself stays on its port. The main address can be added to **Additional incoming
+  addresses** once more, with a port of its own: the clients ticked there use it, the others stay as they were. 443 and 53
+  work next to a website and to DNS on the server: only UDP counts, at that address. A port of another protocol's server, of a
+  reverse exit or of the SOCKS5 server is refused, and the other way round. The server's own firewall needs nothing (a table of
+  the panel's, `inet awgr_in`, leads the port to the server before it), a hosting firewall needs the port open for UDP. A
+  forwarding server is only written into the configs, with its port: the panel neither adds its address to this server nor
+  opens anything, and the window says where that server must forward to. A port that couldn't be opened is in red on the
+  address's card and in its window, in the journal and in Telegram once. The block shows the addresses of every protocol now, not
+  only AmneziaWG's. Own ports are this server's: a backup doesn't carry them. After a rollback to 1.26.0 nobody leads them.
 - **An exit stops or comes back — open connections don't go silent.** When an AmneziaWG or WireGuard exit stopped
   answering, its fallback (another exit or Direct) took its clients over, but connections already open kept the address
   of the old way and hung until the app gave up: a call, another VPN inside, a download — minutes. The same when the
@@ -147,6 +161,14 @@ narrow checks of their fixes (37 and 7), are worked into the items below. Most i
   from the system" even when the panel had never added it. An internal incoming address was checked through the internet
   and called "not on the server", though clients of that network connected to it; now it is "present on the server". An
   address moved from incoming to outgoing is checked from the start.
+- **The server answers from the address that was called.** On the host without the AmneziaWG kernel module, `amneziawg-go`
+  answers from the server's main address whatever address the packet came to, so a client behind a router (almost any phone or
+  home) never connected to an additional incoming address, though the panel called it working. Its packets are now led to the
+  main address, and the answers go back from the one that was called. The same for reverse exits, in both modes. Servers with a
+  second provider and clients of the internal network aren't touched.
+- **An address where another server answers is never put on this one.** An additional incoming IP that isn't in the system used
+  to be added at once; when it was a live server that forwards here, everybody behind it was cut off for about six seconds, and
+  again every 15 minutes. The panel now asks the address first (two pings) and says "another server answers at it".
 - **Container mode: the panel's rules move into a router container of their own.** Everything that decides where
   clients' traffic goes — the panel's rules, the exits' tunnels, DNS on the server, the domain rule handler, speed
   limits and traffic counting — no longer runs inside the AmneziaWG container but in the router container
@@ -565,6 +587,8 @@ narrow checks of their fixes (37 and 7), are worked into the items below. Most i
   is on (until now the bot could add AmneziaWG clients only). The card says when the client's server is switched off, and
   where the server connects to by itself. A button of an earlier message about a client that has become a device of another
   one changes nothing. A WireGuard client is told to scan the code in the WireGuard app, on the personal page too.
+- amneziawg-go v3.1.20261116 → v3.1.20261221 (#78): the only new thing in it, relay path, isn't used by the panel; the speed is
+  the same.
 - lego (the program that gets the HTTPS certificate) 5.7.0 → 5.10.3, Docker Compose 5.6.1 → 5.8.1 and buildx 0.38.1 →
   0.39.1 (#69, #78): fixes in lego (retries, the files of the webroot method) and new DNS providers, no security fixes;
   the flags and the Cloudflare token the panel passes are the same, and the key stays EC256 (lego's own default is now

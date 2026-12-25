@@ -3808,6 +3808,9 @@ Object.assign(I18N.ru, {
   "srv.out_host": "Исходящий адрес сервера",
   "srv.out_extra": "Дополнительные исходящие адреса",
   "srv.out_extra_hint": "В облаке (AWS и т. п.) — внутренний адрес.",
+  // свои порты адреса и пересылка (этап 4)
+  "ra.relay": "Это другой сервер (пересылка)", "ra.relay_pill": "пересылка", "ra.relay_hint": "Пересылать на {to}", "ra.port_of": "Порт для {proto}", "ra.port_line": "{proto} — порт {port}", "ra.port_only": "порт {port}", "ra.port_down": "Порт {port} не открыт: {error}",
+  "addr.st_relay": "{ip} — пересылка", "ex.call_at": "Выходной сервер подключается к",
   "ra.title": "Адреса сервера",
   "ra.in": "Входящие", "ra.out": "Исходящие",
   "ra.main": "основной", "ra.domain": "домен",
@@ -3892,6 +3895,9 @@ Object.assign(I18N.en, {
   "srv.out_host": "Server outgoing address",
   "srv.out_extra": "Additional outgoing addresses",
   "srv.out_extra_hint": "In a cloud (AWS and the like) — the internal address.",
+  // свои порты адреса и пересылка (этап 4)
+  "ra.relay": "This is another server (forwarding)", "ra.relay_pill": "forwarding", "ra.relay_hint": "Forward to {to}", "ra.port_of": "Port for {proto}", "ra.port_line": "{proto} — port {port}", "ra.port_only": "port {port}", "ra.port_down": "Port {port} isn't open: {error}",
+  "addr.st_relay": "{ip} — forwarding", "ex.call_at": "The exit server connects to",
   "ra.title": "Server addresses",
   "ra.in": "Incoming", "ra.out": "Outgoing",
   "ra.main": "main", "ra.domain": "domain",
@@ -3976,6 +3982,9 @@ Object.assign(I18N.zh, {
   "srv.out_host": "服务器出站地址",
   "srv.out_extra": "附加出站地址",
   "srv.out_extra_hint": "在云中（AWS 等）——填写内部地址。",
+  // свои порты адреса и пересылка (этап 4)
+  "ra.relay": "这是另一台服务器（转发）", "ra.relay_pill": "转发", "ra.relay_hint": "转发到 {to}", "ra.port_of": "{proto} 端口", "ra.port_line": "{proto} — 端口 {port}", "ra.port_only": "端口 {port}", "ra.port_down": "端口 {port} 未打开：{error}",
+  "addr.st_relay": "{ip} — 转发", "ex.call_at": "出口服务器连接到",
   "ra.title": "服务器地址",
   "ra.in": "入站", "ra.out": "出站",
   "ra.main": "主", "ra.domain": "域名",
@@ -4060,6 +4069,9 @@ Object.assign(I18N.fa, {
   "srv.out_host": "آدرس خروجی سرور",
   "srv.out_extra": "آدرس‌های خروجی اضافه",
   "srv.out_extra_hint": "در ابر (AWS و مانند آن) — آدرس داخلی.",
+  // свои порты адреса и пересылка (этап 4)
+  "ra.relay": "این سرور دیگری است (فوروارد)", "ra.relay_pill": "فوروارد", "ra.relay_hint": "فوروارد به {to}", "ra.port_of": "درگاه {proto}", "ra.port_line": "{proto} — درگاه {port}", "ra.port_only": "درگاه {port}", "ra.port_down": "درگاه {port} باز نیست: {error}",
+  "addr.st_relay": "{ip} — فوروارد", "ex.call_at": "سرور خروجی وصل می‌شود به",
   "ra.title": "آدرس‌های سرور",
   "ra.in": "ورودی", "ra.out": "خروجی",
   "ra.main": "اصلی", "ra.domain": "دامنه",

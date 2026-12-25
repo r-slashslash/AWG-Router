@@ -239,6 +239,8 @@ def own_ports(check, eng, passes, site_ns: str, site_gw: str, again=None) -> Non
         passes(1)
         check("обратный выход: сервер звонит на второй адрес — выход работает", up1 and b.other() == 0 and (eng.health.get("uin") or {}).get("state") == "up",
               (up1, b.other(), eng.health.get("uin"), sorted(inaddr.standing())))
+        # по таблице, а не только по связи: сервер выхода звонит и сам, и без этого правила связь иногда успевала вернуться
+        check("обратный выход: стучаться к серверу — с того адреса, на который он звонит", (main, 51977, A2) in inaddr.called(inaddr.listing()), inaddr.listing()[-900:])
         time.sleep(3)
         z, t0 = b.handshake(), time.time()
         eng._stop_up("uin")                             # как после перезагрузки: туннель новый, записей соединений нет

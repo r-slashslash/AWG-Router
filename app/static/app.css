@@ -694,6 +694,8 @@ bdi.mono { white-space: nowrap; }
 .addr-row input { width: 18px; height: 18px; flex: none; }
 .addr-row > span { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; overflow-wrap: anywhere; }   /* flex-start: строки у начала строки, и в fa — справа */
 .addr-now { display: block; }
+.addr-port { white-space: nowrap; }
+.addr-head b.mono { align-self: flex-start; }                       /* адрес — слева направо, но у начала строки: в fa — справа */
 .addr-sts { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
 .addr-sts:empty { display: none; }
 .addr-st { font-weight: 400; line-height: 1.4; overflow-wrap: anywhere; }

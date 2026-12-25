@@ -561,8 +561,9 @@ class ServerManager:
             checks.bad("err.bad_value")
         with checks.field("relay"):
             away = checks.flag(relay)
-            if away and (host in [self.client_host(st, None, p) for p in protos.PROTOS] or self._addr_here(host)):
-                checks.bad("err.bad_value")                 # он и так на этом сервере: окно галочки не показывает
+            if away and not inaddr.relay(st, host) and (host in [self.client_host(st, None, p) for p in protos.PROTOS] or self._addr_here(host)):
+                # он и так на этом сервере: окно галочки не показывает. Уже отмеченный остаётся: «Входящим адресом сервера» выбирают и пересыльщика
+                checks.bad("err.bad_value")
         srv = {p: self.server_port(p) for p in protos.CONFIGS}
         for p in mine:
             v = ports.get(p)

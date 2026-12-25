@@ -472,7 +472,7 @@ class DirectTest(unittest.TestCase):
         self.assertIn("основной адрес", html[2])
 
     def test_main_marks_in_the_address_block(self):
-        s = {**state(addrs={**MAINS, "uses": {}}), "hosts": {"default": SYS, "choices": []}}
+        s = {**state(addrs={**MAINS, "uses": {}}), "hosts": {"default": SYS, "choices": [SYS], "by_proto": {p: {"default": SYS, "choices": [SYS], "extra": []} for p in ALL}}}
         self.assertEqual(re.findall(r'pill">([^<]+)<', node("return serverAddrsHtml();", s))[1:], ["основной — SOCKS5", "основной — AmneziaWG", "основной — WireGuard"])
         s["addrs"]["mains"] = dict.fromkeys(ALL, A1)
         self.assertEqual(re.findall(r'pill">([^<]+)<', node("return serverAddrsHtml();", s))[1:], ["основной"])

@@ -681,6 +681,16 @@ class SyncTest(Pass, unittest.TestCase):
         self.e._net_now = None
         self.assertEqual(self.go(), set())                                  # адрес один — вести некуда
 
+    def test_the_routers_link_is_named_as_the_internet(self):
+        """Режим контейнера: связь маршрутизатора в его сети — тоже eth0. Второй адрес на eth0 хоста от этого не «интерфейс клиентов»; на хосте — да."""
+        self.engine(state(ups=[up("u1", 1, rev(E), call=A2)]), "router")
+        self.t.iface = "eth0"
+        self.assertEqual(self.go(), {self.N("exit", "!" + A1, E, E)})
+        self.assertIn(f"snat ip to {A2} ", self.nft.table)
+        self.engine(state(ups=[up("u1", 1, rev(E))]), go="kernel")
+        self.host[A2]["dev"] = "awg0"
+        self.assertEqual(self.go(), set())
+
     def test_facts_from_the_address_thread(self):
         self.engine(state(ups=[up("u1", 1, rev(E))]), "router")
         self.e._net_now = (self.wan, self.host, time.time())
@@ -1191,11 +1201,12 @@ class Real(Pass, unittest.TestCase):
 
     def test_knock_of_a_reverse_exit(self):
         """Туннель после перезагрузки стучится к серверу выхода сам: тот за NAT ждёт пакет с адреса, на который звонил."""
-        for call, want in ((None, None), (A2, b"knock")):
-            with self.subTest(call=call):
-                self.start(state(ups=[up("u1", 1, rev(E), **({"call": call} if call else {}))]), "router")
+        # без записи — «Адрес в конфигах»: окно выхода называет его первым (часть 3)
+        for i, (call, main, want) in enumerate(((None, A1, None), (A2, A1, b"knock"), (None, A2, b"knock"), (A1, A2, None))):
+            with self.subTest(call=call, main=main):
+                self.start(state(ups=[up("u1", 1, rev(E), **({"call": call} if call else {}))], client_host=main), "router")
                 self.sync()
-                b = self.sock(A2, E, listen=40000 + (call is None))
+                b = self.sock(A2, E, listen=40000 + i)
                 k = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 k.bind(("0.0.0.0", E))
                 k.sendto(b"knock", b.getsockname() if b.getsockname()[0] != "0.0.0.0" else (CL, b.getsockname()[1]))

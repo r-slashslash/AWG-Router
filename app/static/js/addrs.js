@@ -138,8 +138,10 @@ function addrStatusHtml(kind) {
   const A = S.addrs || {};
   const lines = [];
   if (kind === "in") {
-    // только дополнительные: IP — есть ли он на сервере (адрес и исходящий — его проверка), домен и IPv6 — как есть
+    // только дополнительные: IP — есть ли он на сервере (адрес и исходящий — его проверка), домен и IPv6 — как есть; «это другой сервер»
+    // панель не ставит и не проверяет (этап 4, Р36)
     for (const h of (SRV && srvView().extra_hosts) || []) {
+      if (inRec(h).relay) { lines.push(`<div class="small addr-st muted">• ${th("addr.st_relay", { ip: `<bdi dir="ltr">${esc(h)}</bdi>` })}</div>`); continue; }
       const x = (A.in || []).find((o) => o.ip === h) || (A.out || []).find((o) => o.ip === h);
       if (x) { lines.push(addrLine(x, false)); continue; }
       const ip = `<bdi dir="ltr">${esc(h)}</bdi>`;
@@ -214,19 +216,61 @@ function addrConfirmText(c) {
 
 /* ================================================================ «Маршрутизация» → «Адреса сервера» */
 function addrCount(n) { return n ? t("ra.in_count", { n }) : t("ra.in_nobody"); }
+/* Свои порты дополнительных входящих адресов и «это другой сервер» (этап 4, Р31–Р38): S.hosts.ports — {адрес: {awg, wg, relay, err}};
+   нет записи — порты сервера */
+const inRec = (h) => ((S.hosts || {}).ports || {})[h] || {};
+const inOf = (p) => ((S.hosts || {}).by_proto || {})[p] || {};
+/** адрес в конфиге клиента протокола p, которому его выбрали: со своим портом — вместе с ним */
+const withPort = (h, p) => (inRec(h)[p] ? hostPort(h, inRec(h)[p]) : h);
+/** Входящие адреса включённых протоколов: [{host, main, ps — чьи}], основные первыми. Дополнительным бывает и тот же IP, что основной, — со
+    своим портом (Р33): у его клиентов адрес выбран (c.host), у клиентов основного — нет. Адрес панели, если он не тот же, — тоже среди них */
+function inEnds() {
+  const out = [];
+  const put = (host, main, p) => {
+    if (!host) return;
+    const x = out.find((e) => e.host === host && e.main === main);
+    if (x) x.ps.push(p); else out.push({ host, main, ps: [p] });
+  };
+  shownProtos().forEach((p) => put(inOf(p).default, true, p));
+  shownProtos().forEach((p) => new Set([...(inOf(p).choices || []).filter((h) => h !== inOf(p).default), ...(inOf(p).extra || [])]).forEach((h) => put(h, false, p)));
+  return out;
+}
+/** выбранный клиенту адрес; null — основной (и когда выбрали его же, а второй карточки у него нет) */
+function ownEnd(c) {
+  const H = inOf(c.proto || "awg");
+  return c.host && (c.host !== H.default || (H.extra || []).includes(c.host)) ? c.host : null;
+}
+const endHas = (e, c) => e.ps.includes(c.proto || "awg") && ownEnd(c) === (e.main ? null : e.host);
+/** куда пересылать с другого сервера: основной адрес протокола; если «другой сервер» он сам — адрес этого сервера */
+function homeOf(p) {
+  const sys = (S.addrs || {}).system || {}, h = inOf(p).default;
+  return h && !inRec(h).relay ? h : sys.seen || sys.ip || "";
+}
+/** почему порт не открыт; «Порт 443 уже занят …» говорит всё само */
+function portDown(h, p) {
+  const x = inRec(h).err[p];
+  return x.$t === "srv.port_busy" ? tm(x) : t("ra.port_down", { port: inRec(h)[p], error: tm(x) });
+}
 function serverAddrsHtml() {
   const A = S.addrs || {};
   if (!S.hosts) return "";
-  const main = S.hosts.default || "";
-  const ins = [main, ...(S.hosts.choices || []).filter((h) => h !== main)].filter(Boolean);
+  const ends = inEnds(), mains = ends.filter((e) => e.main).length, many = shownProtos().length > 1;
   const chev = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" class="chev"><path d="M9 6l6 6-6 6"/></svg>`;
-  const inCards = ins.map((h) => {
-    const who = S.clients.filter((c) => (c.host || main) === h), n = new Set(who.map((c) => c.client || c.public_key)).size;   // адрес — у устройства, счёт — по людям
-    const names = h === main ? "" : who.map((c) => c.name || c.ip).slice(0, 4).join(sep("list")) + (who.length > 4 ? " " + t("ra.more", { n: who.length - 4 }) : "");
+  const inCards = ends.map((e) => {
+    const h = e.host, R = inRec(h);
+    const who = S.clients.filter((c) => endHas(e, c)), n = new Set(who.map((c) => c.client || c.public_key)).size;   // адрес — у устройства, счёт — по людям
+    const names = e.main ? "" : who.map((c) => c.name || c.ip).slice(0, 4).join(sep("list")) + (who.length > 4 ? " " + t("ra.more", { n: who.length - 4 }) : "");
     const dom = !/^[\d.]+$/.test(h) && !h.includes(":");
-    return `<button type="button" class="panel addr-card" data-addr-in="${esc(h)}">
-      <span class="addr-main"><span><b dir="ltr" class="mono">${esc(h)}</b>${h === main ? ` <span class="pill">${esc(t("ra.main"))}</span>` : ""}${dom ? ` <span class="pill">${esc(t("ra.domain"))}</span>` : ""}</span>
-        <span class="small muted">${esc(names ? t("ra.in_with", { count: addrCount(n), names }) : addrCount(n))}</span></span>${chev}</button>`;
+    const pills = [e.main ? (mains > 1 ? t("ref.of_proto", { what: t("ra.main"), proto: protoNames(e.ps) }) : t("ra.main")) : "",
+      R.relay ? t("ra.relay_pill") : dom ? t("ra.domain") : ""].filter(Boolean).map((x) => ` <span class="pill">${esc(x)}</span>`).join("");
+    // порты — только свои (Р34): порт сервера виден на «Сервере»
+    const ps = e.main ? [] : e.ps.filter((p) => R[p]), errs = ps.filter((p) => (R.err || {})[p]);
+    const ports = ps.map((p) => `<span class="addr-port">${esc(many ? t("ra.port_line", { proto: PROTO_TITLE[p], port: R[p] }) : t("ra.port_only", { port: R[p] }))}</span>`).join(" · ");
+    return `<button type="button" class="panel addr-card ${errs.length ? "down" : ""}" data-addr-in="${esc(h)}" data-main="${e.main ? 1 : ""}">
+      <span class="addr-main"><span><b dir="ltr" class="mono">${esc(h)}</b>${pills}</span>
+        ${errs.map((p) => `<span class="small bad-text"><span class="dot bad"></span>${esc(portDown(h, p))}</span>`).join("")}
+        <span class="small muted">${esc(names ? t("ra.in_with", { count: addrCount(n), names }) : addrCount(n))}</span>
+        ${ports ? `<span class="small muted">${ports}</span>` : ""}</span>${chev}</button>`;
   }).join("");
   const outs = [{ ip: (A.system || {}).ip || "", key: "system", state: "ok", seen: (A.system || {}).seen, cc: (A.system || {}).cc },
     ...(A.out || []).filter((x) => x.state !== "bad").map((x) => ({ ...x, key: x.ip }))];
@@ -263,37 +307,64 @@ function drawServerAddrs() {
   if (fresh && fresh.outerHTML !== el.outerHTML) { el.replaceWith(fresh); bindServerAddrs(); }
 }
 function bindServerAddrs() {
-  $$("[data-addr-in]").forEach((b) => b.onclick = () => openAddrIn(b.dataset.addrIn));
+  $$("[data-addr-in]").forEach((b) => b.onclick = () => openAddrIn(b.dataset.addrIn, !!b.dataset.main));
   $$("[data-addr-out]").forEach((b) => b.onclick = () => openAddrOut(b.dataset.addrOut));
 }
-/** окно входящего адреса: галочка — клиент подключается к нему (адрес в его конфиге), снятая — к основному */
-function openAddrIn(h) {
-  const main = S.hosts.default || "";
-  const isMain = h === main;
-  const rows = S.clients.map((c) => {
-    const cur = c.host || main, on = cur === h;
-    return `<label class="check addr-row" data-q="${esc(((c.name || "") + " " + (c.ip || "")).toLowerCase())}"><input type="checkbox" data-pk="${esc(c.public_key)}" ${on ? "checked" : ""} ${isMain && on ? "disabled" : ""}>
-      <span><bdi>${esc(c.name || c.ip)}</bdi> <span class="muted small" dir="ltr">${esc(c.ip || "")}</span>${on ? "" : `<span class="small muted addr-now">${th("ra.now", { addr: `<bdi dir="ltr">${esc(cur)}</bdi>` })}</span>`}</span></label>`;
+/** окно входящего адреса: галочка — клиент подключается к нему (адрес в его конфиге), снятая — к основному. У дополнительного — свои порты и
+    «это другой сервер»; main — карточка основного (дополнительным бывает тот же IP) */
+function openAddrIn(h, main) {
+  const e = inEnds().find((x) => x.host === h && x.main === main);
+  if (!e) return;                                                     // адрес убрали, пока смотрели
+  const R = inRec(h), many = shownProtos().length > 1, listed = (p) => (inOf(p).extra || []).includes(h);
+  const extra = main ? [] : e.ps.filter(listed), vpn = extra.filter((p) => p !== "socks");
+  // «другой сервер» — кроме адреса, который и так стоит на этом сам, не панелью (Р32; то же проверяет ServerManager.in_ports)
+  const st = [...((S.addrs || {}).in || []), ...((S.addrs || {}).out || [])].find((o) => o.ip === h) || {};
+  const here = PROTO_ALL.some((p) => inOf(p).default === h) || (st.state === "ok" && !st.ours);
+  const rows = S.clients.filter((c) => e.ps.includes(c.proto || "awg")).map((c) => {
+    const p = c.proto || "awg", on = endHas(e, c), cur = c.host ? withPort(c.host, p) : inOf(p).default;
+    return `<label class="check addr-row" data-q="${esc(((c.name || "") + " " + (c.ip || "")).toLowerCase())}"><input type="checkbox" data-pk="${esc(c.public_key)}" ${on ? "checked" : ""} ${main && on ? "disabled" : ""}>
+      <span><span><bdi>${esc(c.name || c.ip)}</bdi>${many ? " " + protoTag(p) : ""} <span class="muted small" dir="ltr">${esc(c.ip || "")}</span></span>${on ? "" : `<span class="small muted addr-now">${th("ra.now", { addr: `<bdi dir="ltr">${esc(cur || "—")}</bdi>` })}</span>`}</span></label>`;
   }).join("");
   const s = inState(h);
+  const port = (p) => `<label class="field"><span>${esc(many ? t("ra.port_of", { proto: PROTO_TITLE[p] }) : t("srv.port"))}</span>
+      <input type="text" data-field="ports.${p}" data-port="${p}" dir="ltr" inputmode="numeric" maxlength="5" autocomplete="off" placeholder="${esc(inOf(p).port || "")}" value="${esc(R[p] || "")}">
+      ${(R.err || {})[p] ? `<span class="small bad-text">${esc(portDown(h, p))}</span>` : ""}
+      ${homeOf(p) && inOf(p).port ? `<span class="hint" data-relay-to ${R.relay ? "" : "hidden"}>${th("ra.relay_hint", { to: `<bdi dir="ltr" class="mono">${esc(hostPort(homeOf(p), inOf(p).port))}</bdi>` })}</span>` : ""}</label>`;
   const body = `<div class="addr-head"><b dir="ltr" class="mono">${esc(h)}</b>
-      <div class="small ${s.cls}">${s.dot ? `<span class="dot ${s.dot}"></span>` : ""}${esc(t(s.key, { error: s.error ? tm(s.error) : "—" }))}</div></div>
+      <div class="small ${s.cls}" id="ra-state" ${R.relay ? "hidden" : ""}>${s.dot ? `<span class="dot ${s.dot}"></span>` : ""}${esc(t(s.key, { error: s.error ? tm(s.error) : "—" }))}</div></div>
+    ${extra.length && (R.relay || !here) ? `<div class="field"><label class="check"><input type="checkbox" data-field="relay" id="ra-relay" ${R.relay ? "checked" : ""}><span>${esc(t("ra.relay"))}</span></label></div>` : ""}
+    ${vpn.length ? `<div class="${vpn.length > 1 ? "row2" : ""}">${vpn.map(port).join("")}</div>` : ""}
     <label class="field"><span>${esc(t("ra.find"))}</span><input type="search" id="ra-q" placeholder="${esc(t("ra.find_ph"))}"></label>
     <div id="ra-rows">${rows || `<p class="muted small">${esc(t("cl.empty"))}</p>`}</div>`;
   openModal(t("ra.in_title"), body, `<button class="btn ghost" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="ra-ok">${esc(t("btn.save"))}</button>`);
-  $("#ra-q").oninput = (e) => {
-    const q = e.target.value.trim().toLowerCase();
+  if ($("#ra-relay")) $("#ra-relay").onchange = () => {
+    const away = $("#ra-relay").checked;
+    $$("[data-relay-to]").forEach((x) => { x.hidden = !away; });
+    $("#ra-state").hidden = away;
+  };
+  $$("[data-port]").forEach((x) => { x.oninput = () => { x.value = x.value.replace(/\D/g, ""); }; });
+  $("#ra-q").oninput = (ev) => {
+    const q = ev.target.value.trim().toLowerCase();
     $$("#ra-rows [data-q]").forEach((r) => { r.hidden = q && !r.dataset.q.includes(q); });
   };
   $("#ra-ok").onclick = async () => {
-    const clients = $$("#ra-rows input[data-pk]").filter((i) => i.checked).map((i) => i.dataset.pk);
+    // клиенты, которых в окне нет, а адрес им выбран: выключенного протокола и того, у кого этот адрес — на другой карточке. Кого в запросе нет, с
+    // того адрес снимается
+    const kept = S.clients.filter((c) => !e.ps.includes(c.proto || "awg") && ownEnd(c) === h).map((c) => c.public_key);
+    const req = { host: h, main, clients: [...$$("#ra-rows input[data-pk]").filter((i) => i.checked).map((i) => i.dataset.pk), ...kept] };
+    if (vpn.length) {
+      // порт выключенного протокола в окне не виден — вернуть его как был: чего в запросе нет, того у адреса больше нет
+      req.ports = Object.fromEntries(PROTO_ALL.filter((p) => R[p]).map((p) => [p, R[p]]));
+      $$("[data-port]").forEach((x) => { req.ports[x.dataset.port] = x.value.trim(); });
+    }
+    if ($("#ra-relay")) req.relay = $("#ra-relay").checked;
     $("#ra-ok").disabled = true;
     try {
-      await api("PUT", "addr-in", { host: h, clients });
+      await api("PUT", "addr-in", req);
       closeModal();
       toast(t("toast.settings_saved"));
       refresh();
-    } catch (e) { toast(e.message, true); $("#ra-ok").disabled = false; }
+    } catch (x) { toast(x.message, true); markField(x, $("#modal")); $("#ra-ok").disabled = false; }
   };
 }
 /** окно исходящего адреса: «Напрямую» у каждого свой адрес; выход через другой сервер — один адрес на выход */

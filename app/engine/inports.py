@@ -118,8 +118,10 @@ class InPortsMixin:
                 errs[h, p] = Msg("srv.port_busy", port=n)       # порт сервера сменили мимо панели (копия, reconfigure): сервер важнее
                 continue
             want.add(inaddr.Entry(p, h if self._in_named(h, host) else inaddr.ANY, n, s["port"], s["ip"] or "-"))
-        others = [ip for ip, x in host.items() if ip != main and (x.get("dev") == dev or not srcaddr.private(ip))
-                  and x.get("dev") not in system.client_ifaces(t)]
+        # интерфейсы клиентов — только в режиме хоста: у маршрутизатора это его связь в своей сети, и зовут её часто так же, как интернет хоста
+        # (eth0 или eth1 — как придётся): второй адрес пропадал, и сервер обратного выхода дозвониться на него не мог
+        ours = system.client_ifaces(t) if t.kind == "host" else ()
+        others = [ip for ip, x in host.items() if ip != main and (x.get("dev") == dev or not srcaddr.private(ip)) and x.get("dev") not in ours]
         if others:
             want |= {inaddr.Entry(inaddr.GO, "!" + main, s["port"], s["port"]) for s in servers.values() if s and s["go"]}
             want |= {inaddr.Entry(inaddr.EXIT, "!" + main, n, n) for n in rev}
@@ -131,7 +133,7 @@ class InPortsMixin:
             now = inaddr.listing()
             was = inaddr.parse(now)
             want |= {e for e in was if e.who in held}
-            text = inaddr.table(want, dev, main, system.client_ifaces(t) if t.kind == "host" else (), calls)
+            text = inaddr.table(want, dev, main, ours, calls)
             if (text, now) != getattr(self, "_in_put", None):
                 inaddr.put(text)
                 self._in_put = (text, inaddr.listing())
@@ -154,10 +156,10 @@ class InPortsMixin:
         u = next((u for u in st["upstreams"] if u["id"] == uid), {})
         return bool(u.get("enabled", True)) and (uid in self.rt or uid not in self._up_fail)
 
-    @staticmethod
-    def _called_at(st: dict, uid: str) -> str | None:
-        """Выбранный адрес, на который звонит сервер обратного выхода (IPv4); None — основной или домен."""
-        return srcaddr.ipv4(next((u.get("call") for u in st["upstreams"] if u["id"] == uid), None))
+    def _called_at(self, st: dict, uid: str) -> str | None:
+        """Адрес, на который звонит сервер обратного выхода (IPv4): выбранный в окне выхода, без записи — «Адрес в конфигах» (он и назван там
+        первым: api.exits._call). None — домен."""
+        return srcaddr.ipv4(next((u.get("call") for u in st["upstreams"] if u["id"] == uid), None) or self.srv.client_host(st))
 
     def _in_named(self, h: str, host: dict) -> bool:
         """Правило — на сам адрес; иначе — на любой адрес этого сервера: домен, внешний адрес облака (в системе у сервера другой) и адрес, который

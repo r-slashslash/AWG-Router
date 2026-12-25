@@ -240,6 +240,7 @@ async function editUpstream(id) {
       <span class="hint" id="u-conf-h"></span>
     </label>
     <div class="field" id="u-filef"><span><label class="btn sm" for="u-file">${esc(t("ex.file"))}</label></span><input type="file" id="u-file" accept=".conf,.txt,.vpn" hidden></div>
+    <label class="field" id="u-callf" hidden><span>${esc(t("ex.call_at"))}</span><select data-field="call" id="u-call"></select></label>
     <fieldset class="subbox" id="u-route">
       <legend>${esc(t("ex.route_title"))}</legend>
       <label class="field"><span>${esc(t("ex.route_sites"))}</span>
@@ -301,7 +302,18 @@ async function editUpstream(id) {
   // обратный выход (ListenPort без Endpoint): его сервер звонит сам — ни запасного адреса, ни адреса подключения у него нет (Щ4.01)
   const reverse = () => kind !== "socks5" && (u && u.listen_port && ta.value.trim() === conf.trim()
     || /^\s*ListenPort\s*=\s*\d/im.test(ta.value) && !/^\s*Endpoint\s*=/im.test(ta.value));
+  // …зато у этого сервера адресов бывает несколько: на какой из них ему звонить — сразу с портом (Р37); панель стучится к нему с этого же
+  const callAt = () => {
+    const port = (/^\s*ListenPort\s*=\s*(\d+)/im.exec(ta.value) || [])[1], main = homeOf("awg"), sel = $("#u-call");
+    const hosts = [...new Set(inEnds().map((e) => e.host))].filter((h) => h !== main && !inRec(h).relay);
+    const cur = sel.options.length ? sel.value : (u && u.call) || "";
+    if (cur && !hosts.includes(cur)) hosts.push(cur);
+    $("#u-callf").hidden = !(reverse() && port && main && hosts.length);
+    if ($("#u-callf").hidden) return;
+    sel.innerHTML = [["", main], ...hosts.map((h) => [h, h])].map(([v, h]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(hostPort(h, port))}</option>`).join("");
+  };
   const inside = () => {
+    callAt();
     $("#u-sparef").hidden = kind === "socks5" || reverse();     // у SOCKS5 запасного адреса тоже нет
     if (!$("#u-inside")) return;
     $("#u-bindf").hidden = reverse();
@@ -363,6 +375,7 @@ async function editUpstream(id) {
     if (!u || c !== conf.trim()) body.config = c;
     if (kind === "socks5") body.quic = $("#u-quic").checked;
     if ($("#u-bind")) body.bind = $("#u-bindf").hidden ? "" : $("#u-bind").value;          // «Подключаться с адреса» (1.25.0)
+    if (!$("#u-callf").hidden) body.call = $("#u-call").value;
     if (routeTouched || !u) {
       const ticked = $$("#u-route [data-rl]").filter((x) => x.checked).map((x) => x.dataset.rl);
       const def = $("#u-rdef") ? $("#u-rdef").checked : picked($("#u-rdefs"));

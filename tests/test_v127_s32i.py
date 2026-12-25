@@ -245,7 +245,7 @@ class NoObviousWordsTest(unittest.TestCase):
         self.assertEqual(got, [True, False, "Клиенту понадобится новый конфиг.", ["Настройки сохранены"]])
 
     def test_the_incoming_address_window(self):
-        got = page(TEXT + '''openAddrIn("203.0.113.5"); const m = $("#modal"), box = $("#ra-rows input[data-pk]"); box.checked = !box.checked; box.fire("change");
+        got = page(TEXT + '''openAddrIn("203.0.113.5", true); const m = $("#modal"), box = $("#ra-rows input[data-pk]"); box.checked = !box.checked; box.fire("change");
           const out = [text(m), $$(".field-warn", m).length]; await press("#ra-ok"); return [...out, TOASTS(), LOG];''', ivan(), srv='return { moved: ["Иван"] };', tab="routing")
         self.assertNotRegex(got[0], "нов|галочк|вернётся")
         self.assertEqual((got[1], got[2], got[3][0][:2]), (0, ["Настройки сохранены"], ["PUT", "addr-in"]))
