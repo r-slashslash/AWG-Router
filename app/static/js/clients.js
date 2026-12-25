@@ -286,9 +286,9 @@ function leaveOk() {
 function hostSelect(id, cur, proto = "awg") {
   const socks = proto === "socks", ac = ((S.settings || {}).socks || {}).accept || {};
   if (socks && ac.internet === false && ac.local !== false) return "";       // одна «Из локальной сети»: в ссылке не входящий адрес, а local_hosts
-  const H = ((S.hosts || {}).by_proto || {})[proto] || S.hosts || {}, choices = (H.choices || []).filter((h) => h !== H.default);
+  const H = ((S.hosts || {}).by_proto || {})[proto] || S.hosts || {}, choices = (H.choices || []).filter((h) => h !== H.default || (H.extra || []).includes(h) && inRec(h)[proto]);
   if (!choices.length && !cur) return "";
-  const opts = [["", t("cl.host_default", { v: H.default || "—" })], ...choices.map((h) => [h, h])];
+  const opts = [["", t("cl.host_default", { v: H.default || "—" })], ...choices.map((h) => [h, withPort(h, proto)])];
   if (cur && !opts.some(([v]) => v === cur)) opts.push([cur, cur]);
   return `<label class="field"><span>${esc(t(socks ? "cl.link_host" : "cl.host"))}</span>
     <select id="${id}" dir="auto">${opts.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>`;

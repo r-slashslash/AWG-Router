@@ -291,8 +291,10 @@ def b_hs(eng, ns="c"):
 def knock(eng):
     # обратный выход: B звонил на второй адрес и молчит (ходит одно продление раз в 25 с); туннель A начат заново и сам стучится к B.
     # B за NAT пускает только ответы с адреса, куда звонил. Записи соединений на месте (перезапуск панели) или стёрты (перезагрузка)
-    for text, name in (("", "today"), (T(eng, exits=(E,)), "the table")):
-        for boot in (False, True):
+    snat = f"table inet t_snat {{\n chain p {{\n  type nat hook postrouting priority 95;\n  oifname \"wan1\" ip saddr {A1} udp sport {E} counter snat ip to {A2}\n }}\n}}\n"
+    for text, name, boots in (("", "today", (False, True)), (T(eng, exits=(E,)), "the table", (False, True)),
+                              (T(eng, exits=(E,)) + snat, "the table and the chosen address (snat)", (False, True))):
+        for boot in boots:
             up()
             sh("nft -f -", "s", inp="table inet ctk {\n chain i {\n  type filter hook input priority 0;\n  ct state new counter\n }\n}\n")
             rules(text)
@@ -316,9 +318,8 @@ def knock(eng):
             while time.time() - t0 < 200 and b_hs(eng) <= before:
                 time.sleep(1)
             back = b_hs(eng) > before
-            want = back if text or not ok else None
-            if text and time.time() - t0 > 40:
-                want = False
+            must = ok and (not boot and text or "snat" in name)
+            want = bool(back and time.time() - t0 < 40) if must else None
             res(want, f"{eng}: a reverse exit made again, {name}, {'after a reboot (no records)' if boot else 'the records are there'}",
                 f"was up={ok}; the session is back {'in %.0f s' % (time.time() - t0) if back else 'not in 200 s'}")
 

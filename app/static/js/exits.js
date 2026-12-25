@@ -240,6 +240,8 @@ async function editUpstream(id) {
       <span class="hint" id="u-conf-h"></span>
     </label>
     <div class="field" id="u-filef"><span><label class="btn sm" for="u-file">${esc(t("ex.file"))}</label></span><input type="file" id="u-file" accept=".conf,.txt,.vpn" hidden></div>
+    <label class="field" id="u-callf" hidden><span>${esc(t("ex.call_at"))}</span><select id="u-call" data-field="call"></select></label>
+    <div class="field" id="u-callb" hidden><span>${esc(t("ex.call_at"))}</span><div class="mono" id="u-calls"></div></div>
     <fieldset class="subbox" id="u-route">
       <legend>${esc(t("ex.route_title"))}</legend>
       <label class="field"><span>${esc(t("ex.route_sites"))}</span>
@@ -301,7 +303,16 @@ async function editUpstream(id) {
   // обратный выход (ListenPort без Endpoint): его сервер звонит сам — ни запасного адреса, ни адреса подключения у него нет (Щ4.01)
   const reverse = () => kind !== "socks5" && (u && u.listen_port && ta.value.trim() === conf.trim()
     || /^\s*ListenPort\s*=\s*\d/im.test(ta.value) && !/^\s*Endpoint\s*=/im.test(ta.value));
+  const callAt = () => {
+    const port = (/^\s*ListenPort\s*=\s*(\d+)/im.exec(ta.value) || [])[1];
+    const hs = [...new Set(inEnds().filter((e) => e.main || !inRec(e.host).relay).map((e) => e.host))];
+    const show = reverse() && port && hs.length > 1, B = window.MOCK_CALL === "b";
+    $("#u-callf").hidden = !show || B; $("#u-callb").hidden = !show || !B;
+    if (show) { $("#u-call").innerHTML = hs.map((h) => `<option>${esc(h)}:${esc(port)}</option>`).join(""); if (window.MOCK_AT) $("#u-call").selectedIndex = window.MOCK_AT;
+      $("#u-calls").innerHTML = hs.map((h) => `<div><bdi dir="ltr">${esc(h)}:${esc(port)}</bdi></div>`).join(""); }
+  };
   const inside = () => {
+    callAt();
     $("#u-sparef").hidden = kind === "socks5" || reverse();     // у SOCKS5 запасного адреса тоже нет
     if (!$("#u-inside")) return;
     $("#u-bindf").hidden = reverse();

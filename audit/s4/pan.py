@@ -122,7 +122,9 @@ class Cli:
         Cli.n += 1
         self.ns, self.dev, k = f"c{Cli.n}", f"cw{Cli.n}", Cli.n
         sh("ip", "netns", "add", self.ns)
-        sh("ip", "link", "add", "eth0", "netns", self.ns, "type", "veth", "peer", "name", f"n{k}", "netns", "nat")
+        sh("ip", "link", "add", f"v{k}", "type", "veth", "peer", "name", f"n{k}", "netns", "nat")
+        sh("ip", "link", "set", f"v{k}", "netns", self.ns)
+        nx(self.ns, "ip", "link", "set", f"v{k}", "name", "eth0")
         nx("nat", "ip", "addr", "add", f"10.250.{k}.1/24", "dev", f"n{k}")
         nx("nat", "ip", "link", "set", f"n{k}", "up")
         nx(self.ns, "ip", "addr", "add", f"10.250.{k}.2/24", "dev", "eth0")
@@ -256,6 +258,23 @@ def main():
     ask("table: AmneziaWG, a domain (any address), called at the second", a, True, A2, 2443)
     ask("table: WireGuard, a domain (any address), called at the main", w, True, MAIN, 2444)
     print("the table:\n" + mask(sh("nft", "list", "table", "inet", inrules.TABLE).stdout), flush=True)
+
+    # свой порт 53 (открыт там, где закрыто всё) рядом с «DNS на сервере»: имена через туннель разбираются
+    api("PUT", "server", {"client_dns": ["1.1.1.1"], "panel_dns": True, "confirm": True})
+    time.sleep(12)
+    put(ports, [*own, (A2, 53, "awg"), (MAIN, 53, "wg")])
+    for name, key, addr in (("AmneziaWG, second address", ka, A2), ("WireGuard, main address", kw, MAIN)):
+        conf = api("GET", f"users/{q(key)}/config")["conf"]
+        dns = re.search(r"^DNS *= *([0-9.]+)", conf, re.M).group(1)
+        c = Cli(conf, addr, 53)
+        ok = c.up()
+        nx(c.ns, "ip", "route", "add", dns + "/32", "dev", c.dev, check=False)
+        code = ("import socket;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.settimeout(4);"
+                f"s.sendto(bytes.fromhex('123401000001000000000000076578616d706c6503636f6d0000010001'),('{dns}',53));print(s.recv(512)[7])")
+        n = [nx(c.ns, sys.executable, "-c", code, check=False).stdout.strip() for _ in range(3)]
+        res(ok and any(x not in ("", "0") for x in n), True, f"table: {name}, own port 53 with DNS on the server", f"connected={ok}, answers to a name: {n}")
+        c.down()
+    put(ports, own)
 
     # 4. проход панели таблицу не трогает; перезапуск входов и Docker — куда ведёт правило
     time.sleep(12)
