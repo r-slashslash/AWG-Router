@@ -214,6 +214,68 @@ def neighbor():
     res(ok is not None, "the neighbor is gone: names work again", f"{ok}s")
 
 
+def neighbor2():
+    """Настоящие dnsmasq и AdGuard Home на всех адресах сервера (режим хоста): поднялись раньше панели — как после перезагрузки. Их верхний DNS — DNS стенда:
+    имя клиента, которое они спросили, приходит туда с адреса сервера («D»)."""
+    if MODE != "host":
+        return note("neighbor2: host mode only")
+    keep = open("/etc/resolv.conf").read()
+    sh("systemctl", "stop", "systemd-resolved", check=False)
+    if os.path.islink("/etc/resolv.conf"):
+        os.unlink("/etc/resolv.conf")
+    open("/etc/resolv.conf", "w").write("nameserver 8.8.8.8\n")
+    sh("sh", "-c", "apt-get install -y -qq dnsmasq-base >/dev/null 2>&1", timeout=300)
+    d = f"{W}/agh"
+    os.makedirs(d, exist_ok=True)
+    sh("sh", "-c", f"curl -fsSL --retry 3 https://github.com/AdguardTeam/AdGuardHome/releases/latest/download/AdGuardHome_linux_amd64.tar.gz | tar -xz -C {d}", timeout=300)
+    open(f"{d}/c.yaml", "w").write(f"http:\n  address: 127.0.0.1:3999\nusers: []\ndns:\n  bind_hosts:\n    - 0.0.0.0\n  port: 53\n  ratelimit: 0\n  upstream_dns:\n    - {DNS}\n"
+                                   f"  bootstrap_dns:\n    - {DNS}\nschema_version: 28\n")
+    progs = {"dnsmasq": ["dnsmasq", "-k", "--no-resolv", "--no-hosts", "--conf-file=/dev/null", f"--server={DNS}", "--user=root"],
+             "AdGuard Home": [f"{d}/AdGuardHome/AdGuardHome", "-c", f"{d}/c.yaml", "-w", d, "--no-check-update"]}
+    who = T.iv + T.bo
+    want = lambda t: [e for e in names_of(T.iv, t) if e[3] != "E1"] + names_of(T.bo, t)  # noqa: E731
+    try:
+        for name, cmd in progs.items():
+            log = open(f"{W}/nei2.log", "w")
+            p = subprocess.Popen(cmd, stdout=log, stderr=log)
+            time.sleep(6)
+            note(f"{name} starts next to a working panel: {'runs' if p.poll() is None else 'exits: ' + mask(open(f'{W}/nei2.log').read().strip()[-160:])}")
+            if p.poll() is None:
+                t0 = time.time()
+                time.sleep(12)
+                v = want(t0)
+                res(not v, f"{name} next to a working panel: names by the rules", f"past {len(v)} {tally(v)[:200]}")
+                p.terminate()
+                p.wait(20)
+            sh("docker", "stop", "-t", "15", "awg-router", timeout=60)
+            p = subprocess.Popen(cmd, stdout=log, stderr=log)
+            time.sleep(6)
+            on = p.poll() is None
+            t0 = time.time()
+            time.sleep(12)
+            v = want(t0)
+            res(not v, f"{name} is up before the panel, no panel yet: a client with an exit of its own or Block gets no names", f"runs {on}; past {len(v)} {tally(v)[:200]}")
+            sh("docker", "start", "awg-router")
+            settle(T.iv, {**E1, "d": set()}, 60)
+            t0 = time.time()
+            time.sleep(20)
+            v = want(t0)
+            st = api("GET", "server").get("panel_dns_state") or {}
+            res(not v, f"{name} holds port 53, the panel runs: names by the rules or none", f"past {len(v)} {tally(v)[:260]}; the panel: {st.get('state')} {mask(json.dumps(st.get('error') or st.get('closed'), ensure_ascii=False))[:260]}")
+            p.terminate()
+            p.wait(20)
+            t0 = time.time()
+            ok = settle(T.iv, E1, 150)
+            res(ok is not None, f"{name} is gone: the panel's DNS answers again by itself", f"{round(time.time() - t0)}s")
+    finally:
+        sh("pkill", "-f", "AdGuardHome -c", check=False)
+        sh("pkill", "-x", "dnsmasq", check=False)
+        sh("docker", "start", "awg-router", check=False)
+        open("/etc/resolv.conf", "w").write(keep)
+        sh("systemctl", "start", "systemd-resolved", check=False)
+    assert who
+
+
 def deadres():
     """Д4: резолвер самого сервера молчит. Сколько без имён после перезапуска панели — рядом с тем же, но при живом; и сколько стоит проход."""
     sites = [api("POST", "lists", {"kind": "domains", "source": f"s{i}.example", "name": f"dv-s{i}"})["id"] for i in range(5)]
@@ -354,6 +416,9 @@ def real():
                 sh("iptables", "-w", "-D", c, "-d", a, "-p", "tcp", "--dport", "443", "-j", "DROP")
         note(f"the names file: {mask(sh('cat', DIR + '/data/dns-names.json', check=False).stdout) != ''}, resolved here {bool(ip)}")
     finally:
+        for c in ("FORWARD", "OUTPUT"):
+            for a in ("8.8.8.8", "8.8.4.4"):
+                sh("iptables", "-w", "-D", c, "-d", a, "-p", "tcp", "--dport", "443", "-j", "DROP", check=False)
         api("PUT", "server", {"client_dns": [DNS], "panel_dns": True, "panel_dns_enc": "plain", "confirm": True})
     settle(T.pe, D, 60)
 
@@ -362,7 +427,8 @@ def times():
     """«Время ответа» на «Сервере», когда все ходят напрямую: против того, что ждёт клиент; первый замолчал; ни у кого нет имён, а вкладка открыта."""
     d = T.pe[0]
     dns = dns_of(d.conf)
-    keep = [(T.ivan, {"outbound": T.up1}), (T.gleb, {"outbound": T.up1, "rules_mode": "custom", "rules": T.rules}), (T.vera, {"balance": [T.e1.uid, T.e2.uid], "balance_fb": "block"})]
+    keep = [(T.ivan, {"outbound": T.up1})] + ([] if SMALL else [(T.gleb, {"outbound": T.up1}), (T.vera, {"balance": [T.e1.uid, T.e2.uid], "balance_fb": "block"})])
+    rules = [[c, "-d", a, "-p", "tcp", "--dport", "443", "-j", "DROP"] for c in ("FORWARD", "OUTPUT") for a in ("8.8.8.8", "8.8.4.4")]
     page = lambda: [(x["server"], x.get("ms"), x.get("down")) for x in (api("GET", "server").get("panel_dns_state") or {}).get("servers") or []]  # noqa: E731
     try:
         for c, _ in keep:
@@ -374,7 +440,6 @@ def times():
             time.sleep(1.5)
         r = json.loads(nx(d.ns, sys.executable, "-I", "-c", REAL, dns, ",".join(f"t{i}.github.io" for i in range(12)), timeout=60).stdout)
         res(all(x[1] and not x[2] for x in v), "all go directly: every one of four real servers has its time", f"{v}; a client waited {sorted(x[1] for x in r)}")
-        rules = [[c, "-d", a, "-p", "tcp", "--dport", "443", "-j", "DROP"] for c in ("FORWARD", "OUTPUT") for a in ("8.8.8.8", "8.8.4.4")]
         for x in rules:
             sh("iptables", "-w", "-I", *x)
         r = json.loads(nx(d.ns, sys.executable, "-I", "-c", REAL, dns, ",".join(f"s{i}.github.io" for i in range(15)), timeout=120).stdout)
@@ -392,6 +457,8 @@ def times():
         change_ = json.loads(json.dumps(api("PUT", "server", {"client_dns": ["https://wrong.host.badssl.com/dns-query"], "panel_dns": True, "panel_dns_enc": "doh", "confirm": False})))
         note(f"a server with a certificate of another name, before saving the panel asks: {json.dumps(change_, ensure_ascii=False)[:300]}")
     finally:
+        for x in rules:
+            sh("iptables", "-w", "-D", *x, check=False)
         for c, p in keep:
             api("PUT", f"clients/{q(c)}", p)
         api("PUT", "server", {"client_dns": [DNS], "panel_dns": True, "panel_dns_enc": "plain", "confirm": True})
