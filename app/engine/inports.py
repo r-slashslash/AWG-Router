@@ -136,6 +136,9 @@ class InPortsMixin:
                 inaddr.put(text)
                 self._in_put = (text, inaddr.listing())
                 self._in_moved(was, want, host)
+                # с какого адреса стучится обратный выход — сменилось (или таблицы не было: туннели встают раньше неё)
+                if knock := inaddr.called(now) ^ {(main, p, a) for p, a in calls}:
+                    inaddr.flush_knocks({(m, p) for m, p, _ in knock})
         except system.SysError as e:
             log.warning("ports of incoming addresses: %s", e)       # ядро таблицу не взяло: прежняя, если была, стоит
             self._in_put = None

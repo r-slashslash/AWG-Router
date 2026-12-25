@@ -421,7 +421,8 @@ class SettingsTest(ApiTest):
         _, _, uid = self.exits()
         b = backup.make_backup()
         b = b.get("state", b)
-        b["lists"] = []                                     # списки, оставшиеся от других тестов, — не об этом
+        # списки, правила и клиенты, оставшиеся от других тестов, — не об этом
+        b.update(lists=[], routing={"default": "direct", "rules": []}, clients={})
         self.assertEqual(b["settings"][inaddr.KEY], {A2: {"awg": 443}})
         self.put(main=False, ports={"awg": 444})
         new = backup.clean_backup_state(json.loads(json.dumps(b)))
@@ -487,7 +488,7 @@ class Pass:
         self.d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.d, True)
         self.e = Engine(store_mod.Store(os.path.join(self.d, "state.json")))
-        self.nft, self.flushed, self.events = Nft(), [], []
+        self.nft, self.flushed, self.knocks, self.events = Nft(), [], [], []
         self.t = self.e.target = Target(kind)
         self.e.server_engine = go
         self.e.event = lambda level, msg: self.events.append((level, msg))
@@ -500,6 +501,7 @@ class Pass:
                   mock.patch.object(self.e.srv, "server_port", side_effect=lambda p, srv=None: self.ports.get(p)),
                   mock.patch.object(self.e.srv, "_socks_port", return_value=4777), mock.patch.object(self.e, "link_engine", return_value="kernel"),
                   mock.patch.object(inaddr, "flush", side_effect=lambda es, addrs: self.flushed.append(inaddr.pairs(es, addrs)) or len(self.flushed[-1])),
+                  mock.patch.object(inaddr, "flush_knocks", side_effect=lambda ps: self.knocks.append(sorted(ps)) or 1),
                   mock.patch.object(inaddr, "local_v4", side_effect=lambda: list(self.host)),
                   mock.patch.object(system, "gate_ports", side_effect=lambda: set(self.gated)), mock.patch.object(system, "gate_follow", self.follow),
                   mock.patch.object(wginput, "OWN_PORTS", {})):
@@ -666,11 +668,15 @@ class SyncTest(Pass, unittest.TestCase):
         self.engine(state(ups=ups), "router")
         self.e._up_fail["u3"] = {}                                          # не запустился: порт, может быть, чужой
         self.assertEqual(self.go(), {self.N("exit", "!" + A1, p, p) for p in (E, E + 3)})
-        self.assertEqual([ln.strip() for ln in self.nft.table.splitlines() if "snat" in ln], [f'oifname "eth0" ip saddr {A1} udp sport {E} snat ip to {A2}'])
+        self.assertEqual([ln.strip() for ln in self.nft.table.splitlines() if "snat" in ln], [f'oifname "eth0" ip saddr {A1} udp sport {E} snat ip to {A2} comment "call {A1} {E} {A2}"'])
+        self.assertEqual(self.knocks, [[(A1, E)]])                          # туннель встал раньше таблицы: записи его стука — прочь
+        self.go()
+        self.assertEqual(len(self.knocks), 1)
         self.host["198.51.100.30"] = self.host.pop(A2)                      # выбранного адреса на сервере нет — ответ с него не уйдёт
         self.e._net_now = None
         self.assertEqual({e.who for e in self.go()}, {"exit"})
         self.assertNotIn("snat", self.nft.table)
+        self.assertEqual(self.knocks[1:], [[(A1, E)]])                      # и когда выбранного адреса не стало
         self.host.pop("198.51.100.30")
         self.e._net_now = None
         self.assertEqual(self.go(), set())                                  # адрес один — вести некуда
@@ -877,6 +883,8 @@ class RecordsTest(unittest.TestCase):
         with mock.patch.object(system, "run", return_value=ok('{"deleted": 3}')) as run:
             self.assertEqual(inaddr.flush({inaddr.Entry("awg", A2, 443, P)}, [A1, A2]), 3)
             self.assertEqual(json.loads(run.call_args.kwargs["input"]), {"to": [[A2, 443]]})
+            self.assertEqual(inaddr.flush_knocks({(A1, E)}), 3)
+            self.assertEqual(json.loads(run.call_args.kwargs["input"]), {"from": [[A1, E]]})
             run.reset_mock()
             self.assertEqual(inaddr.flush(set(), [A1]), 0)
             run.assert_not_called()
@@ -894,6 +902,12 @@ class RecordsTest(unittest.TestCase):
                 mock.patch.object(ctflush, "delete", side_effect=lambda s, es: got.extend(es) or len(es)), mock.patch("builtins.print"):
             ctflush.main()
         self.assertEqual([(e["proto"], e["dst"], e["dport"]) for e in got], [(17, A2, 443)])
+        # начатые с порта самого сервера: стук обратного выхода (кому — всё равно)
+        got.clear()
+        with mock.patch.object(ctflush.socket, "socket", return_value=sock), mock.patch.object(ctflush.sys, "stdin", mock.Mock(read=lambda: json.dumps({"from": [[CL, 7], [A1, 443]]}))), \
+                mock.patch.object(ctflush, "delete", side_effect=lambda s, es: got.extend(es) or len(es)), mock.patch("builtins.print"):
+            ctflush.main()
+        self.assertEqual([(e["proto"], e["dst"], e["sport"]) for e in got], [(17, A2, 7), (17, A2, 7), (17, "192.0.2.9", 7)])
         # чужие записи — мимо сразу: на сервере их сотни тысяч, в памяти не держим
         self.assertEqual([ctflush.entry(msg(*r)[4:], to={A2}) is None for r in rows], [False, False, False, True])
 
@@ -912,10 +926,11 @@ class LeaveTest(unittest.TestCase):
 
     def test_gone_with_the_records(self):
         nft = Nft()
-        nft.table = inaddr.table([inaddr.Entry("awg", A2, 443, P)], "eth0", A1)
-        with mock.patch.object(routernet, "_host_nft", nft), mock.patch.object(inaddr, "flush") as fl, mock.patch.object(inaddr, "local_v4", return_value=[A1]):
+        nft.table = inaddr.table([inaddr.Entry("awg", A2, 443, P)], "eth0", A1, calls={(E, A2)})
+        with mock.patch.object(routernet, "_host_nft", nft), mock.patch.object(inaddr, "flush") as fl, mock.patch.object(inaddr, "flush_knocks") as kn, mock.patch.object(inaddr, "local_v4", return_value=[A1]):
             self.assertEqual(inaddr.drop(), ["the own ports of incoming addresses are closed"])
             fl.assert_called_once_with({inaddr.Entry("awg", A2, 443, P)}, [A1])
+            kn.assert_called_once_with({(A1, E)})
             self.assertEqual((nft.table, inaddr.drop()), ("", []))
             nft.err = subprocess.TimeoutExpired("nft", 15)
             self.assertIn("could not be closed", inaddr.drop()[0])
@@ -1187,6 +1202,25 @@ class Real(Pass, unittest.TestCase):
                     got = b.recv(100)
                 k.close()
                 self.assertEqual(got, want)
+
+    def test_knocked_before_the_table(self):
+        """Перезагрузка: туннель встал и постучался с главного адреса раньше, чем встала таблица, — и стучится дальше с того же порта."""
+        self.start(state(ups=[up("u1", 1, rev(E), call=A2)]), "router")
+        b = self.sock(A2, E, listen=40000)
+        k = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.addCleanup(k.close)
+        k.bind(("0.0.0.0", E))
+
+        def knock():
+            k.sendto(b"knock", (CL, 40000))
+            with contextlib.suppress(OSError):
+                return b.recv(100)
+            return None
+        self.assertIsNone(knock())
+        self.sync()
+        self.assertEqual(knock(), b"knock")
+        self.sync(state(ups=[up("u1", 1, rev(E), call=A1)]))                # адрес вернули на основной — и стук с него
+        self.assertIsNone(knock())
 
 
 @unittest.skipUnless(os.geteuid() == 0 and not INNER and shutil.which("nft") and shutil.which("unshare"), "нужны root, nft и своя сеть")

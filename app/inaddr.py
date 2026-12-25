@@ -136,11 +136,17 @@ class Entry(NamedTuple):
 
 
 _NOTE = re.compile(r'comment "(awg|wg|go|exit) (\S+) (\d+) (\d+) (\S+)"')
+_CALL = re.compile(r'comment "call (\S+) (\d+) (\S+)"')
 
 
 def parse(listing: str) -> set[Entry]:
     """Что стоит в ядре — по пометкам правил."""
     return {Entry(w, a, int(p), int(to), d) for w, a, p, to, d in _NOTE.findall(listing or "")}
+
+
+def called(listing: str) -> set[tuple[str, int, str]]:
+    """{(главный адрес, порт обратного выхода, с какого адреса он стучится)} — что стоит в ядре, по пометкам."""
+    return {(m, int(p), a) for m, p, a in _CALL.findall(listing or "")}
 
 
 def _match(e: Entry) -> str:
@@ -174,7 +180,7 @@ def table(entries, wan: str, main: str, skip=(), calls=()) -> str:
         text += "\tchain c_in {\n\t\ttype nat hook prerouting priority %d; policy accept;\n%s\t}\n" % (PRIO, "".join(f"\t\t{x}\n" for x in out))
     if calls:
         text += "\tchain c_call {\n\t\ttype nat hook postrouting priority %d; policy accept;\n%s\t}\n" % (PRIO_OUT, "".join(
-            f'\t\toifname "{wan}" ip saddr {main} udp sport {p} snat ip to {a}\n' for p, a in sorted(calls)))
+            f'\t\toifname "{wan}" ip saddr {main} udp sport {p} snat ip to {a} comment "call {main} {p} {a}"\n' for p, a in sorted(calls)))
     return text + "}\n"
 
 
@@ -209,6 +215,7 @@ def take_off() -> set[Entry]:
     _nft(["delete", "table", "inet", TABLE], check=True)
     was = parse(text)
     flush(was, local_v4())
+    flush_knocks({(m, p) for m, p, _ in called(text)})
     return was
 
 
@@ -255,12 +262,22 @@ def pairs(entries, addrs) -> list[list]:
 def flush(entries, addrs) -> int:
     """Записи соединений к этим адресам и портам — прочь. NAT ядро решает один раз на соединение: кто стучался раньше правила, не увидит его,
     пока стучится (стенд: 45 с без связи, после уборки — 3 с), а открытое соединение не заметит, что правила больше нет."""
-    todo = pairs(entries, addrs)
+    return _ctflush("to", pairs(entries, addrs))
+
+
+def flush_knocks(pairs) -> int:
+    """Записи соединений, которые обратный выход начал сам — (адрес, порт) на этом сервере: адрес, с которого он стучится, ядро выбрало с первым
+    пакетом. После перезагрузки туннель встаёт раньше таблицы, и без этого он стучался бы с главного адреса, пока не бросит, — а у
+    его сервера открыт путь только тому адресу, на который звонил он сам."""
+    return _ctflush("from", [list(x) for x in sorted(pairs)])
+
+
+def _ctflush(way: str, todo: list[list]) -> int:
     if not todo:
         return 0
     from . import system
     try:
-        p = system.run(["nsenter", "-t", "1", "-n", "--", "python3", CTFLUSH], input=json.dumps({"to": todo}), check=False, timeout=60)
+        p = system.run(["nsenter", "-t", "1", "-n", "--", "python3", CTFLUSH], input=json.dumps({way: todo}), check=False, timeout=60)
         return int(json.loads(p.stdout or "{}").get("deleted") or 0)
     except (OSError, subprocess.TimeoutExpired, ValueError, TypeError) as e:
         log.warning("connection records of incoming addresses: %s", e)

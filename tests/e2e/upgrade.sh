@@ -394,7 +394,10 @@ own_up() {
   grep -q "^Endpoint *= *10.251.3.1:$OWNPORT\$" "$CLIW/duo3.orig" || fail "the client's config doesn't have the own port: $(grep ^Endpoint "$CLIW/duo3.orig")"
 }
 own_check() { # $1 после чего, $2 — порта быть не должно
-  local i w=""
+  local i w="" ns; ns=$(duo_ns 3)
+  # сервер помнит, где клиент, и звонит ему сам — клиент переходит на порт сервера (так устроен WireGuard), и закрытого порта не видно:
+  # клиент — с другого адреса, которого сервер не знает
+  [ -z "${2:-}" ] || ip netns exec "$ns" sh -c "ip addr del 10.251.3.2/24 dev e2ed3n; ip addr add 10.251.3.7/24 dev e2ed3n"
   for i in $(seq 1 30); do
     [ $((i % 5)) != 1 ] || duo_new 3
     w=$(duo_who 3); [ -n "$w" ] && break; [ -n "${2:-}" ] && [ "$i" -ge 8 ] && break; sleep 1

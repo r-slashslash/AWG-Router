@@ -1,9 +1,9 @@
 """Свои порты дополнительных входящих адресов — сценарий сетевых тестов (#58; 1.27.0, этап 4, часть 2): один и тот же на хосте (host_e2e.py) и в
 маршрутизаторе на настоящем Docker (container_e2e.py router). Клиенты — с конфигом панели, как он есть: адрес и порт — из него.
 
-Far — устройство «из интернета»: сервер ходит к нему своей главной дорогой (исходящее с интерфейса интернета заворачивает к устройству tc), и
-адрес для ответа ядро выбирает то же, что людям; чужой ответ устройство не берёт, как телефон за NAT. Без этого беды amneziawg-go не видно:
-клиент сам переходит на тот адрес, с которого ему ответили."""
+Far — устройство «из интернета»: его пакеты приходят на интерфейс интернета (tc), и сервер отвечает ему своей главной дорогой (исходящее с этого
+интерфейса заворачивает к устройству nft, крючок egress): адрес для ответа ядро выбирает то же, что людям. Чужой ответ устройство не берёт, как
+телефон за NAT. Без этого беды amneziawg-go не видно: клиент сам переходит на тот адрес, с которого ему ответили."""
 import os
 import re
 import subprocess
@@ -31,7 +31,7 @@ class Far:
         if addr or port:
             h, p = re.search(r"(?m)^Endpoint *= *(\S+):(\d+)", conf).groups()
             self.pc = awgconf.parse_upstream(re.sub(r"(?m)^Endpoint *=.*$", f"Endpoint = {addr or h}:{port or p}", conf))
-        self.ns, self.if_, self.veth, self.ip = f"awgrxf{n}", f"awgrf{n}", f"awgrxfh{n}", f"203.0.113.{100 + n}"
+        self.ns, self.if_, self.veth, self.ip = f"awgrxf{n}", f"awgrf{n}", f"awgrxfh{n}", f"192.0.12.{100 + n}"
         self.tool, self.proc = "wg" if self.pc.plain else "awg", None
 
     def up(self) -> "Far":
@@ -46,8 +46,13 @@ class Far:
             nx(self.ns, "ip", *c)
         nx(self.ns, "nft", "-f", "-", input="table inet fw {\n chain i {\n  type filter hook input priority 0;\n  ct state established,related accept\n"
                                            "  iifname \"eth0\" meta l4proto udp counter drop\n }\n}\n")
-        sh("tc", "filter", "add", "dev", Far.dev, "egress", "protocol", "ip", "pref", str(200 + self.n), "u32", "match", "ip", "dst", f"{self.ip}/32",
-           "action", "mirred", "egress", "redirect", "dev", self.veth)
+        # туда — тоже через интерфейс интернета: WireGuard ядра забывает, куда ему позвонили, когда дорога ответа — другой интерфейс
+        sh("tc", "qdisc", "add", "dev", self.veth, "clsact")
+        sh("tc", "filter", "add", "dev", self.veth, "ingress", "protocol", "ip", "u32", "match", "ip", "src", f"{self.ip}/32",
+           "action", "mirred", "ingress", "redirect", "dev", Far.dev)
+        # обратно — не tc: на машинах GitHub первой на выходе стоит чужая программа BPF, и до наших фильтров tc дело не доходит
+        sh("nft", "-f", "-", input=f'table netdev {self.veth} {{\n chain e {{\n  type filter hook egress device "{Far.dev}" priority 0; policy accept;\n'
+                                   f'  ip daddr {self.ip} fwd to "{self.veth}"\n }}\n}}\n')
         if self.pc.plain:
             nx(self.ns, "ip", "link", "add", self.if_, "type", "wireguard")
         else:
@@ -96,15 +101,15 @@ class Far:
         if self.proc:
             self.proc.kill()
             self.proc.wait()
-        sh("tc", "filter", "del", "dev", Far.dev, "egress", "pref", str(200 + self.n), check=False)
+        sh("nft", "delete", "table", "netdev", self.veth, check=False)
         sh("ip", "netns", "del", self.ns, check=False)
         sh("ip", "link", "del", self.veth, check=False)
 
 
-def own_ports(check, eng, passes, site_ns: str, site_gw: str) -> None:
+def own_ports(check, eng, passes, site_ns: str, site_gw: str, again=None) -> None:
     """Второй адрес сервера и свои порты: оба протокола, тот же адрес второй раз, домен; клиент, который стучался раньше правила; «Блокировать»;
     порт убрали; адрес входа сменился (режим контейнера); сервер обратного выхода звонит на второй адрес, и после перезагрузки к нему стучатся с
-    него же. Мимо правил — 0."""
+    него же. Мимо правил — 0. again — постоянные клиенты стенда: вход перезапускался, пусть звонят заново."""
     was, said = eng.store.snapshot(), list(eng.events)
     fars, keys, procs = [], [], []
     wan = eng._wan()
@@ -143,7 +148,6 @@ def own_ports(check, eng, passes, site_ns: str, site_gw: str) -> None:
         sh("ping", "-c1", "-W1", gw, check=False)
         Far.dev = wan["dev"]
         Far.gw_mac = re.search(r"lladdr (\S+)", sh("ip", "neigh", "show", gw, "dev", wan["dev"]).stdout).group(1)
-        sh("tc", "qdisc", "add", "dev", wan["dev"], "clsact", check=False)
         sh("ip", "addr", "add", f"{A2}/32", "dev", wan["dev"], check=False)
         nx(site_ns, "ip", "addr", "add", f"{X_SITE}/32", "dev", "lo", check=False)
         sh("ip", "route", "replace", f"{X_SITE}/32", "via", site_gw)
@@ -180,28 +184,34 @@ def own_ports(check, eng, passes, site_ns: str, site_gw: str) -> None:
         check("свой порт — в конфигах обоих протоколов, у того же адреса и у домена", all(good), good)
         got = works(early)
         check("клиент, который стучался раньше правила, подключился", silent and got == "ok", (silent, got))
-        fw, fs = far(conf(w)), far(conf(same))
-        fn, fm, fb = far(conf(named), A2), far(conf(named), main), far(conf(block))
-        got = {"wg": works(fw), "тот же адрес": works(fs), "домен на втором": works(fn), "домен на главном": works(fm)}
+        fw, fs, fb = far(conf(w)), far(conf(same)), far(conf(block))
+        got = {"wg": works(fw), "тот же адрес": works(fs)}
+        fn = far(conf(named), A2)                       # один ключ — одно место: сервер отвечает тому, кто позвонил последним
+        got["домен на втором"] = works(fn)
+        wrong = {fn.if_: fn.other()}
+        fn.down()
+        fm = far(conf(named), main)
+        got["домен на главном"] = works(fm)
         check("свои порты: WireGuard, основной адрес второй раз, домен — на любом адресе", set(got.values()) == {"ok"}, (got, inaddr.listing()[-1500:]))
-        wrong = {f.if_: f.other() for f in (early, fw, fs, fn, fm)}
+        wrong |= {f.if_: f.other() for f in (early, fw, fs, fm)}
         check("ответы — только с того адреса, на который звонили", not any(wrong.values()), wrong)
         got = fb.called(25), fb.site(), past()
         check("«Блокировать» и через свой порт: на связи, сайт закрыт, мимо — 0", got[0] and got[1].startswith("FAIL") and got[2] == 0, got)
 
         # ---- адрес входа сменился: Docker перезапустился и раздал адреса заново
         if router:
-            name = system.server_of(eng.target).name
-            before = {e.dest for e in inaddr.standing() if e.who == "awg"}
+            name = system.server_of(eng.target, "wg").name              # у контейнера AmneziaWG этого стенда адрес постоянный
+            dest = lambda: {e.dest for e in inaddr.standing() if e.who == "wg"}  # noqa: E731
+            before = dest()
             sh("docker", "stop", "-t", "2", name, timeout=90)
             sh("docker", "rm", "-f", "awgr-e2e-sit", check=False)
             img = sh("docker", "container", "inspect", "-f", "{{.Config.Image}}", name).stdout.strip()
             sh("docker", "run", "-d", "--name", "awgr-e2e-sit", "--entrypoint", "sleep", "--no-healthcheck", img, "300", timeout=90)       # сел на его адрес
             sh("docker", "start", name, timeout=90)
             passes(3)
-            now = {e.dest for e in inaddr.standing() if e.who == "awg"}
-            early.dial()
-            got = works(early, 40)
+            now = dest()
+            fw.dial()
+            got = works(fw, 40)
             check("вход перезапущен с другим адресом — свой порт ведёт на новый", got == "ok" and now != before and len(now) == 1, (got, before, now))
             sh("docker", "rm", "-f", "awgr-e2e-sit", check=False)
 
@@ -265,5 +275,7 @@ def own_ports(check, eng, passes, site_ns: str, site_gw: str) -> None:
         eng.store.mutate(lambda s: (s.clear(), s.update(was)))
         passes(2)
         sh("ip", "addr", "del", f"{A2}/32", "dev", wan["dev"], check=False)
+        if again:
+            again()
         eng.events[:] = said
     assert users
