@@ -1,9 +1,9 @@
 # ВРЕМЕННЫЙ стенд этапа 3.2, часть 3г: клиенты из нескольких устройств на настоящей панели (audit/s32f). Задания — слово в сообщении коммита:
-# «go:<id>,<id>;» или «go:all;» (audit/s32f/jobs.json). Удалить с веткой audit-tmp-yu-dv; метка audit-yu-panel в ghcr.io — владелец.
-name: audit-yu
+# «go:<id>,<id>;» или «go:all;» (audit/s32f/jobs.json). Удалить с веткой audit-tmp-yu-bot; метка audit-yu-bot в ghcr.io — владелец.
+name: audit-yu-bot
 on:
   push:
-    branches: [audit-tmp-yu-dv]
+    branches: [audit-tmp-yu-bot]
 permissions:
   contents: read
 jobs:
@@ -48,9 +48,9 @@ jobs:
           set -e
           echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           r=ghcr.io/r-slashslash/awg-router
-          for i in 1 2 3 4; do docker build -q -t "$r:audit-yu-panel" . && break; [ $i = 4 ] && exit 1; sleep 40; done
-          for i in 1 2 3; do docker push -q "$r:audit-yu-panel" >/dev/null && break; sleep 15; done
-          echo "panel=$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$r:audit-yu-panel" | grep awg-router@ | head -1)" >>"$GITHUB_OUTPUT"
+          for i in 1 2 3 4; do docker build -q -t "$r:audit-yu-bot" . && break; [ $i = 4 ] && exit 1; sleep 40; done
+          for i in 1 2 3; do docker push -q "$r:audit-yu-bot" >/dev/null && break; sleep 15; done
+          echo "panel=$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$r:audit-yu-bot" | grep awg-router@ | head -1)" >>"$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
   stand:
