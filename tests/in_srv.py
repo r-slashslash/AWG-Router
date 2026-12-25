@@ -31,7 +31,7 @@ class Far:
         if addr or port:
             h, p = re.search(r"(?m)^Endpoint *= *(\S+):(\d+)", conf).groups()
             self.pc = awgconf.parse_upstream(re.sub(r"(?m)^Endpoint *=.*$", f"Endpoint = {addr or h}:{port or p}", conf))
-        self.ns, self.if_, self.veth, self.ip = f"awgrxf{n}", f"awgrf{n}", f"awgrxfh{n}", f"203.0.113.{100 + n}"
+        self.ns, self.if_, self.veth, self.ip = f"awgrxf{n}", f"awgrf{n}", f"awgrxfh{n}", f"192.0.12.{100 + n}"
         self.tool, self.proc = "wg" if self.pc.plain else "awg", None
 
     def up(self) -> "Far":
