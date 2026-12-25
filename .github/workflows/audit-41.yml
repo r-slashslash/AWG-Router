@@ -1,0 +1,51 @@
+# ВРЕМЕННЫЙ стенд этапа 4, часть 1. Слова в сообщении коммита: «net:<go,kernel,awgk>;» — на сетях; «only:<группы>;»; «nft:yes;» — старые nft; «pan:<задания>;» — настоящая панель
+name: audit-41
+on:
+  push:
+    branches: [audit-tmp-41]
+permissions:
+  contents: read
+jobs:
+  net:
+    if: contains(github.event.head_commit.message, 'net:')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-22.04]
+        eng: [go, kernel, awgk]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    name: net ${{ matrix.eng }} ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Programs
+        run: |
+          set -e
+          sudo apt-get update -qq && sudo apt-get install -y -qq nftables conntrack iperf3 >/dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage"); docker cp "$id:/out/." "$RUNNER_TEMP/bin/"; docker rm "$id" >/dev/null
+          done
+      - name: The AmneziaWG kernel module
+        if: matrix.eng == 'awgk'
+        run: sudo env AWGR_YES=y bash install.sh --install-kernel 2>&1 | tail -4; sudo modprobe amneziawg; modinfo amneziawg | grep -E '^(version|srcversion)'
+      - name: Stand
+        env:
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          only=$(sed -n 's/.*only:\([a-z,]*\);.*/\1/p' <<<"$MSG" | head -1)
+          sudo python3 audit/s4/net.py "$RUNNER_TEMP/bin" ${{ matrix.eng }} "$only"
+
+  oldnft:
+    if: contains(github.event.head_commit.message, 'nft:yes')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: The table read by old nft
+        run: |
+          python3 audit/s4/inrules.py >/tmp/t.nft
+          for i in debian:11 debian:12 ubuntu:20.04 ubuntu:22.04; do
+            docker run --rm --cap-add NET_ADMIN -v /tmp/t.nft:/t.nft:ro $i sh -c 'apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq nftables >/dev/null 2>&1; echo "RESULT $(nft --version): $(nft -f /t.nft 2>&1 && nft list ruleset >/dev/null 2>&1 && echo loads || echo FAILS)"' || true
+          done
