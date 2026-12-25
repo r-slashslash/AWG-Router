@@ -13,7 +13,8 @@
 их адрес: выход упал или вернулся (этап 3.1, часть 5; strayed); об удалённых TCP клиентов "tell" — в ответе, "gone": [[IP, сайт], …];
 или {"stray": [IP клиентов], "marks": [метки работающих выходов SOCKS5], "skip"} — записи UDP, которые завёл пакет, пришедший в
 сокет программы выходов SOCKS5 перед самым её обрывом (Щ1.05; orphans);
-или {"to": [[адрес, порт], …]} — записи UDP к этим адресам и портам: перенаправление порта на них сменилось (этап 4 1.27.0, app/inaddr.py).
+или {"to": [[адрес, порт], …]} — записи UDP к этим адресам и портам: перенаправление порта на них сменилось (этап 4 1.27.0, app/inaddr.py);
+или {"from": [[адрес, порт], …]} — записи UDP, начатые с этих адресов и портов самого сервера: обратный выход стучится теперь с другого адреса.
 путь — {"rules": [[[id списков], выход], …] (правила по адресам по порядку), "default": выход}; выход — строка
 настроек («up:id», «direct@адрес», «block», балансировка). Запись conntrack клиента (адрес отправителя — клиент) к
 адресу, для которого первое совпавшее правило (или «По умолчанию») ведёт теперь в другое место, удаляется: следующий
@@ -44,7 +45,7 @@ CTA_TUPLE_ORIG, CTA_TUPLE_REPLY, CTA_MARK, CTA_ID, CTA_ZONE = 1, 2, 8, 12, 18
 CTA_TUPLE_IP, CTA_TUPLE_PROTO = 1, 2
 CTA_IP_V4_SRC, CTA_IP_V4_DST = 1, 2
 KEEP, DIRECT, VIA, BALANCED = "-", "direct", "=", "bal="       # дорога в задании "ways" (strayed)
-CTA_PROTO_NUM, CTA_PROTO_DST_PORT = 1, 3
+CTA_PROTO_NUM, CTA_PROTO_SRC_PORT, CTA_PROTO_DST_PORT = 1, 2, 3
 QUIC_CT_BIT = 0x40000000
 
 
@@ -74,7 +75,7 @@ def raw_attr(data: bytes, want: int) -> bytes | None:
 
 
 def entry(payload: bytes, want=None, to=None) -> dict | None:
-    """Сообщение ctnetlink (после nfgenmsg) → {"src", "dst", "proto", "dport", "mark", "tuple", "extra"}. want — адреса
+    """Сообщение ctnetlink (после nfgenmsg) → {"src", "dst", "proto", "sport", "dport", "mark", "tuple", "extra"}. want — адреса
     клиентов, чьи записи нужны: запись другого отправителя — None сразу после адреса, без разбора остального (в таблице
     сервера сотни тысяч чужих соединений: Docker, сайты, другие программы — их в памяти не держим). to — то же по адресу, куда шли."""
     a = attrs(payload)
@@ -90,7 +91,7 @@ def entry(payload: bytes, want=None, to=None) -> dict | None:
         return None
     pr = attrs(t.get(CTA_TUPLE_PROTO, b""))
     proto = pr.get(CTA_PROTO_NUM, b"\0")[0]
-    dport = struct.unpack("!H", pr[CTA_PROTO_DST_PORT])[0] if CTA_PROTO_DST_PORT in pr else 0
+    sport, dport = (struct.unpack("!H", pr[x])[0] if x in pr else 0 for x in (CTA_PROTO_SRC_PORT, CTA_PROTO_DST_PORT))
     mark = struct.unpack("!I", a[CTA_MARK])[0] if len(a.get(CTA_MARK, b"")) == 4 else 0
     extra = b"".join(x for x in (raw_attr(payload, CTA_ZONE), raw_attr(payload, CTA_ID)) if x)
     # куда придёт ответ: без подмены адреса отправителя — на сам адрес клиента (Ф1-02, "nonat")
@@ -98,7 +99,7 @@ def entry(payload: bytes, want=None, to=None) -> dict | None:
     rdst = socket.inet_ntoa(rip[CTA_IP_V4_DST]) if len(rip.get(CTA_IP_V4_DST, b"")) == 4 else None
     rsrc = socket.inet_ntoa(rip[CTA_IP_V4_SRC]) if len(rip.get(CTA_IP_V4_SRC, b"")) == 4 else None
     return {"src": src, "dst": socket.inet_ntoa(ip[CTA_IP_V4_DST]), "proto": proto, "rdst": rdst, "rsrc": rsrc,
-            "dport": dport, "mark": mark, "tuple": raw_attr(payload, CTA_TUPLE_ORIG), "extra": extra}
+            "sport": sport, "dport": dport, "mark": mark, "tuple": raw_attr(payload, CTA_TUPLE_ORIG), "extra": extra}
 
 
 def _msg(typ: int, flags: int, seq: int, body: bytes) -> bytes:
@@ -305,6 +306,10 @@ def main() -> None:
             at = {(a, int(p)) for a, p in job["to"]}
             mine = dump(s, to=frozenset(a for a, _ in at))
             todo = [e for e in mine if e["proto"] == socket.IPPROTO_UDP and (e["dst"], e["dport"]) in at]
+        elif "from" in job:
+            at = {(a, int(p)) for a, p in job["from"]}
+            mine = dump(s, frozenset(a for a, _ in at))
+            todo = [e for e in mine if e["proto"] == socket.IPPROTO_UDP and (e["src"], e["sport"]) in at]
         elif job.get("stray"):
             mine = dump(s, frozenset(job["stray"]))
             todo = orphans(mine, job.get("marks") or (), job.get("skip") or [])
