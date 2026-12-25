@@ -1,10 +1,9 @@
 """ВРЕМЕННЫЙ прототип этапа 4 (часть 1): таблица «адрес и порт, куда звонят → сервер». Один текст — и стенду сетей, и стенду настоящей
 панели; часть 2 берёт его в app/. Правила:
   * свой порт: (адрес, порт) → порт сервера; «*» — любой адрес этого сервера (домен, внешний адрес облака 1:1);
-  * режим хоста, движок ядра: меняется только порт — адрес остаётся тем, куда позвонили (ядро с него и ответит, и дорога ответа — его);
-  * режим хоста, amneziawg-go: на главный адрес — но только тем, кому ядро ответило бы через интерфейс интернета (fib saddr oif): соседу
-    во внутренней сети ядро само отвечает с нужного адреса;
-  * amneziawg-go, адрес без своего порта: то же правило «на главный»;
+  * режим хоста, любой движок: на главный адрес — но только тем, кому ядро ответило бы через интерфейс интернета (fib saddr oif: спрашивает
+    дорогу с того адреса, куда позвонили, и ip rule второго провайдера учитывает); остальным (внутренняя сеть, второй провайдер) — только порт;
+  * режим хоста, amneziawg-go, адрес без своего порта и порты обратных выходов (любой движок) — то же «на главный»;
   * режим контейнера: прямо во вход (адрес контейнера), раньше правил Docker."""
 PRIO = -105         # dstnat - 5: раньше Docker и всего, что стоит на dstnat
 TABLE = "awgr_in"
@@ -12,7 +11,7 @@ TABLE = "awgr_in"
 
 def table(own, servers, wan=None, main=None, exits=(), skip=()):
     """own: [(адрес | "*", порт, протокол)]; servers: {протокол: {"port", "go", "ip"}} (ip — адрес входа в режиме контейнера);
-    exits: порты обратных выходов на amneziawg-go; skip — интерфейсы клиентов."""
+    exits: порты обратных выходов; skip — интерфейсы клиентов."""
     out = []
     if skip:
         out.append("iifname { %s } return" % ", ".join(f'"{x}"' for x in skip))
@@ -23,13 +22,13 @@ def table(own, servers, wan=None, main=None, exits=(), skip=()):
         if s.get("ip"):
             out.append(f"{m} counter dnat ip to {s['ip']}:{s['port']}")
             continue
-        if s.get("go"):
+        if wan and main:
             out.append(f"{m} fib saddr oifname \"{wan}\" counter dnat ip to {main}:{s['port']}")
         # «dnat to :порт» в таблице inet старый nft (0.9.3, 0.9.8) не ставит («Protocol error»): названному адресу — он же, любому — redirect
         # (главный адрес интерфейса, на который пришло: ответ по записи соединения уходит с того, куда позвонили)
         out.append(f"{m} counter " + (f"redirect to :{s['port']}" if addr == "*" else f"dnat ip to {addr}:{s['port']}"))
     go = sorted({s["port"] for s in servers.values() if s.get("go") and not s.get("ip")} | set(exits))
-    if go:
+    if go and wan and main:
         out.append(f"meta nfproto ipv4 fib daddr type local ip daddr != {main} udp dport {{ {', '.join(map(str, go))} }} "
                    f"fib saddr oifname \"{wan}\" counter dnat ip to {main}")
     body = "\n".join("\t\t" + x for x in out)

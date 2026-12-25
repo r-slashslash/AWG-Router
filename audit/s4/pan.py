@@ -299,6 +299,21 @@ def main():
         put(ports, own, (REV,))
         ask(f"table: a reverse exit of {kind}, its server calls the second address", b, True, traffic=False)
         sh("nft", "delete", "table", "inet", inrules.TABLE)
+    # 6. адрес пересыльщика (другой сервер) в списке — сегодня панель ставит его на интерфейс: пакеты от него ядро бросает
+    c = Cli(a, MAIN)
+    ok = c.up() and c.web()
+    bad, seen, t0 = 0, "", time.time()
+    api("PUT", "server", {"extra_hosts": [A2, NAT], "confirm": True})
+    n = 0
+    while time.time() - t0 < 75:
+        n += 1
+        bad += nx(c.ns, "timeout", "2", "bash", "-c", "exec 3<>/dev/tcp/1.1.1.1/443", check=False).returncode != 0
+        if NAT in sh("ip", "-4", "-o", "addr", "show", "dev", WAN).stdout and not seen:
+            seen = f"on {WAN} after {time.time() - t0:.0f} s"
+        time.sleep(0.5)
+    st = [x for x in api("GET", "state").get("addrs", {}).get("in") or [] if x["ip"] == NAT]
+    res(bool(seen), None, "today: a forwarder's address in the list", f"worked before={ok}; the panel put it {seen or 'nowhere'}; {bad} of {n} connections of a client coming from it failed in 75 s; {mask(json.dumps(st))[:200]}")
+    c.down()
     print("engines of the exits:", sh("sh", "-c", "pgrep -af amneziawg-go | sed 's/.*amneziawg-go/amneziawg-go/' | sort | uniq -c", check=False).stdout, flush=True)
 
 

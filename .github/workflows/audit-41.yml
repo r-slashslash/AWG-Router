@@ -34,7 +34,7 @@ jobs:
         env:
           MSG: ${{ github.event.head_commit.message }}
         run: |
-          only=$(sed -n 's/.*only:\([a-z,]*\);.*/\1/p' <<<"$MSG" | head -1)
+          only=$(sed -n 's/.*only:\([a-z_,]*\);.*/\1/p' <<<"$MSG" | head -1)
           sudo python3 audit/s4/net.py "$RUNNER_TEMP/bin" ${{ matrix.eng }} "$only"
 
   oldnft:

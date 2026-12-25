@@ -189,11 +189,21 @@ def isps(eng):
         one(eng, "second provider, a DNAT to the MAIN address (the prompt's rule)", B2, P, PLAIN.format(f"ip daddr {B2} udp dport {P} dnat to {A1}:{P}"), False)
 
 
+def kernel_as_go(eng):
+    # одна таблица на любой движок: адрес без своего порта — на главный и у ядра. Не ломает ли того, что работает
+    if eng == "go":
+        return
+    t = inrules.table([(A2, 443, "awg")], srv(eng, True), "wan1", A1)
+    one(eng, "the table as for amneziawg-go: second address", A2, P, t, True)
+    one(eng, "the table as for amneziawg-go: second provider", B2, P, t, True)
+    one(eng, "the table as for amneziawg-go: internal network", L1, P, t, True, ns="l")
+
+
 def lan(eng):
     one(eng, "a client of the internal network, no rules (today)", L1, P, "", True, ns="l")
     one(eng, "a client of the internal network, the table", L1, P, T(eng), True, ns="l")
     one(eng, "a client of the internal network, own port 443, the table", L1, 443, T(eng, [(L1, 443, "awg")]), True, ns="l")
-    one(eng, "a client of the internal network, a plain DNAT to the MAIN address", L1, P, PLAIN.format(f"ip daddr {L1} udp dport {P} dnat to {A1}:{P}"), False, ns="l")
+    one(eng, "a client of the internal network, a plain DNAT to the MAIN address", L1, P, PLAIN.format(f"ip daddr {L1} udp dport {P} dnat to {A1}:{P}"), eng != "go", ns="l")
 
 
 def flush(cond=""):
@@ -204,6 +214,8 @@ def order(eng):
     # клиент стучится раньше правила: запись соединения помнит «без перенаправления»
     up()
     sh("nft -f -", "s", inp="table inet ctk {\n chain i {\n  type filter hook input priority 0;\n  ct state new counter\n }\n}\n")     # conntrack включён, как у людей (ufw, Docker)
+    sh("nft -f -", "s", inp="table ip othernat {\n chain p {\n  type nat hook prerouting priority -100;\n }\n chain o {\n  type nat hook postrouting priority 100;\n }\n chain u {\n"
+       "  type nat hook output priority -100;\n }\n chain i {\n  type nat hook input priority 100;\n }\n}\n")     # и чужой NAT (Docker): без него с нашей цепочкой уходят и хуки NAT ядра
     port = P if eng == "go" else 443
     serve(eng)
     dial(eng, "c", A2, port)
@@ -271,31 +283,44 @@ def prog(eng):
     res(now == [True, False], f"{eng}: a program on every address and an own port at the second one", f"before main/second={was}, after={now}")
 
 
+def b_hs(eng, ns="c"):
+    o = sh(f"{tool(eng)} show cli0 latest-handshakes", ns, check=False).stdout.split()
+    return int(o[1]) if len(o) > 1 else 0
+
+
 def knock(eng):
-    # обратный выход: B звонил на второй адрес, туннель A начат заново и сам стучится к B. B за NAT пускает только ответы с того адреса
-    for snat in (False, True):
-        up()
-        rules(T(eng, exits=(E,) if eng == "go" else ()))
-        if snat:
-            rules(f"table inet t_snat {{\n chain p {{\n  type nat hook postrouting priority 95;\n  oifname \"wan1\" ip saddr {A1} udp sport {E} counter snat ip to {A2}\n }}\n}}\n")
-        serve(eng, E)
-        dial(eng, "c", A2, E)
-        ok = works("c")
-        # порт, с которого NAT выпустил B
-        t = tool(eng)
-        ep = re.search(r"\t(203\.0\.113\.77:\d+)\t", sh(f"{t} show srv0 dump", "s").stdout)
-        ep = ep.group(1) if ep else None
-        time.sleep(26)          # сеанс у B свежий: сам новое рукопожатие он начнёт не скоро
-        for p in sh("pgrep -f 'amneziawg-go -f srv0'", check=False).stdout.split():
-            sh(f"kill -9 {p}", check=False)
-        sh("ip link del srv0", "s", check=False)
-        sh("rm -f /var/run/amneziawg/srv0.sock")
-        time.sleep(1.5)
-        t0 = time.time()
-        serve(eng, E, ep)
-        back = works("c", 60, need=1)
-        res(back if snat else None, f"{eng}: a reverse exit made again knocks at B {'from the address B calls (snat)' if snat else 'as today'}",
-            f"was up={ok} B at {'?' if not ep else 'its NAT'}; back={'in %.0f s' % (time.time() - t0) if back else 'not in 60 s'}")
+    # обратный выход: B звонил на второй адрес и молчит (ходит одно продление раз в 25 с); туннель A начат заново и сам стучится к B.
+    # B за NAT пускает только ответы с адреса, куда звонил. Записи соединений на месте (перезапуск панели) или стёрты (перезагрузка)
+    for text, name in (("", "today"), (T(eng, exits=(E,)), "the table")):
+        for boot in (False, True):
+            up()
+            sh("nft -f -", "s", inp="table inet ctk {\n chain i {\n  type filter hook input priority 0;\n  ct state new counter\n }\n}\n")
+            rules(text)
+            serve(eng, E)
+            dial(eng, "c", A2, E)
+            sh(f"{tool(eng)} set cli0 peer {SK[1]} persistent-keepalive 25", "c")
+            ok = works("c", 15)
+            t = tool(eng)
+            ep = re.search(r"\t(203\.0\.113\.77:\d+)\t", sh(f"{t} show srv0 dump", "s").stdout)
+            ep = ep.group(1) if ep else None
+            time.sleep(8)
+            for p in sh("ip netns pids s", check=False).stdout.split():
+                sh(f"kill -9 {p}", check=False)
+            sh("ip link del srv0", "s", check=False)
+            sh("rm -f /var/run/amneziawg/srv0.sock")
+            time.sleep(1.5)
+            if boot:
+                sh("conntrack -F", "s", check=False)
+            before, t0 = b_hs(eng), time.time()
+            serve(eng, E, ep)
+            while time.time() - t0 < 200 and b_hs(eng) <= before:
+                time.sleep(1)
+            back = b_hs(eng) > before
+            want = back if text or not ok else None
+            if text and time.time() - t0 > 40:
+                want = False
+            res(want, f"{eng}: a reverse exit made again, {name}, {'after a reboot (no records)' if boot else 'the records are there'}",
+                f"was up={ok}; the session is back {'in %.0f s' % (time.time() - t0) if back else 'not in 200 s'}")
 
 
 def speed(eng):
@@ -318,7 +343,7 @@ def speed(eng):
 only = sys.argv[3].split(",") if len(sys.argv) > 3 and sys.argv[3] else None
 print(os.uname().release, sh("nft --version").stdout.strip())
 for e in ENGINES:
-    for f in (basics, isps, lan, order, gates, fw, prog, knock, speed):
+    for f in (basics, isps, lan, kernel_as_go, order, gates, fw, prog, knock, speed):
         if only and f.__name__ not in only:
             continue
         try:
