@@ -1,6 +1,6 @@
 """ВРЕМЕННЫЙ стенд этапа 4, часть 2: второй входящий адрес и свои порты на настоящей панели (поставлена установщиком) — всё через её API,
 таблицу ставит она. Клиент — за NAT, с 203.0.113.77: сервер ходит к нему своей главной дорогой, а с интерфейса интернета пакет заворачивает к
-нему tc — и адрес ответа, и fib в правилах — как у людей. MODE=container|host.  Итог — строки RESULT."""
+нему nft (egress) — и адрес ответа, и fib в правилах — как у людей. MODE=container|host.  Итог — строки RESULT."""
 import http.cookiejar
 import json
 import os
@@ -96,11 +96,7 @@ def net():
     gw = json.loads(sh("ip", "-j", "-4", "route", "show", "default").stdout)[0]["gateway"]
     sh("ping", "-c1", "-W1", gw, check=False)
     mac = re.search(r"lladdr (\S+)", sh("ip", "neigh", "show", gw, "dev", WAN).stdout).group(1)
-    print("tc before:", sh("tc", "qdisc", "show", "dev", WAN).stdout.strip(), "|", sh("tc", "filter", "show", "dev", WAN, "egress", check=False).stdout[:300], flush=True)
-    if "clsact" not in sh("tc", "qdisc", "show", "dev", WAN).stdout:
-        sh("tc", "qdisc", "del", "dev", WAN, "ingress", check=False)
-        sh("tc", "qdisc", "add", "dev", WAN, "clsact")
-    sh("tc", "filter", "add", "dev", WAN, "egress", "protocol", "ip", "pref", "7", "u32", "match", "ip", "dst", NAT + "/32", "action", "mirred", "egress", "redirect", "dev", "wcli")
+    sh("nft", "-f", "-", inp=f'table netdev st {{\n chain e {{\n  type filter hook egress device "{WAN}" priority 0; policy accept;\n  ip daddr {NAT} fwd to "wcli"\n }}\n}}\n')
     nx("nat", "ip", "link", "set", "wout", "address", mac)          # завёрнутый кадр — шлюзу машины: здесь его примут
     nx("nat", "ip", "addr", "add", NAT + "/32", "dev", "wout")
     for x in ("lo", "wout"):
