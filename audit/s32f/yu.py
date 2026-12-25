@@ -311,9 +311,11 @@ def crowd():
 
 
 def balone():
-    """Ю3.01: включён один WireGuard, балансировка — «По умолчанию»; бот: «Напрямую», потом «Вернуть балансировку»."""
+    """Ю3.01: включён один WireGuard, балансировка — «По умолчанию»; бот: «Напрямую», потом «Вернуть балансировку». Только сразу после basic: своей
+    записи «По умолчанию» у WireGuard быть не должно (после bot она есть, и находки не видно — первый прогон)."""
     prep_new()
     tg_up()
+    way = lambda: json.dumps({"awg": {k: state()["routing"].get(k) for k in ("default", "balance")}, "own": state()["routing"].get("protos")}, ensure_ascii=False)
     api("PUT", f"clients/{q(T.ivan)}", {"outbound": "inherit"})
     api("PUT", "routing", {"default": "block", "balance": {"on": True, "skip": [uid(T.e2)]}, "rules": []})
     settle(T.iv, E1, 60)
@@ -321,19 +323,17 @@ def balone():
     api("PUT", "server", {"socks": {"on": False}, "confirm": True})
     time.sleep(8)
     r = [T.iv[1]]
-    note(f"WireGuard alone, balancing: settled {settle(r, E1, 60)}s; protocols on {state()['protos_on']}")
+    note(f"WireGuard alone, balancing: settled E1 {settle(r, E1, 60)}s; protocols on {state()['protos_on']}; {way()}")
     tg.press("mg:wg:direct")
-    note(f"«Direct» is Default: settled Direct {settle(r, D, 60)}s")
+    note(f"«Direct» is Default: settled Direct {settle(r, D, 60)}s; {way()}")
     t = tg.press("bb:wg")
     time.sleep(10)
     t0 = time.time()
     time.sleep(6)
-    note(f"Ю3.01: the toast «{t}»; WireGuard's client 10–16 s later: {tally(seen.of({r[0].tag}, t0))[:300]}")
+    ev = seen.of({r[0].tag}, t0)
+    res(bool(ev) and not [e for e in ev if e[3] != "E1"], "Ю3.01: WireGuard alone, «Balancing back» — its client goes by the balancing", f"the toast «{t}»; 10–16 s later: {tally(ev)[:300]}; {way()}")
     t = tg.press("bb:wg")
-    note(f"the second press «{t}»: settled E1 {settle(r, E1, 40)}s")
+    note(f"the second press «{t}»: settled E1 {settle(r, E1, 40)}s; {way()}")
     api("PUT", "server", {"awg_on": True, "confirm": True})
     api("PUT", "server", {"socks": {"on": True}, "confirm": True})
     wait_on()
-    api("PUT", "routing", {"default": "direct", "rules": []})
-    api("PUT", f"clients/{q(T.ivan)}", {"outbound": T.up1})
-    settle(T.iv, E1, 90)
