@@ -57,6 +57,7 @@ from app.engine import common as ecommon  # noqa: E402
 from app.store import Store  # noqa: E402
 
 import exit_srv  # noqa: E402
+import in_srv  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 DATA = os.environ["DATA_DIR"]
@@ -1053,6 +1054,7 @@ def wg_exit_host(eng, st, passes):
     exit_srv.dial_clients(check, eng, passes, SITE_NS, S_DIRECT)
     exit_srv.devices(check, eng, passes, SITE_NS, S_DIRECT, {"awg": (AC_NS, "awgc"), "wg": (WC_NS, "wgc")}, HOST2)
     exit_srv.new_devices(check, eng, passes, SITE_NS, S_DIRECT)
+    in_srv.own_ports(check, eng, passes, SITE_NS, S_DIRECT)
     was = st.snapshot()
     up = lambda s: next(u for u in s["upstreams"] if u["id"] == "ue2e")  # noqa: E731
     try:

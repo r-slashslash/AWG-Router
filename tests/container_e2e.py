@@ -35,6 +35,7 @@ from app.engine import Engine  # noqa: E402
 from app.store import Store  # noqa: E402
 
 import exit_srv  # noqa: E402
+import in_srv  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 IMAGE, NAME = "awgr-e2e", "amnezia-awg-e2e"
@@ -904,6 +905,7 @@ def router_mode(results, sc_priv) -> None:
                              SITE_NS, SITE_IP, {"awg": (CLI_NS, "awgc"), "wg": (WCLI_NS, "wgc")}, SECOND, "awgrsite0")
             exit_srv.new_devices(lambda name, good, detail="": results.append((f"3.2: {name}", good, detail)), eng, passes, SITE_NS, SITE_IP,
                                  lambda: reconnect(CLI_NS))
+            in_srv.own_ports(lambda name, good, detail="": results.append((f"4: {name}", good, detail)), eng, passes, SITE_NS, SITE_IP)
             dns_by_proto(results, eng, passes, pid_of, in_ns, wleaks, wreset)
             awg_switch(results, eng, passes, pid_of, in_ns, wleaks, wreset, wg)
             awg_off_changes(results, eng, passes, pid_of, wleaks, wreset, cli_reconf)

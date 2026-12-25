@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from .. import (awgconf, checks, domains, lists, protos)
+from .. import (awgconf, checks, domains, inaddr, lists, protos)
 from ..checks import bad, field
 from ..engine import Engine
 from ..i18n import Msg
@@ -137,7 +137,7 @@ def _call(st: dict, u: dict, body: dict) -> None:
         return
     v = body["call"]
     with field("call"):
-        if v not in (None, "") and v not in engine.srv.call_hosts(st):
+        if v not in (None, "") and v not in inaddr.call_hosts(st):
             bad("err.bad_value")
     if not v or v == engine.srv.client_host(st):
         u.pop("call", None)

@@ -27,7 +27,7 @@ import re
 import subprocess
 from typing import NamedTuple
 
-from . import protos
+from . import config, protos
 
 log = logging.getLogger("awgr.inaddr")
 
@@ -82,8 +82,18 @@ def taken(st: dict) -> dict[int, frozenset]:
     return {p: frozenset(who) for p, who in out.items()}
 
 
-def tidy(st: dict) -> None:
-    """После правки адресов (внутри Store.mutate): порт протокола, у которого этого адреса больше нет, и пустая запись — прочь."""
+def call_hosts(st: dict) -> list[str]:
+    """Адреса этого сервера, на которые может звонить сервер обратного выхода: входящие всех протоколов, кроме пересылки."""
+    s = st.get("settings") if isinstance(st.get("settings"), dict) else {}
+    out = [s.get("public_host") or config.PUBLIC_HOST, *(x for p in protos.PROTOS for x in (protos.get(st, p, "client_host"), *listed(st, p)))]
+    return [h for h in dict.fromkeys(out) if h and not relay(st, h)]
+
+
+def tidy(st: dict) -> bool:
+    """После правки адресов (внутри Store.mutate), при запуске и из копии: порт протокола, у которого этого адреса больше нет, и пустая запись —
+    прочь; сервер обратного выхода, звонивший на адрес, которого здесь больше нет, — на основной. Прежний выпуск этих записей не знает и,
+    убирая адрес, их не трогает. → поменялось ли."""
+    changed = False
     s = st.get("settings")
     if isinstance(s, dict) and KEY in s:
         keep = {}
@@ -94,9 +104,18 @@ def tidy(st: dict) -> None:
                 got[RELAY] = True
             if got:
                 keep[h] = got
+        changed = keep != s[KEY]
         s[KEY] = keep
         if not keep:
             s.pop(KEY)
+    ok = None
+    for u in st.get("upstreams") or ():
+        if isinstance(u, dict) and "call" in u:
+            ok = call_hosts(st) if ok is None else ok
+            if u["call"] not in ok:
+                u.pop("call")
+                changed = True
+    return changed
 
 
 def family(host: str) -> int:

@@ -31,7 +31,7 @@ from .addrs import AddrsMixin
 from .common import DNS_PORT, LOG_DIR, RUN_DIR, HelperRT, UpRT, _sha, clock, log
 from .diag import DiagMixin
 from .dns import DnsMixin
-from .inaddr import InaddrMixin
+from .inports import InPortsMixin
 from .roads import RoadsMixin
 from .routes import RoutesMixin
 from .server import ServerMixin
@@ -72,7 +72,7 @@ def wmem_msg(err: str) -> Msg | None:
                keep=f"echo net.core.wmem_max={need} > /etc/sysctl.d/90-awg-router.conf")
 
 
-class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMixin, SplitMixin, DiagMixin, AddrsMixin, InaddrMixin):
+class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMixin, SplitMixin, DiagMixin, AddrsMixin, InPortsMixin):
     def __init__(self, store: Store):
         self.store = store
         self.lock = threading.RLock()

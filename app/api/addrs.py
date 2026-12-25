@@ -118,7 +118,6 @@ def put_addr_in(req):
         if rec is not None:
             st["settings"].setdefault(inaddr.KEY, {})[host] = rec
             inaddr.tidy(st)
-            engine.srv.tidy_calls(st)
         for pk, (_, p) in known.items():
             own = m.get(pk) if m.get(pk) in choices.get(p, ()) else None       # действующий (users.own_host, Ч5.01)
             if pk in pks:

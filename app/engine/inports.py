@@ -15,7 +15,7 @@ FACTS_AGE = 20          # с: адреса и дорога по умолчани
 ENGINE_AGE = 60         # с: движок сервера WireGuard на хосте — спрашивать не чаще
 
 
-class InaddrMixin:
+class InPortsMixin:
     # ------------------------------------------------------------------ для проверок и браузера
     def in_ports_known(self, st: dict) -> None:
         """Свои порты адресов — в общую проверку портов (wginput.OWN_PORTS): каждым проходом и сразу после сохранения."""
@@ -98,7 +98,7 @@ class InaddrMixin:
         rev = {p: uid for p, uid in revexit.ports(st, self.parsed).items() if p not in system.AWG_RESERVED and self._exit_waits(st, uid)}
         go = any(s and s["go"] for s in servers.values())
         if not (own or rev or go):
-            self._in_off()
+            self._in_off(st, {})
             return
         wan, host = self._net_facts(bool(own))
         dev, main = wan.get("dev"), wan.get("src")
@@ -125,8 +125,7 @@ class InaddrMixin:
             want |= {inaddr.Entry(inaddr.EXIT, "!" + main, n, n) for n in rev}
         calls = {(n, a) for n, uid in rev.items() if (a := self._called_at(st, uid)) in others}
         if not want and not calls and not held:
-            self._in_off()
-            self._in_said(errs)
+            self._in_off(st, errs)
             return
         try:
             now = inaddr.listing()
@@ -145,7 +144,7 @@ class InaddrMixin:
             log.warning("ports of incoming addresses: %s", e)       # nft не ответил: что стоит, не знаем — следующий проход
             self._in_put = None
             return
-        self._in_said(errs)
+        self._in_said(st, errs)
 
     def _exit_waits(self, st: dict, uid: str) -> bool:
         """Обратный выход включён, и его порт — его: туннель стоит или ещё не пробовал (как правило INPUT, _sync_rexit_fw)."""
@@ -175,10 +174,10 @@ class InaddrMixin:
             if {e for e in gone if e.who in protos.CONFIGS}:
                 system.gate_follow()
 
-    def _in_off(self) -> None:
+    def _in_off(self, st: dict, errs: dict) -> None:
         """Вести нечего: таблицы нет. С запуска — один взгляд (осталась от прежнего запуска), дальше — только после своей."""
+        self._in_said(st, errs)
         if getattr(self, "_in_put", None) == ("", ""):
-            self._in_said({})
             return
         try:
             if {e for e in inaddr.take_off() if e.who in protos.CONFIGS}:
@@ -186,10 +185,9 @@ class InaddrMixin:
             self._in_put = ("", "")
         except (system.SysError, OSError, subprocess.TimeoutExpired) as e:
             log.warning("ports of incoming addresses: %s", e)
-        self._in_said({})
 
-    def _in_said(self, errs: dict) -> None:
+    def _in_said(self, st: dict, errs: dict) -> None:
         """Порт не открылся — событие один раз, пока не откроется (Р38: у поля и на карточке — красная строка всё время)."""
         old, self._in_err = getattr(self, "_in_err", None) or {}, errs
         for h, p in sorted(set(errs) - set(old)):
-            self.event("error", Msg("ev.in_port", addr=h, port=inaddr.port(self.store.snapshot(), h, p), error=errs[h, p]))
+            self.event("error", Msg("ev.in_port", addr=h, port=inaddr.port(st, h, p), error=errs[h, p]))

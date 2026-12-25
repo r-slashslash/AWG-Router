@@ -351,7 +351,7 @@ class ShellTest(unittest.TestCase):
         b = os.path.join(self.tmp, "bin")
         os.makedirs(b)
         for n, text in (("docker", FAKE_DOCKER), ("systemctl", '#!/bin/sh\necho "systemctl $*" >>"$DOCKER_LOG"\n'),
-                        ("ip", '#!/bin/sh\necho "ip $*" >>"$DOCKER_LOG"\n'), ("nft", "#!/bin/sh\nexit 0\n")):
+                        ("ip", '#!/bin/sh\necho "ip $*" >>"$DOCKER_LOG"\n'), ("nft", '#!/bin/sh\n[ "$1" != list ]\n')):      # таблиц на хосте нет
             with open(os.path.join(b, n), "w") as f:
                 f.write(text)
             os.chmod(os.path.join(b, n), 0o755)

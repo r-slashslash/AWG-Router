@@ -262,8 +262,9 @@ class AppGateTest(AppFixture):
         self.exited(137)
         self.order.clear()
         system.start_app_container()
-        self.assertEqual(self.order[:3], [("nft", "nft list"), ("nft", "nft -f"), ("docker", "start")])
-        cmd, text = self.runs[1]
+        # и взгляд на свои порты входящих адресов (1.27.0, этап 4): их закрывают вместе с портом сервера
+        self.assertEqual(self.order[:4], [("nft", "nft list"), ("nft", "nft list"), ("nft", "nft -f"), ("docker", "start")])
+        cmd, text = self.runs[2]
         self.assertEqual(cmd[:5], ["nsenter", "-t", "1", "-n", "--"])           # сеть хоста
         self.assertIn("udp dport @ports fib daddr type local drop", text)     # только на сам сервер (А10)
         self.assertIn("ports { 37810 }", text)                 # без срока: упади панель — закрыт, пока она не вернётся (Ч2а3.03)
@@ -295,7 +296,7 @@ class AppGateTest(AppFixture):
         self.exited(137)
         system.start_app_container()
         with tempfile.NamedTemporaryFile("w", suffix=".nft", delete=False) as f:
-            f.write(self.runs[1][1])
+            f.write(self.runs[2][1])
         self.addCleanup(os.unlink, f.name)
         p = subprocess.run(["unshare", "-n", "nft", "-c", "-f", f.name], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)

@@ -548,10 +548,6 @@ class ServerManager:
         own = self.own_host(st, pk, proto) if pk else None
         return own and own in inaddr.listed(st, proto) and inaddr.port(st, own, proto) or port
 
-    def call_hosts(self, st: dict) -> list[str]:
-        """Адреса этого сервера, на которые может звонить сервер обратного выхода: входящие всех протоколов, кроме пересылки."""
-        return [h for h in self.all_host_choices(st) if not inaddr.relay(st, h)]
-
     def in_ports(self, st: dict, host: str, ports, relay) -> dict:
         """Свои порты дополнительного входящего адреса и «Это другой сервер (пересылка)» из окна адреса («Маршрутизация» → «Адреса сервера»;
         этап 4, Р31–Р33) → проверенная запись inaddr.KEY. Порт — у протоколов, у которых этот адрес в списке; пусто или порт сервера — своего
@@ -2262,16 +2258,8 @@ class ServerManager:
         keep = set(self.all_host_choices(st))
         st["chost"] = {k: v for k, v in (st.get("chost") or {}).items() if v in keep}
         inaddr.tidy(st)
-        self.tidy_calls(st)
         # убранный исходящий адрес: где он стоял — основной; новый основной — «просто Напрямую» (переезд)
         srcaddr.normalize(st)
-
-    def tidy_calls(self, st: dict) -> None:
-        """Адрес, на который звонил сервер обратного выхода, убрали (или это теперь пересылка, или копия с другого сервера) — основной."""
-        ok = self.call_hosts(st)
-        for u in st.get("upstreams") or ():
-            if isinstance(u, dict) and "call" in u and u["call"] not in ok:
-                u.pop("call")
 
     def proto_ports(self) -> list[int]:
         """Порты серверов всех протоколов — и выключенных (с диска): их не берёт порт обратного выхода (этап 3.1, часть 6а; одна

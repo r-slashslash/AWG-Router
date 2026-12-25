@@ -307,7 +307,7 @@ def restore_state(st: dict, new: dict, replaced=frozenset()) -> list:
                 sec[k] = v
     ok = set(engine.srv.all_host_choices(st))
     st["chost"] = {k: v for k, v in (st.get("chost") or {}).items() if v in ok}
-    engine.srv.tidy_calls(st)
+    inaddr.tidy(st)
     moved: list = []
     srcaddr.normalize(st, moved)
     return moved
