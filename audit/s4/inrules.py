@@ -25,7 +25,9 @@ def table(own, servers, wan=None, main=None, exits=(), skip=()):
             continue
         if s.get("go"):
             out.append(f"{m} fib saddr oifname \"{wan}\" counter dnat ip to {main}:{s['port']}")
-        out.append(f"{m} counter dnat to :{s['port']}")
+        # «dnat to :порт» в таблице inet старый nft (0.9.3, 0.9.8) не ставит («Protocol error»): названному адресу — он же, любому — redirect
+        # (главный адрес интерфейса, на который пришло: ответ по записи соединения уходит с того, куда позвонили)
+        out.append(f"{m} counter " + (f"redirect to :{s['port']}" if addr == "*" else f"dnat ip to {addr}:{s['port']}"))
     go = sorted({s["port"] for s in servers.values() if s.get("go") and not s.get("ip")} | set(exits))
     if go:
         out.append(f"meta nfproto ipv4 fib daddr type local ip daddr != {main} udp dport {{ {', '.join(map(str, go))} }} "

@@ -56,10 +56,10 @@ def up():
     for n in NS:
         sh(f"ip netns add {n}")
         sh("ip link set lo up; for f in all default; do echo 0 > /proc/sys/net/ipv4/conf/$f/rp_filter; done", n)
-    for a, na, b, nb in (("wan1", "s", "isp1", "i"), ("wan2", "s", "isp2", "i"), ("lan0", "s", "e", "l"), ("up", "i", "out", "n"), ("in", "n", "e", "c")):
+    for a, na, b, nb in (("wan1", "s", "isp1", "i"), ("wan2", "s", "isp2", "i"), ("lan0", "s", "e", "l"), ("wup", "i", "wout", "n"), ("win", "n", "e", "c")):
         sh(f"ip link add {a} netns {na} type veth peer name {b} netns {nb}")
     for n, dev, *ads in (("s", "wan1", A1 + "/24", A2 + "/24"), ("s", "wan2", B2 + "/24"), ("s", "lan0", L1 + "/24"), ("i", "isp1", "198.51.100.1/24"),
-                         ("i", "isp2", "192.0.2.1/24"), ("i", "up", "203.0.113.1/24"), ("n", "out", "203.0.113.77/24"), ("n", "in", "10.9.0.1/24"),
+                         ("i", "isp2", "192.0.2.1/24"), ("i", "wup", "203.0.113.1/24"), ("n", "wout", "203.0.113.77/24"), ("n", "win", "10.9.0.1/24"),
                          ("c", "e", "10.9.0.2/24"), ("l", "e", "10.5.0.9/24")):
         for a in ads:
             sh(f"ip addr add {a} dev {dev}", n)
@@ -69,7 +69,7 @@ def up():
     sh("ip route add default via 10.9.0.1", "c")
     for n in ("i", "n"):
         sh("echo 1 > /proc/sys/net/ipv4/ip_forward", n)
-    sh("nft -f -", "n", inp="table ip nat {\n chain p {\n  type nat hook postrouting priority 100;\n  oifname \"out\" masquerade\n }\n}\n")
+    sh("nft -f -", "n", inp="table ip nat {\n chain p {\n  type nat hook postrouting priority 100;\n  oifname \"wout\" masquerade\n }\n}\n")
     # провайдер выпускает только свои адреса
     sh("nft -f -", "i", inp="table ip isp {\n chain f {\n  type filter hook forward priority 0;\n  iifname \"isp1\" ip saddr != 198.51.100.0/24 counter drop\n"
        "  iifname \"isp2\" ip saddr != 192.0.2.0/24 counter drop\n }\n}\n")
