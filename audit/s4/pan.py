@@ -97,6 +97,8 @@ def net():
     gw = json.loads(sh("ip", "-j", "-4", "route", "show", "default").stdout)[0]["gateway"]
     sh("ping", "-c1", "-W1", gw, check=False)
     mac = re.search(r"lladdr (\S+)", sh("ip", "neigh", "show", gw, "dev", WAN).stdout).group(1)
+    sh("tc", "qdisc", "add", "dev", "wcli", "clsact")
+    sh("tc", "filter", "add", "dev", "wcli", "ingress", "protocol", "ip", "u32", "match", "ip", "src", NAT + "/32", "action", "mirred", "ingress", "redirect", "dev", WAN)
     sh("nft", "-f", "-", inp=f'table netdev st {{\n chain e {{\n  type filter hook egress device "{WAN}" priority 0; policy accept;\n  ip daddr {NAT} fwd to "wcli"\n }}\n}}\n')
     nx("nat", "ip", "link", "set", "wout", "address", mac)          # завёрнутый кадр — шлюзу машины: здесь его примут
     nx("nat", "ip", "addr", "add", NAT + "/32", "dev", "wout")
