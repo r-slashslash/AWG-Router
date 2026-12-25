@@ -395,6 +395,92 @@ def load():
     settle(T.pe, D, 60)
 
 
+def tab():
+    """Ю2.12 на настоящих серверах: два одинаковых (Яндекс), DoH; страница из 10 имён раз в 70 с; что показывает «Сервер»."""
+    import random
+    d = T.pe[0]
+    dns = dns_of(d.conf)
+    base = ["wikipedia.org", "github.io", "blogspot.com", "wordpress.com", "ya.ru", "mail.ru", "vk.com", "habr.com", "ozon.ru", "tumblr.com"]
+    try:
+        for ups in (["77.88.8.8", "77.88.8.1"], ["77.88.8.1", "77.88.8.8"]):
+            api("PUT", "server", {"client_dns": ups, "panel_dns": True, "panel_dns_enc": "doh", "confirm": True})
+            time.sleep(60)
+            took = []
+            for i in range(4):
+                n = [f"y{i}t{random.randrange(10**6)}.{x}" for x in base]
+                ps = [subprocess.Popen(["ip", "netns", "exec", d.ns, sys.executable, "-I", "-c", REAL, dns, x], stdout=subprocess.PIPE, text=True) for x in n]
+                took += [json.loads(p.communicate(timeout=60)[0])[0][1] for p in ps]
+                if i < 3:
+                    time.sleep(70)
+            for _ in range(8):
+                v = api("GET", "server")
+                time.sleep(1.5)
+            note(f"tab, two equal servers, a page of 10 names every 70 s: names waited {sorted(took)[len(took) // 2]} s (median); the page shows "
+                 f"{[(x['server'], x.get('ms'), x.get('down')) for x in (v.get('panel_dns_state') or {}).get('servers') or []]}")
+    finally:
+        api("PUT", "server", {"client_dns": [DNS], "panel_dns": True, "panel_dns_enc": "plain", "confirm": True})
+    settle(T.pe, D, 60)
+
+
+def load3():
+    """Разбор «300 имён в секунду» на одном ядре: устройства стенда на паузе, у каждого прогона — сколько соединений открыла система, потери в очереди UDP, занятость ядра,
+    счётчики программы. Порядок серверов разный: замечено, что с Google первым имена не отвечаются вовсе."""
+    import glob
+    own = [one_client("ldwg", "wg"), one_client("ldawg", "awg"), one_client("ldwg2", "wg")]
+    who = [T.pe[0], *own]
+    here = os.path.dirname(os.path.abspath(__file__))
+    tool = next(x for x in (f"{here}/../yu2/dnsload.py", f"{here}/dnsload.py") if os.path.exists(x))
+    pid = lambda: sh("sh", "-c", "pgrep -f 'dnsproxy.py' | head -1", check=False).stdout.strip()  # noqa: E731
+
+    def snap():
+        n = {}
+        for f in ("/proc/net/snmp", "/proc/net/netstat"):
+            t = [x.split() for x in open(f)]
+            for a, b in zip(t[::2], t[1::2], strict=True):
+                n.update({a[0] + k: int(v) for k, v in zip(a[1:], b[1:], strict=True)})
+        c = [int(x) for x in open("/proc/stat").readline().split()[1:9]]
+        f = open(f"/proc/{pid()}/stat").read().rsplit(")", 1)[1].split()
+        return time.time(), n, c, (int(f[11]) + int(f[12])) / 100
+
+    def stats():
+        try:
+            return json.load(open(next(x for x in ("/run/awgr/dns-stats.json", *glob.glob("/run/awgr/*stats*.json")) if os.path.exists(x))))
+        except (OSError, ValueError, StopIteration):
+            return {}
+    sh("sh", "-c", "pkill -STOP -f 's32f/cli.py|dv/cli.py'", check=False)
+    try:
+        for what, ups, enc in (("Yandex, Google — by name, DoH", ["https://common.dot.dns.yandex.net/dns-query", "https://dns.google/dns-query"], "doh"),
+                               ("Google, Yandex — by name, DoH", ["https://dns.google/dns-query", "https://common.dot.dns.yandex.net/dns-query"], "doh"),
+                               ("Google alone — by name, DoH", ["https://dns.google/dns-query"], "doh"),
+                               ("77.88.8.8, 1.1.1.1 — DoH", ["77.88.8.8", "1.1.1.1"], "doh"),
+                               ("77.88.8.8, 1.1.1.1 — no encryption", ["77.88.8.8", "1.1.1.1"], "plain")):
+            api("PUT", "server", {"client_dns": ups, "panel_dns": True, "panel_dns_enc": enc, "confirm": True})
+            time.sleep(8)
+            for rate in (100, 300):
+                a, sa = snap(), stats()
+                ps = [subprocess.Popen(["ip", "netns", "exec", d.ns, sys.executable, "-I", tool, dns_of(d.conf), str(rate / 4), "20", "awgr6.test", d.tag, "10"],
+                                       stdout=subprocess.PIPE, text=True, env={**os.environ, "REPEAT": "5"}) for d in who]
+                outs = " ".join(p.communicate(timeout=90)[0] for p in ps)
+                b, sb = snap(), stats()
+                codes = collections.Counter()
+                for k, v in re.findall(r"'(RC\d|none)': (\d+)", outs):
+                    codes[k] += int(v)
+                med = re.findall(r"latency median ([\d.-]+) s, 90% ([\d.-]+)", outs)
+                cpu = [y - x for x, y in zip(a[2], b[2], strict=True)]
+                d = {k: b[1][k] - a[1][k] for k in ("Tcp:ActiveOpens", "Udp:RcvbufErrors", "Udp:InDatagrams")}
+                st = {k: round(sb.get(k, 0) - sa.get(k, 0)) for k in ("queries", "cached", "errors", "busy", "client_full", "inflight_full", "hedges", "srv_checks", "srv_failed") if isinstance(sb.get(k, 0), (int, float))}
+                res(codes["RC3"] >= 0.97 * sum(codes.values()), f"load3 {what}, {rate}/s", f"{dict(codes)}, median and 90% {med}; {d}; the core: idle {round(100 * cpu[3] / sum(cpu))} %, steal {round(100 * cpu[7] / sum(cpu))} %, "
+                    f"the program {round(100 * (b[3] - a[3]) / (b[0] - a[0]))} %; {st}; last error {mask(str(sb.get('last_error')))[:120]}")
+                time.sleep(11)
+    finally:
+        sh("sh", "-c", "pkill -CONT -f 's32f/cli.py|dv/cli.py'", check=False)
+        for d in own:
+            api("DELETE", f"users/{q(d.key)}", quiet=True)
+            d.down()
+        api("PUT", "server", {"client_dns": [DNS], "panel_dns": True, "panel_dns_enc": "plain", "confirm": True})
+    settle(T.pe, D, 60)
+
+
 def deadres():
     """Д4: резолвер самого сервера молчит. Сколько без имён после перезапуска панели — рядом с тем же, но при живом; и сколько стоит проход."""
     sites = [api("POST", "lists", {"kind": "domains", "source": f"s{i}.example", "name": f"dv-s{i}"})["id"] for i in range(5)]
