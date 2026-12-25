@@ -71,9 +71,10 @@ class RecordTest(unittest.TestCase):
         self.assertEqual(inaddr.recs({"settings": None}), {})
 
     def test_tidy(self):
-        st = state({A2: {"awg": 443, "wg": 8443}, RELAY: {"relay": True}, "gone.example": {"awg": 1}}, [A2], [RELAY])
-        inaddr.tidy(st)
+        st = state({A2: {"awg": 443, "wg": 8443}, RELAY: {"relay": True}, "gone.example": {"awg": 1, "relay": True}}, [A2], [RELAY])
+        self.assertTrue(inaddr.tidy(st))
         self.assertEqual(st["settings"][inaddr.KEY], {A2: {"awg": 443}, RELAY: {"relay": True}})
+        self.assertFalse(inaddr.tidy(st))                   # поправлять нечего — файл при запуске не писать
 
 
 class TextTest(unittest.TestCase):
@@ -259,12 +260,18 @@ class ApiTest(unittest.TestCase):
         self.assertEqual([(srv.client_host(st, k), srv.client_port(st, k, "awg", P)) for k in (self.KA, self.KB)], [(A1, 443), (A1, P)])
         self.assertEqual(self.put(A1, [self.KB, self.KA], main=True)["moved"], ["a"])               # окно основного: снова порт сервера
         self.assertEqual((self.st()["chost"], self.rec(A1)), ({}, {"awg": 443}))
-        self.put(A1, [self.KA], main=False)
+        self.panel.store.mutate(lambda s: s["chost"].update({self.KA: A1}))
+        self.assertEqual((self.put(A1, [], main=True)["moved"], self.st()["chost"]), ([], {self.KA: A1}))   # окно основного с дополнительного не снимает
         self.put(A1, [], main=False)
         self.assertEqual(self.st()["chost"], {})
         # страница прежней версии (main нет): адрес основной — окно основного
         self.put(A1, [self.KA])
         self.assertEqual(self.st()["chost"], {})
+        # порт — строки этого же протокола: у WireGuard адрес основной, записи с портом AmneziaWG он не касается
+        st = self.st()
+        st["settings"][inaddr.KEY] = {A1: {"awg": 443, "wg": 8443}}
+        st["chost"] = {self.KW: A1}
+        self.assertEqual(srv.client_port(st, self.KW, "wg", W), W)
 
     def test_wrong_and_busy(self):
         f = "ports.awg"
@@ -322,6 +329,8 @@ class ApiTest(unittest.TestCase):
         self.put(RELAY, main=False, relay=True)
         self.assertEqual((self.rec(RELAY), self.panel.engine.inbound_ips(self.st())), ({"relay": True}, [A2]))
         self.busy = {(443, "*")}
+        self.put(RELAY, main=False, ports={"awg": 5001})                            # поля relay нет — остаётся, как было
+        self.assertEqual(self.rec(RELAY), {"relay": True, "awg": 5001})
         self.put(RELAY, main=False, relay=True, ports={"awg": 443})                 # порт — на другом сервере: здесь ничего не спрашивать
         self.no("ports.awg", "srv.port_busy", RELAY, main=False, relay=False, ports={"awg": 443})     # сняли галочку — теперь спросить
         self.no("relay", "err.bad_value", RELAY, main=False, relay="yes")
@@ -410,7 +419,9 @@ class SettingsTest(ApiTest):
         from app.api import backup
         self.put(main=False, ports={"awg": 443})
         _, _, uid = self.exits()
-        b = backup.make_backup()["state"] if "state" in backup.make_backup() else backup.make_backup()
+        b = backup.make_backup()
+        b = b.get("state", b)
+        b["lists"] = []                                     # списки, оставшиеся от других тестов, — не об этом
         self.assertEqual(b["settings"][inaddr.KEY], {A2: {"awg": 443}})
         self.put(main=False, ports={"awg": 444})
         new = backup.clean_backup_state(json.loads(json.dumps(b)))
@@ -509,6 +520,7 @@ class SyncTest(Pass, unittest.TestCase):
         want = {self.N("awg", A2, 443, P), self.N("go", "!" + A1, P, P)}
         self.assertEqual(self.go(), want)
         self.assertEqual(sorted(map(tuple, self.flushed[0])), sorted([(A2, 443), (A2, P), ("172.17.0.1", P)]))
+        self.assertRegex(self.nft.table, r'iifname \{ "awg0"[^}]*\} return')         # клиенты VPN своими портами не ходят
         self.assertEqual(wginput.OWN_PORTS, {443: frozenset({"awg"})})
         self.go()
         self.go()
@@ -532,6 +544,9 @@ class SyncTest(Pass, unittest.TestCase):
     def test_go_with_one_address(self):
         self.engine(state(extra=()))
         self.host.pop(A2)
+        self.assertEqual(self.go(), set())
+        self.host["11.8.1.1"] = {"dev": "awg0"}                             # сеть клиентов — не адрес, на который звонят
+        self.e._net_now = None
         self.assertEqual(self.go(), set())
         self.host["10.0.0.7"] = {"dev": "eth0"}                             # второй адрес того же интерфейса — и частный (облако)
         self.e._net_now = None
@@ -572,6 +587,10 @@ class SyncTest(Pass, unittest.TestCase):
         self.go()
         self.t.wg = None
         self.assertEqual({e.who for e in self.go()}, {"awg", "go"})
+        off = system.AwgOff("awg0", "awg0", "/none/awg0.conf", "host")      # AmneziaWG выключен: порт на диске есть, вести некуда
+        with mock.patch.object(system, "server_of", side_effect=lambda t, p: off if p == "awg" else None):
+            self.assertEqual(self.go(), set())
+        self.go()
         self.st = state()
         self.e.server_engine = "kernel"
         self.go()
@@ -648,7 +667,11 @@ class SyncTest(Pass, unittest.TestCase):
         self.e._up_fail["u3"] = {}                                          # не запустился: порт, может быть, чужой
         self.assertEqual(self.go(), {self.N("exit", "!" + A1, p, p) for p in (E, E + 3)})
         self.assertEqual([ln.strip() for ln in self.nft.table.splitlines() if "snat" in ln], [f'oifname "eth0" ip saddr {A1} udp sport {E} snat ip to {A2}'])
-        self.host.pop(A2)
+        self.host["198.51.100.30"] = self.host.pop(A2)                      # выбранного адреса на сервере нет — ответ с него не уйдёт
+        self.e._net_now = None
+        self.assertEqual({e.who for e in self.go()}, {"exit"})
+        self.assertNotIn("snat", self.nft.table)
+        self.host.pop("198.51.100.30")
         self.e._net_now = None
         self.assertEqual(self.go(), set())                                  # адрес один — вести некуда
 
@@ -714,6 +737,14 @@ class NotifyTest(unittest.TestCase):
             t = notify.render(l, "in_port", addr=A2, port=443, error="Operation not supported")
             for x in (A2, "443", "Operation not supported"):
                 self.assertIn(x, t)
+
+    def test_event_carries_the_port(self):
+        """Р38: событие движка доходит до Telegram с адресом, портом и причиной."""
+        n = notify.Notifier.__new__(notify.Notifier)
+        n.client_fn, got = None, []
+        n.event = lambda kind, key, refs=None, **p: got.append((kind, key, p["addr"], p["port"], p["error"]))
+        n.engine_event(Msg("ev.in_port", addr=A2, port=443, error="x"))
+        self.assertEqual(got, [("server", "in_port", A2, 443, "x")])
 
 
 # ======================================================================= адрес, который отвечает (С40)
@@ -863,6 +894,8 @@ class RecordsTest(unittest.TestCase):
                 mock.patch.object(ctflush, "delete", side_effect=lambda s, es: got.extend(es) or len(es)), mock.patch("builtins.print"):
             ctflush.main()
         self.assertEqual([(e["proto"], e["dst"], e["dport"]) for e in got], [(17, A2, 443)])
+        # чужие записи — мимо сразу: на сервере их сотни тысяч, в памяти не держим
+        self.assertEqual([ctflush.entry(msg(*r)[4:], to={A2}) is None for r in rows], [False, False, False, True])
 
 
 class LeaveTest(unittest.TestCase):
