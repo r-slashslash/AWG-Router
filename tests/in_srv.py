@@ -1,9 +1,9 @@
 """Свои порты дополнительных входящих адресов — сценарий сетевых тестов (#58; 1.27.0, этап 4, часть 2): один и тот же на хосте (host_e2e.py) и в
 маршрутизаторе на настоящем Docker (container_e2e.py router). Клиенты — с конфигом панели, как он есть: адрес и порт — из него.
 
-Far — устройство «из интернета»: сервер ходит к нему своей главной дорогой (исходящее с интерфейса интернета заворачивает к устройству nft, крючок egress), и
-адрес для ответа ядро выбирает то же, что людям; чужой ответ устройство не берёт, как телефон за NAT. Без этого беды amneziawg-go не видно:
-клиент сам переходит на тот адрес, с которого ему ответили."""
+Far — устройство «из интернета»: его пакеты приходят на интерфейс интернета (tc), и сервер отвечает ему своей главной дорогой (исходящее с этого
+интерфейса заворачивает к устройству nft, крючок egress): адрес для ответа ядро выбирает то же, что людям. Чужой ответ устройство не берёт, как
+телефон за NAT. Без этого беды amneziawg-go не видно: клиент сам переходит на тот адрес, с которого ему ответили."""
 import os
 import re
 import subprocess
@@ -46,7 +46,11 @@ class Far:
             nx(self.ns, "ip", *c)
         nx(self.ns, "nft", "-f", "-", input="table inet fw {\n chain i {\n  type filter hook input priority 0;\n  ct state established,related accept\n"
                                            "  iifname \"eth0\" meta l4proto udp counter drop\n }\n}\n")
-        # не tc: на машинах GitHub первой на выходе стоит чужая программа BPF, и до наших фильтров tc дело не доходит
+        # туда — тоже через интерфейс интернета: WireGuard ядра забывает, куда ему позвонили, когда дорога ответа — другой интерфейс
+        sh("tc", "qdisc", "add", "dev", self.veth, "clsact")
+        sh("tc", "filter", "add", "dev", self.veth, "ingress", "protocol", "ip", "u32", "match", "ip", "src", f"{self.ip}/32",
+           "action", "mirred", "ingress", "redirect", "dev", Far.dev)
+        # обратно — не tc: на машинах GitHub первой на выходе стоит чужая программа BPF, и до наших фильтров tc дело не доходит
         sh("nft", "-f", "-", input=f'table netdev {self.veth} {{\n chain e {{\n  type filter hook egress device "{Far.dev}" priority 0; policy accept;\n'
                                    f'  ip daddr {self.ip} fwd to "{self.veth}"\n }}\n}}\n')
         if self.pc.plain:
