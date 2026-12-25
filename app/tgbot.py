@@ -764,6 +764,7 @@ DENY_EVERY = 600          # «нет доступа» в один и тот же
 # подключён к этому боту, а не к панели). Ключ сверяется со «shares» на каждое сообщение.
 LINKS_MAX = 5000
 CLIENT_EVERY = 1.0        # запросов клиента — не чаще раза в секунду на чат
+DELETE_ASK = 3600         # с: сколько ждёт ответа вопрос «Удалить клиента навсегда?»
 CFG_EVERY = 30            # конфиг в чат клиента — не чаще раза в 30 с
 CLIENT_LANGS = ("ru", "zh", "fa")   # язык Telegram клиента → язык бота; остальные — английский
 # Напоминания клиенту в его чат (1.22.0, «Напоминать клиентам»): событие движка → текст бота. Те же события, что
@@ -1043,6 +1044,7 @@ class Bot:
             x = next((x for x in devs if data == "me:d:" + x["id"]), None)
             if len(devs) > 1 and (x is None or not x["has_config"]):        # «Какое устройство?»; нажали то, которого уже нет, — снова
                 self.client_devices(c, cid, L, devs, msg, x)
+                self._client_t.pop(cid, None)       # следующее нажатие — сразу за этим: выбрать устройство (Ю3.05)
                 return
             if data != "me:c" and not x:            # осталось одно устройство, а нажали другое: молча отдать не его — нельзя
                 self.client_card(c, cid, L, link["tok"], msg)
@@ -1813,6 +1815,10 @@ class Bot:
             elif op == "dl":
                 self.ask_delete(c, arg, msg)
             elif op == "dlgo":
+                # вопрос старше часа: за это время ключ мог стать другим клиентом (Ю3.07); 0 — сообщения Telegram уже не помнит
+                asked = msg or {"date": 0}
+                if time.time() - (asked.get("edit_date") or asked.get("date", time.time())) > DELETE_ASK:
+                    raise BotError("stale")
                 toast = self.do_delete(c, arg)
                 self.show_clients(c, self._at, msg)
             elif op == "co":                # выбор личного выхода клиента (кнопка «Выход» на карточке)
@@ -2416,6 +2422,8 @@ class Bot:
     def do_days(self, c: dict, pk: str) -> str:
         x = self._client_now(pk)
         L = (self.ops.snapshot().get("limits") or {}).get(pk) or {}
+        if not L.get("expires"):        # срок уже сняли, а кнопка осталась под прежним сообщением: прибавлять не к чему (Ю3.10)
+            raise BotError("stale")
         exp = int(max(time.time(), L.get("expires") or 0) + 30 * DAY)
         self.ops.apply_limits(pk, exp, L.get("quota"), L.get("period") or "month")
         self.ops.audit(Msg("tg.act_days", name=x["name"], date=fmt_date(exp)))
@@ -2424,6 +2432,8 @@ class Bot:
     def do_gb(self, c: dict, pk: str) -> str:
         x = self._client_now(pk)
         L = (self.ops.snapshot().get("limits") or {}).get(pk) or {}
+        if not L.get("quota"):
+            raise BotError("stale")
         quota = int((L.get("quota") or 0) + 10 * GB)
         self.ops.apply_limits(pk, L.get("expires"), quota, L.get("period") or "month")
         gb = f"{quota / GB:.2f}".rstrip("0").rstrip(".")        # не «1e+03» при лимите от 1000 ГБ

@@ -11,8 +11,8 @@ clients in the panel, on their own page and in the bot; a client can have severa
 program of the panel's own, ones with a WireGuard config on the kernel's own WireGuard, exits whose server calls in, a
 spare address of an exit's server, and load balancing that keeps clients on their exits. An own port for an additional
 incoming address comes with the next stage. The independent checks of the servers, DNS and the installer (147
-findings, 2026-12-16) and of the exits (48, 2026-12-22), and the narrow checks of their fixes (37 and 7), are worked
-into the items below. Most important first.
+findings, 2026-12-16), of the exits (48, 2026-12-22) and of clients with several devices (38, 2026-12-25), and the
+narrow checks of their fixes (37 and 7), are worked into the items below. Most important first.
 
 - **Uninstall with "Remove them too" no longer lets clients past the exits.** `awg-router uninstall` took the panel's
   rules off before it stopped the AmneziaWG server on the host, and for about a second and a half its clients went
@@ -50,6 +50,16 @@ into the items below. Most important first.
   was connecting, down with the fallback Block or over its monthly limit with Block, its sites were closed, but DNS on
   the server looked their names up the client's usual way — often straight from this server, where the hosting sees
   them. Such names now get a refusal, as a client's own exit already did.
+- **Another DNS program on the server no longer answers the VPN clients** (host mode). With AdGuard Home, dnsmasq or the
+  like on every address of the server, whichever started first after a reboot got port 53. If it was that program, it
+  answered every VPN client, those with **Block** and with exits of their own too, straight from the server, while the
+  panel only said that DNS on the server hadn't started. Port 53 is now open to the clients only while the panel's own DNS
+  holds it; otherwise sites don't open by name, and the **Server** tab says that the port is taken.
+- **A client deleted or switched off is cut off even if the panel dies at that very moment.** Killed (out of memory,
+  for example) between writing the server's config and telling the running server, the panel left that client connected
+  until the server restarted. Now the running server is compared with its config every few seconds.
+- **"When the panel is stopped" works from the moment you choose it.** **Block cascaded traffic** chosen instead of **Send
+  everything direct** a few seconds before a reboot didn't apply yet: until the panel started, clients went directly.
 - **`awg-router uninstall` no longer takes the server's keys without a word.** While Docker didn't work, the uninstall
   didn't find the AmneziaWG server, asked nothing about it, and "Remove them too" for the panel's settings deleted the
   keys of every client; it said "Done", and after Docker was repaired the "removed" panel started again. Now it stops
@@ -353,6 +363,14 @@ into the items below. Most important first.
   30 s, first again at its first answer). One slow name changes nothing: the check passes and the order stays. A domain
   rule's own DNS works the same way: before, an entry that missed any one name, even a slow one, went last for a minute.
   The **Server** tab says which server doesn't answer, and which way, while it is asked last.
+- **A DNS server that refuses is no longer the last word.** A provider's DNS serves its own network only: asked through an
+  exit abroad, it refused every name, and the next server was never asked. Now a server that refuses a name and a control
+  query as well goes last on that way and shows "refuses" on the **Server** tab. A filter that refuses only some names (an
+  ad blocker) stays first, and its refusal stays a refusal.
+- **A rule's own DNS by name survives a dead address and a silent resolver.** The panel took one address of
+  `https://dns.google/dns-query` and kept it even when it didn't open from this server; now the second one is asked when
+  the first is silent. And when the server's own DNS didn't answer (right after a reboot), every rule with such a DNS held
+  the start for 3 seconds — with five of them, clients had no internet for 15; now it is 3 seconds for all together.
 - **DNS on the server keeps up with busy servers.** With encryption it asks a DNS server over up to 16 connections at
   once instead of 4, so many new names a second no longer queue behind each other: from Russia to Quad9 over DoH, 50 new
   names a second took 2.5 s each and a third of one CPU, and at 100 almost half got no answer; now each takes about
@@ -399,6 +417,10 @@ into the items below. Most important first.
   different and who needs new configs (it was only in the events). When the disk fills up or the panel stops midway,
   the panel says that the backup was restored only in part, instead of "nothing was saved"; restoring it again
   finishes the job. A damaged settings file is said once when the panel starts from its previous copy.
+- **A restore without the servers no longer opens the internet to blocked clients.** A client added after the backup was
+  made became "as everyone": one with **Block** went online, one with an exit of its own went past it, and the panel said
+  nothing. Now clients the backup doesn't know stay as they were — exit, rules, limit, traffic — and the window names them;
+  if the exit is not in the backup, they are blocked.
 - **A server's move cut off midway no longer loses it.** A move from a container to the host interrupted by a power
   loss and run again set up a new empty server instead of the one set aside (since 1.26.0); now the old one is found
   and put back first, whatever command comes next. "A new server instead of this one" stops the old server last, when
@@ -410,7 +432,8 @@ into the items below. Most important first.
   semicolons now separate sites and links; a line of a hosts, dnsmasq, Adblock or v2ray list is read as before. Lists you
   already have are read again once after the update. Lines typed by hand that the panel doesn't understand are named in
   orange under the list and after saving, in address lists too. An address list takes a netmask
-  (`1.2.3.0/255.255.255.0` used to be read as `/25`), and several links to address lists may stand on one line.
+  (`1.2.3.0/255.255.255.0` used to be read as `/25`), and several links to address lists may stand on one line. The commas
+  of the Persian and Chinese keyboards separate sites too.
 - **The speed limit of a rule with sites holds all their connections.** Since 1.24.0 it held only HTTP/3: ordinary
   connections (TCP) to the sites of a domain rule went at full speed, whatever the rule said. Rules with countries,
   networks and the limits of exits and clients worked.
@@ -522,6 +545,9 @@ into the items below. Most important first.
   the way of another exit), a client with an exit of its own leaves load balancing, and what is open goes on by the new
   way after a reconnect. **Block** and **Direct** from one of the server's addresses stay a choice of the panel; the bot
   shows them as the current one. The card's buttons are in rows: config and link, exit, period and limit, off and delete.
+- **Old "+10 GB" and "+30 days" buttons in the bot no longer switch a client off.** Pressed under an old notification after
+  the limit had been removed, "+10 GB" set a limit of 10 GB to a client who had already used 50. Now the bot says that the
+  button is out of date.
 - **The bot tells the protocols apart.** **Server → Exits** is one list — AmneziaWG exits, then WireGuard, then SOCKS5 —
   with the kind of each (AWG, WG, SOCKS) and, for a reverse exit, "reverse" and when its server last called; the exit's
   card in the panel says the same. The first press of **Make default** changes nothing: it asks for whose clients —

@@ -200,8 +200,8 @@ function drawDevs() {
   box.innerHTML = `<div class="dev-chips">${devs.map((x) => `<button type="button" class="dev-chip" data-dv="${esc(x.id)}" aria-pressed="${x.id === D.device}"><span class="dot ${x.handshake && D.now - x.handshake < 180 ? "ok" : ""}"></span><bdi>${esc(x.name)}</bdi></button>`).join("")}</div>`;
   box.querySelectorAll("[data-dv]").forEach((b) => { b.onclick = () => { DEV = b.dataset.dv; load(true); }; });
 }
-/** что нарисовано, кроме состояния и точек «в сети»: устройство добавили, удалили, отключили, у прокси новый пароль — страница заново */
-const drawn = () => D && JSON.stringify([D.device, (D.devices || []).map((x) => [x.id, x.name, x.off]), !!D.config, (D.config || {}).url]);
+/** что нарисовано, кроме состояния и точек «в сети»: устройство добавили, удалили, отключили, конфиг стал другим (сменили протокол, у прокси новый пароль) — страница заново */
+const drawn = () => D && JSON.stringify([D.device, (D.devices || []).map((x) => [x.id, x.name, x.off]), (D.config || {}).conf, (D.config || {}).url]);
 
 async function load(first) {
   const dev = DEV;

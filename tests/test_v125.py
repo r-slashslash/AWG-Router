@@ -1228,7 +1228,7 @@ class NameLookupKeptTest(unittest.TestCase):
         from app.engine import Engine
         e = Engine.__new__(Engine)
         with mock.patch.object(config, "DRY_RUN", False), \
-                mock.patch.object(dnsaddr, "lookup", return_value={"dns.google": "8.8.8.8"}) as look:
+                mock.patch.object(dnsaddr, "lookup", return_value={"dns.google": ["8.8.8.8"]}) as look:
             self.assertEqual(e.dns_lookup(["dns.google"]), {"dns.google": "8.8.8.8"})
             e.dns_lookup(["dns.google"])
         self.assertEqual(look.call_count, 1)                                          # адрес имени — из кэша
@@ -1396,7 +1396,7 @@ class NameThroughExitTest(unittest.TestCase):
         from app.engine import dns as edns
         e = Engine.__new__(Engine)
         with mock.patch.object(config, "DRY_RUN", False), \
-                mock.patch.object(dnsaddr, "lookup", return_value={"dns.google": "8.8.8.8"}) as look:
+                mock.patch.object(dnsaddr, "lookup", return_value={"dns.google": ["8.8.8.8"]}) as look:
             self.assertEqual(e.dns_entries(["tls://dns.google", "77.88.8.8"], direct=False),
                              ["tls://dns.google", "77.88.8.8"])
             look.assert_not_called()                                  # через выход — панель не спрашивает
@@ -1471,7 +1471,7 @@ class NameThroughExitTest(unittest.TestCase):
                 mock.patch.object(Engine, "_up_list", return_value=[]), \
                 mock.patch.object(Engine, "sticky_nums", return_value=set()), \
                 mock.patch.object(Engine, "resolve", side_effect=lambda o, st: a if o.startswith("direct@") else o), \
-                mock.patch.object(dnsaddr, "lookup", return_value={"dns.google": "8.8.8.8"}):
+                mock.patch.object(dnsaddr, "lookup", return_value={"dns.google": ["8.8.8.8"]}):
             e.rt = {}
             dom = e.dns_domains({"upstreams": []})
         rules = next(iter(dom["policies"].values()))

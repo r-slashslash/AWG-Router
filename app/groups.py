@@ -34,7 +34,9 @@ CID_RE = re.compile(r"c_[0-9a-z]{1,22}\Z")
 SEP = " · "
 NAME_MAX = 200              # имя из файла сервера бывает длиннее, чем даёт ввести панель (users.NAME_MAX)
 DEVICES_MAX = 32            # устройств у одного клиента
-DEV_FIELDS = ("name", "off", "wait", "base")
+DEV_FIELDS = ("name", "off", "wait", "late", "gone", "base")
+# отметки устройства: off — отключено отдельно; wait — новое, ждёт правил со своим адресом (add_devices); late — его сервер не принял
+# «Отключить» или «Включить» клиента, догоняет проход (Ю1.08); gone — ни на одном сервере его сейчас нет (alive, Ю1.04)
 
 
 def is_cid(v) -> bool:
@@ -63,6 +65,20 @@ def members(st: dict, cid: str) -> list[str]:
     return [pk for pk, d in (st.get("devices") or {}).items() if d["of"] == cid] or ([] if is_cid(cid) else [cid])
 
 
+def alive(st: dict, pks: list[str]) -> list[str]:
+    """Устройства, которые есть на серверах: лишнего (gone — добавление оборвалось или его удалили мимо панели) человек не видит, и места
+    оно не занимает. Запись о нём остаётся: ключ вернётся в файл сервера — это снова устройство своего клиента, а не новый клиент «как у
+    всех» мимо его «Блокировать» (Ю1.04). Ставит и снимает отметку ServerManager.sync_devices."""
+    devs = st.get("devices") or {}
+    return [pk for pk in pks if not (devs.get(pk) or {}).get("gone")]
+
+
+def waits(st: dict, pk: str) -> bool:
+    """Новое устройство, которое включит конец прохода: оно не «отключено». Отключили его или всего клиента — отключено."""
+    d = (st.get("devices") or {}).get(pk) or {}
+    return bool(d.get("wait") and not d.get("off") and not st["groups"][d["of"]].get("off"))
+
+
 def by_client(st: dict) -> dict[str, list[str]]:
     """{номер клиента: ключи} — только клиенты из устройств: перебирать их members на каждого стоило бы квадрата."""
     out: dict[str, list[str]] = {cid: [] for cid in st.get("groups") or {}}
@@ -87,11 +103,11 @@ def people(st: dict, rows: list[dict]) -> list[dict]:
             out.append({"id": pk, "name": c.get("name") or c.get("ip") or pk[:8], "enabled": bool(c.get("enabled")), "group": False, "devs": [c]})
         elif (cid := devices[pk]["of"]) not in seen:
             seen.add(cid)
-            pks = by[cid]
+            pks = alive(st, by[cid])
             out.append({"id": cid, "name": title(st, cid), "enabled": client_on(st, cid, pks), "group": len(pks) > 1, "devs": [
                 # новое ждёт правил с его адресом доли секунды (wait) — это не «отключено»
                 {**row[k], "device": row[k].get("device") or devices[k].get("name") or "",
-                 "enabled": bool(row[k].get("enabled") or devices[k].get("wait"))} for k in pks if k in row]})
+                 "enabled": bool(row[k].get("enabled") or waits(st, k))} for k in pks if k in row]})
     for x in out:
         have = {d.get("proto") or "awg" for d in x["devs"]}
         x["ps"] = [p for p in protos.PROTOS if p in have]
@@ -122,13 +138,14 @@ def make(st: dict, pk: str, name: str, dev: str | None = None) -> str:
     cid, name = new_cid(st), name[:NAME_MAX]
     st.setdefault("groups", {})[cid] = {"name": name, "created": time.time()}
     st.setdefault("devices", {})[pk] = {"of": cid, "name": dev or name}
-    _rekey(st, pk, cid)
+    rekey(st, pk, cid)
     if cid in st["clients"]:
         st["clients"][cid]["name"] = name
     return cid
 
 
-def _rekey(st: dict, src: str, dst: str) -> None:
+def rekey(st: dict, src: str, dst: str) -> None:
+    """Правила, лимит и личная ссылка клиента src — теперь под номером или ключом dst."""
     for k in ("clients", "limits"):
         m = st.setdefault(k, {})
         if src in m:
@@ -166,6 +183,7 @@ def detach(st: dict, pk: str, name: str) -> dict:
     трафик начинается с нуля (посчитанное остаётся у клиента). Отключённое отдельно или вместе с клиентом вручную — отключено и
     дальше; по сроку или лимиту — отметка едет с ним: своего трафика у него нет, и по лимиту проход его включит, по сроку — нет. → part."""
     cid, d = of(st, pk), st["devices"][pk]
+    off = bool(d.get("off") or st["groups"][cid].get("off"))
     if cp := st["clients"].get(cid):
         st["clients"][pk] = {**copy.deepcopy(cp), "name": name}
         for r in st["clients"][pk].get("rules") or []:
@@ -173,28 +191,36 @@ def detach(st: dict, pk: str, name: str) -> dict:
             r.pop("quota_warned", None)
     if L := (st.get("limits") or {}).get(cid):
         st["limits"][pk] = {**L, "quota_done": None, "quota_warned": None, "auto_off": None if d.get("off") else L.get("auto_off")}
-    return part(st, pk)
+    left = part(st, pk)
+    # ещё ждёт правил или догоняет «Отключить»: до конца прохода — клиент под своим номером, иначе включить (отключить) его было бы
+    # некому — отделённое навсегда оставалось отключённым (Ю1.03); ключ ему вернёт settle
+    if marks := {k: True for k in ("wait", "late") if d.get(k)}:
+        own = make(st, pk, name)
+        st["devices"][pk].update(marks)
+        if off:
+            st["groups"][own]["off"] = True
+    return left
 
 
 def client_on(st: dict, cid: str, pks: list[str] | None = None) -> bool:
     """Включён ли клиент из устройств: не отключён целиком, и отдельно отключены не все. pks — его ключи, когда спрашивают обо всех
     клиентах подряд (by_client): так и у usage, used и view."""
     g = (st.get("groups") or {}).get(cid) or {}
-    return not g.get("off") and any(not st["devices"][pk].get("off") for pk in (members(st, cid) if pks is None else pks))
+    return not g.get("off") and any(not st["devices"][pk].get("off") for pk in alive(st, members(st, cid) if pks is None else pks))
 
 
 def settle(st: dict, cid: str) -> str | None:
     """Осталось одно устройство — клиент снова просто его ключ (→ он); ни одного — клиента нет. Два и больше — ничего. Единственное ещё
-    ждёт правил (wait) — тоже ничего: без записи о нём включить его было бы некому; включит и вернёт ему ключ конец прохода
+    ждёт правил (wait) или догоняет «Отключить» (late) — тоже ничего: без записи о нём включить его было бы некому; включит и вернёт ему ключ конец прохода
     (ServerManager.sync_devices)."""
     pks = members(st, cid)
-    if len(pks) > 1 or pks and (st["devices"].get(pks[0]) or {}).get("wait"):
+    if len(pks) > 1 or pks and {"wait", "late"} & (st["devices"].get(pks[0]) or {}).keys():
         return None
     st["groups"].pop(cid, None)
     if pks:
         st["devices"].pop(pks[0])
         name = (st["clients"].get(cid) or {}).get("name")
-        _rekey(st, cid, pks[0])
+        rekey(st, cid, pks[0])
         if name:
             st["clients"][pks[0]]["name"] = name
     else:
@@ -303,7 +329,10 @@ def _sum(cp, L) -> str:
     lim = {k: L[k] for k in _LIMIT_FIELDS if L.get(k)}
     if lim.get("quota"):
         lim["period"] = L.get("period") or "month"
-    text = json.dumps([cp.get("outbound") or "inherit", own, rules, cp.get("note") or "", lim], sort_keys=True, ensure_ascii=False)
+    # своя балансировка (#93): 1.26.0 её не знает и хранит как есть, а выбрали там клиенту один выход — убирает. Без неё в отпечатке
+    # выбор ровно того выхода, что записан у балансировки первым, не был виден, и она возвращалась (Ю1.06)
+    bal = [[cp["balance"], cp.get("balance_fb") or ""]] if cp.get("balance") else []
+    text = json.dumps([cp.get("outbound") or "inherit", own, rules, cp.get("note") or "", lim, *bal], sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
@@ -381,13 +410,14 @@ def check(gs) -> None:
         if not isinstance(r.get("shares", []), list) or not all(isinstance(t, str) for t in r.get("shares", [])):
             raise Bad(f + ".shares")
         ds = r.get("devs")
-        if not isinstance(ds, dict) or len(ds) > DEVICES_MAX:
+        # с запасом: сверх предела — записи устройств, которых на серверах нет (gone), и те, кого копия не знала (backup.keep_newer)
+        if not isinstance(ds, dict) or len(ds) > 8 * DEVICES_MAX:
             raise Bad(f + ".devs")
         for pk, d in ds.items():
             if not awgconf.KEY_RE.match(pk) or pk in seen or not isinstance(d, dict):
                 raise Bad(f"{f}.devs")
             seen.add(pk)
-            if any(not isinstance(d.get(k, False), bool) for k in ("off", "wait", "key")) or not isinstance(d.get("name", ""), str) or \
+            if any(not isinstance(d.get(k, False), bool) for k in ("off", "wait", "late", "gone", "key")) or not isinstance(d.get("name", ""), str) or \
                     len(d.get("name", "")) > NAME_MAX:
                 raise Bad(f"{f}.devs")
             b = d.get("base")

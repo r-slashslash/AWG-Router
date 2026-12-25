@@ -9,7 +9,7 @@ import time
 from .. import (awgconf, checks, clbal, config, cps, groups, limits, protos)
 from ..checks import bad
 from ..panel import (STATIC, app, engine, share_url, store, user_errors)
-from ..i18n import MsgError
+from ..i18n import Msg, MsgError
 from .. import users
 from ..users import UserError
 from ..web import HTTPError, Page
@@ -20,6 +20,17 @@ def whose(pk: str) -> str:
     """Клиент, о котором запрос: ключ устройства → номер клиента «c_…», остальное — как пришло. Выход, правила, срок, лимит и личная
     ссылка — клиента, с какого бы его устройства их ни меняли."""
     return store.peek(lambda st: groups.of(st, pk))
+
+
+def _opened_for(pk: str, body: dict) -> str:
+    """То же для окна клиента: оно говорит, для кого открыто (who). Пока оно было открыто, клиента перенесли устройством к другому —
+    тогда отказ: «Сохранить» отдало бы другому выход и лимит из окна, а у того «Блокировать» (Ю3.02). Сам клиент, у которого появилось
+    второе устройство, — тот же: его ключ в нём первый."""
+    who = whose(pk)
+    if isinstance(was := body.get("who"), str) and was != who and groups.is_cid(who) and \
+            store.peek(lambda st: groups.members(st, who))[:1] != [was]:
+        bad(Msg("err.client_moved", name=store.peek(lambda st: groups.title(st, who))), 409)
+    return who
 
 
 def _here(who: str) -> list[dict]:
@@ -45,6 +56,7 @@ def put_limits(req, pk):
         if k in body:
             with checks.field(k):
                 rates[k] = checks.rate(body[k])
+    pk = _opened_for(pk, body)
     return {"ok": True, "enabled": apply_limits(pk, exp, quota, period, rates)}
 
 
@@ -217,6 +229,8 @@ def share_info(token: str, config: bool = True, device: str | None = None) -> di
     if not cs:
         return None
     proto = lambda x: x.get("proto") or "awg"
+    # строка списка — от прошлого опроса: второе устройство появилось только что, и названия в ней ещё нет (Ю3.09)
+    plain = lambda x: x.get("device") in (None, x.get("client_name"))
     gives = lambda x: x["public_key"] in have or proto(x) == "socks" and bool(x.get("has_config"))      # есть ли что выдать
     c = here.get(device) or next((x for x in cs if x["enabled"] and gives(x)), None) or next((x for x in cs if x["enabled"]), cs[0])
     pk = c["public_key"]
@@ -235,9 +249,9 @@ def share_info(token: str, config: bool = True, device: str | None = None) -> di
     return {"enabled": store.peek(lambda st: groups.client_on(st, who)) if many else c["enabled"], "now": time.time(),
             # название, равное имени клиента (первое устройство создаётся с ним), — протоколом: имени ему не показываем (1.22.0)
             **({"device": pk, "devices": [{
-                "id": x["public_key"], "proto": x["proto"], "off": x["public_key"] in off,
+                "id": x["public_key"], "proto": proto(x), "off": x["public_key"] in off,
                 "has_config": gives(x) and x["public_key"] not in off,
-                "name": x["device"] if x["device"] != x["client_name"] else protos.TITLE[x["proto"]],
+                "name": protos.TITLE[proto(x)] if plain(x) else x["device"],
                 "handshake": (x.get("live") or {}).get("handshake") or None} for x in cs]} if many else {}),
             "handshake": max((x.get("live") or {}).get("handshake") or 0 for x in cs) or None, "config": cfg,
             # разбивка по выходам — только в панели: на публичной странице она ни к чему
@@ -250,7 +264,7 @@ def put_client(req, pk):
     if not groups.is_cid(pk) and not awgconf.KEY_RE.match(pk) and not (config.DRY_RUN and pk.startswith("DEMO")):
         bad("err.bad_client_key")
     body = req.json()
-    pk = whose(pk)
+    pk = _opened_for(pk, body)
 
     def fn(st):
         # клиента удалили с другого устройства, а окно его осталось открытым: «Сохранить» не должно возвращать его запись

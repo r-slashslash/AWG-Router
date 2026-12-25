@@ -115,8 +115,10 @@ class ShareMixin:
             plan = self.share_plan(st)
             with open(path, "w") as f:
                 f.write(nftgen.with_rates(text, self.share_rates(plan)))
+                f.write(self.dns_open_text(text))
             t.ns(["nft", "-f", path], timeout=60)
             self.ruleset = text
+            self.dns_open_done()
             self._share_full, self._parts = plan
             for p in self._parts.values():
                 p.last = None                             # счётчики в новом наборе — с нуля

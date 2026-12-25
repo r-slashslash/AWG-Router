@@ -750,6 +750,10 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
             except Exception as e:  # noqa: BLE001
                 log.exception("dnsproxy")
                 self.dns_state = {"state": "error", "error": msg_of(e)}
+            try:
+                self._dns_gate(t, st)           # режим хоста: порт 53 держит программа панели — открыт клиентам, чужая — закрыт
+            except Exception:  # noqa: BLE001
+                log.exception("port 53")
 
             if self._quic_key != t.key:              # другое ядро (новая цель) — проверить заново
                 self._quic_key, self._quic_nft = t.key, None
@@ -889,6 +893,10 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                     self.srv.sync_devices()     # правила с адресами новых устройств стоят — включить их (#88, этап 3.2, часть 3а)
                 except Exception:  # noqa: BLE001
                     log.exception("devices of clients")
+                try:
+                    self.srv.sync_live()        # сервер пускает того, кого в его файле нет: панель умерла посреди правки (Ю1.11)
+                except Exception:  # noqa: BLE001
+                    log.exception("clients of the running server")
             try:
                 self._addr_pass(t, st, add_only=False)      # ip rule адресов, которых больше нет
             except Exception:  # noqa: BLE001
@@ -1080,7 +1088,13 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
         self.wake.set()
         self.traffic.save()
         st = self.store.snapshot()
-        if st["settings"].get("on_stop") == "restore":
+        restore = st["settings"].get("on_stop") == "restore"
+        if self._hold_key and self._hold_key[1] != restore and self.target and self.target.exists:
+            # выбор только что сменили, и прохода с ним ещё не было: файл правил «до панели» — по нему, иначе после перезагрузки сервера
+            # клиенты до запуска панели шли бы напрямую (Ю2.03) или, наоборот, сидели без интернета
+            with self.lock:
+                self._save_hold(self.target, st)
+        if restore:
             self.teardown(stay=st)
         else:
             with self.lock:
@@ -1093,6 +1107,10 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                     # галочкой routing.strict — весь их трафик. И когда посредник упал до остановки: применённые
                     # правила тогда без него, и правила по доменам не действовали бы всё время, пока панели нет.
                     # Первыми, до остановки посредника и DNS (каждая — до 5 с): Docker ждёт панель 10 с
+                    try:
+                        self._dns_gate(t, st, shut=True)    # порт 53 освободится — своей программе DNS владельца имена не достаются
+                    except Exception:  # noqa: BLE001
+                        log.exception("port 53")
                     try:
                         if had or self.domain_rules_on(st):
                             p = os.path.join(RUN_DIR, "ruleset.nft")

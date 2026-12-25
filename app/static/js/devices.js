@@ -243,6 +243,7 @@ function deviceWindow(c, d, done) {
   const pk = d.public_key, proto = d.proto || "awg", name = d.device || c.name || d.ip, tr = d.traffic || {};
   const off = !d.enabled && !d.wait, skip = new Set(), socks = proto === "socks";
   let login0 = null;                     // нынешний логин прокси: в /api/state его нет, приходит с подключением
+  const fresh = {};                      // логин или пароль уже сохранены, пусть и не с этого нажатия: ссылка в окне клиента — прежняя
   const row = (title, id, btn) => `<div class="manage-row"><div><b>${esc(title)}</b></div><button type="button" class="btn sm" id="${id}">${esc(btn)}</button></div>`;
   openModal2(name, `
     <p class="muted small" style="margin-top:0">${c.group ? `<bdi>${esc(c.name)}</bdi> · ` : ""}${devLine(d, true, false)}${off ? ` · <span class="err">${esc(t("cl.disabled_tag"))}</span>` : ""}</p>
@@ -265,7 +266,7 @@ function deviceWindow(c, d, done) {
     try {
       const res = await fn();
       closeModal2();
-      await done(res);
+      await done({ ...fresh, ...res });
     } catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); markField(e, m); btn.disabled = false; }
   };
   const url = "users/" + encodeURIComponent(pk);
@@ -288,23 +289,23 @@ function deviceWindow(c, d, done) {
   }
   /** свои логин и пароль прокси — одним запросом: отказ одному не оставляет другой сменённым. Пустой пароль — прежний */
   const access = async () => {
-    if (login0 === null) return {};
+    if (login0 === null) return;
     const login = $("#d-login").value.trim(), password = $("#d-pass").value.trim();
-    if (login === login0 && !password) return {};
+    if (login === login0 && !password) return;
     await api("PUT", "socks-login/" + encodeURIComponent(pk), { login, ...(password ? { password } : {}) });
     login0 = login; $("#d-pass").value = "";                     // дальше что-то не сохранилось — окно остаётся, а это уже сохранено
-    return { relink: pk };
+    fresh.relink = pk;
   };
   $("#d-save").onclick = () => {
     const next = $("#d-name") ? $("#d-name").value.trim() : name, to = $("#d-proto").value;
     if (!next) { needText($("#d-name"), "dv.name_required"); return; }
     act($("#d-save"), async () => {
-      const link = to === proto ? await access() : {};           // раньше имени: отказ — у этих полей, и имя тогда прежнее
+      if (to === proto) await access();                          // раньше имени: отказ — у этих полей, и имя тогда прежнее
       if (next !== name) await api("PUT", url, { name: next });
       const body = { proto: to, ...turnOn([to], skip) }, back = to !== proto ? starting($("#d-save"), body) : null;
       const r = back ? await api("PUT", "device-proto/" + encodeURIComponent(pk), body).catch((e) => { back(); throw e; }) : null;
       toast(t("toast.settings_saved"));
-      return r ? { next: r.public_key, gone: pk } : link;
+      return r ? { next: r.public_key, gone: pk } : {};
     });
   };
   if (!c.group) return;

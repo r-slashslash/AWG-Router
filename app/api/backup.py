@@ -23,6 +23,7 @@ from ..i18n import Msg, msg_of, to_json
 from ..panel import (app, engine, notifier, store)
 from ..store import DEFAULT_STATE, Store
 from ..version import VERSION
+from ..web import HTTPError
 from . import routing
 
 log = logging.getLogger("awgr")
@@ -191,6 +192,87 @@ OWN_SETTINGS = ("public_host", "client_host", "extra_hosts", "out_hosts", "out_m
 def _peers(*confs) -> set[str]:
     """Ключи клиентов в конфигах серверов."""
     return {p.public_key for sc in confs if sc is not None for p in sc.peers}
+
+
+def known_keys(b: dict, new: dict) -> set[str]:
+    """Клиенты, о которых копия знает: записаны в её настройках или в её файлах серверов — и без галочки «Также восстановить
+    сервер». У клиента «как у всех» в настройках может не быть ничего."""
+    out = {pk for k in PER_KEY for pk in new.get(k) or {}} | {s.get("pk") for s in (new.get("shares") or {}).values()}
+    for k in ("server", "server_wg", "server_socks"):
+        files = (b.get(k) or {}).get("files") if isinstance(b.get(k), dict) else None
+        for text in (files.values() if isinstance(files, dict) else ()):
+            out |= set(re.findall(r"[A-Za-z0-9+/]{43}=", text)) if isinstance(text, str) else set()
+    return out
+
+
+PER_KEY = ("clients", "limits", "devices", "keys", "cps", "chost", "lhost", "dial")     # записи состояния по ключу клиента
+
+
+def keep_newer(old: dict, new: dict, known: set, gone=frozenset()) -> dict:
+    """Кого копия не знает, остаётся каким был (Ю1.10, владелец 2026-12-25): клиент появился после неё — или сменил протокол, и ключ у
+    него другой. Без этого он становился «как у всех» — у «Блокировать» появлялся интернет. Устройство клиента, который в копии есть,
+    остаётся его устройством, с настройками из копии; отдельный клиент — со своими: выход, правила, лимит. Выхода или списка его
+    правил в копии нет — «Блокировать». gone — клиенты серверов, чьи файлы тоже из копии: их больше нет. Всё — в new.
+    → {"keys": чей трафик остаётся, "names", "block": [кого назвать]}"""
+    devs, gs = old.get("devices") or {}, old.get("groups") or {}
+    shares = old.get("shares") or {}
+    fresh = {pk for k in PER_KEY for pk in old.get(k) or {} if not groups.is_cid(pk)} | \
+        {s["pk"] for s in shares.values() if not groups.is_cid(s.get("pk"))}
+    fresh -= known | set(gone)
+    got = {"keys": set(fresh), "names": [], "block": []}
+    rows = {c["public_key"]: c.get("name") for c in engine.clients}
+
+    def own(src: str, dst: str, name: str) -> None:
+        """Выход, правила, срок и лимит: src прежнего состояния → dst нового."""
+        if cp := (old.get("clients") or {}).get(src):
+            rest = {"name": str(cp.get("name") or name)[:60]}
+            try:
+                new["clients"][dst] = {**checks.client_policy(new, cp), **rest}
+            except HTTPError:
+                new["clients"][dst] = {"outbound": "block", "rules_mode": "inherit", "rules": [], "note": cp.get("note") or "", **rest}
+                if src in rows or groups.is_cid(src):
+                    got["block"].append(name)
+        if L := (old.get("limits") or {}).get(src):
+            new["limits"][dst] = copy.deepcopy(L)
+
+    for cid, pks in groups.by_client(old).items():
+        mine = [pk for pk in pks if pk in fresh]
+        if not mine:
+            continue
+        there = [pk for pk in pks if pk not in fresh and pk not in gone]
+        home, title = cid, gs[cid]["name"]
+        if cid not in (new.get("groups") or {}):
+            alone = [pk for pk in there if pk not in (new.get("devices") or {})]
+            if not there:                   # клиента целиком завели после копии
+                new.setdefault("groups", {})[cid] = copy.deepcopy(gs[cid])
+                own(cid, cid, title)
+                new["shares"].update({t: s for t, s in shares.items() if s.get("pk") == cid})
+                got["keys"].add(cid)
+            elif len(there) == len(alone) == 1:     # в копии у него ещё одно устройство: настройки — оттуда, устройства — нынешние
+                new.setdefault("groups", {})[cid] = copy.deepcopy(gs[cid])
+                new.setdefault("devices", {})[alone[0]] = copy.deepcopy(devs[alone[0]])
+                groups.rekey(new, alone[0], cid)
+            else:
+                home = None                 # в копии это разные клиенты: новое — тоже отдельно, с нынешними настройками
+        for pk in mine:
+            name = rows.get(pk) or groups.label(title, devs[pk].get("name") or title)
+            if pk in rows:
+                got["names"].append(name)
+            if home:
+                new.setdefault("devices", {})[pk] = copy.deepcopy(devs[pk])
+            else:
+                own(cid, pk, name)
+    for pk in sorted(fresh):
+        if pk not in devs:
+            name = rows.get(pk) or ((old.get("clients") or {}).get(pk) or {}).get("name") or pk[:8]
+            if pk in rows:                  # записи тех, кого на серверах нет, остаются молча
+                got["names"].append(name)
+            own(pk, pk, name)
+            new["shares"].update({t: s for t, s in shares.items() if s.get("pk") == pk})
+        for k in ("keys", "cps", "chost", "lhost", "dial"):
+            if pk in (old.get(k) or {}):
+                new.setdefault(k, {})[pk] = copy.deepcopy(old[k][pk])
+    return got
 
 
 def restore_state(st: dict, new: dict, replaced=frozenset()) -> list:
@@ -691,7 +773,13 @@ def _restore(body: dict, b: dict, new: dict) -> dict:
                 bad(msg_of(e), 500)
         # путь клиента сменился — обрыв (Щ2.05)
         replaced = _peers(cur, wg["old"] if wg is not None else None)
-        moved, changed = routing.mutate_paths(lambda st: restore_state(st, new, replaced))
+        gone = replaced | _peers(sx["old"] if sx is not None else None)
+        known, newer = known_keys(b, new), {}
+
+        def put(st):
+            newer.update(keep_newer(st, new, known, gone))
+            return restore_state(st, new, replaced)
+        moved, changed = routing.mutate_paths(put)
     except BaseException:
         if files:
             store.restoring(False)
@@ -702,7 +790,7 @@ def _restore(body: dict, b: dict, new: dict) -> dict:
     try:
         engine.exit_ports_free(store.snapshot(), taken)
         engine.tell()           # настройка копии, которой больше нет, была включена (Store: TELL)
-        engine.traffic.replace(b.get("traffic") or {})
+        engine.traffic.replace(b.get("traffic") or {}, keep=newer["keys"])
         if sc is not None:
             notes = _restore_awg(t, sc, srv_files, kind, off, cur, want, notes)
             restarted = not off
@@ -737,6 +825,9 @@ def _restore(body: dict, b: dict, new: dict) -> dict:
         else:
             said.append(Msg("ev.restored_port", proto=protos.TITLE.get(proto, proto), backup=want, port=got))
     said += exits
+    for key, who in (("ev.restored_newer", newer["names"]), ("ev.restored_newer_block", newer["block"])):
+        if who:
+            said.append(Msg(key, names=[*who[:6], *([f"+{len(who) - 6}"] if len(who) > 6 else [])]))
     for m in said:
         engine.event("warn", m)
     _socks_now(store.snapshot())

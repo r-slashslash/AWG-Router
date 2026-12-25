@@ -769,11 +769,12 @@ function editClient(id, section = null, dev = null, bal = false) {
       const rd = $("#c-rd").value.trim(), ru = $("#c-ru").value.trim();
       if (exp !== (L.expires || null) || q !== oldQ || per !== (L.period || "month")
           || rd !== String(L.rate_down || "") || ru !== String(L.rate_up || "")) {
-        const r = await api("PUT", "limits/" + encodeURIComponent(c.id), { expires: exp, quota_gb: q === "" ? null : q, period: per,
+        const r = await api("PUT", "limits/" + encodeURIComponent(c.id), { who: c.id, expires: exp, quota_gb: q === "" ? null : q, period: per,
           rate_down: rd || null, rate_up: ru || null });
         if (r.enabled) toast(t("toast.client_enabled"));
       }
       const rr = await api("PUT", "clients/" + encodeURIComponent(c.id), {
+        who: c.id,
         ...way, rules_mode: draft.rules_mode,
         rules: draft.rules_mode === "custom" ? draft.rules : [], note: $("#c-note").value.trim() });
       newLists.length = 0;                       // сохранены вместе с правилами клиента

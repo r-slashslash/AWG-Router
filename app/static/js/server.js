@@ -970,7 +970,7 @@ function dnsServersHtml() {
   const d = SRV.panel_dns_state;
   if (!SRV.panel_dns || !d || d.state === "error") return "";
   return (d.servers || []).map((x) => {
-    const said = x.down ? t("srv.dns_silent") : x.ms ? t("srv.dns_ms", { ms: x.ms }) : "";
+    const said = x.refuses ? t("srv.dns_refuses") : x.down ? t("srv.dns_silent") : x.ms ? t("srv.dns_ms", { ms: x.ms }) : "";
     return `<div class="dns-st"><span class="dot ${x.down ? "bad" : x.ms ? "ok" : ""}"></span><bdi dir="ltr">${esc(x.server)}</bdi>${said ? `<span class="muted small">— ${esc(said)}</span>` : ""}</div>`;
   }).join("");
 }
@@ -1008,7 +1008,7 @@ function pdnsVia(p) {
 // строка «сервер в конце очереди» (dns_last): общий сервер — сам, запись своего DNS — с правилами, где она вписана
 function pdnsLastLine(x) {
   const path = (x.paths || []).map(pdnsVia).join(sep("list"));
-  if (!x.own) return `<div class="small warn-text">${esc(t("srv.pdns_last", { server: x.server, path }))}</div>`;
+  if (!x.own) return `<div class="small warn-text">${esc(t(x.refuses ? "srv.pdns_last_no" : "srv.pdns_last", { server: x.server, path }))}</div>`;
   const rules = (x.rules || []).map((r) => {
     const name = ruleOwnName(r) || r.lists.map(listName).join(sep("list"));
     return t("srv.pdns_rule", { name: r.client ? `${r.client}: ${name}` : name });

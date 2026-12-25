@@ -143,7 +143,7 @@ def _state_view() -> dict:
             **{k: v for k, v in c.items() if k != "srv_off"},   # выключен ли сервер, браузер видит по protos_on — у всех протоколов
             "traffic": groups.device_view(st, engine.traffic, c["public_key"]),
             # новое устройство ждёт правил с его адресом (доли секунды — users.add_devices): оно не «отключено»
-            **({"wait": True} if (st.get("devices") or {}).get(c["public_key"], {}).get("wait") else {}),
+            **({"wait": True} if groups.waits(st, c["public_key"]) else {}),
             "limits": limits.view(st.get("limits", {}).get(cid)),
             "share_url": f"{origin}/s/{share_of[cid]}" if cid in share_of else None,
             "bot_url": f"https://t.me/{bot_name}?start={share_of[cid]}" if bot_name and cid in share_of else None,
@@ -166,7 +166,7 @@ def _state_view() -> dict:
     rows.sort(key=lambda c: tuple(int(x) for x in (c.get("ip") or "255.255.255.255").split(".")))
     return {
         # клиенты из нескольких устройств (#88): имя, включён ли целиком, трафик вместе; их нет — нет и поля
-        **({"groups": {cid: {"name": st["groups"][cid]["name"], "enabled": groups.client_on(st, cid, pks), "devices": pks,
+        **({"groups": {cid: {"name": st["groups"][cid]["name"], "enabled": groups.client_on(st, cid, pks), "devices": groups.alive(st, pks),
                              "traffic": groups.view(st, engine.traffic, cid, history=False, pks=pks)}
                        for cid, pks in groups.by_client(st).items()}} if st.get("groups") else {}),
         "demo": config.DRY_RUN,
@@ -262,7 +262,7 @@ def put_settings(req):
                 else:
                     s.pop("own_src", None)
     store.mutate(fn)
-    if "shaping" in body:
+    if "shaping" in body or "on_stop" in body:       # «Когда панель останавливают» — и файл правил «до панели» сразу по нему (Ю2.03)
         engine.trigger()
     return {"ok": True}
 

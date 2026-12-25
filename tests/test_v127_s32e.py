@@ -453,7 +453,7 @@ class ClientWindowTest(unittest.TestCase):
         """Часть 3б: окно этих полей не слало, и «Сохранить» убирало балансировку клиента."""
         s = st([row("Ka", "Анна", policy=self.BAL)])
         got = self.saved('set("#c-note", "другая");', s)
-        self.assertEqual(got[0], [["PUT", "clients/Ka", {"outbound": "up:u1", "balance": ["u1", "u2"], "balance_fb": "direct", "rules_mode": "inherit",
+        self.assertEqual(got[0], [["PUT", "clients/Ka", {"who": "Ka", "outbound": "up:u1", "balance": ["u1", "u2"], "balance_fb": "direct", "rules_mode": "inherit",
                                                        "rules": [], "note": "другая"}]])
         self.assertEqual(page('editClient("Ka", "route"); return [$("#c-out").value, $("#c-bal").hidden, $("#c-bal-fb").value];', s), ["balance", False, "direct"])
 
