@@ -245,7 +245,7 @@ class EngineTest(td.Base):
         self.addCleanup(p.stop)
 
     def look(self, **ips):
-        return mock.patch.object(dnsaddr, "lookup", return_value={k.replace("_", "."): v for k, v in ips.items()})
+        return mock.patch.object(dnsaddr, "lookup", return_value={k.replace("_", "."): v.split() for k, v in ips.items()})
 
     def test_always_with_an_address(self):
         e, st = td.engine(), td.state("direct", servers=("9.9.9.9", HET, CD + "#192.0.2.7"))
@@ -256,14 +256,14 @@ class EngineTest(td.Base):
         self.assertEqual(look.call_count, 1)                    # из памяти
         self.assertEqual(look.call_args[0][0], ["ordns.he.net"])
         with open(self.f) as f:
-            self.assertEqual(json.load(f), {"ordns.he.net": HE_IP})      # вписанный руками — не там: он в настройках
+            self.assertEqual(json.load(f), {"ordns.he.net": [HE_IP]})      # вписанный руками — не там: он в настройках
         # после перезагрузки DNS самого сервера ещё не отвечает — адрес с диска
         with self.look():
             self.assertEqual(td.engine().dns_servers(st), want)
         # и он же остаётся, пока есть в ответе: набор адресов сервиса меняется, а программу каждые 10 минут не дёргать
         with self.look(ordns_he_net=HE_IP) as look:
             td.engine().dns_servers(st)
-        self.assertEqual(look.call_args[1]["keep"], {"ordns.he.net": HE_IP})
+        self.assertEqual(look.call_args[1]["keep"], {"ordns.he.net": [HE_IP]})
         e2 = td.engine()
         self.assertEqual(e2.dns_servers(td.state(servers=("9.9.9.9",))), ["9.9.9.9"])
         self.assertFalse(os.path.exists(self.f))                # имён больше нет — и файла нет
@@ -271,9 +271,10 @@ class EngineTest(td.Base):
     def test_lookup_keeps_the_known_address(self):
         ans = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 0)) for ip in ("192.0.2.9", "192.0.2.10", "192.0.2.11")]
         with mock.patch.object(dnsaddr.socket, "getaddrinfo", return_value=ans):
-            self.assertEqual(dnsaddr.lookup(["a.example"]), {"a.example": "192.0.2.9"})      # наименьший, а не первый попавшийся (П47)
-            self.assertEqual(dnsaddr.lookup(["a.example"], keep={"a.example": "192.0.2.11"}), {"a.example": "192.0.2.11"})
-            self.assertEqual(dnsaddr.lookup(["a.example"], keep={"a.example": "192.0.2.77"}), {"a.example": "192.0.2.9"})
+            self.assertEqual(dnsaddr.lookup(["a.example"]), {"a.example": ["192.0.2.9", "192.0.2.10"]})      # наименьший, а не первый попавшийся (П47)
+            for keep, want in ((["192.0.2.11"], ["192.0.2.11", "192.0.2.9"]), (["192.0.2.77", "192.0.2.10"], ["192.0.2.10", "192.0.2.9"]),
+                               (["192.0.2.11", "192.0.2.10"], ["192.0.2.11", "192.0.2.10"]), (["192.0.2.77"], ["192.0.2.9", "192.0.2.10"])):
+                self.assertEqual(dnsaddr.lookup(["a.example"], keep={"a.example": keep}), {"a.example": want})
 
     def test_not_found_is_not_asked(self):
         with self.look():
@@ -320,7 +321,7 @@ class EngineTest(td.Base):
         d = tempfile.mkdtemp()
         old = time.time() - 100
         stats = {"pid": 77, "times": [["1.1.1.1", 0, 24.4, False], [HET, 0, None, True], [CD, None, None, False]],
-                 "last": [[False, HET + "#" + HE_IP, 0, old], [False, HET + "#" + HE_IP, nftgen.mark_for(1), old]]}
+                 "last": [[False, HET, 0, old], [False, HET, nftgen.mark_for(1), old]]}
         with open(os.path.join(d, "s.json"), "w") as f:
             json.dump(stats, f)
         watch = os.path.join(d, "watch")
@@ -534,7 +535,7 @@ class TimesTest(unittest.TestCase):
         self.assertEqual((quiet[1][2:], asked), ([None, False], []))         # до второго очередь не дошла, и сам никто его не спросил
         self.assertIsNotNone(view[1][2])
         self.assertEqual([x for x in net.seen if x[1] == self.ONE], [("dot", self.ONE, 0, ".")] * 2)     # первый открыл соединение
-        self.assertEqual(len(p.times[(HET, 0)].last), 1)        # и его время — с рукопожатием — не в счёт
+        # время того, кто открыл соединение, — с рукопожатием — не в счёт: test_v127_yu3 (здесь соединений нет)
         self.assertFalse([x for x in net.checks() if x[1] == "1.1.1.1"])      # ответивший именам недавно — не спрашивается
 
     def test_file_forgotten(self):
@@ -615,7 +616,7 @@ class TimesTest(unittest.TestCase):
         self.assertTrue(p.times[("1.1.1.1", EXIT)].tcp)
         net.seen.clear()
         reload(p, default=None)
-        self.assertEqual(p._main_ways(), [("1.1.1.1", None, False)])
+        self.assertEqual(p._main_ways(), [("1.1.1.1", None, False, ["1.1.1.1"])])
         self.assertFalse(p.times)
         run(go)
         self.assertEqual(net.seen, [])
@@ -623,7 +624,7 @@ class TimesTest(unittest.TestCase):
         # правило по доменам через выход: его имена — единственные, путь — его
         reload(p, dom={"lists": {}, "policies": {"p_global": [[["l1"], ex], [["l2"], None], [["l3"], False], [["l4"], {"mark": 0}, ["8.8.8.8"]]]},
                        "clients": {}})
-        self.assertEqual(p._main_ways(), [("1.1.1.1", EXIT, True)])
+        self.assertEqual(p._main_ways(), [("1.1.1.1", EXIT, True, ["1.1.1.1"])])
 
     def test_median(self):
         t = dnsproxy.ServerTimes()

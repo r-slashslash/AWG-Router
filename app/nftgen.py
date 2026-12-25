@@ -681,6 +681,15 @@ def _dns_rules(names: list[str], w: str, dns_to) -> tuple[list[tuple[str, str]],
     return [(f'iifname "{n}" ', a) for n, a in dns_of.items()], list(names)
 
 
+DNS_ON = "dns_on"       # адреса сервера, где на 53 слушает программа DNS панели (режим хоста)
+
+
+def dns_open(addrs) -> str:
+    """Команды nft: порт 53 открыт клиентам на этих адресах сервера, на остальных — закрыт (generate, c_dns_in)."""
+    t = config.NFT_TABLE
+    return f"flush chain ip {t} {DNS_ON}\n" + "".join(f"add rule ip {t} {DNS_ON} ip daddr {a} accept\n" for a in addrs)
+
+
 LEAF = 8                # строк в одной цепочке выбора (_pick)
 
 
@@ -1103,6 +1112,14 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
         dns = "\n".join(f'\t\t{c}{p} dport 53 dnat to {a}:53'
                         for c, a in dns_rules for p in ("udp", "tcp"))
         out.append(f"\tchain c_dns {{\n\t\ttype nat hook prerouting priority dstnat; policy accept;\n{dns}\n\t}}")
+        if host_nft:
+            # порт 53 этого сервера может держать своя программа DNS владельца (AdGuard Home, dnsmasq: кто первый запустился, того и
+            # порт — Ю2.10, владелец 2026-12-25): имена клиентов ей не достаются. Открыт он клиентам, только пока на нём слушает
+            # программа панели, — это решает она (dns_open, Engine._dns_gate), а в самом наборе, и «до панели» тоже, — закрыт
+            out.append(f"\tchain {DNS_ON} {{\n\t}}")
+            out.append("\tchain c_dns_in {\n\t\ttype filter hook input priority filter - 2; policy accept;\n"
+                       f"\t\tiifname {w} udp dport 53 jump {DNS_ON}\n\t\tiifname {w} tcp dport 53 jump {DNS_ON}\n"
+                       f"\t\tiifname {w} udp dport 53 reject\n\t\tiifname {w} tcp dport 53 reject with tcp reset\n\t}}")
 
     if link:
         out += link_chains(names[0], link)

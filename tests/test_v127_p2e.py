@@ -589,7 +589,7 @@ class LastViewTest(unittest.TestCase):
               "clients": {"PK1": {"rules_mode": "custom", "rules": [{"lists": ["ir"], "comment": "Iran", "outbound": "direct",
                                                                     "dns": ["tls://dns.one"]}]}}}
         raw = [[False, A, 0, old], [False, A, 0x2001, old], [False, B, 0x2101, old], [False, C, 0, now],
-               [False, C, 0x20FF, old], [True, "tls://dns.one#192.0.2.1", 0, old], ["bad"]]
+               [False, C, 0x20FF, old], [True, "tls://dns.one", 0, old], ["bad"]]
         v = self.view(raw, st)
         lines = {(x["own"], x["server"]): x for x in v["dns_last"]}
         self.assertEqual(lines[(False, A)]["paths"], [{"via": "direct"}, {"via": "exit", "name": "Finland"}])

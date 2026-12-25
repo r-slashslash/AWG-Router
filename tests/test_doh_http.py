@@ -772,7 +772,7 @@ class DohFixTest(unittest.TestCase):
         for order in answers:
             gai = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", a) for a in order]
             with mock.patch.object(dnsaddr.socket, "getaddrinfo", lambda *a, **k: gai):
-                self.assertEqual(dnsaddr.lookup(["dns.test"]), {"dns.test": "10.0.0.1"})
+                self.assertEqual(dnsaddr.lookup(["dns.test"]), {"dns.test": ["10.0.0.1", "10.0.0.2"]})
 
 
 if __name__ == "__main__":

@@ -54,8 +54,8 @@ class _Batch:
         try:
             done = engine.srv.set_enabled_many(self.wanted)
             err = None
-        except Exception as e:  # noqa: BLE001
-            done, err = set(), e
+        except Exception as e:  # noqa: BLE001 — отказал один из серверов: на остальных сделано (.done, Ю1.08)
+            done, err = getattr(e, "done", set()), e
         for pk, on in self.wanted.items():
             if pk in done:
                 _warned.pop(pk, None)

@@ -171,6 +171,8 @@ CHECK_EARLY = HEDGE_AFTER
 # с: сервер в конце очереди, которого не проверяли так долго (на его пути больше нет имён), в счётчики не идёт: строка на
 # «Сервере» — только о путях, которыми сейчас спрашивают
 LAST_FRESH = 300.0
+# с: сервер отвечал другим именам этого пути не раньше — отказ (REFUSED) имени — это о самом имени (_refuses, Ю2.09)
+REFUSE_FRESH = 300.0
 DOH_BODY_MAX = 65535        # ответ DNS не длиннее (как у HTTP/2 и HTTP/3 в dohttp.py)
 # открытых TLS-соединений на пару «путь, сервер» (открываются по нужде). По одному запросу на соединение, поэтому DNS на
 # сервере успевает к одному серверу около POOL_SIZE / задержку новых имён в секунду; выше — очередь: имена отвечает вторая
@@ -181,6 +183,9 @@ POOL_SIZE = 16
 # с: имена клиента держат место «подолгу» — в среднем дольше (у последних его имён): им не достаётся последняя четверть мест
 # (Seats), и соединение для обычного имени есть сразу, сколько бы клиентов ни шумело (Ч1а.05)
 SLOW_HOLD = 1.5
+# обычный DNS: запросов к одному серверу сразу. Не MAX_INFLIGHT, общий на всю программу: замолчал первый сервер — и при 200–300 именах
+# в секунду все места ждали его, а остальные имена получали отказ (Ю2.07). 128 — это 500 имён в секунду у сервера за 250 мс пути
+PLAIN_SEATS = 128
 H3_SEATS = 8                # запросов HTTP/3 к одному серверу сразу — столько потоков у dohttp.run_h3
 # байт: очередь приёма сокета UDP (Ч1а.07). Своя системы (около 200 вопросов) под всплеском на одном ядре переполнялась за
 # 0,3 с, и ядро выбрасывало вопросы до программы. Ядро удваивает: 1 МБ — около 1100 вопросов, 3–4 с; больше — нельзя: при
@@ -214,6 +219,8 @@ _HURRY: contextvars.ContextVar = contextvars.ContextVar("awgr_dns_hurry", defaul
 _TIMING: contextvars.ContextVar = contextvars.ContextVar("awgr_dns_timing", default=False)
 # Запрос (Asking), для которого спрашиваются серверы: места у них раздаются по клиентам (Seats). Ставит _lookup.
 _REC: contextvars.ContextVar = contextvars.ContextVar("awgr_dns_rec", default=None)
+# Список одного запроса (_ask): пул отмечает в нём, что открыл ради него соединение, — рукопожатие не время ответа (Ю2.12)
+_OPENED: contextvars.ContextVar = contextvars.ContextVar("awgr_dns_opened", default=None)
 
 
 class Busy(Exception):
@@ -270,6 +277,13 @@ def srv(entry: str) -> tuple:
 def bare(entry: str) -> str:
     """Запись без адреса имени после «#»: он может смениться, а сервер — тот же."""
     return entry.split("#", 1)[0]
+
+
+def shown_as(cfg: dict, entry: str) -> str:
+    """Запись, как её вписал человек: адрес после «#» — только вписанный им самим. Какие нашла панель, говорит она (cfg shown); нет
+    этого поля — все."""
+    known = (cfg or {}).get("shown")
+    return bare(entry) if known is None else known.get(entry, entry)
 
 
 def a_query(name: str) -> bytes:
@@ -581,8 +595,10 @@ class Pool:
                 conn = c
             else:
                 c.close()
-        fresh = conn is None
+        fresh, opened = conn is None, _OPENED.get()
         if fresh:
+            if opened is not None:
+                opened.append(1)
             conn = await self.open_fn()
         try:
             result = await fn(conn)
@@ -590,6 +606,8 @@ class Pool:
             conn.close()                         # и при отмене снаружи (срок в forward): иначе соединение брошено
             if fresh or not isinstance(e, Exception):
                 raise
+            if opened is not None:
+                opened.append(1)
             conn = await self.open_fn()          # старое соединение уже закрыто сервером
             try:
                 result = await fn(conn)
@@ -815,10 +833,12 @@ class ServerState:
     прошла; до ответа проверке или имени), since — с какого времени (time.time), checked — когда начата последняя проверка
     (monotonic), ok_at — когда последний раз ответил (monotonic: проверка, начатая раньше, его в конец не ставит), probe —
     идущая проверка (asyncio.Task). Ключ — (своя запись правила?, сервер или запись как вписана, метка пути)."""
-    __slots__ = ("last", "since", "checked", "ok_at", "probe")
+    # refuses — этому пути он не служит: отказал (REFUSED) и имени, и контрольному запросу (Ю2.09); asked — эта проверка
+    __slots__ = ("last", "since", "checked", "ok_at", "probe", "refuses", "asked")
 
     def __init__(self):
-        self.last = False
+        self.last = self.refuses = False
+        self.asked = None
         self.since = 0.0
         self.checked = self.ok_at = -1e9
         self.probe = None
@@ -837,11 +857,6 @@ class ServerTimes:
     def answered(self, took: float) -> None:
         self.ok_at = time.monotonic()
         self.last.append((self.ok_at, took))
-
-    def forget(self) -> None:
-        """Убрать последнее измерение (первый вопрос на новом соединении)."""
-        if self.last:
-            self.last.pop()
 
     def ms(self) -> float | None:
         now = time.monotonic()
@@ -887,6 +902,22 @@ class Proxy:
         self.followers = 0                               # ждущих сверх первого у всех вместе (Е3)
         self.load()
 
+    stale = False       # SIGHUP пришёл, а настройки ещё не перечитаны (ставит обработчик сигнала, main)
+
+    def fresh(self) -> bool:
+        """Новые настройки — раньше вопроса, который пришёл после них. Обработчик SIGHUP в цикле событий ждёт своей очереди: программа
+        замерла (процессор занят, памяти не хватает), настройки сменились, и вопрос из очереди сокета уходил прежним путём — имя
+        нового устройства шло мимо «Блокировать» и своего выхода (Ю2.06). False — настройки не прочитались."""
+        if not self.stale:
+            return True
+        self.stale = False      # до чтения: сигнал посреди него — перечитать ещё раз
+        try:
+            self.load()
+        except (OSError, ValueError) as e:
+            print(f"dnsproxy: config: {e}", flush=True)
+            return False
+        return True
+
     def load(self) -> None:
         with open(self.conf_path) as f:
             cfg = json.load(f)
@@ -912,6 +943,10 @@ class Proxy:
         self.cfg = cfg
         if not light:
             self._reset(old, cfg)
+        # время ответов — о путях, которыми общие серверы спрашивают сейчас: метка остановленного выхода увела бы вопрос напрямую. И
+        # после выключателя протокола: путь его клиентов — уже не из них (Ю2.08)
+        self.ways = self._plan_ways(cfg)
+        self.times = {k: v for k, v in self.__dict__.get("times", {}).items() if any(k[1] == m for m, _ in self.ways.get(k[0]) or ())}
         self._load_lists(cfg)
 
     def _reset(self, old: dict, cfg: dict) -> None:
@@ -920,7 +955,7 @@ class Proxy:
         # другие серверы или шифрование. У записи с именем сменился только найденный адрес (#96) — сервер тот же: кэш имён и
         # состояние путей в силе (панель ищет адреса заново раз в 10 минут)
         ups, was = cfg.get("upstreams") or [], old.get("upstreams") or []
-        new_up = not old or [bare(e) for e in was] != [bare(e) for e in ups] or old.get("encrypt") != cfg.get("encrypt")
+        new_up = not old or list(dict.fromkeys(map(bare, was))) != list(dict.fromkeys(map(bare, ups))) or old.get("encrypt") != cfg.get("encrypt")
         if old and new_up:
             self.cache.clear()                       # другие серверы — старые ответы не нужны
             self.cache_bytes = 0
@@ -947,10 +982,8 @@ class Proxy:
                    for r in rules or () if isinstance(r, (list, tuple)) and len(r) >= 3 for e in r[2] or ()}
         self.sstates = {k: v for k, v in self.__dict__.get("sstates", {}).items()
                         if (k[1] in entries if k[0] else not new_up and (k[1] in ups or "://" not in k[1])) and k[2] not in moved}
-        # время ответов — о путях, которыми общие серверы спрашивают сейчас: метка остановленного выхода увела бы вопрос напрямую
-        self.ways = self._plan_ways(cfg)
-        self.times = {k: v for k, v in self.__dict__.get("times", {}).items()
-                      if k[1] not in moved and any(k[1] == m for m, _ in self.ways.get(k[0]) or ())}
+        self.times = {k: v for k, v in self.__dict__.get("times", {}).items() if k[1] not in moved}
+        self.served = {}
         for p in self.pools.values():                # пути, серверы или сертификаты могли смениться
             p.close()
         self.pools.clear()
@@ -1429,7 +1462,7 @@ class Proxy:
         своим путём (mark, tcp — не нужны); seen — {метка пути «напрямую»: ответил ли хоть один его сервер} у спрошенных.
         Соединения к серверу заняты дольше QUEUE_WAIT (Busy, Ч1а.06) — к следующему, а к этому — последним и уже без спешки:
         следующий мог не ответить. Спешить незачем, когда все следующие — в конце очереди (молчат)."""
-        servfail = None
+        servfail = refused = None
         asks = [(s, mark, tcp) for s in self._order(mark, servers)] if legs is None else list(self._order_legs(legs))
         self._recheck(asks, servers)
         sts, first, i = self.__dict__.get("sstates") or {}, len(asks), 0
@@ -1454,8 +1487,11 @@ class Proxy:
             if reply[3] & 0xF == RC_SERVFAIL:
                 servfail = reply
                 continue                                              # спросим следующий сервер
+            if reply[3] & 0xF == RC_REFUSED and i < len(asks) and await self._refuses((bool(servers), server, m), t):
+                refused = reply
+                continue
             return reply
-        return servfail
+        return servfail or refused
 
     def _order(self, mark: int, servers: tuple) -> list:
         """Кого спрашивать: servers (свой DNS правила) или общие серверы из настроек — по порядку, а те, что не ответили
@@ -1483,7 +1519,7 @@ class Proxy:
         st = (self.__dict__.get("sstates") or {}).get(key)
         if st is None:
             return
-        st.ok_at = time.monotonic()
+        st.ok_at, st.refuses = time.monotonic(), False
         if st.last:
             st.last = False
             self.stats["srv_back"] = self.stats.get("srv_back", 0) + 1
@@ -1505,15 +1541,48 @@ class Proxy:
         self.stats["srv_checks"] = self.stats.get("srv_checks", 0) + 1
 
         async def run():
-            ok = await self._server_check(key, tcp)
-            if ok or st.ok_at >= now:            # пока шла проверка, он ответил имени — на связи
+            got = await self._server_check(key, tcp)
+            if got is not None and st.refuses and got[3] & 0xF == RC_REFUSED and st.ok_at < now:
+                return                           # отказывает по-прежнему
+            if got is not None or st.ok_at >= now:       # пока шла проверка, он ответил имени — на связи
                 self._answered(key)
                 return
-            self.stats["srv_failed"] = self.stats.get("srv_failed", 0) + 1
-            if not st.last:
-                st.last, st.since = True, time.time()
-                self.stats["srv_last"] = self.stats.get("srv_last", 0) + 1
+            st.refuses = False                   # не отказывает — молчит
+            self._to_end(st)
         st.probe = asyncio.get_running_loop().create_task(run())
+
+    def _to_end(self, st: ServerState) -> None:
+        """Сервер — в конец очереди своего пути."""
+        self.stats["srv_failed"] = self.stats.get("srv_failed", 0) + 1
+        if not st.last:
+            st.last, st.since = True, time.time()
+            self.stats["srv_last"] = self.stats.get("srv_last", 0) + 1
+
+    async def _refuses(self, key: tuple, tcp: bool) -> bool:
+        """Сервер отказал имени (REFUSED), а после него есть кого спросить: отказывает ли он этому пути во всём (Ю2.09). DNS провайдера
+        чужим не служит: имя, пришедшее к нему через выход, видит чужой адрес и отказ, и у клиентов этого выхода не открывалось ничего,
+        хотя следующий сервер отвечает. Так же запрещают имя и фильтры рекламы, и их запрет обходить нельзя, — поэтому решает
+        контрольный запрос: отказал и ему, а другим именам этим путём за REFUSE_FRESH не ответил ни разу — в конец очереди. Имя, с
+        которого началось, ждёт этой проверки: один вопрос к живому серверу."""
+        if _CHECKING.get() or time.monotonic() - self.__dict__.setdefault("served", {}).get(key, -1e9) < REFUSE_FRESH:
+            return False
+        sts = self.__dict__.setdefault("sstates", {})
+        st = sts.get(key)
+        if st is None:
+            st = sts[key] = ServerState()
+        if st.refuses:
+            return True
+        if not _busy(st.asked):
+            async def run():
+                got = await self._server_check(key, tcp)
+                if got is not None and got[3] & 0xF == RC_REFUSED:
+                    st.refuses, st.checked = True, time.monotonic()
+                    self._to_end(st)
+                elif got is not None:
+                    self.served[key] = time.monotonic()     # служит: отказ был о самом имени
+            st.asked = asyncio.get_running_loop().create_task(run())
+        await asyncio.shield(st.asked)
+        return st.refuses
 
     def _recheck(self, asks, servers: tuple) -> None:
         """Сервер в конце очереди, на чьём пути спрашивают имя, — снова проверка (не чаще SERVER_RECHECK): иначе его не
@@ -1527,12 +1596,12 @@ class Proxy:
             if st is not None and st.last:
                 self._server_failed((own, s, m), t)
 
-    async def _server_check(self, key: tuple, tcp: bool) -> bool:
+    async def _server_check(self, key: tuple, tcp: bool) -> bytes | None:
         """Проверка одного сервера на одном пути: контрольный запрос (check_query, «. NS» — его любой резолвер отвечает из
         кэша) на новом соединении (_CHECKING: мимо пула и его очереди, обычный DNS — второй попыткой, обрезанный ответ —
         ответ), тем же путём и тем же способом, что имена: общий — шифрованием из настроек, запись своего DNS — как вписана
         (и HTTP/3: в своих потоках, на своём соединении — dohttp.run_h3(own=True), поток кончается сроком). Ответ за
-        CHECK_TIMEOUT (SERVFAIL — тоже) — True."""
+        CHECK_TIMEOUT (SERVFAIL — тоже) — он сам; нет его — None."""
         own, entry, mark = key
         query = check_query()
         tok = _CHECKING.set(True)                        # задача ниже берёт копию контекста — с этой отметкой
@@ -1541,9 +1610,9 @@ class Proxy:
         finally:
             _CHECKING.reset(tok)
         try:
-            return await asyncio.wait_for(task, CHECK_TIMEOUT) is not None
+            return await asyncio.wait_for(task, CHECK_TIMEOUT)
         except Exception:  # noqa: BLE001  — срок, ошибка внутри: не ответил (проверка не роняет цикл)
-            return False
+            return None
 
     def _last_view(self) -> list:
         """Для строки на «Сервере»: серверы в конце очереди своего пути, раньше которых правда отвечает кто-то
@@ -1556,13 +1625,18 @@ class Proxy:
         ups = list(self.cfg.get("upstreams") or [])
         rules = [list(r[2] or ()) for rs in ((self.dom or {}).get("policies") or {}).values() for r in rs or ()
                  if isinstance(r, (list, tuple)) and len(r) >= 3]
-        out = []
+        out, said = [], set()
         for (own, e, m), st in sts.items():
             if not st.last or now - st.checked > LAST_FRESH:
                 continue
+            name = shown_as(self.cfg, e)
             for lst in (rules if own else [ups]):
-                if e in lst and any(not ((x := sts.get((own, a, m))) and x.last) for a in lst[lst.index(e) + 1:]):
-                    out.append([own, e, m, st.since])
+                live = [a for a in lst if not ((x := sts.get((own, a, m))) and x.last)]
+                if e in lst and any(lst.index(a) > lst.index(e) for a in live) and name not in {shown_as(self.cfg, a) for a in live}:
+                    # другой адрес того же имени отвечает — отвечает сам сервер (Ю2.02): говорить не о чем
+                    if (own, name, m) not in said:
+                        said.add((own, name, m))
+                        out.append([own, name, m, st.since, *([True] if st.refuses else [])])
                     break
         return out
 
@@ -1592,7 +1666,8 @@ class Proxy:
         checking = _CHECKING.get()
         # шифрованный сервер не ответил имени за CHECK_EARLY — его проверка уже сейчас, а не после срока имени (5–10 с):
         # иначе все новые имена этого окна ждут молчащий сервер (вариант В). Ответит — проверка одна на SERVER_RECHECK
-        early, began = None, time.monotonic()
+        early, began, opened = None, time.monotonic(), []
+        _OPENED.set(opened)
         if more and CHECK_EARLY is not None and not checking and mode in ("dot", "doh", "doh3"):
             early = asyncio.get_running_loop().call_later(CHECK_EARLY, self._server_failed, key, tcp)
         try:
@@ -1630,12 +1705,21 @@ class Proxy:
             return None
         if reply[3] & 0xF != RC_SERVFAIL:
             self.last_ok = time.time()
-        if not servers and not checking and not _FRESH.get():      # новое соединение — ещё и рукопожатие TLS: это не время ответа
-            self._time(entry, mark, tcp).answered(time.monotonic() - began)
-        self._answered(key)                  # ответил (SERVFAIL — тоже: сервер на связи) — в конце очереди он больше не нужен
+        if not servers and not checking and not _FRESH.get():
+            t = self._time(entry, mark, tcp)
+            if opened:
+                t.ok_at = time.monotonic()   # на связи; а сколько отвечает — не сказать: в этом времени и рукопожатие TLS (Ю2.12)
+            else:
+                t.answered(time.monotonic() - began)
+        rc = reply[3] & 0xF
+        if rc in (0, RC_NXDOMAIN) and not checking and not _TIMING.get():
+            self.__dict__.setdefault("served", {})[key] = time.monotonic()      # именам этим путём отвечает (_refuses)
+        st = (self.__dict__.get("sstates") or {}).get(key)
+        if rc != RC_REFUSED or st is None or not st.refuses:
+            self._answered(key)              # ответил (SERVFAIL — тоже: сервер на связи) — в конце очереди он больше не нужен
         return reply
 
-    async def _seated(self, server: str, mark: int, work, n: int = MAX_INFLIGHT):
+    async def _seated(self, server: str, mark: int, work, n: int = PLAIN_SEATS):
         """Запрос без пула соединений (обычный DNS, HTTP/3) — на месте клиента у этого сервера (Seats): предел — только на
         клиента. Проверки и вторые попытки мест не занимают и очереди не ждут, как и с пулом."""
         if _CHECKING.get() or _FRESH.get():
@@ -1846,15 +1930,16 @@ class Proxy:
     # ---- время ответа общих серверов для «Сервера» (#96)
     def _time(self, server: str, mark: int, tcp: bool) -> ServerTimes:
         times = self.__dict__.setdefault("times", {})          # тесты собирают Proxy и через __new__
-        t = times.get((bare(server), mark))
+        key = (shown_as(self.cfg, server), mark)
+        t = times.get(key)
         if t is None:
-            t = times[(bare(server), mark)] = ServerTimes()
+            t = times[key] = ServerTimes()
         t.tcp = tcp
         return t
 
     @staticmethod
     def _plan_ways(cfg: dict) -> dict:
-        """Пути к общим серверам по настройкам: {сервер без адреса: {(метка, tcp): у скольких путей клиентов он такой}} — у клиентов,
+        """Пути к общим серверам по настройкам: {сервер, как вписан: {(метка, tcp): у скольких путей клиентов он такой}} — у клиентов,
         протоколов и правил по доменам без своего DNS (у правил — 0: ими идёт только часть имён). Заблокированного пути нет."""
         ups, out = cfg.get("upstreams") or (), {}
         nets = [n.get("route") for n in (cfg.get("nets") or {}).values()]
@@ -1865,30 +1950,35 @@ class Proxy:
         for r, n in plan:
             legs = legs_of(r)
             for s, m, tcp in legs if legs is not None else [(s, int(r.get("mark") or 0), bool(r.get("tcp"))) for s in ups]:
-                got = out.setdefault(bare(s), {})
+                got = out.setdefault(shown_as(cfg, s), {})
                 got[(m, tcp)] = got.get((m, tcp), 0) + n
         return out
 
     def _main_ways(self) -> list:
-        """[(общий сервер, метка | None, tcp)] — у каждого путь, которым к нему идёт больше всего имён; имён ещё не было — самый частый
+        """[(общий сервер, как вписан, метка | None, tcp, [его записи — по одной на адрес])] — у каждого путь, которым к нему идёт
+        больше всего имён; имён ещё не было — самый частый
         путь клиентов по настройкам; все в блоке — None: такой сервер не спрашивается (мимо правил не уходит ничего)."""
-        out, times = [], self.__dict__.get("times") or {}
+        out, times, by = [], self.__dict__.get("times") or {}, {}
         for s in self.cfg.get("upstreams") or ():
-            plan = (self.__dict__.get("ways") or {}).get(bare(s)) or {}
-            used = {w: t.names for w in plan if (t := times.get((bare(s), w[0]))) and t.names}
+            by.setdefault(shown_as(self.cfg, s), []).append(s)
+        for s, addrs in by.items():
+            plan = (self.__dict__.get("ways") or {}).get(s) or {}
+            used = {w: t.names for w in plan if (t := times.get((s, w[0]))) and t.names}
             best = max(used or plan, key=(used or plan).get, default=(None, False))
-            out.append((s, *best))
+            out.append((s, *best, addrs))
         return out
 
     def _times_view(self) -> list:
-        """Для «Сервера»: [[сервер, метка, мс | None, не отвечает], …] по порядку настроек."""
+        """Для «Сервера»: [[сервер, метка, мс | None, не отвечает], …] по порядку настроек; отказывает (Ю2.09) — ещё и True в конце.
+        Адресов у имени два — «не отвечает», когда молчат оба."""
         out = []
-        for s, m, _ in self._main_ways():
-            t = (self.__dict__.get("times") or {}).get((bare(s), m))
-            st = (self.__dict__.get("sstates") or {}).get((False, s, m))
+        for s, m, _, addrs in self._main_ways():
+            t = (self.__dict__.get("times") or {}).get((s, m))
+            sts = [(self.__dict__.get("sstates") or {}).get((False, a, m)) for a in addrs]
             ms = t.ms() if t else None
-            down = bool(t and t.fail_at > t.ok_at or st and st.last)
-            out.append([bare(s), m, None if down or ms is None else round(ms, 1), down])
+            no = all(x and x.refuses for x in sts)
+            down = bool(t and t.fail_at > t.ok_at or all(x and x.last for x in sts))
+            out.append([s, m, None if down or ms is None else round(ms, 1), down, *([True] if no else [])])
         return out
 
     def _watched(self) -> bool:
@@ -1907,20 +1997,23 @@ class Proxy:
         query, now = check_query(), time.monotonic()
         cq = parse_query(query)
 
-        async def one(server: str, mark: int, tcp: bool):
-            async def once() -> bool:
+        async def one(mark: int, tcp: bool, addrs: list):
+            async def once(server: str) -> bool:
                 try:
                     return await asyncio.wait_for(self._ask(query, cq, mark, tcp, (), server), CHECK_TIMEOUT) is not None
                 except (OSError, asyncio.TimeoutError, ValueError):
                     return False
-            t = self._time(server, mark, tcp)
-            if await once() or await once():
-                t.forget()                          # с рукопожатием — не время ответа
-                await once()
-            elif t.ok_at < now:                     # пока спрашивали, он ответил имени — на связи
+            t = self._time(addrs[0], mark, tcp)
+            for server in [a for a in self._order(mark, ()) if a in addrs]:     # адреса имени: молчащий — последним
+                if await once(server) or await once(server):
+                    await once(server)              # первый мог открыть соединение: время — у второго
+                    return
+            if t.ok_at < now:                       # пока спрашивали, он ответил имени — на связи
                 t.fail_at = time.monotonic()
-        todo = [(s, m, tcp) for s, m, tcp in self._main_ways()
-                if m is not None and now - max(self._time(s, m, tcp).ok_at, self._time(s, m, tcp).fail_at) > ASK_AFTER]
+
+        def quiet(t: ServerTimes) -> bool:      # давно не слышно, или отвечает, но только на новых соединениях: времени ещё нет
+            return now - max(t.ok_at, t.fail_at) > ASK_AFTER or t.ok_at > t.fail_at and t.ms() is None
+        todo = [(m, tcp, addrs) for _, m, tcp, addrs in self._main_ways() if m is not None and quiet(self._time(addrs[0], m, tcp))]
         await asyncio.gather(*(one(*x) for x in todo), return_exceptions=True)
 
     def _watch(self) -> None:
@@ -1932,14 +2025,12 @@ class Proxy:
         self._write_stats()
 
     # ---- где слушать (этап 2.4, часть 2б)
-    async def reload(self) -> None:
-        """SIGHUP: перечитать настройки (load) и набор адресов (sync_listeners)."""
-        try:
-            self.load()
-        except (OSError, ValueError) as e:
-            print(f"dnsproxy: config: {e}", flush=True)
-            return
-        await self.sync_listeners()
+    async def reload(self, read: bool = True) -> None:
+        """SIGHUP: перечитать настройки (load) и набор адресов (sync_listeners). read=False — настройки мог уже перечитать первый
+        вопрос после сигнала (fresh): второй раз — незачем."""
+        self.stale = self.stale or read
+        if self.fresh():
+            await self.sync_listeners()
 
     async def sync_listeners(self) -> None:
         """Адреса из настроек — без перезапуска (как у посредника, sniproxy Sniffer.sync_listeners): новые открываются,
@@ -1993,6 +2084,7 @@ class Proxy:
         tcp = self.__dict__.setdefault("tcp_conns", {})          # тесты собирают Proxy без __init__
         tcp[ip] = tcp.get(ip, 0) + 1
         try:
+            self.fresh()
             if not self.allowed(ip) or tcp[ip] > CLIENT_TCP_MAX:
                 return          # один клиент не занимает все дескрипторы: иначе SERVFAIL у всех (П43)
             while True:
@@ -2001,6 +2093,7 @@ class Proxy:
                 q = parse_query(query)
                 if not q:
                     return
+                self.fresh()
                 reply = await self.resolve(query, q, ip)
                 writer.write(struct.pack("!H", len(reply)) + reply)
                 await asyncio.wait_for(writer.drain(), CLIENT_TCP_IDLE)    # клиент не читает ответы — закрыть
@@ -2062,6 +2155,7 @@ class UDPServer(asyncio.DatagramProtocol):
         self.transport = transport
 
     def datagram_received(self, data, addr):
+        self.proxy.fresh()
         if not self.proxy.allowed(addr[0]):
             return
         q = parse_query(data)
@@ -2166,6 +2260,15 @@ async def main(conf_path: str) -> None:
     raise_open_files_limit()
     proxy = Proxy(conf_path)
     loop = asyncio.get_running_loop()
+
+    def hup(*_):
+        # не add_signal_handler: тот ждёт очереди цикла событий, а первый же вопрос после новых настроек должен перечитать их сам
+        # (Proxy.fresh, Ю2.06). И стоит он до первого слушающего сокета: вопросы приходят, как только тот открыт
+        proxy.stale = True
+        loop.call_soon_threadsafe(lambda: loop.create_task(proxy.reload(read=False)))
+    signal.signal(signal.SIGHUP, hup)
+    if globals().get("_EARLY_HUP"):
+        proxy.stale = True          # SIGHUP, пришедший до цикла событий, — возможно, уже после чтения настроек
     # IP_FREEBIND (этап 2.3, часть 1в): адрес сервера в туннеле слушается и до того, как служба сервера его поднимет
     # (панель даёт его из конфига), — первый запрос клиента после запуска службы уже находит DNS; адрес, пропавший на
     # перезапуск сервера, сокеты не теряют. Адресов несколько (режим хоста — у каждого включённого сервера свой; этап 2.4,
@@ -2175,11 +2278,9 @@ async def main(conf_path: str) -> None:
         print(f"dnsproxy: nothing to listen on: {'; '.join(proxy.listen_err.values()) or 'no address'}", flush=True)
         sys.exit(1)
     stop = asyncio.Event()
-    loop.add_signal_handler(signal.SIGHUP, lambda: loop.create_task(proxy.reload()))
     loop.add_signal_handler(signal.SIGTERM, stop.set)
     loop.add_signal_handler(signal.SIGINT, stop.set)
-    if globals().get("_EARLY_HUP"):
-        await proxy.reload()    # SIGHUP, пришедший до цикла событий: настройки уже новые
+    await proxy.reload(read=False)      # SIGHUP до цикла событий: настройки уже новые, адреса — могли смениться
     proxy.beat_loop()
     proxy.stats_loop()
     await stop.wait()

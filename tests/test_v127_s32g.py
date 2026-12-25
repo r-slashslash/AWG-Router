@@ -98,9 +98,11 @@ class OffServerTest(Off):
         left = {}
         for f in ("routes.py", "roads.py", "tunnels.py", "speed.py", "sni.py", "sox.py", "dns.py", "share.py", "split.py", "spare.py"):
             with open(os.path.join(d, f), encoding="utf-8") as h:
-                left[f] = [ln.strip()[:28] for ln in h if re.search(r"self\.clients\b", ln)]
+                left[f] = [ln.strip()[:28] for ln in h if re.search(r"""self\.clients\b|getattr\(self, ["']clients""", ln)]
+        # имена для журнала и окна, протокол клиента и «есть ли клиенты вообще» — по полному списку (getattr — Ю1.02)
         self.assertEqual({k: v for k, v in left.items() if v}, {
-            "routes.py": ['c = next((x for x in self.cl'], "tunnels.py": ['names = {c["public_key"]: c.']})
+            "routes.py": ['cs = getattr(self, "clients"', 'c = next((x for x in self.cl'], "tunnels.py": ['names = {c["public_key"]: c.'],
+            "roads.py": ['if config.DRY_RUN or not get'], "dns.py": ['names = {c["public_key"]: c.']})
 
     def test_rename_disable_delete(self):
         pk = api.add_user(Req({"name": "Анна", "proto": "wg"}))["public_key"]

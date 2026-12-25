@@ -216,24 +216,36 @@ def _ipv4_quiet(s: str) -> bool:
         return False
 
 
-def lookup(hosts, timeout: float = LOOKUP_TIMEOUT, keep: dict | None = None) -> dict[str, str]:
-    """IPv4 имён в сети панели, параллельно, всего не дольше timeout: {имя: адрес}; не разобранных нет. keep — прежние адреса: тот,
-    что есть и в новом ответе, остаётся (сервис с меняющимся набором адресов не дёргал бы программу каждым поиском)."""
-    res: dict[str, str] = {}
+def _usable(ip: str) -> bool:
+    """Адрес из ответа резолвера, на котором может быть сервис: «этот самый компьютер» и 0.0.0.0 отдают вместо запрещённых имён."""
+    a = ipaddress.IPv4Address(ip)
+    return not (a.is_unspecified or a.is_loopback or a.is_multicast)
+
+
+def lookup(hosts, timeout: float = LOOKUP_TIMEOUT, keep: dict | None = None, late=None) -> dict[str, list[str]]:
+    """IPv4 имён в сети панели, параллельно, всего не дольше timeout: {имя: [адрес, запасной]}; не разобранных нет. Адресов у
+    большинства сервисов два и больше, и первый может не открываться именно отсюда — тогда программа DNS спросит второй (Ю2.02). keep —
+    прежние адреса имён: те, что есть и в новом ответе, остаются на своих местах (сервис с меняющимся набором адресов не дёргал бы
+    программу DNS раз в 10 минут). late(имя, адреса) — ответ пришёл после срока: имя найдётся следующим проходом."""
+    res: dict[str, list[str]] = {}
+    end = time.monotonic() + timeout          # общий срок на все имена, а не timeout на каждое по очереди (А10)
 
     def one(h):
         try:
-            # наименьший из адресов, а не первый: порядок в ответе меняется при каждом запросе, и запись «#адрес» для
+            # наименьшие из адресов, а не первые: порядок в ответе меняется при каждом запросе, и запись для
             # dnsproxy.py менялась бы — SIGHUP и сброс кэша раз в 10–20 минут (П47)
-            got = {a[4][0] for a in socket.getaddrinfo(h, None, socket.AF_INET, socket.SOCK_STREAM)}
-            old = (keep or {}).get(h)
-            res[h] = old if old in got else min(got, key=ipaddress.ip_address)
+            got = {a[4][0] for a in socket.getaddrinfo(h, None, socket.AF_INET, socket.SOCK_STREAM) if _usable(a[4][0])}
+            ips = [a for a in (keep or {}).get(h) or () if a in got]
+            ips = (ips + sorted(got - set(ips), key=ipaddress.ip_address))[:2]
         except (OSError, UnicodeError, ValueError):
-            pass
+            return
+        if ips and (late is None or time.monotonic() < end):
+            res[h] = ips
+        elif ips:
+            late(h, ips)
     ths = [threading.Thread(target=one, args=(h,), daemon=True) for h in hosts]
     for th in ths:
         th.start()
-    end = time.monotonic() + timeout          # общий срок на все имена, а не timeout на каждое по очереди (А10)
     for th in ths:
         th.join(max(0.0, end - time.monotonic()))
     return dict(res)

@@ -730,7 +730,7 @@ class RestoreTest(tb.Base):
     def test_settings_only_have_no_mark(self):
         with mock.patch.object(panel.store, "restoring", side_effect=AssertionError("mark")):
             self.restore(self.b(), server=False, server_wg=False)
-        self.assertEqual(self.keys()[-1:], ["ev.restored"])
+        self.assertEqual([k for k in self.keys() if k != "ev.restored_newer"][-1:], ["ev.restored"])
 
     def test_cut_is_said_by_the_next_start(self):
         """Панель оборвалась между настройками и файлами — новая скажет один раз."""

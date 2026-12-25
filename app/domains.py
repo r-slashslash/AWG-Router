@@ -42,12 +42,18 @@ def normalize(name: str) -> str | None:
     return s
 
 
+# запятые и точки с запятой персидской и китайской раскладок: «netflix.com، hulu.com» читалось как сайт netflix.xn--com-nwe, и Netflix
+# молча шёл не по правилу (Ю3.06)
+COMMAS = str.maketrans("،、，؛；", ",,,;;")
+
+
 def _bare(line: str) -> str:
     """Строка без комментария; строка-комментарий — пусто."""
     s = line.strip()
-    if not s or s[0] in "#!;[" or s.startswith("//"):
+    # «[» — раздел из файла фильтров («[Adblock Plus 2.0]»); «['netflix.com', …]» — список из программы: сказать, что не прочитано
+    if not s or s[0] in "#!;[" and not s.startswith(("['", '["')) or s.startswith("//"):
         return ""
-    return re.split(r"\s#|\s//", s, maxsplit=1)[0].strip()
+    return re.split(r"\s#|\s//", s, maxsplit=1)[0].strip().translate(COMMAS)
 
 
 def links(text: str) -> list[str]:
@@ -89,6 +95,8 @@ def _candidates(line: str, whole: bool = False) -> list[str]:
     low = s.lower()
     for p in ("domain:", "full:", "domain-suffix,", "domain,", "host-suffix,", "host,", "+."):
         if low.startswith(p):                               # v2ray / Clash / Surge
+            if whole and p in ("domain:", "full:") and re.search(r"[,;]|\s(?!@)", s):
+                return []                                   # «domain:a, domain:b»: прочитан был бы только первый
             return [s[len(p):].split(",", 1)[0].split(":@", 1)[0]]
     if low.startswith(("regexp:", "keyword:", "include:", "domain-keyword,", "ip-cidr", "geoip")):
         return []
@@ -158,7 +166,8 @@ def one_per_line(text: str) -> str:
         got = several(line) or (links(line) if is_url(line) else [])
         if got and (note := re.search(r"\s(?:#|//).*", line)):
             out.append(note.group().strip())
-        out += got or [line]
+        # «netflix.com،»: сайт один, а знак 1.26.0 тоже не понимает; в заметке он — её текст
+        out += got or [line.translate(COMMAS) if not re.search(r"^\s*[#!;\[]|#|//", line) else line]
     return "\n".join(out)
 
 

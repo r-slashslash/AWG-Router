@@ -45,6 +45,7 @@ function clientRulesHtml() {
 async function saveClientRules(c, patch) {
   const p = c.policy;
   const r = await api("PUT", "clients/" + encodeURIComponent(c.id), {
+    who: c.id,
     ...(ownBal(p) && !patch.outbound ? { balance: p.balance, balance_fb: p.balance_fb || "block" } : {}),
     outbound: p.outbound || "inherit", rules_mode: p.rules_mode || "inherit", rules: p.rules || [], note: p.note || "", ...patch });
   toast(t("toast.rules_saved"));

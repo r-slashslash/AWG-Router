@@ -98,6 +98,7 @@ class UserError(MsgError):
 # работает» (engine/server.PROBLEM_AFTER); 10 с на занятом сервере с одним ядром не хватало (тестовый VPS, режим хоста — 13)
 UP_SECS = 20.0
 ON_SECS = 45.0              # …и протокол, включённый вместе с клиентом: контейнер или служба, интерфейс, правила (там же — до 25)
+LIVE_RETRY = 60.0           # та же разница между сервером и его файлом после передачи — ещё раз не раньше (sync_live)
 FAIL_SECS = 5.0             # причина известна и не проходит — дальше не ждать
 SERVER_DOWN = {"awg": "srv.no_awg", "wg": "srv.no_wg", "socks": "srv.no_socks"}
 # порт сервера занят другой программой — слова Docker (28 и новее, с docker-proxy, из своего списка портов)
@@ -617,6 +618,7 @@ class ServerManager:
         поднят (правила «до панели» переноса на хост, movehost.write_hold; часть 6в2: иначе «awg show … No such device» в
         строке установщика)."""
         a = server_of(t)
+        self.read_all, self._live_keys = True, {}
         # выключенный AmneziaWG (этап 2.3, часть 1б): его клиенты — с диска (конфиги, сроки, лимиты на месте), живых данных нет
         out = self._list_one(a, names, "awg", live_from=None if not live or isinstance(a, system.AwgOff) else False)
         w = server_of(t, "wg")
@@ -626,6 +628,7 @@ class ServerManager:
             try:
                 out += self._list_one(src, names, "wg", live_from=w if live else None)
             except Exception as e:  # noqa: BLE001
+                self.read_all = False
                 log.warning("WireGuard clients: %s", e)
         # пользователи SOCKS5 (этап 2.4, часть 3б) — тем же путём: из файла входа на диске, пока его подсеть известна
         # (t.socks_net: вход включён), при любом состоянии контейнера; вместо рукопожатий — когда был подключён (_socks_live)
@@ -634,6 +637,7 @@ class ServerManager:
             try:
                 out += self._list_one(sf, names, "socks", live_from=self._socks_live() if live else None)
             except Exception as e:  # noqa: BLE001
+                self.read_all = False
                 log.warning("SOCKS5 users: %s", e)
         # выключенные WireGuard и SOCKS5 — из их файлов, с отметкой srv_off (правилам их не показывать: Engine.led; этап 3.2, часть 4)
         for p in protos.PROTOS:
@@ -641,6 +645,7 @@ class ServerManager:
                 try:
                     out += [{**c, "srv_off": True} for c in self._list_one(off, names, p, live_from=None)]
                 except Exception as e:  # noqa: BLE001
+                    self.read_all = False
                     log.warning("%s (off) clients: %s", protos.TITLE[p], e)
         return out
 
@@ -657,6 +662,8 @@ class ServerManager:
         src = srv if live_from is False else live_from
         try:
             live = src if isinstance(src, dict) else src.dump() if src is not None else {}
+            if proto in protos.CONFIGS and isinstance(src, system.Target):
+                self._live_keys[proto] = set(live)      # кого сервер пускает на самом деле (sync_live, Ю1.11)
         except Exception as e:  # noqa: BLE001
             log.warning("%s", e)
             live = {}
@@ -747,11 +754,15 @@ class ServerManager:
                 # отключённым (или удалённым), а его пир работал бы дальше до перезапуска сервера.
                 self._put_back(t, old_conf, old_rows)
                 raise
-            try:
-                self.e.clients = self.list_clients(self.e.target or t)     # клиенты обоих серверов
-            except Exception:  # noqa: BLE001
-                pass
+            self._relist(t)
         self.e.trigger()
+
+    def _relist(self, t: system.Target | None = None) -> None:
+        """Список движка — сразу по новой записи, не дожидаясь прохода: чьё это устройство теперь (Ю1.05)."""
+        try:
+            self.e.clients = self.list_clients(self.e.target or t)     # клиенты обоих серверов
+        except Exception:  # noqa: BLE001
+            pass
 
     @staticmethod
     def _put_back(t: system.Target, conf: str | None, rows: str | None) -> None:
@@ -781,7 +792,7 @@ class ServerManager:
 
         **Новое устройство клиента со своим выходом или правилами создаётся отключённым** (wait): сервер узнаёт его раньше, чем встанут
         правила с его адресом, и эти доли секунды оно шло бы по «По умолчанию» протокола — мимо выхода клиента, и с «Блокировать».
-        Включает его sync_devices — в том же проходе, сразу после правил.
+        Включает его sync_devices — в том же проходе, сразу после правил, и только он: «Включить» ждущих не трогает (Ю1.01).
 
         swap — устройство встаёт вместо другого (change_proto): места ему хватает и у клиента с DEVICES_MAX, «создан» в журнале нет."""
         for d in devs:
@@ -799,14 +810,15 @@ class ServerManager:
             if to:
                 if not any(pk in was for pk in mine):
                     raise UserError(Msg("err.not_found"))
-                if len(mine) + len(devs) - swap > groups.DEVICES_MAX:
+                if len(groups.alive(st, mine)) + len(devs) - swap > groups.DEVICES_MAX:
                     raise UserError(Msg("err.bad_value"))
                 title = self.title_of(st, to)
             many = bool(to) or len(devs) > 1
             title = title or devs[0]["name"]
             on = not to or (groups.client_on(st, groups.of(st, to)) if groups.is_cid(groups.of(st, to)) else was[mine[0]]["enabled"])
             cp = groups.rec(st, to) if to else {}
-            hold = on and ((cp.get("outbound") or "inherit") != "inherit" or cp.get("rules_mode") == "custom")
+            # и у отключённого клиента: «Включить» до конца прохода пустило бы его раньше правил (Ю1.01)
+            hold = (cp.get("outbound") or "inherit") != "inherit" or cp.get("rules_mode") == "custom"
             plan: dict[str, tuple] = {}
             made = []                       # (устройство, протокол, ключ, закрытый ключ, адрес)
             for d in devs:
@@ -968,7 +980,12 @@ class ServerManager:
         """Включить или выключить многих клиентов одной записью файлов сервера и одним awg syncconf (сроки и
         лимиты, enforce): по одному тысяча клиентов с общим сроком отключалась около 25 с, и всё это время
         добавить клиента было нельзя. → кто теперь в нужном состоянии (уже был — тоже). Номер клиента из устройств — все его
-        устройства, кроме отключённых отдельно (отдельно отключены все — включаются все, иначе кнопка ничего бы не делала)."""
+        устройства, кроме отключённых отдельно (отдельно отключены все — включаются все, иначе кнопка ничего бы не делала).
+        Ждущее правил (wait) не включается: его включит проход (Ю1.01).
+
+        Серверы — каждый сам по себе (Ю1.08): отказал один — на остальных всё равно сделано, клиент отключён (включён) целиком, а его
+        устройства на отказавшем догоняет проход (отметка late, sync_devices) — не «отключены отдельно». Отказ — исключением после
+        всего остального; у него .done — кто в нужном состоянии (limits._Batch)."""
         if not wanted:
             return set()
         with self.e.lock:
@@ -980,29 +997,25 @@ class ServerManager:
                 if groups.is_cid(cid):
                     pks = groups.members(st, cid)
                     whole[cid] = [pk for pk in pks if not on or not st["devices"][pk].get("off")] or pks
-                    flat.update(dict.fromkeys(whole[cid], on))
+                    wait = {pk for pk in whole[cid] if on and st["devices"][pk].get("wait")}
+                    done |= wait
+                    flat.update(dict.fromkeys([pk for pk in whole[cid] if pk not in wait], on))
             # у каждого сервера — одна запись своих файлов и один syncconf (клиенты WireGuard — этап 2.2, пользователи
             # SOCKS5 — этап 2.4, часть 3б2: сроки и лимиты выключают их так же, обрыв — reload программы)
-            servers = self._servers()
-            told = set()
-            for t in servers:
+            told, failed = set(), None
+            for t in self._servers():
                 try:
                     sc, rows = self.load(t)
-                except UserError:
-                    if t is servers[0]:
-                        raise
+                    here = {p.public_key: p for p in sc.peers if p.public_key in flat}
+                    switched = [p for pk, p in here.items() if p.enabled != bool(flat[pk])]
+                    for p in switched:
+                        p.enabled = bool(flat[p.public_key])
+                    if switched:
+                        self._write(t, sc, rows)
+                except Exception as e:  # noqa: BLE001 — отказ одного сервера остальных не держит
+                    failed = failed or e
                     continue
-                switched = []
-                for pk, on in flat.items():
-                    p = sc.peer(pk)
-                    if not p:
-                        continue
-                    if p.enabled != bool(on):
-                        p.enabled = bool(on)
-                        switched.append(p)
-                    done.add(pk)
-                if switched:
-                    self._write(t, sc, rows)
+                done |= here.keys()
                 for p in switched:     # после записи: о несостоявшемся отключении журнал и Telegram не сообщают
                     cid = groups.of(st, p.public_key)
                     if cid in told:
@@ -1010,6 +1023,8 @@ class ServerManager:
                     told.add(cid)
                     self.e.event("info", Msg("ev.user_enabled" if p.enabled else "ev.user_disabled",
                                              name=groups.title(st, cid) or self._name(rows, p.public_key)))
+            # кого отказ и правда коснулся: сервер, который не прочитался, чужим клиентам не мешает
+            lost = set(flat) - done - {pk for pk, d in (st.get("devices") or {}).items() if d.get("gone")} if failed else set()
             hit = {cid: pks for cid, pks in whole.items() if done & set(pks)}
             if hit:
                 def mark(s):
@@ -1019,21 +1034,36 @@ class ServerManager:
                         s["groups"][cid].pop("off", None)
                         if not wanted[cid]:
                             s["groups"][cid]["off"] = True
-                        for pk in pks if wanted[cid] else ():
-                            s["devices"][pk].pop("off", None)
+                        for pk in pks:
+                            d = s["devices"][pk]
+                            if wanted[cid]:
+                                d.pop("off", None)
+                            d.pop("late", None)
+                            if pk in lost:
+                                d["late"] = True
                 self.e.store.mutate(mark)
-            return done | set(hit)
+                self.e.trigger()
+            done |= set(hit)
+            if lost:
+                failed.done = done
+                raise failed
+            return done
 
     def set_device(self, pk: str, on: bool) -> None:
         """Включить или отключить одно устройство клиента (отдельно): отключённое так остаётся отключённым и при «Включить клиента».
-        Включили устройство отключённого целиком клиента — клиент включён, остальные его устройства теперь отключены отдельно."""
+        Включили устройство отключённого целиком клиента — клиент включён, остальные его устройства теперь отключены отдельно. Ждущее
+        правил здесь не включается (Ю1.01): только отметка, включит проход."""
         with self.e.lock:
-            self.update_client(pk, enabled=on)
+            d = (self.e.store.snapshot().get("devices") or {}).get(pk)
+            if d is None:                       # его только что отделили в другой вкладке: теперь это отдельный клиент (Ю1.05)
+                return self.update_client(pk, enabled=on)
+            if not (on and d.get("wait")):
+                self.update_client(pk, enabled=on)
 
             def mark(st):
                 cid = groups.of(st, pk)
-                st["devices"][pk].pop("off", None)
-                st["devices"][pk].pop("wait", None)
+                for k in ("off", "late"):
+                    st["devices"][pk].pop(k, None)
                 if not on:
                     st["devices"][pk]["off"] = True
                 elif st["groups"][cid].pop("off", None):
@@ -1041,6 +1071,7 @@ class ServerManager:
                         if x != pk:
                             st["devices"][x]["off"] = True
             self.e.store.mutate(mark)
+            self.e.trigger()
 
     def rename(self, who: str, name: str) -> None:
         """Новое имя клиента (номер клиента из устройств — и у файлов всех его устройств: «Пётр · Телефон») или устройства."""
@@ -1052,8 +1083,10 @@ class ServerManager:
             cid = groups.of(st, who)
             if not groups.is_cid(cid):
                 return self.update_client(who, name=name)
-            old = groups.title(st, cid)
-            devs = {c["public_key"]: c["device"] for c in self.e.clients if c.get("client") == cid}
+            if cid not in (st.get("groups") or {}):        # удалили, или у него осталось одно устройство: окно старое
+                raise UserError(Msg("err.client_gone"))
+            old, mine = groups.title(st, cid), set(groups.members(st, cid))
+            devs = {c["public_key"]: c["device"] for c in self.e.clients if c.get("client") == cid and c["public_key"] in mine}
             if who != cid:
                 if who not in devs:
                     raise UserError(Msg("err.not_found"))
@@ -1100,6 +1133,9 @@ class ServerManager:
         достать, — отказ до первого удаления: оно осталось бы в них клиентом без правил."""
         with self.e.lock:
             st = self.e.store.snapshot()
+            cid = groups.of(st, who)
+            if groups.is_cid(cid) and groups.alive(st, groups.members(st, cid)) == [who]:
+                who = cid                       # остальные — лишние (gone): с последним видимым уходит весь клиент (Ю1.04)
             if not groups.is_cid(who):
                 return self._delete(who)
             pks, title = groups.members(st, who), groups.title(st, who)
@@ -1166,7 +1202,7 @@ class ServerManager:
         cid = groups.of(st, to)
         if pk not in on or not any(x in on for x in groups.members(st, cid)):
             raise UserError(Msg("err.not_found"))
-        if groups.is_cid(groups.of(st, pk)) or pk == cid or len(groups.members(st, cid)) >= groups.DEVICES_MAX:
+        if groups.is_cid(groups.of(st, pk)) or pk == cid or len(groups.alive(st, groups.members(st, cid))) >= groups.DEVICES_MAX:
             raise UserError(Msg("err.bad_value"))
         return groups.dev_name(self.title_of(st, to), on[pk].get("name") or on[pk].get("ip") or pk[:8])
 
@@ -1192,7 +1228,8 @@ class ServerManager:
                     g = groups.make(s, g, title)
                     if not on:
                         s["groups"][g]["off"] = True
-                groups.add(s, g, pk, name, off=hand, base=base, wait=now and not was[pk])
+                # отключённое на сервере включит только проход: до него правила ведут его адрес по прежним, его собственным (Ю1.01)
+                groups.add(s, g, pk, name, off=hand, base=base, wait=not (now and was[pk]))
             try:
                 mutate(fn)
             except Exception:
@@ -1200,6 +1237,7 @@ class ServerManager:
                     self.update_client(pk, enabled=True)
                 raise
             self._rename_after({pk: groups.label(title, name)})
+            self._relist()
             self.e.trigger()
 
     def detach(self, pk: str, mutate) -> None:
@@ -1207,13 +1245,14 @@ class ServerManager:
         файле сервера («Иван · Телефон») — прежние. Устройство с именем клиента получает к нему протокол: двух «Иванов» не различить."""
         with self.e.lock:
             c = next((c for c in self.e.clients if c["public_key"] == pk), None)
-            if c is None or not c.get("client"):
+            if c is None or not c.get("client") or not self.e.store.peek(lambda s: pk in (s.get("devices") or {})):
                 raise UserError(Msg("err.not_found"))
             name = c["name"]
             if c["device"] == c["client_name"]:
                 name = groups.label(c["client_name"], protos.TITLE[c["proto"]])
                 self._rename_files({pk: name})
             self._left(pk, mutate(lambda s: groups.detach(s, pk, name)))
+            self._relist()
             self.e.trigger()
 
     def change_proto(self, pk: str, proto: str) -> str:
@@ -1236,9 +1275,13 @@ class ServerManager:
                 if dev and dev.get("off"):
                     self.set_device(new, False)             # отключённое отдельно отключено и дальше
                 self._delete(pk, quiet=True)
-            except Exception:
-                self._delete(new, quiet=True)
-                raise
+            except Exception as e:
+                if any(self.load(t)[0].peer(pk) is not None for t in self._servers()):
+                    self._delete(new, quiet=True)
+                    raise
+                # прежнего на сервере уже нет — не записались только настройки (кончилось место): новое на его месте и работает, без него
+                # клиент остался бы без обоих ключей (Ю1.07). Запись о прежнем — лишняя (gone): не видна и места не занимает
+                log.warning("the previous key is off the server, its record is not: %s", e)
             self.e.event("info", Msg("ev.proto_changed", name=name, proto=protos.TITLE[proto]))
             return new
 
@@ -1246,8 +1289,10 @@ class ServerManager:
         """Конец прохода, правила с адресами всех устройств стоят: новые устройства, ждавшие их, — включить (add_devices); и то, что
         поменял кто-то другой (прежний выпуск, приложение, правка файла): отключённое там — отключено отдельно, включённое там
         устройство отключённого клиента AmneziaWG — клиент включён с ним одним. Устройство другого протокола, включённое у отключённого
-        клиента, — его сервер был выключен, когда клиента отключали: отключить. Осталось одно устройство (остальные удалили там) — клиент
-        снова обычный. Клиентов из устройств нет — ничего."""
+        клиента, — его сервер был выключен, когда клиента отключали: отключить. Не принял сервер прошлое «Отключить» или «Включить»
+        (late) — ещё раз. Устройство, которого нет ни на одном сервере, — лишнее (gone, groups.alive), пока не вернётся: решается,
+        только когда прочитались файлы всех серверов. Осталась запись об одном — клиент снова обычный. Клиентов из устройств нет — ничего.
+        Серверы — каждый сам по себе: отказ одного не держит новые устройства на других (Ю1.08)."""
         st = self.e.store.peek(lambda s: {"groups": copy.deepcopy(s["groups"]), "devices": copy.deepcopy(s.get("devices") or {})}
                                if s.get("groups") else None)
         if not st:
@@ -1256,35 +1301,53 @@ class ServerManager:
         turn, fix = {}, []                      # включить или отключить; отметки
         for cid, pks in groups.by_client(st).items():
             off = bool(st["groups"][cid].get("off"))
-            for pk in [x for x in pks if x in now]:
-                d, on = st["devices"][pk], now[pk]["enabled"]
+            for pk in pks:
+                d = st["devices"][pk]
+                if pk not in now:
+                    if not d.get("gone") and self.read_all:
+                        fix.append((pk, "gone"))
+                    continue
+                if d.get("gone"):
+                    fix.append((pk, "back"))
+                on = now[pk]["enabled"]
                 want = not off and not d.get("off")
                 if d.get("wait"):
                     fix.append((pk, "wait"))
                     if want and not on:
                         turn[pk] = True
+                elif d.get("late"):
+                    fix.append((pk, "late"))
+                    if on != want:
+                        turn[pk] = want
                 elif on and off and now[pk]["proto"] != "awg":
                     turn[pk] = False
                 elif on != want:
                     fix.append((pk, "on" if on else "off"))
+        failed = None
         if turn:
             for t in self._servers():
                 try:
                     sc, rows = self.load(t)
-                except UserError:
-                    continue
-                hit = [p for p in sc.peers if p.public_key in turn]
-                for p in hit:
-                    p.enabled = turn[p.public_key]
-                if hit:
-                    self._write(t, sc, rows)
+                    hit = [p for p in sc.peers if p.public_key in turn]
+                    for p in hit:
+                        p.enabled = turn[p.public_key]
+                    if hit:
+                        self._write(t, sc, rows)
+                except Exception as e:  # noqa: BLE001 — отметки остаются: ещё раз со следующим проходом
+                    here = getattr(t, "proto", "awg")
+                    fix = [x for x in fix if x[0] not in turn or now[x[0]]["proto"] != here]
+                    if not isinstance(e, UserError):
+                        failed = e
         if fix:
             def mark(s):
                 for pk, what in fix:
                     d = (s.get("devices") or {}).get(pk)
                     if d is None:
                         continue
-                    d.pop("wait" if what == "wait" else "off", None)
+                    if what == "gone":
+                        d["gone"] = True
+                        continue
+                    d.pop({"wait": "wait", "late": "late", "back": "gone"}.get(what, "off"), None)
                     if what == "off":
                         d["off"] = True
                     elif what == "on" and s["groups"][d["of"]].pop("off", None):
@@ -1300,6 +1363,43 @@ class ServerManager:
             if left:
                 self.e.traffic.settle(cid, left, base)
                 self._rename_after({left: title})
+        if failed:
+            raise failed
+
+    # последнее чтение серверов (list_clients): прочитались ли файлы всех (кого нет в списке, того на серверах нет) и кого пускает каждый
+    # работающий сервер VPN; когда и какую разницу sync_live уже передавал
+    read_all = True
+    _live_keys: dict[str, set] = {}
+    _live_tried: dict[str, tuple] = {}
+
+    def sync_live(self) -> None:
+        """Кого сервер пускает на самом деле — против его файла (Ю1.11). Правка клиентов — две ступени: записать файл и передать его
+        работающему серверу; панель умерла между ними (кончилась память, docker kill) — удалённый или отключённый ходил бы дальше, мимо
+        «Блокировать», пока не поправят кого-нибудь ещё. Живой список проход и так читает (list_clients): сошлось — ни одной команды.
+        Не сошлось — перечитать оба и передать файл. Сервер не принял или принял, а разница та же — ещё раз через LIVE_RETRY."""
+        want: dict[str, set] = {}
+        for c in self.e.clients:
+            if c["enabled"] and not c.get("srv_off"):
+                want.setdefault(c["proto"], set()).add(c["public_key"])
+        for t in self._servers():
+            p = getattr(t, "proto", "awg")
+            have = self._live_keys.get(p)
+            if have is None:
+                continue
+            if have == want.get(p, set()):
+                self._live_tried = {k: v for k, v in self._live_tried.items() if k != p}
+                continue
+            try:
+                sc = self.load(t, names=False)[0]
+                diff = frozenset({x.public_key for x in sc.peers if x.enabled} ^ set(t.dump()))
+                last = self._live_tried.get(p)
+                if not diff or last and last[0] == diff and time.monotonic() - last[1] < LIVE_RETRY:
+                    continue
+                self._live_tried = {**self._live_tried, p: (diff, time.monotonic())}
+                log.warning("%s: %d client(s) differ between the running server and its config: applying the config", protos.TITLE[p], len(diff))
+                t.sync(sc)
+            except Exception as e:  # noqa: BLE001
+                log.warning("%s: clients of the running server: %s", protos.TITLE[p], e)
 
     def client_config(self, pk: str) -> dict:
         # Без блокировки движка: файлы сервера только читаются, а пишутся целиком (os.replace), поэтому

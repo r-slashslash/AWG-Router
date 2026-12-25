@@ -768,7 +768,7 @@ def dns_named():
         finally:
             p.terminate()
             p.wait(10)
-    results, one, ip = [], ("tls://dns.test",), {"dns.test": "8.8.8.8"}
+    results, one, ip = [], ("tls://dns.test",), {"dns.test": ["8.8.8.8"]}
     block = state(rules=[{"lists": ["g"], "outbound": "up:de"}], servers=one)
     try:
         got, n, _, _ = run(block, ip, ["a96.example", "b96.example"])
@@ -777,7 +777,7 @@ def dns_named():
         got, n, c, _ = run(state("direct", servers=one), {}, ["c96.example"])
         print(f"    #96: адреса у имени нет → {got}, имён: {n}, проверок: {c}")
         results.append(check("#96: имя без адреса — не спрашивается никто", (got, n, c) == (["rc2"], [0, 0], [0, 0])))
-        got, n, c, _ = run(state("direct", servers=("tls://other.test",)), {"other.test": "8.8.8.8"}, ["d96.example"])
+        got, n, c, _ = run(state("direct", servers=("tls://other.test",)), {"other.test": ["8.8.8.8"]}, ["d96.example"])
         results.append(check("#96: сертификат не на это имя — отказ, имя не ушло", (got, n) == (["rc2"], [0, 0])))
         got, n, c, times = run(state("up:de", servers=one), ip, [], watched=True)
         print(f"    #96: вкладку смотрят, имён нет → проверок (интернет, выход): {c}, время: {times}")

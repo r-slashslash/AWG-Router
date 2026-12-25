@@ -482,9 +482,10 @@ class Traffic:
             for old in sorted(dst.get(k) or {})[:-keep]:
                 dst[k].pop(old)
 
-    def replace(self, data: dict) -> None:
+    def replace(self, data: dict, keep=()) -> None:
         """Восстановление из резервной копии. Итоги берём из копии, а точки отсчёта —
-        текущие: счётчики интерфейса на этом сервере продолжают идти как шли."""
+        текущие: счётчики интерфейса на этом сервере продолжают идти как шли. keep — клиенты, которых копия не знает: их итоги
+        остаются (Ю1.10), иначе исчерпанный лимит начинался бы заново."""
         outs, server, rules = {}, None, {}
         if isinstance(data, dict) and data.get("_v") == FORMAT:
             outs = self._clean_outs(data.get("outs"))
@@ -510,6 +511,7 @@ class Traffic:
                 if br:
                     rec["by_rule"] = br
                 out[str(k)[:64]] = rec
+            out.update({k: self.data[k] for k in keep if k in self.data and k not in out})
             self.data = out
             self.outs = outs
             self.rules = rules

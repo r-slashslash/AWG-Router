@@ -148,7 +148,7 @@ def _put_defaults(st: dict, want: dict[str, tuple], shown) -> None:
     """Записать «По умолчанию» {протокол: (выход, балансировка)}: показанный, кто шёл за AmneziaWG и остаётся при прежнем, получает
     свою запись; показан один и своей записи у него нет — меняется запись AmneziaWG."""
     if len(shown) < 2 and want and (p := next(iter(want))) != "awg" and protos.own_route(st, p) is None:
-        want = {"awg": want[p]}
+        want, shown = {"awg": want[p]}, ["awg"]     # и у этого протокола — она же: своей записи с прежним выходом ему не заводить (Ю3.01)
     if "awg" in want:
         for p in protos.followers(st):
             if p != "awg" and p in shown and want.get(p) != want["awg"]:

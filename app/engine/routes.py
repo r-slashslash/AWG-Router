@@ -900,7 +900,7 @@ class RoutesMixin:
         "default": путь}}. Сравнение «до» и «после» сохранения — что поменял человек (note_change)."""
         dl = self.domain_lists(st)
         out = {}
-        for c in getattr(self, "clients", None) or []:
+        for c in getattr(self, "led", None) or []:
             if not c.get("ip"):
                 continue
             pol = self.policy_for(st, c["public_key"])
@@ -1044,7 +1044,7 @@ class RoutesMixin:
         ошибка прохода: соединения кончатся сами, как у клиентов VPN. more — и эти [(IP, сайт)]: их записи удалил ctflush.strayed."""
         from .. import socksbox
         srv = getattr(t, "socks", None)
-        users = sorted(c["ip"] for c in getattr(self, "clients", None) or []
+        users = sorted(c["ip"] for c in getattr(self, "led", None) or []
                        if c.get("proto") == "socks" and c.get("ip") in job["clients"])
         if srv is None or not users:
             return
