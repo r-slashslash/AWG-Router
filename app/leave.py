@@ -39,7 +39,7 @@ import sys
 import time
 import urllib.parse
 
-from . import awgserver, config, routernet, system, uitext
+from . import awgserver, config, inaddr, routernet, system, uitext
 from .i18n import msg_of
 
 START_SECS = 20                 # сколько ждать, что запущенный откатом вход заработал
@@ -253,6 +253,10 @@ def main(argv=None) -> int:
     if not a.free:
         dns_moved()
         rev_drop()
+        # свои порты входящих адресов (этап 4) — в обоих режимах: прежняя версия о таблице не знает, а в режиме контейнера она вела бы на адрес,
+        # который у входа сменится
+        for line in inaddr.drop():
+            print(line[:1].upper() + line[1:])
         if config.AWG_MODE == "host":
             # режим хоста: кабель входа SOCKS5, пересылка и NAT его подсети (часть 3в2) — и когда контейнера входа уже нет
             # (ниже, с контейнером, — то же): прежняя версия их не знает

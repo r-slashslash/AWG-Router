@@ -15,7 +15,7 @@ import subprocess
 import threading
 import time
 
-from .. import (awgconf, awgserver, checks, clbal, cps, dnsaddr, groups, notify, protos, revexit, routernet, socksbox, srcaddr,
+from .. import (awgconf, awgserver, checks, clbal, cps, dnsaddr, groups, inaddr, notify, protos, revexit, routernet, socksbox, srcaddr,
                 system, users, wginput)
 from .. import store as store_mod
 from ..checks import bad
@@ -186,7 +186,8 @@ def decrypt_backup(req):
 
 # свои у каждого сервера: адрес панели, входящие адреса (адрес в конфигах и дополнительные), исходящие адреса (1.25.0:
 # дополнительные, основной, с какого выходит сам сервер) и название — из копии не берутся (restore_state)
-OWN_SETTINGS = ("public_host", "client_host", "extra_hosts", "out_hosts", "out_main", "own_src", "panel_name")
+# и свои порты дополнительных входящих адресов (этап 4, inaddr.KEY): порты — у адресов этой машины
+OWN_SETTINGS = ("public_host", "client_host", "extra_hosts", inaddr.KEY, "out_hosts", "out_main", "own_src", "panel_name")
 
 
 def _peers(*confs) -> set[str]:
@@ -306,6 +307,7 @@ def restore_state(st: dict, new: dict, replaced=frozenset()) -> list:
                 sec[k] = v
     ok = set(engine.srv.all_host_choices(st))
     st["chost"] = {k: v for k, v in (st.get("chost") or {}).items() if v in ok}
+    engine.srv.tidy_calls(st)
     moved: list = []
     srcaddr.normalize(st, moved)
     return moved
@@ -389,6 +391,8 @@ def _clean_backup_state(new: dict) -> dict:
             e["quic"] = True
         if u.get("bind") not in (None, "") and (b := at(f + ".bind", lambda: checks.bind(st, u["bind"]))):
             e["bind"] = b            # «Подключаться с адреса» (1.25.0); адрес чужого сервера снимет restore_state
+        if u.get("call") not in (None, "") and (c := at(f + ".call", lambda: checks.host_text(u["call"]))):
+            e["call"] = c            # на какой адрес звонит сервер обратного выхода (этап 4); нет такого у этого сервера — снимет restore_state
         if u.get("spare") not in (None, "") and (s := at(f + ".spare", lambda: checks.spare(u["spare"], pc))):
             e["spare"] = s
         # свой список сайтов выхода (окно выхода): только если это список доменов из этой же
@@ -1071,7 +1075,7 @@ def _plan_ports(t, sc, cur, off: bool, wg, sx=None, freed=frozenset(), exits=fro
         # AmneziaWG не поднялся бы)
         wg_port = wg["sc"].port if wg is not None else _wg_now()
         want = sc.port
-        got = _free_port(want, awg_now, [wg_port, socks_port], used - {awg_now} - ({wg_old} if wg is not None else set()), exits)
+        got = _free_port(want, awg_now, [wg_port, socks_port], used - {awg_now} - ({wg_old} if wg is not None else set()), exits, proto="awg")
         if got != want:
             sc.set("ListenPort", str(got))
             notes.append(("awg", want, got, False))
@@ -1082,7 +1086,7 @@ def _plan_ports(t, sc, cur, off: bool, wg, sx=None, freed=frozenset(), exits=fro
     if wg is not None:
         busy = used - ({awg_now} if sc is not None else set())      # AmneziaWG из копии уходит со своего порта
         want = wg["sc"].port
-        got = _free_port(want, wg_old, [awg_final, socks_port, *held], busy, exits)
+        got = _free_port(want, wg_old, [awg_final, socks_port, *held], busy, exits, proto="wg")
         if got != want:
             wg["sc"].set("ListenPort", str(got))
             notes.append(("wg", want, got, False))
@@ -1103,12 +1107,12 @@ def _plan_ports(t, sc, cur, off: bool, wg, sx=None, freed=frozenset(), exits=fro
     return notes
 
 
-def _free_port(want, current, others, used, exits=(), pick=None, probe=None) -> int:
+def _free_port(want, current, others, used, exits=(), pick=None, probe=None, proto=None) -> int:
     """Порт из копии, если он здесь свободен (wginput.port_problem; probe — и пробой самих сокетов: у входа SOCKS5); иначе
     нынешний (если не занят другим протоколом и обратным выходом копии — exits); иначе случайный свободный (pick:
     wginput.pick_port, у SOCKS5 — socksbox.pick_port — свободный и для TCP, и не 1080)."""
     others = [p for p in others if p]
-    if want and wginput.port_problem(want, current, used=used, others=others, exits=()) is None and \
+    if want and wginput.port_problem(want, current, used=used, others=others, exits=(), proto=proto) is None and \
             (probe is None or int(want) == current or probe(int(want))):
         return int(want)
     if current and current not in others and current not in exits:

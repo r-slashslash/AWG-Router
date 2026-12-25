@@ -17,7 +17,7 @@ import secrets
 import subprocess
 import time
 
-from . import awgconf, awgserver, config, cps, dnsaddr, groups, hostnet, protos, srcaddr, system
+from . import awgconf, awgserver, config, cps, dnsaddr, groups, hostnet, inaddr, protos, srcaddr, system
 from .awgserver import ServerConf
 from .i18n import Msg, MsgError, msg_of
 
@@ -100,6 +100,7 @@ UP_SECS = 20.0
 ON_SECS = 45.0              # …и протокол, включённый вместе с клиентом: контейнер или служба, интерфейс, правила (там же — до 25)
 LIVE_RETRY = 60.0           # та же разница между сервером и его файлом после передачи — ещё раз не раньше (sync_live)
 FAIL_SECS = 5.0             # причина известна и не проходит — дальше не ждать
+_LISTEN = re.compile(r"(?im)^[ \t]*ListenPort[ \t]*=[ \t]*([0-9]{1,5})\b")
 SERVER_DOWN = {"awg": "srv.no_awg", "wg": "srv.no_wg", "socks": "srv.no_socks"}
 # порт сервера занят другой программой — слова Docker (28 и новее, с docker-proxy, из своего списка портов)
 BUSY_AT = re.compile(r":(\d{1,5})(?:/udp)?(?:: bind)?(?: failed)?: (?:address already in use|port is already allocated)")
@@ -540,6 +541,95 @@ class ServerManager:
         own = (st.get("chost") or {}).get(pk)
         return own if own and own in self.host_choices(st, proto) else None
 
+    def client_port(self, st: dict, pk: str | None, proto: str, port: int) -> int:
+        """Порт сервера в конфиге клиента (этап 4): свой порт адреса, который клиенту выбран («Адреса сервера»), иначе порт сервера (port). У
+        клиента без выбранного адреса — порт сервера, даже когда его адрес — тот же самый IP: дополнительным адресом бывает и основной, со
+        своим портом. Одно место на конфиг, QR-код, vpn://, личную страницу и бота — как client_host."""
+        own = self.own_host(st, pk, proto) if pk else None
+        return own and own in inaddr.listed(st, proto) and inaddr.port(st, own, proto) or port
+
+    def call_hosts(self, st: dict) -> list[str]:
+        """Адреса этого сервера, на которые может звонить сервер обратного выхода: входящие всех протоколов, кроме пересылки."""
+        return [h for h in self.all_host_choices(st) if not inaddr.relay(st, h)]
+
+    def in_ports(self, st: dict, host: str, ports, relay) -> dict:
+        """Свои порты дополнительного входящего адреса и «Это другой сервер (пересылка)» из окна адреса («Маршрутизация» → «Адреса сервера»;
+        этап 4, Р31–Р33) → проверенная запись inaddr.KEY. Порт — у протоколов, у которых этот адрес в списке; пусто или порт сервера — своего
+        нет. На этом сервере порт не может быть портом другого протокола (и выключенного), обратного выхода и прокси SOCKS5: правило забрало бы
+        его у них; занятость — по UDP и по адресу: программа на 0.0.0.0 — занят, на другом адресе — нет (С38). Порты двух протоколов у одного
+        адреса разные — и у пересылки: чей пакет, по порту и видно."""
+        from . import checks, wginput
+        old, out = inaddr.rec(st, host), {}
+        mine = [p for p in protos.CONFIGS if host in inaddr.listed(st, p)]
+        if not isinstance(ports, dict) or set(ports) - set(protos.CONFIGS):
+            checks.bad("err.bad_value")
+        with checks.field("relay"):
+            away = checks.flag(relay)
+            if away and (host in [self.client_host(st, None, p) for p in protos.PROTOS] or self._addr_here(host)):
+                checks.bad("err.bad_value")                 # он и так на этом сервере: окно галочки не показывает
+        srv = {p: self.server_port(p) for p in protos.CONFIGS}
+        for p in mine:
+            v = ports.get(p)
+            if v in (None, "") or isinstance(v, str) and not v.strip():
+                continue
+            with checks.field(f"ports.{p}"):
+                if (n := wginput.port_number(v)) is None:
+                    checks.bad("srv.bad_port")
+                if n == srv[p]:
+                    continue
+                if not away and (n != old.get(p) or inaddr.relay(st, host)) and (err := self._in_port_problem(st, host, p, n)):
+                    checks.bad(err)
+            out[p] = n
+        at = {p: out.get(p) or srv[p] for p in mine}
+        for p in reversed(mine):
+            hit = next((q for q in mine if q != p and at[p] and at[q] == at[p]), None)
+            if hit and p in out:                            # ошибка — у поля, где порт вписан
+                checks.bad(Msg("ra.port_twice", port=at[p], proto=protos.TITLE[hit]), field=f"ports.{p}")
+        if away:
+            out[inaddr.RELAY] = True
+        return out
+
+    def _addr_here(self, host: str) -> bool:
+        """Стоит ли адрес на этом сервере сам — не панель его поставила (Engine.addr_here)."""
+        f = getattr(self.e, "addr_here", None)
+        return bool(f(host)) if callable(f) else False
+
+    def _in_port_problem(self, st: dict, host: str, proto: str, port: int) -> Msg | None:
+        """Можно ли вести этот порт адреса host на сервер протокола. host не на этом сервере (домен, внешний адрес облака) — правило встанет на
+        все его адреса, и проверка — по всем."""
+        from . import socksbox, wginput
+        if inaddr.family(host) == 6:
+            return Msg("srv.dns_v6", value=host)                # IPv6 для своего порта — 1.28.0
+        on = getattr(self.e, "addrs_on", lambda: {})()          # адреса, которые стоят на сервере
+        at = host if host in on else None
+        others = {n for p in protos.CONFIGS if p != proto and (n := self.server_port(p))} | {self._socks_port()} | set(wginput.EXIT_PORTS)
+        if proto != "awg":
+            others |= set(system.awg_held_ports())
+        if port in others:
+            return Msg("srv.port_busy", port=port)
+        # тот же порт у другого протокола: у этого же адреса — ниже (in_ports), у другого — только когда правило одного из них на все адреса
+        hit = next((p for h, n, p in inaddr.own_ports(st) if n == port and p != proto and h != host and (at is None or h not in on)), None)
+        if hit:
+            return Msg("ra.port_twice", port=port, proto=protos.TITLE[hit])
+        if wginput.udp_taken_at(port, at, getattr(self.e, "vpn_addrs", lambda: ())()) and not socksbox.give_way(port):
+            return Msg("srv.port_busy", port=port)
+        return None
+
+    def server_port(self, proto: str, srv: system.Target | None = None) -> int | None:
+        """Порт сервера VPN протокола — и выключенного (с диска); None — не прочитался или сервера нет. Зовёт и проход: читается одна строка, а не
+        весь конфиг с клиентами. srv — цель этого прохода (вне прохода — нынешняя: _alive)."""
+        from . import wginput
+        try:
+            if proto == "awg":
+                t = srv or self._alive(server_of(self.e.target))
+                text = t.read_file(t.conf_path)
+            else:
+                text = wginput.conf_text() if getattr(self.e.target, "kind", None) in ("router", "host") else None
+        except Exception:  # noqa: BLE001
+            return None
+        m = _LISTEN.search(text or "")
+        return wginput.port_number(m.group(1)) if m else None
+
     def host_choices(self, st: dict, proto: str = "awg") -> list[str]:
         """Адреса, из которых клиенту протокола выбирают свой (#37): основной, выбранный для всех и дополнительные с
         вкладки «Сервер» (у каждого протокола свои, С10). Меняется только адрес, к которому подключается клиент, — не адрес
@@ -593,14 +683,14 @@ class ServerManager:
             sec = protos.section(st, proto)
             # DNS на сервере в конфиге — адрес сервера своего протокола (часть 1в: в режиме хоста — awgw0, а не awg0;
             # прежние конфиги с адресом awg0 работают перехватом): sc — конфиг его сервера
-            return awgserver.ClientProfile(host=self.client_host(st, pk, proto) or "SERVER_IP", port=sc.port,
+            return awgserver.ClientProfile(host=self.client_host(st, pk, proto) or "SERVER_IP", port=self.client_port(st, pk, proto, sc.port),
                                            server_pub=self.server_pub(sc),
                                            dns=profile_dns(s, sc, self._dns_live(proto)),
                                            mtu=int(sec.get("client_mtu") or protos.DEFAULT_MTU[proto]),
                                            keepalive=sec.get("client_keepalive") or protos.DEFAULT_KEEPALIVE[proto])
         return awgserver.ClientProfile(
             host=self.client_host(st, pk) or "SERVER_IP",
-            port=sc.port,
+            port=self.client_port(st, pk, "awg", sc.port),
             server_pub=self.server_pub(sc),
             dns=profile_dns(s, sc, self._dns_live()),
             mtu=int(s.get("client_mtu") or DEFAULT_MTU),
@@ -1586,7 +1676,7 @@ class ServerManager:
                     wg_port = None
                 bad = wginput.port_problem(body["port"], sc.port,
                                            used=wginput.udp_ports_in_use() | socksbox.tcp_ports_in_use(),
-                                           others=[awg_port, wg_port, *system.awg_held_ports()])
+                                           others=[awg_port, wg_port, *system.awg_held_ports()], proto="socks")
                 if bad:
                     raise UserError(bad)
                 if int(body["port"]) != sc.port:
@@ -1889,7 +1979,7 @@ class ServerManager:
                     awg_port = None
                 # и порт «последнего рабочего» выключенного AmneziaWG (часть 1г): к нему вернёт неудачное включение
                 bad = wginput.port_problem(body["port"], sc.port,
-                                           others=[awg_port, self._socks_port(), *system.awg_held_ports()])
+                                           others=[awg_port, self._socks_port(), *system.awg_held_ports()], proto="wg")
                 if bad:
                     raise UserError(bad)
                 port = int(body["port"]) if int(body["port"]) != sc.port else None
@@ -2171,8 +2261,17 @@ class ServerManager:
         # адрес, которого больше нет среди выбора, у клиента снимается: он снова «как у всех»
         keep = set(self.all_host_choices(st))
         st["chost"] = {k: v for k, v in (st.get("chost") or {}).items() if v in keep}
+        inaddr.tidy(st)
+        self.tidy_calls(st)
         # убранный исходящий адрес: где он стоял — основной; новый основной — «просто Напрямую» (переезд)
         srcaddr.normalize(st)
+
+    def tidy_calls(self, st: dict) -> None:
+        """Адрес, на который звонил сервер обратного выхода, убрали (или это теперь пересылка, или копия с другого сервера) — основной."""
+        ok = self.call_hosts(st)
+        for u in st.get("upstreams") or ():
+            if isinstance(u, dict) and "call" in u and u["call"] not in ok:
+                u.pop("call")
 
     def proto_ports(self) -> list[int]:
         """Порты серверов всех протоколов — и выключенных (с диска): их не берёт порт обратного выхода (этап 3.1, часть 6а; одна
@@ -2314,7 +2413,7 @@ class ServerManager:
                 # та же (часть 1г): включение с ним — тот же запуск
                 from . import wginput
                 wsc = wginput.read_conf() if getattr(self.e.target, "kind", None) in ("router", "host") else None
-                bad = wginput.port_problem(port, sc.port, others=[wsc.port if wsc else None, self._socks_port()])
+                bad = wginput.port_problem(port, sc.port, others=[wsc.port if wsc else None, self._socks_port()], proto="awg")
                 if bad:
                     raise UserError(bad)
                 if not off:
@@ -2562,7 +2661,7 @@ class ServerManager:
             if t.exists and not system.awg_absent(t):
                 raise UserError(Msg("srv.already_exists"))
             ports, nets = self._init_taken()
-            bad = wginput.port_problem(port, others=ports) if port else None
+            bad = wginput.port_problem(port, others=ports, proto="awg") if port else None
             if bad and not auto:
                 raise UserError(bad)
             port = wginput.pick_port(avoid=ports) if bad or not port else int(port)

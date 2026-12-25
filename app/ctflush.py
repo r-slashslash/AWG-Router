@@ -12,7 +12,8 @@
 "tunnels": [адреса туннелей], "tell": [IP]}, "lists", "skip"} — записи, которые правила ведут теперь не той дорогой, под какую подменён
 их адрес: выход упал или вернулся (этап 3.1, часть 5; strayed); об удалённых TCP клиентов "tell" — в ответе, "gone": [[IP, сайт], …];
 или {"stray": [IP клиентов], "marks": [метки работающих выходов SOCKS5], "skip"} — записи UDP, которые завёл пакет, пришедший в
-сокет программы выходов SOCKS5 перед самым её обрывом (Щ1.05; orphans).
+сокет программы выходов SOCKS5 перед самым её обрывом (Щ1.05; orphans);
+или {"to": [[адрес, порт], …]} — записи UDP к этим адресам и портам: перенаправление порта на них сменилось (этап 4 1.27.0, app/inaddr.py).
 путь — {"rules": [[[id списков], выход], …] (правила по адресам по порядку), "default": выход}; выход — строка
 настроек («up:id», «direct@адрес», «block», балансировка). Запись conntrack клиента (адрес отправителя — клиент) к
 адресу, для которого первое совпавшее правило (или «По умолчанию») ведёт теперь в другое место, удаляется: следующий
@@ -72,10 +73,10 @@ def raw_attr(data: bytes, want: int) -> bytes | None:
     return None
 
 
-def entry(payload: bytes, want=None) -> dict | None:
+def entry(payload: bytes, want=None, to=None) -> dict | None:
     """Сообщение ctnetlink (после nfgenmsg) → {"src", "dst", "proto", "dport", "mark", "tuple", "extra"}. want — адреса
     клиентов, чьи записи нужны: запись другого отправителя — None сразу после адреса, без разбора остального (в таблице
-    сервера сотни тысяч чужих соединений: Docker, сайты, другие программы — их в памяти не держим)."""
+    сервера сотни тысяч чужих соединений: Docker, сайты, другие программы — их в памяти не держим). to — то же по адресу, куда шли."""
     a = attrs(payload)
     orig = a.get(CTA_TUPLE_ORIG)
     if orig is None:
@@ -85,7 +86,7 @@ def entry(payload: bytes, want=None) -> dict | None:
     if CTA_IP_V4_SRC not in ip or CTA_IP_V4_DST not in ip:
         return None
     src = socket.inet_ntoa(ip[CTA_IP_V4_SRC])
-    if want is not None and src not in want:
+    if want is not None and src not in want or to is not None and socket.inet_ntoa(ip[CTA_IP_V4_DST]) not in to:
         return None
     pr = attrs(t.get(CTA_TUPLE_PROTO, b""))
     proto = pr.get(CTA_PROTO_NUM, b"\0")[0]
@@ -117,8 +118,8 @@ def messages(data: bytes):
         i += (ln + 3) & ~3
 
 
-def dump(sock: socket.socket, want=None) -> list[dict]:
-    """Все записи conntrack (want — только записи этих отправителей, см. entry)."""
+def dump(sock: socket.socket, want=None, to=None) -> list[dict]:
+    """Все записи conntrack (want — только записи этих отправителей, to — только к этим адресам, см. entry)."""
     sock.send(_msg(IPCTNL_MSG_CT_GET, NLM_F_REQUEST | NLM_F_DUMP, 1, b""))
     out = []
     while True:
@@ -133,7 +134,7 @@ def dump(sock: socket.socket, want=None) -> list[dict]:
                 if err:
                     raise OSError(-err, "ctnetlink dump")
                 continue
-            e = entry(body[4:], want)
+            e = entry(body[4:], want, to)
             if e:
                 out.append(e)
     return out
@@ -300,6 +301,10 @@ def main() -> None:
                 todo = [e for e in todo if e["dport"] == job["dport"]]
             if job.get("marks"):
                 todo = through(todo, job["marks"], job.get("nat") or ())
+        elif "to" in job:
+            at = {(a, int(p)) for a, p in job["to"]}
+            mine = dump(s, to=frozenset(a for a, _ in at))
+            todo = [e for e in mine if e["proto"] == socket.IPPROTO_UDP and (e["dst"], e["dport"]) in at]
         elif job.get("stray"):
             mine = dump(s, frozenset(job["stray"]))
             todo = orphans(mine, job.get("marks") or (), job.get("skip") or [])

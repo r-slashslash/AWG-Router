@@ -814,7 +814,7 @@ def kb(*rows) -> dict:
 # уведомления о сервере, под которыми кнопка «Состояние»: там видно, какой сервер лежит и что с DNS (Ч2б2.11 — раньше под
 # сообщениями о SOCKS5 и остановленном контейнере её не было)
 STATUS_KEYS = ("target_lost", "server_start_failed", "target_restarted", "guard_closed", "guard_closed_wg", "guard_closed_socks",
-               "wg_input_failed", "socks_input_failed", "socks_fw_failed", "awg_hand_stopped", "awg_gone", "dns_failed", "restore_cut")
+               "wg_input_failed", "socks_input_failed", "socks_fw_failed", "awg_hand_stopped", "awg_gone", "dns_failed", "restore_cut", "in_port")
 
 
 def notify_buttons(key: str, p: dict, lang: str) -> dict | None:

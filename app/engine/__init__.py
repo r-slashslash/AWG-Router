@@ -22,7 +22,7 @@ import subprocess
 import threading
 import time
 
-from .. import awgconf, awgserver, balance, config, domains, hostnet, limits, lists, nftgen, protos, routernet, system
+from .. import awgconf, awgserver, balance, config, domains, hostnet, inaddr, limits, lists, nftgen, protos, routernet, system
 from ..i18n import Msg, msg_of
 from ..store import TEXT_KINDS, Store
 from ..traffic import Traffic
@@ -31,6 +31,7 @@ from .addrs import AddrsMixin
 from .common import DNS_PORT, LOG_DIR, RUN_DIR, HelperRT, UpRT, _sha, clock, log
 from .diag import DiagMixin
 from .dns import DnsMixin
+from .inaddr import InaddrMixin
 from .roads import RoadsMixin
 from .routes import RoutesMixin
 from .server import ServerMixin
@@ -71,7 +72,7 @@ def wmem_msg(err: str) -> Msg | None:
                keep=f"echo net.core.wmem_max={need} > /etc/sysctl.d/90-awg-router.conf")
 
 
-class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMixin, SplitMixin, DiagMixin, AddrsMixin):
+class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMixin, SplitMixin, DiagMixin, AddrsMixin, InaddrMixin):
     def __init__(self, store: Store):
         self.store = store
         self.lock = threading.RLock()
@@ -141,6 +142,7 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
         self._res: dict[str, dict] = {}       # тревоги по памяти и процессору (_watch_resources)
         self.kernel_fallback: dict | None = None   # модуль ядра не запустил выход: {"error", "at"}
         self.server_engine: str | None = None      # чем работает сервер AWG: kernel | go | None
+        self.in_server_ports: dict[str, int] = {}  # порты серверов VPN, как их видел проход (_sync_in; этап 4)
         self._srv_engine_at: tuple = ("", 0.0)     # (Target.key, когда смотрели)
         self._srv_iface = True                     # интерфейс сервера был на месте, когда смотрели его тип
         self._pre: dict[str, str] = {}             # имена Endpoint, разобранные заранее в этом проходе
@@ -869,6 +871,10 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
             except Exception:  # noqa: BLE001
                 log.exception("AmneziaWG server on the host")
             try:
+                self._sync_in(t, st)            # свои порты входящих адресов (этап 4) — после стража и ворот: порт ведёт прямо во вход
+            except Exception:  # noqa: BLE001
+                log.exception("ports of incoming addresses")
+            try:
                 self._input_rules_follow(t)     # входящие к DNS и посреднику — и с интерфейса WireGuard (режим хоста)
             except Exception:  # noqa: BLE001
                 log.exception("input rules")
@@ -1022,6 +1028,8 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                     except Exception:  # noqa: BLE001
                         log.exception("restart policy back")
                     system.gate_open(always=True)       # ворота порта контейнера приложения (О1) — не оставлять
+                    if stay is None:
+                        inaddr.drop()                   # свои порты входящих адресов; «Вернуть всё напрямую» — серверы работают, и порты с ними
                 router = t.kind == "router" and not config.DRY_RUN
                 put = False
                 if router:

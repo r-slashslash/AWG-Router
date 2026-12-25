@@ -64,17 +64,22 @@ def _panel(hd: str, *parts: str) -> str:
     return os.path.join(config.HOST_ROOT + hd, *parts)
 
 
-def read_conf(hd: str | None = None) -> awgserver.ServerConf | None:
-    """Конфиг сервера WireGuard с диска хоста: нет файла или в нём нет подсети — None."""
+def conf_text(hd: str | None = None) -> str | None:
     hd = hd or host_dir()
     if not hd:
         return None
     try:
         with open(_panel(hd, f"{config.WG_IFACE}.conf")) as f:
-            sc = awgserver.parse(f.read())
+            return f.read()
     except OSError:
         return None
-    return sc if sc.network else None
+
+
+def read_conf(hd: str | None = None) -> awgserver.ServerConf | None:
+    """Конфиг сервера WireGuard с диска хоста: нет файла или в нём нет подсети — None."""
+    text = conf_text(hd)
+    sc = awgserver.parse(text) if text is not None else None
+    return sc if sc is not None and sc.network else None
 
 
 def subnet(hd: str | None = None) -> str | None:
@@ -205,32 +210,70 @@ def udp_ports_in_use(paths=("/proc/net/udp", "/proc/net/udp6")) -> set[int]:
     return out
 
 
+def udp_taken_at(port: int, at: str | None, skip=(), paths=("/proc/net/udp", "/proc/net/udp6")) -> bool:
+    """Держит ли порт UDP программа хоста или контейнер Docker на этом адресе: на нём самом или на всех сразу (0.0.0.0, [::]). На другом
+    адресе и на 127.0.0.0/8 — не помеха. at None — на любом адресе сервера, кроме skip (адреса сервера в VPN). Сокет с собеседником — чей-то
+    исходящий запрос, а не служба."""
+    def hit(ip) -> bool:
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        return ip.is_unspecified or not ip.is_loopback and (str(ip) == at if at else ip.version == 4 and str(ip) not in skip)
+    for p in paths:
+        try:
+            with open(p) as f:
+                next(f, None)
+                for line in f:
+                    x = line.split()
+                    if len(x) < 3 or int(x[1].rsplit(":", 1)[1], 16) != port or int(x[2].rsplit(":", 1)[1], 16):
+                        continue
+                    raw = bytes.fromhex(x[1].rsplit(":", 1)[0])         # слова по 4 байта, порядок байт машины
+                    if hit(ipaddress.ip_address(b"".join(raw[i:i + 4][::-1] for i in range(0, len(raw), 4)))):
+                        return True
+        except (OSError, ValueError, IndexError):
+            continue
+    try:
+        for c in system.docker_get("/containers/json") or []:
+            for pt in c.get("Ports") or []:
+                if pt.get("Type") == "udp" and pt.get("PublicPort") == port and hit(ipaddress.ip_address(pt.get("IP") or "0.0.0.0")):
+                    return True
+    except (system.SysError, OSError, ValueError, TypeError, AttributeError):
+        pass
+    return False
+
+
 # Порты обратных выходов (этап 3.1, часть 6а; revexit): их сокет слушает на хосте. Порт сервера протокола не может быть таким портом —
 # одна проверка на все протоколы и пути, и выбор свободного порта их обходит. Держит движок (каждым проходом и сразу после
 # сохранения выхода, Engine.exit_ports_known)
 EXIT_PORTS: frozenset[int] = frozenset()
+# Свои порты дополнительных входящих адресов (этап 4; app/inaddr.py): {порт: чьи протоколы}. Панель ведёт такой порт на порт сервера
+# своего протокола — ни сервер другого протокола, ни обратный выход его занять не может. Держит движок (Engine.in_ports_known)
+OWN_PORTS: dict[int, frozenset] = {}
 
 
-def port_problem(port, current: int | None = None, used: set[int] | None = None, others=(), exits=None) -> Msg | None:
+def port_number(v) -> int | None:
+    """Порт, вписанный человеком: 1–65535 — число или строка из цифр ASCII. Одна проверка: порт сервера и свой порт входящего адреса."""
+    if isinstance(v, bool) or not (isinstance(v, int) or (isinstance(v, str) and v.strip().isascii() and v.strip().isdigit())):
+        return None
+    return int(v) if 1 <= int(v) <= 65535 else None
+
+
+def port_problem(port, current: int | None = None, used: set[int] | None = None, others=(), exits=None, proto: str | None = None) -> Msg | None:
     """Порт, вписанный для сервера протокола (С9, Р6): число 1–65535, не порт DNS (system.AWG_RESERVED; STUN 3478 из
     AWG_AVOID обходит только случайный выбор порта — вписать его можно, проверка Ц, Ц1-04), не порт сервера другого
     протокола (others) и не занятый на хосте ни программой, ни опубликованным портом Docker (свой нынешний current — не
     «занят»). → сообщение для ошибки у поля или None. Одна проверка на все протоколы (этап 2.3): её зовут и смена порта
     WireGuard, и смена порта AmneziaWG (users.update_server). exits — порты обратных выходов: None — нынешние (EXIT_PORTS);
-    восстановление из копии считает их само — нынешние выходы уходят (Щ2.04). Порт, который держит запасным прокси SOCKS5 (Ш2.01), — свободен:
+    восстановление из копии считает их само — нынешние выходы уходят (Щ2.04). proto — чей это порт: свой порт входящего адреса того же
+    протокола ему не помеха (OWN_PORTS). Порт, который держит запасным прокси SOCKS5 (Ш2.01), — свободен:
     программа входа отдаёт его тут же (socksbox.give_way), и минуту его никто не возьмёт снова (Engine._socks_reserve)."""
-    if isinstance(port, bool) or not (isinstance(port, int) or (isinstance(port, str) and port.strip().isascii()
-                                                                and port.strip().isdigit())):
-        return Msg("srv.bad_port")
-    port = int(port)
-    if not 1 <= port <= 65535:
+    port = port_number(port)
+    if port is None:
         return Msg("srv.bad_port")
     if port == current:
         return None
     if port in system.AWG_RESERVED:
         return Msg("srv.port_dns", port=port)
     used = udp_ports_in_use() if used is None else used
-    if port in {int(p) for p in others if p} or port in (EXIT_PORTS if exits is None else exits):
+    if port in {int(p) for p in others if p} or port in (EXIT_PORTS if exits is None else exits) or OWN_PORTS.get(port, frozenset()) - {proto}:
         return Msg("srv.port_busy", port=port)
     if port in used:
         from . import socksbox
@@ -289,7 +332,7 @@ def pick_port(avoid=(), used: set[int] | None = None) -> int:
     """Случайный свободный порт 1000–9999 с исключениями порта AmneziaWG (system.AWG_AVOID, AWG_RESERVED), не порт
     AmneziaWG и панели (avoid), не занятый на хосте ни программой, ни опубликованным портом Docker."""
     used = udp_ports_in_use() if used is None else used
-    bad = set(system.AWG_AVOID) | set(system.AWG_RESERVED) | set(used) | {int(p) for p in avoid if p} | EXIT_PORTS
+    bad = set(system.AWG_AVOID) | set(system.AWG_RESERVED) | set(used) | {int(p) for p in avoid if p} | EXIT_PORTS | set(OWN_PORTS)
     free = [p for p in range(1000, 10000) if p not in bad]
     if not free:
         raise system.SysError(Msg("sys.wg_no_port"))

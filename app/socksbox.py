@@ -136,7 +136,7 @@ def pick_port(avoid=(), used: set[int] | None = None) -> int:
     Сначала — те, за которыми свободны и все запасные (reserve)."""
     from . import wginput
     used = (wginput.udp_ports_in_use() | tcp_ports_in_use()) if used is None else used
-    bad = set(system.AWG_AVOID) | set(system.AWG_RESERVED) | set(used) | {int(p) for p in avoid if p} | {1080} | wginput.EXIT_PORTS
+    bad = set(system.AWG_AVOID) | set(system.AWG_RESERVED) | set(used) | {int(p) for p in avoid if p} | {1080} | wginput.EXIT_PORTS | set(wginput.OWN_PORTS)
     free = [p for p in range(1000, 10000) if p not in bad]
     if not free:
         raise system.SysError(Msg("sys.socks_no_port"))
@@ -147,7 +147,7 @@ def reserve(port: int, avoid=()) -> list[int]:
     """Запасные порты UDP порта прокси (Ш2.01) мимо портов других серверов (avoid) и тех, что заняты другими протоколами по
     обычаю (system.AWG_AVOID, AWG_RESERVED)."""
     from . import wginput
-    bad = system.AWG_AVOID | system.AWG_RESERVED | {int(p) for p in avoid if p} | wginput.EXIT_PORTS
+    bad = system.AWG_AVOID | system.AWG_RESERVED | {int(p) for p in avoid if p} | wginput.EXIT_PORTS | set(wginput.OWN_PORTS)
     return [p for p in socksinput.extra_ports(port) if p not in bad]
 
 
