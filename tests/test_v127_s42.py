@@ -260,7 +260,8 @@ class ApiTest(unittest.TestCase):
         self.assertEqual([(srv.client_host(st, k), srv.client_port(st, k, "awg", P)) for k in (self.KA, self.KB)], [(A1, 443), (A1, P)])
         self.assertEqual(self.put(A1, [self.KB, self.KA], main=True)["moved"], ["a"])               # окно основного: снова порт сервера
         self.assertEqual((self.st()["chost"], self.rec(A1)), ({}, {"awg": 443}))
-        self.put(A1, [self.KA], main=False)
+        self.panel.store.mutate(lambda s: s["chost"].update({self.KA: A1}))
+        self.assertEqual((self.put(A1, [], main=True)["moved"], self.st()["chost"]), ([], {self.KA: A1}))   # окно основного с дополнительного не снимает
         self.put(A1, [], main=False)
         self.assertEqual(self.st()["chost"], {})
         # страница прежней версии (main нет): адрес основной — окно основного
@@ -328,6 +329,8 @@ class ApiTest(unittest.TestCase):
         self.put(RELAY, main=False, relay=True)
         self.assertEqual((self.rec(RELAY), self.panel.engine.inbound_ips(self.st())), ({"relay": True}, [A2]))
         self.busy = {(443, "*")}
+        self.put(RELAY, main=False, ports={"awg": 5001})                            # поля relay нет — остаётся, как было
+        self.assertEqual(self.rec(RELAY), {"relay": True, "awg": 5001})
         self.put(RELAY, main=False, relay=True, ports={"awg": 443})                 # порт — на другом сервере: здесь ничего не спрашивать
         self.no("ports.awg", "srv.port_busy", RELAY, main=False, relay=False, ports={"awg": 443})     # сняли галочку — теперь спросить
         self.no("relay", "err.bad_value", RELAY, main=False, relay="yes")
@@ -416,7 +419,10 @@ class SettingsTest(ApiTest):
         from app.api import backup
         self.put(main=False, ports={"awg": 443})
         _, _, uid = self.exits()
-        b = backup.make_backup()["state"] if "state" in backup.make_backup() else backup.make_backup()
+        b = backup.make_backup()
+        b = b.get("state", b)
+        # списки, правила и клиенты, оставшиеся от других тестов, — не об этом
+        b.update(lists=[], routing={"default": "direct", "rules": []}, clients={})
         self.assertEqual(b["settings"][inaddr.KEY], {A2: {"awg": 443}})
         self.put(main=False, ports={"awg": 444})
         new = backup.clean_backup_state(json.loads(json.dumps(b)))
@@ -515,6 +521,7 @@ class SyncTest(Pass, unittest.TestCase):
         want = {self.N("awg", A2, 443, P), self.N("go", "!" + A1, P, P)}
         self.assertEqual(self.go(), want)
         self.assertEqual(sorted(map(tuple, self.flushed[0])), sorted([(A2, 443), (A2, P), ("172.17.0.1", P)]))
+        self.assertRegex(self.nft.table, r'iifname \{ "awg0"[^}]*\} return')         # клиенты VPN своими портами не ходят
         self.assertEqual(wginput.OWN_PORTS, {443: frozenset({"awg"})})
         self.go()
         self.go()
@@ -731,6 +738,14 @@ class NotifyTest(unittest.TestCase):
             t = notify.render(l, "in_port", addr=A2, port=443, error="Operation not supported")
             for x in (A2, "443", "Operation not supported"):
                 self.assertIn(x, t)
+
+    def test_event_carries_the_port(self):
+        """Р38: событие движка доходит до Telegram с адресом, портом и причиной."""
+        n = notify.Notifier.__new__(notify.Notifier)
+        n.client_fn, got = None, []
+        n.event = lambda kind, key, refs=None, **p: got.append((kind, key, p["addr"], p["port"], p["error"]))
+        n.engine_event(Msg("ev.in_port", addr=A2, port=443, error="x"))
+        self.assertEqual(got, [("server", "in_port", A2, 443, "x")])
 
 
 # ======================================================================= адрес, который отвечает (С40)

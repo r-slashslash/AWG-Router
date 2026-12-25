@@ -1,7 +1,7 @@
 """Свои порты дополнительных входящих адресов — сценарий сетевых тестов (#58; 1.27.0, этап 4, часть 2): один и тот же на хосте (host_e2e.py) и в
 маршрутизаторе на настоящем Docker (container_e2e.py router). Клиенты — с конфигом панели, как он есть: адрес и порт — из него.
 
-Far — устройство «из интернета»: сервер ходит к нему своей главной дорогой (исходящее с интерфейса интернета заворачивает к устройству tc), и
+Far — устройство «из интернета»: сервер ходит к нему своей главной дорогой (исходящее с интерфейса интернета заворачивает к устройству nft, крючок egress), и
 адрес для ответа ядро выбирает то же, что людям; чужой ответ устройство не берёт, как телефон за NAT. Без этого беды amneziawg-go не видно:
 клиент сам переходит на тот адрес, с которого ему ответили."""
 import os
@@ -46,8 +46,9 @@ class Far:
             nx(self.ns, "ip", *c)
         nx(self.ns, "nft", "-f", "-", input="table inet fw {\n chain i {\n  type filter hook input priority 0;\n  ct state established,related accept\n"
                                            "  iifname \"eth0\" meta l4proto udp counter drop\n }\n}\n")
-        sh("tc", "filter", "add", "dev", Far.dev, "egress", "protocol", "ip", "pref", str(200 + self.n), "u32", "match", "ip", "dst", f"{self.ip}/32",
-           "action", "mirred", "egress", "redirect", "dev", self.veth)
+        # не tc: на машинах GitHub первой на выходе стоит чужая программа BPF, и до наших фильтров tc дело не доходит
+        sh("nft", "-f", "-", input=f'table netdev {self.veth} {{\n chain e {{\n  type filter hook egress device "{Far.dev}" priority 0; policy accept;\n'
+                                   f'  ip daddr {self.ip} fwd to "{self.veth}"\n }}\n}}\n')
         if self.pc.plain:
             nx(self.ns, "ip", "link", "add", self.if_, "type", "wireguard")
         else:
@@ -96,7 +97,7 @@ class Far:
         if self.proc:
             self.proc.kill()
             self.proc.wait()
-        sh("tc", "filter", "del", "dev", Far.dev, "egress", "pref", str(200 + self.n), check=False)
+        sh("nft", "delete", "table", "netdev", self.veth, check=False)
         sh("ip", "netns", "del", self.ns, check=False)
         sh("ip", "link", "del", self.veth, check=False)
 
@@ -143,7 +144,6 @@ def own_ports(check, eng, passes, site_ns: str, site_gw: str) -> None:
         sh("ping", "-c1", "-W1", gw, check=False)
         Far.dev = wan["dev"]
         Far.gw_mac = re.search(r"lladdr (\S+)", sh("ip", "neigh", "show", gw, "dev", wan["dev"]).stdout).group(1)
-        sh("tc", "qdisc", "add", "dev", wan["dev"], "clsact", check=False)
         sh("ip", "addr", "add", f"{A2}/32", "dev", wan["dev"], check=False)
         nx(site_ns, "ip", "addr", "add", f"{X_SITE}/32", "dev", "lo", check=False)
         sh("ip", "route", "replace", f"{X_SITE}/32", "via", site_gw)

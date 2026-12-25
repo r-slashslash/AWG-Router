@@ -209,6 +209,7 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                "settings.public_host",                  # внешний адрес этого сервера, а не из копии (restore_state)
                "settings.client_host",                  # адрес этого сервера, а не из копии
                "settings.extra_hosts",                  # тоже: дополнительные адреса этого сервера (#37)
+               "settings.in_ports", "settings.in_ports.198.51.100.20", "settings.in_ports.198.51.100.20.awg",   # и свои порты этих адресов (этап 4)
                "settings.out_hosts", "settings.out_main",   # исходящие адреса — этого сервера (1.25.0)
                "settings.own_src",                      # с какого адреса выходит сам сервер — тоже
                # у остальных протоколов адреса машины — тоже этого сервера (1.27.0, С10, protos.OWN)
@@ -242,7 +243,7 @@ class RestoreKeepsFieldsTest(unittest.TestCase):
                 clients.put_client_cps(R({"preset": "stun"}), pk)
                 panel.store.mutate(lambda s: s["settings"].update(panel_dns=True, panel_dns_enc="dot",
                                                                  shaping={"down": 100, "up": 50},
-                                                                 extra_hosts=["198.51.100.20"],
+                                                                 extra_hosts=["198.51.100.20"], in_ports={"198.51.100.20": {"awg": 443}},
                                                                  out_hosts=["198.51.100.30"], own_src="198.51.100.30"))
                 # «Напрямую — второй адрес» у правила клиента и подключение выхода с него (1.25.0)
                 exits.edit_upstream(R({"bind": "198.51.100.30"}), x)
