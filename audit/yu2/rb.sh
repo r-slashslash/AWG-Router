@@ -68,7 +68,7 @@ EOT
     res "before the reboot: names of the Block client: $(awk '{print $2}' "$L/yu-ask.log" | sort | uniq -c | tr -s ' \n' ' '); past the panel $(grep -c out "$L/yu-sniff.log")"
     res "the names file: $(python3 -c "import json; print(sorted(json.load(open('$DIR/data/dns-names.json'))))" 2>&1 | cut -c1-200)" ;;
   boot)
-    pkill -f "$P/rbwatch.py"; rm -f "$L"/yu-*.log; echo "$2" >"$P/yu-on"
+    pkill -f "$P/[r]bwatch.py"; rm -f "$L"/yu-*.log; echo "$2" >"$P/yu-on"
     systemctl enable awgr25-probe.service >/dev/null 2>&1
     if [ "$2" = quick ]; then
       api PUT settings '{"on_stop": "restore"}' | grep -c http_error; sleep 15
@@ -114,6 +114,6 @@ print(f"RESULT {'FAIL' if s else 'PASS'} {what}: names straight from the server 
 PY
     res "$2: the DNS state in the panel: $(api GET server | python3 -c "import json,sys; d=json.load(sys.stdin); s=d.get('panel_dns_state') or {}; print(s.get('state'), [(x['server'], x.get('ms'), x.get('down')) for x in s.get('servers') or []])" 2>&1 | cut -c1-300)" ;;
   off)
-    systemctl disable --now awgr25-yu.service >/dev/null 2>&1; rm -f /etc/systemd/system/awgr25-yu.service; systemctl daemon-reload; pkill -f "$P/rbwatch.py"
+    systemctl disable --now awgr25-yu.service >/dev/null 2>&1; rm -f /etc/systemd/system/awgr25-yu.service; systemctl daemon-reload; pkill -f "$P/[r]bwatch.py"
     nft delete table inet yu_dead 2>/dev/null; echo "off: units $(find /etc/systemd -name '*awgr25-yu*' | wc -l)" ;;
 esac

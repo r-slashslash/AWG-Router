@@ -426,6 +426,7 @@ def load3():
     """Разбор «300 имён в секунду» на одном ядре: устройства стенда на паузе, у каждого прогона — сколько соединений открыла система, потери в очереди UDP, занятость ядра,
     счётчики программы. Порядок серверов разный: замечено, что с Google первым имена не отвечаются вовсе."""
     import glob
+    import signal
     own = [one_client("ldwg", "wg"), one_client("ldawg", "awg"), one_client("ldwg2", "wg")]
     who = [T.pe[0], *own]
     here = os.path.dirname(os.path.abspath(__file__))
@@ -447,7 +448,9 @@ def load3():
             return json.load(open(next(x for x in ("/run/awgr/dns-stats.json", *glob.glob("/run/awgr/*stats*.json")) if os.path.exists(x))))
         except (OSError, ValueError, StopIteration):
             return {}
-    sh("sh", "-c", "pkill -STOP -f 's32f/cli.py|dv/cli.py'", check=False)
+    calm = [d.cli for d in T.devs.values()] + [d.cli for d in own]
+    for x in calm:
+        x.send_signal(signal.SIGSTOP)
     try:
         for what, ups, enc in (("Yandex, Google — by name, DoH", ["https://common.dot.dns.yandex.net/dns-query", "https://dns.google/dns-query"], "doh"),
                                ("Google, Yandex — by name, DoH", ["https://dns.google/dns-query", "https://common.dot.dns.yandex.net/dns-query"], "doh"),
@@ -473,7 +476,8 @@ def load3():
                     f"the program {round(100 * (b[3] - a[3]) / (b[0] - a[0]))} %; {st}; last error {mask(str(sb.get('last_error')))[:120]}")
                 time.sleep(11)
     finally:
-        sh("sh", "-c", "pkill -CONT -f 's32f/cli.py|dv/cli.py'", check=False)
+        for x in calm:
+            x.send_signal(signal.SIGCONT)
         for d in own:
             api("DELETE", f"users/{q(d.key)}", quiet=True)
             d.down()
