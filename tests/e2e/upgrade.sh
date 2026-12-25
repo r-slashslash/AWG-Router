@@ -394,15 +394,16 @@ own_up() {
   grep -q "^Endpoint *= *10.251.3.1:$OWNPORT\$" "$CLIW/duo3.orig" || fail "the client's config doesn't have the own port: $(grep ^Endpoint "$CLIW/duo3.orig")"
 }
 own_check() { # $1 после чего, $2 — порта быть не должно
-  local i w=""
+  local i w="" ns; ns=$(duo_ns 3)
+  # сервер помнит, где клиент, и звонит ему сам — клиент переходит на порт сервера (так устроен WireGuard), и закрытого порта не видно:
+  # клиент — с другого адреса, которого сервер не знает
+  [ -z "${2:-}" ] || ip netns exec "$ns" sh -c "ip addr del 10.251.3.2/24 dev e2ed3n; ip addr add 10.251.3.7/24 dev e2ed3n"
   for i in $(seq 1 30); do
     [ $((i % 5)) != 1 ] || duo_new 3
     w=$(duo_who 3); [ -n "$w" ] && break; [ -n "${2:-}" ] && [ "$i" -ge 8 ] && break; sleep 1
   done
   if [ -n "${2:-}" ]; then
-    [ -z "$w" ] || { grep -s "dport=$OWNPORT " /proc/net/nf_conntrack; nft list ruleset 2>/dev/null | grep -w "$OWNPORT"; ss -Hlnup 2>/dev/null | grep -w "$OWNPORT"
-      ip netns exec "$(duo_ns 3)" "$CLIW/awg" show e2ed3w | grep -E 'port|endpoint|handshake'; grep "own ports" "$DIR/data/router.log" | tail -2
-      fail "$1: port $OWNPORT of a version that knows nothing of it still leads to the server (try $i): $w"; }
+    [ -z "$w" ] || fail "$1: port $OWNPORT of a version that knows nothing of it still leads to the server: $w"
     ok "$1: the own port of the address is closed"; return 0
   fi
   [ -n "$w" ] || { nft list table inet awgr_in 2>&1 | head -20; fail "$1: a client that calls the address's own port doesn't get through"; }
