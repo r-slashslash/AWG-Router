@@ -398,12 +398,16 @@ def load():
 def tab():
     """Ю2.12 на настоящих серверах: два одинаковых (Яндекс), DoH; страница из 10 имён раз в 70 с; что показывает «Сервер»."""
     import random
+    import signal
     d = T.pe[0]
     dns = dns_of(d.conf)
     base = ["wikipedia.org", "github.io", "blogspot.com", "wordpress.com", "ya.ru", "mail.ru", "vk.com", "habr.com", "ozon.ru", "tumblr.com"]
     try:
         for ups in (["77.88.8.8", "77.88.8.1"], ["77.88.8.1", "77.88.8.8"]):
             api("PUT", "server", {"client_dns": ups, "panel_dns": True, "panel_dns_enc": "doh", "confirm": True})
+            time.sleep(5)
+            for x in T.devs.values():            # свои имена устройств (раз в 0,4 с) держали бы соединение открытым, а у чужих выходов сервер не отвечает
+                x.cli.send_signal(signal.SIGSTOP)
             time.sleep(60)
             took, codes = [], collections.Counter()
             for i in range(4):
@@ -420,6 +424,8 @@ def tab():
             note(f"tab, two equal servers, a page of 10 names every 70 s: {dict(codes)}, names waited {sorted(took)[len(took) // 2]} s (median); the page shows "
                  f"{[(x['server'], x.get('ms'), x.get('down')) for x in (v.get('panel_dns_state') or {}).get('servers') or []]}")
     finally:
+        for x in T.devs.values():
+            x.cli.send_signal(signal.SIGCONT)
         api("PUT", "server", {"client_dns": [DNS], "panel_dns": True, "panel_dns_enc": "plain", "confirm": True})
     settle(T.pe, D, 60)
 
@@ -427,7 +433,6 @@ def tab():
 def load3():
     """Разбор «300 имён в секунду» на одном ядре: устройства стенда на паузе, у каждого прогона — сколько соединений открыла система, потери в очереди UDP, занятость ядра,
     счётчики программы. Порядок серверов разный: замечено, что с Google первым имена не отвечаются вовсе."""
-    import glob
     import signal
     own = [one_client("ldwg", "wg"), one_client("ldawg", "awg"), one_client("ldwg2", "wg")]
     who = [T.pe[0], *own]
@@ -447,8 +452,8 @@ def load3():
 
     def stats():
         try:
-            return json.load(open(next(x for x in ("/run/awgr/dns-stats.json", *glob.glob("/run/awgr/*stats*.json")) if os.path.exists(x))))
-        except (OSError, ValueError, StopIteration):
+            return json.loads(sh("docker", "exec", "awg-router", "sh", "-c", "cat $(find /run /tmp -name dns-stats.json | head -1)", check=False).stdout)
+        except ValueError:
             return {}
     calm = [d.cli for d in T.devs.values()] + [d.cli for d in own]
     for x in calm:
