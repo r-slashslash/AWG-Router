@@ -550,6 +550,10 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
                 "E=\nAllowedIPs = 0.0.0.0/0\n")
         panel.store.mutate(lambda st: st["upstreams"].append({"id": "urev", "name": "reverse", "num": Store.free_num(st), "config": revc,
                                                               "enabled": True, "fallback": "direct", "created": 1.0}))
+        # свой порт входящего адреса, пересылка и адрес, на который звонит сервер обратного выхода (этап 4): прошлый выпуск их не знает, список
+        # адресов читает как был
+        panel.store.mutate(lambda st: (st["settings"].update(extra_hosts=["198.51.100.20", "192.0.2.44"], in_ports={
+            "198.51.100.20": {"awg": 443, "wg": 8443}, "192.0.2.44": {"awg": 5000, "relay": True}}), st["upstreams"][-1].update(call="198.51.100.20")))
         # выключенная балансировка помнит своё «Если все выходы недоступны» (этап 3.2, часть 2): прошлый выпуск поля не знает
         panel.store.mutate(lambda st: st["routing"].update(balance={"on": False, "skip": [], "fb": "block"}))
         # список из одной строки «netflix.com, hulu.com» и две ссылки через запятую (этап 3.2, часть 6): прошлый выпуск таких строк не
@@ -610,6 +614,9 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
         self.assertNotIn("wg", st["settings"])
         self.assertNotIn("socks", st["settings"])          # и настройки входа SOCKS5 (этап 2.4, часть 4в)
         self.assertNotIn("awg_on", st["settings"])
+        self.assertEqual((sorted(b["state"]["settings"]["in_ports"]), b["state"]["upstreams"][-1]["call"]), (["192.0.2.44", "198.51.100.20"], "198.51.100.20"))
+        self.assertNotIn("in_ports", st["settings"])
+        self.assertFalse([u for u in st["upstreams"] if "call" in u])
         # своё — как в копии
         new = b["state"]
         self.assertEqual([r["id"] for r in st["routing"]["rules"]], [r["id"] for r in new["routing"]["rules"]])

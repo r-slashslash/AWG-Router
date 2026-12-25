@@ -1088,6 +1088,8 @@ def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, r
         os.unlink(LINK_MARK)
     except FileNotFoundError:
         pass
+    from . import inaddr
+    done += inaddr.drop()                   # свои порты входящих адресов (этап 4): вели прямо во вход; ворота на них — до этого места
     system.gate_open(always=True)
     if restart and own and not stop:
         system.docker_api("POST", f"/containers/{q(name)}/restart?t=3", timeout=60)

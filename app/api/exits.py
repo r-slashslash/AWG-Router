@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from .. import (awgconf, checks, domains, lists, protos)
+from .. import (awgconf, checks, domains, inaddr, lists, protos)
 from ..checks import bad, field
 from ..engine import Engine
 from ..i18n import Msg
@@ -127,6 +127,24 @@ def _reverse_port(pc: awgconf.UpstreamConf, current: int | None = None) -> None:
         bad(m, field="config")
 
 
+def _call(st: dict, u: dict, body: dict) -> None:
+    """На какой адрес этого сервера звонит сервер обратного выхода (PR #71, этап 4): панель стучится к нему с этого же адреса. Основной — без
+    записи; выход больше не обратный — записи нет."""
+    if not engine.reverse(u):
+        u.pop("call", None)
+        return
+    if "call" not in body:
+        return
+    v = body["call"]
+    with field("call"):
+        if v not in (None, "") and v not in inaddr.call_hosts(st):
+            bad("err.bad_value")
+    if not v or v == engine.srv.client_host(st):
+        u.pop("call", None)
+    else:
+        u["call"] = v
+
+
 @app.post("/api/upstreams")
 def add_upstream(req):
     body = req.json()
@@ -157,6 +175,7 @@ def add_upstream(req):
         with field("spare"):                    # «Запасной адрес сервера» (#70)
             if s := checks.spare(body.get("spare"), pc):
                 u["spare"] = s
+        _call(st, u, body)
         st["upstreams"].append(u)
         for _, rec in protos.routes(st) if body.get("make_default") else ():
             if rec["default"] in ("direct", "block"):
@@ -248,6 +267,7 @@ def edit_upstream(req, uid):
         if engine.reverse(u):               # конфиг стал обратным: ни запасного адреса, ни адреса подключения у него нет
             u.pop("spare", None)
             u.pop("bind", None)
+        _call(st, u, body)
         if "quota_gb" in body:
             with field("quota_action"):
                 action = checks.quota_action(st, body.get("quota_action"), uid)

@@ -13,7 +13,7 @@ import shutil
 import threading
 import time
 
-from . import clbal, config, dnsaddr, groups, protos, revexit, srcaddr
+from . import clbal, config, dnsaddr, groups, inaddr, protos, revexit, srcaddr
 from .i18n import Msg, MsgError
 
 log = logging.getLogger("awgr.store")
@@ -234,6 +234,8 @@ class Store:
             changed = True
         if protos.fix_routes(self.state):
             changed = True              # выход из «По умолчанию» протокола удалили в прежнем выпуске
+        if inaddr.tidy(self.state):
+            changed = True              # входящий адрес убрали в прежнем выпуске, а его порт и «звонит на» остались (этап 4)
         if srcaddr.normalize(self.state):
             changed = True              # адрес, которого нет в списке сервера (файл правили руками): основной
         return changed

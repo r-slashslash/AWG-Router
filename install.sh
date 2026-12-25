@@ -349,7 +349,8 @@ has_1270() { # $1 the panel's folder, $2 "router" — the router and its inputs 
   fi
   [ "${2:-}" != router ] && [ "${2:-}" != container ] && { [ -f "${WG_UNIT_FILE:-/etc/systemd/system/awg-router-wg.service}" ] \
       || [ -f "$1/data/awg-off.json" ] || ip rule show 2>/dev/null | grep -E "$near" >/dev/null \
-      || { command -v iptables >/dev/null 2>&1 && iptables -S INPUT 2>/dev/null | grep -- '--comment awgr-rexit-' >/dev/null; }; }
+      || { command -v iptables >/dev/null 2>&1 && iptables -S INPUT 2>/dev/null | grep -- '--comment awgr-rexit-' >/dev/null; } \
+      || { command -v nft >/dev/null 2>&1 && nft list table inet awgr_in >/dev/null 2>&1; }; }
 }
 
 # 1.27.0 moved everything that decides where clients' traffic goes (the panel's rules, exits, DNS on the server, the domain
@@ -1423,6 +1424,9 @@ wg_host_down() {
 # exits' tables is "unreachable" — a marked packet goes nowhere. The same again is harmless.
 exits_down() {
   local i n r t p ports="" near='^19990:[[:space:]]+from all to ([0-9][0-9./]*) lookup main[[:space:]]*$'       # the same in has_1270
+  # own ports of incoming addresses (stage 4, app/inaddr.py): the host's table in both modes — an older version doesn't know it, and with
+  # the router gone it would lead to an address the AmneziaWG container no longer has
+  command -v nft >/dev/null 2>&1 && nft delete table inet awgr_in >/dev/null 2>&1
   # reverse exits (stage 3.1, part 6a): their tunnels wait on a port of the host, an older version can't read their configs — the
   # tunnels listening on those ports (host mode; container mode — only a move into the router cut off) and their INPUT rules go
   for t in iptables ip6tables; do

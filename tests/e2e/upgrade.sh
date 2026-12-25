@@ -307,14 +307,19 @@ wgexit_kind() { # $1 после чего: с 1.27.0 выход с обычным
 # «Напрямую»: ответ не с адреса выхода — мимо. $CLIW/duo.log — что видел сайт у каждого, пока идёт duo_watch
 DUO=""; DUOPK=""; DUOPID=""
 duo_ns() { echo "e2e-d$1"; }
-duo_dev() { # $1 номер устройства, $2 его ключ: своя сеть, конфиг от панели, amneziawg-go (у WireGuard — без маскировки)
-  local w="$CLIW" ns c a port n=$1; ns=$(duo_ns "$n"); c="e2ed$n"; a="10.251.$n"
+duo_net() { # $1 номер устройства: своя сеть, хост в ней — 10.251.<номер>.1
+  local ns c a chain; ns=$(duo_ns "$1"); c="e2ed$1"; a="10.251.$1"
   ip netns add "$ns" && ip link add "${c}h" type veth peer name "${c}n" && ip link set "${c}n" netns "$ns" || return 1
   ip addr add "$a.1/24" dev "${c}h"; ip link set "${c}h" up
   ip netns exec "$ns" sh -c "ip link set lo up; ip addr add $a.2/24 dev ${c}n; ip link set ${c}n up"
-  for port in DOCKER-USER FORWARD; do
-    iptables -I "$port" -i "${c}h" -j ACCEPT 2>/dev/null; iptables -I "$port" -o "${c}h" -j ACCEPT 2>/dev/null
+  for chain in DOCKER-USER FORWARD; do
+    iptables -I "$chain" -i "${c}h" -j ACCEPT 2>/dev/null; iptables -I "$chain" -o "${c}h" -j ACCEPT 2>/dev/null
   done
+  return 0
+}
+duo_dev() { # $1 номер устройства, $2 его ключ: своя сеть, конфиг от панели, amneziawg-go (у WireGuard — без маскировки)
+  local w="$CLIW" ns c a port n=$1; ns=$(duo_ns "$n"); c="e2ed$n"; a="10.251.$n"
+  [ -e "/var/run/netns/$ns" ] || duo_net "$n" || return 1
   api GET "users/$(quoted "$2")/config" | jq_py 'd["conf"]' >"$w/duo$n.orig" || return 1
   port=$(sed -n 's/^Endpoint *= *.*:\([0-9]*\)$/\1/p' "$w/duo$n.orig")
   (umask 077; sed -E "/^(DNS|Address|MTU|Table|PersistentKeepalive) *=/d; s#^AllowedIPs *=.*#AllowedIPs = $SITE/31#; s#^Endpoint *=.*#Endpoint = $a.1:$port#" "$w/duo$n.orig" >"$w/duo$n.conf")
@@ -376,6 +381,33 @@ print(json.dumps([c["policy"].get("outbound"), len(c["policy"].get("rules") or [
   want="[\"up:$WGEXIT\", 1, 5.0, true, $(new_layout "v$cur" && echo 2 || echo 0)]"
   [ "$got" = "$want" ] || fail "$1: the client of two devices is $got, expected $want (exit, own rules, limit, on, devices)"
   ok "$1: the client of two devices has its exit, rule and limit"
+}
+# свой порт входящего адреса (#58, этап 4): клиент звонит на 10.251.3.1:OWNPORT — адрес и порт из конфига, который дала панель
+OWNPORT=2443
+own_up() {
+  local k
+  duo_net 3 || fail "could not make a network for the own port"
+  api PUT server '{"extra_hosts": ["10.251.3.1"], "confirm": true}' >/dev/null || fail "could not add an incoming address"
+  k=$(api POST users '{"name":"e2e-own"}' | jq_py 'd["public_key"]') || fail "could not add a client for the own port"
+  api PUT addr-in "{\"host\": \"10.251.3.1\", \"main\": false, \"clients\": [\"$k\"], \"ports\": {\"awg\": $OWNPORT}}" >/dev/null || fail "could not give the address its own port"
+  duo_dev 3 "$k" || fail "could not make the client of the own port"
+  grep -q "^Endpoint *= *10.251.3.1:$OWNPORT\$" "$CLIW/duo3.orig" || fail "the client's config doesn't have the own port: $(grep ^Endpoint "$CLIW/duo3.orig")"
+}
+own_check() { # $1 после чего, $2 — порта быть не должно
+  local i w="" ns; ns=$(duo_ns 3)
+  # сервер помнит, где клиент, и звонит ему сам — клиент переходит на порт сервера (так устроен WireGuard), и закрытого порта не видно:
+  # клиент — с другого адреса, которого сервер не знает
+  [ -z "${2:-}" ] || ip netns exec "$ns" sh -c "ip addr del 10.251.3.2/24 dev e2ed3n; ip addr add 10.251.3.7/24 dev e2ed3n"
+  for i in $(seq 1 30); do
+    [ $((i % 5)) != 1 ] || duo_new 3
+    w=$(duo_who 3); [ -n "$w" ] && break; [ -n "${2:-}" ] && [ "$i" -ge 8 ] && break; sleep 1
+  done
+  if [ -n "${2:-}" ]; then
+    [ -z "$w" ] || fail "$1: port $OWNPORT of a version that knows nothing of it still leads to the server: $w"
+    ok "$1: the own port of the address is closed"; return 0
+  fi
+  [ -n "$w" ] || { nft list table inet awgr_in 2>&1 | head -20; fail "$1: a client that calls the address's own port doesn't get through"; }
+  ok "$1: a client gets through at the address's own port"
 }
 # серверы, которых прежняя версия не знает: ключ и порт WireGuard, порт SOCKS5; слушает ли кто порт
 wg_file() { sed -n 's/^PrivateKey *= *//p;s/^ListenPort *= *//p' "$DIR/awg-server/wg/awgw0.conf" 2>/dev/null | sha256sum | cut -c1-12; }
@@ -479,7 +511,7 @@ ours_left() { # что от новой версии на машине: конт�
   docker ps -a --format '{{.Names}}' | grep -E '^awg-router-(net|wg|socks)$'
   docker network ls --format '{{.Name}}' | grep -x awgr-link; docker volume ls --format '{{.Name}}' | grep -x awgr-router
   ls /etc/systemd/system/awg-router-wg.service 2>/dev/null
-  nft list tables 2>/dev/null | grep -E 'awgr_(out|gate|sport)'
+  nft list tables 2>/dev/null | grep -E 'awgr_(out|gate|sport|in)'
   ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | cut -d@ -f1 | grep -E '^(awgw0|awgs0|awlink0)$'
   # дорога выходов SOCKS5 (этап 3.1): «к клиентам» ведёт main, метка выхода во входе хоста, дорога в саму машину
   ip rule show 2>/dev/null | grep '^19990:'; iptables -S INPUT 2>/dev/null | grep -E -- '--mark 0x2000/0xffffff00|-i awg[ws]0 '
@@ -499,6 +531,9 @@ if [ "$BACK" = 1 ]; then
     step "A client of two devices"
     duo_up
     duo_watch on
+    step "An address with its own port"
+    own_up
+    own_check "$LATEST"
   fi
 
   step "Back to $FROM"
@@ -518,6 +553,7 @@ if [ "$BACK" = 1 ]; then
     duo_through "the rollback to $FROM" 1
     duo_have "the rollback to $FROM"
     [ -z "$(duo_who 2)" ] || fail "the WireGuard device got to the site on $FROM, which knows nothing of WireGuard"
+    own_check "the rollback to $FROM" no
   fi
   vpn_check "the rollback to $FROM"
 
@@ -531,6 +567,7 @@ if [ "$BACK" = 1 ]; then
     ok "WireGuard and SOCKS5 are back: the same ports, key and users"
     duo_through "after the rollback" 1 2
     duo_have "after the rollback"
+    own_check "after the rollback"
     duo_watch off "back to $FROM and forward"
   fi
 

@@ -25,11 +25,12 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from .. import awgconf, config, nftgen, protos, srcaddr, system
+from .. import awgconf, config, inaddr, nftgen, protos, srcaddr, system
 from ..i18n import Msg
 from .common import APP_DIR, log
 
@@ -203,13 +204,14 @@ class AddrsMixin:
         """Входящие IPv4 из «Дополнительных входящих адресов» (домены и IPv6 в систему не добавляются). Сам адрес в
         конфигах — только если он оттуда же: иначе это адрес сервера (адрес системы, внешний адрес облака) или прежний
         IP, и добавлять его в систему нельзя — в облаках с внешним адресом снаружи (AWS, Oracle, Yandex Cloud) панель
-        ставила его на интерфейс при каждом запуске и писала «не работает» (проверка 1.25.0, А2)."""
+        ставила его на интерфейс при каждом запуске и писала «не работает» (проверка 1.25.0, А2). «Это другой сервер (пересылка)» — тоже
+        нет: адрес чужой (этап 4 1.27.0)."""
         out = []
         # у каждого протокола свои дополнительные входящие (1.27.0, С10); в систему — адреса всех списков
         for p in protos.PROTOS:
             for h in protos.get(st, p, "extra_hosts") or []:
                 a = srcaddr.ipv4(h) if isinstance(h, str) else None
-                if a and a == h and srcaddr.usable(a) and a not in out:
+                if a and a == h and srcaddr.usable(a) and a not in out and not inaddr.relay(st, a):
                     out.append(a)
         return out
 
@@ -256,6 +258,17 @@ class AddrsMixin:
         self._sys_v4 = wan.get("src") or None
         host = self._host_v4()
         r = self._addr_rec()
+        try:
+            self._addr_places(out_ips, in_ips, wan, host, r)
+        finally:
+            # куда вести свои порты входящих адресов (_sync_in): главный адрес или набор адресов сменился — проход сразу
+            was, self._net_now = getattr(self, "_net_now", None), (wan, host, time.time())
+            if was and (was[0] != wan or was[1] != host):
+                self.trigger()
+        self._addr_probe_due(st, out_ips, in_ips, host)
+
+    def _addr_places(self, out_ips: list[str], in_ips: list[str], wan: dict, host: dict, r: dict) -> None:
+        """Адреса из списков — на место: добавить недостающие свои, убрать ненужные свои (host — какие стоят, правится здесь же)."""
         changed = False
         boot = boot_id()
         if r.get("boot") != boot:
@@ -326,6 +339,15 @@ class AddrsMixin:
                     rt[ip] = {**(rt.get(ip) or {}), "state": "bad", "error": Msg("addr.no_wan"), "at": time.time()}
                 continue
             was = ip in r["ours"]
+            if not was and self._addr_answers(ip):
+                # им пользуется другой сервер (адрес пересыльщика без галочки «пересылка», чужой адрес): поставленный сюда, он обрывал бы всех,
+                # кто приходит через него (С40, этап 4). В облаке так отвечает и второй внешний адрес самого сервера: на интерфейсе ему не место
+                x = rt.get(ip) or {}
+                rt[ip] = {**x, "state": "bad", "error": Msg("addr.taken"), "at": time.time()}
+                if not rt[ip].pop("retry", False):
+                    self.event("warn", Msg("ev.addr_bad_here", addr=ip, error=rt[ip]["error"]))
+                self.trigger()
+                continue
             if self._addr_add(ip, dev):
                 r["ours"][ip] = dev
                 changed = True
@@ -338,13 +360,23 @@ class AddrsMixin:
         for ip, dev in list(r["ours"].items()):
             if ip not in keep:
                 self._addr_del(ip, dev)
+                host.pop(ip, None)
                 r["ours"].pop(ip)
                 if ip in rt:
                     rt[ip]["removed"] = True    # «убран из системы» — только про тот, который панель и правда убрала (#70, Н9)
                 changed = True
         if changed:
             self._addr_save()
-        self._addr_probe_due(st, out_ips, in_ips, host)
+
+    @staticmethod
+    def _addr_answers(ip: str) -> bool:
+        """Отвечает ли кто-то на этот адрес, пока на сервере его нет (ping, не дольше 2 с). Не вышло спросить — «нет», как раньше."""
+        if config.DRY_RUN:
+            return False
+        try:
+            return system.run(["ping", "-n", "-c", "2", "-W", "1", ip], check=False, timeout=6).returncode == 0
+        except (OSError, subprocess.TimeoutExpired, system.SysError):
+            return False
 
     def _addr_add(self, ip: str, dev: str) -> bool:
         if config.DRY_RUN:

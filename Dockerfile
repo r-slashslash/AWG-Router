@@ -12,8 +12,8 @@
 # можно незаметно переставить на другой код), образы — по sha256. Не совпало — сборка останавливается.
 # Обновляя программу, меняйте и название версии (*_REF, для людей), и отпечаток (*_SHA) (это проверяет ProjectRulesTest).
 
-ARG AWG_GO_REF=v3.1.20261116
-ARG AWG_GO_SHA=08fe3d33bbb116be09a6183d02609311b8b0c9e8
+ARG AWG_GO_REF=v3.1.20261221
+ARG AWG_GO_SHA=1015ffbe5c7c17b1911521bdd9c8f63b8bfc5c11
 ARG AWG_TOOLS_REF=v3.1.20260812
 ARG AWG_TOOLS_SHA=ee0f0a9aa34ff0a0da4b3433b9512781cfe02843
 ARG WG_TOOLS_REF=v1.0.20260223

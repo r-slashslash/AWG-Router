@@ -18,7 +18,7 @@ import os
 import signal
 import sys
 
-from . import awgserver, config, routernet, system, uitext, users, webfront
+from . import awgserver, config, inaddr, routernet, system, uitext, users, webfront
 from .engine import Engine
 from .i18n import msg_of
 from .store import Store
@@ -92,6 +92,8 @@ def main() -> int:
     # панели (без них её клиенты шли бы NAT из её PostUp мимо выходов); ключи и клиенты остаются в папке сервера (или уходят
     # с папкой панели — вопрос установщика)
     from . import socksbox, wginput
+    for line in inaddr.drop():              # свои порты входящих адресов (этап 4): без панели за ними некому смотреть
+        print(sentence(line))
     # вход SOCKS5 (этап 2.4, часть 3в) — тоже первым: его открытый порт без панели не ведёт никуда, а программа принимает
     # логины. Пользователи остаются в его папке (или уходят с папкой панели — вопрос установщика); не убрался — его уберёт
     # установщик (router_down)

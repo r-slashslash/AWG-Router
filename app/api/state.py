@@ -6,7 +6,7 @@ import hashlib
 import json
 import time
 
-from .. import (awgconf, checks, clbal, config, groups, hostnet, limits, lists, notify, protos,
+from .. import (awgconf, checks, clbal, config, groups, hostnet, inaddr, limits, lists, notify, protos,
                 selfupdate, system, totp, users)
 from ..checks import field
 from ..i18n import Msg
@@ -37,6 +37,7 @@ def _upstream_view(st: dict, u: dict, bal_members: set | None = None, bal_counts
             "iface": f"{config.IFACE_PREFIX}{u['num']}", "enabled": u.get("enabled", True),
             "fallback": u.get("fallback", "direct"), "created": u.get("created"),
             "bind": u.get("bind") or "",                # «Подключаться с адреса» (1.25.0): пусто — основной
+            "call": u.get("call") or "",                # на какой адрес звонит сервер обратного выхода (этап 4): пусто — основной
             "spare": u.get("spare") or "",              # «Запасной адрес сервера» (#70); идёт ли по нему сейчас — в health
             "inside": engine.exit_inside(u),            # сервер во внутренней сети: исходящий адрес ни при чём (#70)
             **info, "health": engine.health.get(u["id"], {"state": "down"}), "effective": eff,
@@ -195,8 +196,10 @@ def _state_view() -> dict:
         "routing": {**st["routing"], "protos": {p: r for p, r in protos.routes(st) if p != "awg"}},
         "hosts": {"default": engine.srv.client_host(st), "choices": engine.srv.host_choices(st),
                   # у каждого протокола свои (С10): окно клиента WireGuard выбирает из своих (этап 3.2)
-                  "by_proto": {p: {"default": engine.srv.client_host(st, None, p),
-                                   "choices": engine.srv.host_choices(st, p)} for p in protos.PROTOS}},
+                  # extra — дополнительные (среди них бывает и сам основной адрес, со своим портом); port — порт сервера, как его видел проход
+                  "by_proto": {p: {"default": engine.srv.client_host(st, None, p), "choices": engine.srv.host_choices(st, p),
+                                   "extra": inaddr.listed(st, p), "port": engine.in_server_ports.get(p)} for p in protos.PROTOS},
+                  "ports": engine.in_ports_view(st)},       # свои порты адресов и «пересылка» (этап 4)
         "addrs": engine.addrs_view(st),         # исходящие и входящие адреса сервера (1.25.0)
         "global_effective": engine.resolve(engine.default_out(st, None), st),
         "proto_effective": {p: engine.resolve(engine.default_out(st, "@" + p), st, proto=p) for p in protos.PROTOS},

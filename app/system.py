@@ -2670,7 +2670,7 @@ def docker_log(path: str) -> list[dict]:
 # Только пакеты на сам этот сервер (fib daddr type local), как публикация порта в Docker: соединения других контейнеров
 # к чужим серверам на тот же порт проходят (мелочь А10 проверки У).
 GATE_TABLE = "awgr_gate"
-_gate = {"on": False, "ports": set()}
+_gate = {"on": False, "ports": set(), "pairs": False}
 
 
 def _udp_ports(info: dict) -> list[int]:
@@ -2691,17 +2691,40 @@ def gate_close(ports: list[int]) -> None:
     if not ports:
         return
     was = set(_gate.get("ports") or ()) or gate_ports()
-    els = ", ".join(str(p) for p in sorted(was | set(ports)))
-    text = (f"table inet {GATE_TABLE}\ndelete table inet {GATE_TABLE}\n"
-            f"table inet {GATE_TABLE} {{\n\tset ports {{\n\t\ttypeof udp dport\n\t\tflags timeout\n\t}}\n"
-            f"\tchain pre {{\n\t\ttype filter hook prerouting priority raw; policy accept;\n"
-            f"\t\tudp dport @ports fib daddr type local drop\n\t}}\n}}\nadd element inet {GATE_TABLE} ports {{ {els} }}\n")
     try:
-        run(["nsenter", "-t", "1", "-n", "--", "nft", "-f", "-"], input=text, timeout=15)
+        _gate_put(was | set(ports))
         _gate["on"] = True
         _gate["ports"] = set(_gate.get("ports") or ()) | set(ports)     # свои: чужие (was) — по факту, в ядре
     except (SysError, OSError, subprocess.TimeoutExpired) as e:
         log.warning("closing the VPN port while the rules go in: %s", e)       # запуск — как без ворот
+
+
+def _gate_put(ports) -> None:
+    """Таблица ворот с этими портами — одной транзакцией. Свои порты дополнительных входящих адресов, ведущие на них (этап 4, app/inaddr.py;
+    по тому, что стоит в ядре), — своей цепочкой у каждого порта: ворота раньше перенаправления, и без них клиент, который звонит на
+    203.0.113.7:443, прошёл бы в сеть контейнера без правил. Парой «адрес, порт»: чужая программа на том же порту другого адреса работает."""
+    from . import inaddr
+    els = ", ".join(str(p) for p in sorted(ports))
+    hook = "\t\ttype filter hook prerouting priority raw; policy accept;\n"
+    more = "".join(f"\tchain p{p} {{\n{hook}" + "".join(f"\t\t{m} drop\n" for m in ms) + "\t}\n"
+                   for p, ms in sorted(inaddr.gate_lines(ports).items()))
+    text = (f"table inet {GATE_TABLE}\ndelete table inet {GATE_TABLE}\n"
+            f"table inet {GATE_TABLE} {{\n\tset ports {{\n\t\ttypeof udp dport\n\t\tflags timeout\n\t}}\n"
+            f"\tchain pre {{\n{hook}"
+            f"\t\tudp dport @ports fib daddr type local drop\n\t}}\n{more}}}\nadd element inet {GATE_TABLE} ports {{ {els} }}\n")
+    run(["nsenter", "-t", "1", "-n", "--", "nft", "-f", "-"], input=text, timeout=15)
+    _gate["pairs"] = bool(more)
+
+
+def gate_follow() -> None:
+    """Свои порты входящих адресов сменились, а ворота стоят (выключенный сервер, вход без стража) — закрыты должны быть нынешние, а
+    ушедшие — открыты: порт убранного адреса мог занять кто-то другой."""
+    ports = gate_ports()
+    if ports:
+        try:
+            _gate_put(ports)
+        except (SysError, OSError, subprocess.TimeoutExpired) as e:
+            log.warning("the closed VPN port and the ports of incoming addresses: %s", e)
 
 
 def gate_open(always: bool = False, ports: list[int] | None = None) -> None:
@@ -2735,6 +2758,8 @@ def _gate_open_ports(ports, always: bool) -> None:
         for p in mine:
             # по одному: удаление элемента, которого нет (другой вход его и не закрывал), отменило бы всю пачку
             run(host + ["delete", "element", "inet", GATE_TABLE, "ports", "{", str(p), "}"], check=False, timeout=15)
+            if always or _gate.get("pairs"):
+                run(host + ["delete", "chain", "inet", GATE_TABLE, f"p{p}"], check=False, timeout=15)       # свои порты адресов
         left = run(host + ["list", "set", "inet", GATE_TABLE, "ports"], check=False, timeout=15)
         if left.returncode == 0 and "elements" not in (left.stdout or ""):
             run(host + ["delete", "table", "inet", GATE_TABLE], check=False, timeout=15)

@@ -104,6 +104,7 @@ TEXTS = {
         "awg_gone": "⚠️ Контейнер AmneziaWG удалён — VPN AmneziaWG не работает. Вернуть: awg-router reconfigure",
         "wg_input_failed": "⚠️ Сервер WireGuard не работает.",
         "socks_input_failed": "⚠️ Сервер SOCKS5 не работает.",
+        "in_port": "⚠️ Порт {port} на адресе {addr} не открыт.",
         "port_busy": "Порт занят другой программой.",
         "socks_fw_failed": "⚠️ SOCKS5: файрвол порта не встал — снаружи прокси может быть недоступен.",
         "dns_failed": "⚠️ DNS на сервере не запустился.",
@@ -189,6 +190,7 @@ TEXTS = {
         "awg_gone": "⚠️ The AmneziaWG container is deleted — the AmneziaWG VPN doesn't work. To bring it back: awg-router reconfigure",
         "wg_input_failed": "⚠️ The WireGuard server doesn't work.",
         "socks_input_failed": "⚠️ The SOCKS5 server doesn't work.",
+        "in_port": "⚠️ Port {port} at {addr} isn't open.",
         "port_busy": "The port is taken by another program.",
         "socks_fw_failed": "⚠️ SOCKS5: the port's firewall did not go in — the proxy may be unreachable from outside.",
         "dns_failed": "⚠️ DNS on the server did not start.",
@@ -274,6 +276,7 @@ TEXTS = {
         "awg_gone": "⚠️ AmneziaWG 容器已被删除——AmneziaWG VPN 无法使用。恢复命令：awg-router reconfigure",
         "wg_input_failed": "⚠️ WireGuard 服务器无法工作。",
         "socks_input_failed": "⚠️ SOCKS5 服务器无法工作。",
+        "in_port": "⚠️ 地址 {addr} 的端口 {port} 未打开。",
         "port_busy": "端口被其他程序占用。",
         "socks_fw_failed": "⚠️ SOCKS5：端口防火墙未能设置——从外部可能无法连接代理。",
         "dns_failed": "⚠️ 服务器上的 DNS 未能启动。",
@@ -359,6 +362,7 @@ TEXTS = {
         "awg_gone": "⚠️ کانتینر AmneziaWG حذف شده است — VPN برای کلاینت‌های AmneziaWG کار نمی‌کند. برای بازگرداندن: awg-router reconfigure",
         "wg_input_failed": "⚠️ سرور WireGuard کار نمی‌کند.",
         "socks_input_failed": "⚠️ سرور SOCKS5 کار نمی‌کند.",
+        "in_port": "⚠️ درگاه {port} روی آدرس {addr} باز نیست.",
         "port_busy": "درگاه در اختیار برنامهٔ دیگری است.",
         "socks_fw_failed": "⚠️ SOCKS5: دیوارهٔ آتش درگاه برقرار نشد — شاید پراکسی از بیرون در دسترس نباشد.",
         "dns_failed": "⚠️ DNS روی سرور اجرا نشد.",
@@ -446,6 +450,7 @@ ENGINE_EVENTS = {
     "ev.socks_port_failed": ("server", "socks_input_failed"),
     "ev.socks_fw_failed": ("server", "socks_fw_failed"),        # файрвол порта не встал (решения Ч, Ч6.20)
     "ev.guard_closed_socks": ("server", "guard_closed_socks"),
+    "ev.in_port": ("server", "in_port"),                      # свой порт входящего адреса (этап 4)
     "ev.server_iface_gone": ("server", "server_iface_gone"),
     "ev.wg_iface_gone": ("server", "wg_iface_gone"),          # то же у входа WireGuard (этап 2.2)
     "ev.mem_high": ("system", "mem_high"),
@@ -526,7 +531,7 @@ def public_view(c: dict) -> dict:
 
 
 # сервер не работает — и почему: причина не на языке человека, но без неё ничего не понять (Ч6.17). Порт занят — словами
-WITH_REASON = ("wg_input_failed", "socks_input_failed", "server_start_failed")
+WITH_REASON = ("wg_input_failed", "socks_input_failed", "server_start_failed", "in_port")
 
 
 def _reason(tx: dict, error) -> str:
@@ -989,7 +994,7 @@ class Notifier:
             more = {"then": then.key.removeprefix("ev.then_"), **then.p} if isinstance(then, Msg) else {}
             self.event(m[0], m[1], refs={k: v for k, v in msg.p.items() if k in ("pk", "uid")},
                        **more, **{k: v for k, v in msg.p.items() if k in ("name", "gb", "to", "date", "days", "iface", "pct", "min", "version", "error", "n",
-                                                            "addr")})
+                                                            "addr", "port")})
         fn = getattr(self, "client_fn", None)
         if fn and msg.p.get("pk"):
             try:
