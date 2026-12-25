@@ -405,17 +405,19 @@ def tab():
         for ups in (["77.88.8.8", "77.88.8.1"], ["77.88.8.1", "77.88.8.8"]):
             api("PUT", "server", {"client_dns": ups, "panel_dns": True, "panel_dns_enc": "doh", "confirm": True})
             time.sleep(60)
-            took = []
+            took, codes = [], collections.Counter()
             for i in range(4):
                 n = [f"y{i}t{random.randrange(10**6)}.{x}" for x in base]
                 ps = [subprocess.Popen(["ip", "netns", "exec", d.ns, sys.executable, "-I", "-c", REAL, dns, x], stdout=subprocess.PIPE, text=True) for x in n]
-                took += [json.loads(p.communicate(timeout=60)[0])[0][1] for p in ps]
+                got = [json.loads(p.communicate(timeout=60)[0])[0] for p in ps]
+                took += [x[1] for x in got]
+                codes.update(x[0] for x in got)
                 if i < 3:
                     time.sleep(70)
             for _ in range(8):
                 v = api("GET", "server")
                 time.sleep(1.5)
-            note(f"tab, two equal servers, a page of 10 names every 70 s: names waited {sorted(took)[len(took) // 2]} s (median); the page shows "
+            note(f"tab, two equal servers, a page of 10 names every 70 s: {dict(codes)}, names waited {sorted(took)[len(took) // 2]} s (median); the page shows "
                  f"{[(x['server'], x.get('ms'), x.get('down')) for x in (v.get('panel_dns_state') or {}).get('servers') or []]}")
     finally:
         api("PUT", "server", {"client_dns": [DNS], "panel_dns": True, "panel_dns_enc": "plain", "confirm": True})
