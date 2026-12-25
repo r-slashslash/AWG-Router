@@ -110,6 +110,7 @@ for x in a:
     seen.setdefault(x[1], []).append(float(x[0]) - b0)
 print(f"RESULT {what}: names {({k: (len(v), round(v[0], 1), round(v[-1], 1)) for k, v in seen.items()})}")
 s = [float(x[0]) - b0 for x in rows("yu-sniff.log") if "out" in x[1]]
+print(f"RESULT {what}: the card is listened to since {[round(float(x[0]) - b0, 1) for x in rows('yu-sniff.log') if 'start' in x[1]]}")
 print(f"RESULT {'FAIL' if s else 'PASS'} {what}: names straight from the server {len(s)}" + (f", +{s[0]:.1f}…+{s[-1]:.1f}s" if s else ""))
 PY
     res "$2: the DNS state in the panel: $(api GET server | python3 -c "import json,sys; d=json.load(sys.stdin); s=d.get('panel_dns_state') or {}; print(s.get('state'), [(x['server'], x.get('ms'), x.get('down')) for x in s.get('servers') or []])" 2>&1 | cut -c1-300)" ;;

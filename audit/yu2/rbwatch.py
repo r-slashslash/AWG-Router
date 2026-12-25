@@ -30,18 +30,23 @@ while time.time() < end:
 
 
 def sniff():
-    s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
-    s.bind((NIC, 0))
-    s.settimeout(1)
+    """Карты в первые секунды загрузки ещё нет или она не поднята: слушать снова (первый прогон на этом терял запись)."""
     with open(f"{L}/yu-sniff.log", "a", buffering=1) as f:
-        f.write(f"{time.time():.2f} start\n")
         while time.time() < END:
             try:
-                p, a = s.recvfrom(2048)
-            except TimeoutError:
-                continue
-            if b"yuq" in p and a[2] == socket.PACKET_OUTGOING:
-                f.write(f"{time.time():.2f} out\n")
+                with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3)) as s:
+                    s.bind((NIC, 0))
+                    s.settimeout(1)
+                    f.write(f"{time.time():.2f} start\n")
+                    while time.time() < END:
+                        try:
+                            p, a = s.recvfrom(2048)
+                        except TimeoutError:
+                            continue
+                        if b"yuq" in p and a[2] == socket.PACKET_OUTGOING:
+                            f.write(f"{time.time():.2f} out\n")
+            except OSError:
+                time.sleep(0.2)
 
 
 def look():
