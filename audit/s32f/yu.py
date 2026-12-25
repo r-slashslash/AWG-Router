@@ -90,7 +90,8 @@ def split2():
                                  ("AmneziaWG balances, WireGuard — Block and a rule", {**bal, "rules": allow, "protos": {"wg": {"default": "block"}, "socks": None}}, ds[1])):
             api("PUT", "routing", body)
             ok = settle([who], W_("E1", "E2", r=["D"]), 90)
-            v = seen.of({who.tag}, time.time() - 4)
+            time.sleep(4)
+            v = seen.of({who.tag}, time.time() - 3)
             res(any(e[3] in ("E1", "E2") for e in v) and not [e for e in v if e[3] == "D" and e[2] != "r"], f"split2, {label}: the balancing client goes by the exits", f"{ok}s {tally(v)[:300]}")
             t0 = time.time()
             T.e1.cut(True)
@@ -325,7 +326,8 @@ def neighbor2():
 def load():
     """300 новых имён в секунду на маленьком сервере: четыре клиента, система повторяет вопрос через 5 с (Android, Linux). Имён *.awgr6.test нет — ответ NXDOMAIN.
     Настоящие серверы DNS именем; потом первый замолчал; потом то же без шифрования (Ю2.07)."""
-    who = [T.pe[0], T.bo[0], T.bo[1], T.iv[0]]
+    own = [one_client("ldwg", "wg"), one_client("ldawg", "awg"), one_client("ldwg2", "wg")]        # все четверо — «Напрямую»
+    who = [T.pe[0], *own]
     here = os.path.dirname(os.path.abspath(__file__))
     tool = next(x for x in (f"{here}/../yu2/dnsload.py", f"{here}/dnsload.py") if os.path.exists(x))
     pid = lambda: sh("sh", "-c", "pgrep -f 'dnsproxy.py' | head -1", check=False).stdout.strip()  # noqa: E731
@@ -364,6 +366,10 @@ def load():
         time.sleep(12)
     drop = [[c, "-d", a, "-p", p, "--dport", n, "-j", "DROP"] for c in ("FORWARD", "OUTPUT") for a in ("8.8.8.8", "8.8.4.4") for p, n in (("tcp", "443"), ("udp", "53"), ("tcp", "53"))]
     secs = int(os.environ.get("LOAD_S", "30"))
+    for ip in ("8.8.8.8", "77.88.8.8"):          # контроль: тот же поток прямо с сервера, без панели
+        o = subprocess.run([sys.executable, "-I", tool, ip, "300", "15", "awgr6.test", f"control, no panel, {ip}", "5"], capture_output=True, text=True, env={**os.environ, "REPEAT": "0"}).stdout
+        note("  " + " ".join(x for x in o.splitlines() if x.startswith("RESULT"))[:300])
+        time.sleep(5)
     try:
         api("PUT", "server", {"client_dns": ["https://dns.google/dns-query", "https://common.dot.dns.yandex.net/dns-query"], "panel_dns": True, "panel_dns_enc": "doh", "confirm": True})
         time.sleep(8)
@@ -382,6 +388,9 @@ def load():
     finally:
         for x in drop:
             sh("iptables", "-w", "-D", *x, check=False)
+        for d in own:
+            api("DELETE", f"users/{q(d.key)}", quiet=True)
+            d.down()
         api("PUT", "server", {"client_dns": [DNS], "panel_dns": True, "panel_dns_enc": "plain", "confirm": True})
     settle(T.pe, D, 60)
 
