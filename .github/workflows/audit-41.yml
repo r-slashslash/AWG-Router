@@ -52,3 +52,84 @@ jobs:
             docker run --rm --cap-add NET_ADMIN -v /tmp/t.nft:/t.nft:ro $i sh -c 'apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq nftables >/dev/null 2>&1; echo "RESULT $(nft --version): $(nft -f /t.nft 2>&1 && nft list ruleset >/dev/null 2>&1 && echo loads || echo FAILS)"' || true
             docker run --rm --net host --cap-add NET_ADMIN $i sh -c 'apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq nftables >/dev/null 2>&1; echo "RESULT $(nft --version) reads what the new nft put: $(nft list ruleset 2>&1 | grep -c dnat) dnat lines, rc=$(nft list ruleset >/dev/null 2>&1; echo $?)"' || true
           done
+
+  image:
+    if: contains(github.event.head_commit.message, 'pan:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      panel: ${{ steps.b.outputs.panel }}
+      jobs: ${{ steps.p.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Which jobs
+        id: p
+        env:
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          python3 - >>"$GITHUB_OUTPUT" <<'PY'
+          import json, os, re
+          jobs = [{"id": "h", "mode": "host"}, {"id": "c", "mode": "container"}, {"id": "h20", "mode": "host", "os": "ubuntu-22.04", "docker": "20.10"},
+                  {"id": "c20", "mode": "container", "os": "ubuntu-22.04", "docker": "20.10"}, {"id": "h29", "mode": "host", "docker": "29."},
+                  {"id": "c29", "mode": "container", "docker": "29."}, {"id": "c29n", "mode": "container", "docker": "29.", "nft": 1}]
+          want = re.search(r"pan:([a-z0-9,]+);", os.environ["MSG"]).group(1).split(",")
+          print("jobs=" + json.dumps([j for j in jobs if "all" in want or j["id"] in want]))
+          PY
+          cat "$GITHUB_OUTPUT"
+      - name: Build and push the image (amd64)
+        id: b
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          r=ghcr.io/r-slashslash/awg-router
+          for i in 1 2 3 4; do docker build -q -t "$r:audit-41-panel" . && break; [ $i = 4 ] && exit 1; sleep 40; done
+          for i in 1 2 3; do docker push -q "$r:audit-41-panel" >/dev/null && break; sleep 15; done
+          echo "panel=$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$r:audit-41-panel" | grep awg-router@ | head -1)" >>"$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
+  pan:
+    needs: image
+    strategy:
+      fail-fast: false
+      matrix:
+        j: ${{ fromJSON(needs.image.outputs.jobs) }}
+    runs-on: ${{ matrix.j.os || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    name: pan ${{ matrix.j.id }}
+    env:
+      ST: sudo env MODE=${{ matrix.j.mode }} PANEL_REF=${{ needs.image.outputs.panel }} bash audit/s4/st.sh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Docker version
+        if: matrix.j.docker != ''
+        run: |
+          set -e
+          code=$(. /etc/os-release; echo "$VERSION_CODENAME")
+          sudo rm -f /etc/apt/sources.list.d/docker*.list /etc/apt/sources.list.d/*docker*.sources
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/dk.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/dk.gpg] https://download.docker.com/linux/ubuntu $code stable" | sudo tee /etc/apt/sources.list.d/dk.list
+          sudo apt-get update -qq
+          V=$(apt-cache madison docker-ce | awk '{print $3}' | grep "^5:${{ matrix.j.docker }}" | head -1)
+          echo "want $V"
+          sudo apt-get install -y -qq --allow-downgrades docker-ce="$V" docker-ce-cli="$V"
+          if [ "${{ matrix.j.nft }}" = 1 ]; then
+            echo '{"firewall-backend":"nftables"}' | sudo tee /etc/docker/daemon.json; sudo sysctl -w net.ipv4.ip_forward=1
+          fi
+          sudo systemctl restart docker
+      - name: Machine
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq nftables conntrack ufw >/dev/null
+          sudo ufw allow 22/tcp >/dev/null; sudo ufw --force enable
+          docker version --format 'docker {{.Server.Version}}'; uname -r
+      - name: Install
+        run: |
+          $ST install new
+          $ST logson
+      - name: Stand
+        run: $ST pan
