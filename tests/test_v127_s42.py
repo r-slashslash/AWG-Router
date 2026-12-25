@@ -903,11 +903,13 @@ class RecordsTest(unittest.TestCase):
             ctflush.main()
         self.assertEqual([(e["proto"], e["dst"], e["dport"]) for e in got], [(17, A2, 443)])
         # начатые с порта самого сервера: стук обратного выхода (кому — всё равно)
-        got.clear()
-        with mock.patch.object(ctflush.socket, "socket", return_value=sock), mock.patch.object(ctflush.sys, "stdin", mock.Mock(read=lambda: json.dumps({"from": [[CL, 7], [A1, 443]]}))), \
-                mock.patch.object(ctflush, "delete", side_effect=lambda s, es: got.extend(es) or len(es)), mock.patch("builtins.print"):
-            ctflush.main()
-        self.assertEqual([(e["proto"], e["dst"], e["sport"]) for e in got], [(17, A2, 7), (17, A2, 7), (17, "192.0.2.9", 7)])
+        for pairs, want in (([[CL, 7], [A1, 443]], [(17, A2, 7), (17, A2, 7), (17, "192.0.2.9", 7)]), ([[CL, 8], [A1, 7]], [])):
+            got.clear()
+            with mock.patch.object(ctflush.socket, "socket", return_value=sock), \
+                    mock.patch.object(ctflush.sys, "stdin", mock.Mock(read=lambda pairs=pairs: json.dumps({"from": pairs}))), \
+                    mock.patch.object(ctflush, "delete", side_effect=lambda s, es: got.extend(es) or len(es)), mock.patch("builtins.print"):
+                ctflush.main()
+            self.assertEqual([(e["proto"], e["dst"], e["sport"]) for e in got], want)
         # чужие записи — мимо сразу: на сервере их сотни тысяч, в памяти не держим
         self.assertEqual([ctflush.entry(msg(*r)[4:], to={A2}) is None for r in rows], [False, False, False, True])
 
