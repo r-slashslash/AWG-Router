@@ -11,9 +11,17 @@ def routing(default, rules=(), **protos):
     return api("PUT", "routing", {"default": default, "rules": list(rules), "protos": {p: ({"default": v} if v else None) for p, v in protos.items()}})
 
 
+def _cut(self, on):
+    """Сервер выхода не слышит никого (провайдер закрыл порт): рукопожатий нет. «link down» у программы с маской рукопожатий не останавливает."""
+    nx("de", "iptables", "-w", "-I" if on else "-D", "INPUT", "-p", "udp", "--dport", str(self.port), "-j", "DROP", check=False)
+
+
+Exit.cut = _cut
+
+
 def exit_down(x):
     """Выход лёг — и панель это знает (рукопожатие старое: до трёх минут)."""
-    x.link(False)
+    x.cut(True)
     for i in range(300):
         h = next(u.get("health") or {} for u in state()["upstreams"] if u["id"] == x.uid)
         if not h.get("healthy"):
@@ -50,15 +58,20 @@ def split():
             other = [e for e in seen.of({d.tag for d in ds}, t0) if e[2] not in "dr" and e[3] == "D"]
             res(down is not None and not past, f"split, {label}: the exit is down (reserve Block) — no names past it", f"down after {down}s; names from the server itself {len(past)} "
                 f"{tally(past)[:200]}, other traffic past {len(other)}; first +{round(past[0][0] - t0, 1) if past else '-'}s")
-            T.e2.link(True)
-            ok = settle(ds, w, 90)
+            t2 = time.time()
+            sh("docker", "restart", "awg-router", timeout=120)
+            time.sleep(25)
+            past = [e for e in names_of(ds, t2) if e[3] == "D"]
+            res(not past, f"split, {label}: the panel restarted while the exit is down — no names past it", f"names from the server itself {len(past)} {tally(past)[:200]}; first +{round(past[0][0] - t2, 1) if past else '-'}s")
+            T.e2.cut(False)
+            ok = settle(ds, w, 200)
             t2 = time.time()
             sh("docker", "restart", "awg-router", timeout=120)
             ok = settle(ds, w, 120)
             past = [e for e in names_of(ds, t2) if e[3] == "D"]
             res(ok is not None and not past, f"split, {label}: the panel restarted, the exit works — no names past it", f"back {ok}s, past {len(past)} {tally(past)[:200]}")
     finally:
-        T.e2.link(True)
+        T.e2.cut(False)
         for d in ds:
             api("DELETE", f"users/{q(d.key)}", quiet=True)
             d.down()
@@ -175,7 +188,7 @@ def neighbor():
             api("PUT", "server", {"client_dns": [DNS], "panel_dns": False, "confirm": True})
             time.sleep(4)
             p, said = run()
-            note(f"neighbor starts with «DNS on the server» off: {said}")
+            note(f"neighbor starts with «DNS on the server» off: {said}; who holds port 53: {[mask(' '.join(x.split()[3:7:3])) for x in sh('ss', '-Hlnup', 'sport = :53', check=False).stdout.splitlines()]}")
             t0 = time.time()
             api("PUT", "server", {"client_dns": [DNS], "panel_dns": True, "panel_dns_enc": "plain", "confirm": True})
             time.sleep(20)
@@ -266,13 +279,13 @@ def allowed1():
         time.sleep(20)
         v = [e for e in names_of(T.bo, t0) if e[3] != "E2"]
         res(down is not None and ok is not None and not v, "that exit is down (reserve Block): names stop, none past it", f"down after {down}s, {ok}s {tally(v)}")
-        T.e2.link(True)
+        T.e2.cut(False)
         settle(T.bo, W_(d=["E2"]), 90)
         change("back to plain Block", T.bo, lambda: api("PUT", cl, {"outbound": "block"}), W_(d=["E2"]), NOEXIT)
         change("Block + a site list through E1: that name through E1, the rest by the server itself", T.bo, lambda: api("PUT", cl, rule(T.ldom, T.up1)), NOEXIT, W_(h=["E1"], d=["D"]))
         change("plain Block again", T.bo, lambda: api("PUT", cl, {"outbound": "block"}), W_(h=["E1"], d=["D"]), NOEXIT)
     finally:
-        T.e2.link(True)
+        T.e2.cut(False)
         api("PUT", cl, {"outbound": "block"})
         api("DELETE", f"lists/{ld}", quiet=True)
 
@@ -288,7 +301,7 @@ for n in names:
         for at in (1, 1, 2, 4, 4):
             s.sendto(q, (dns, 53)); s.settimeout(at)
             try:
-                d = s.recvfrom(2048)[0]; got = "ok" if d[3] & 15 == 0 and struct.unpack("!H", d[6:8])[0] else f"rc{d[3] & 15}"; break
+                d = s.recvfrom(2048)[0]; got = {0: "ok", 3: "ok"}.get(d[3] & 15, f"rc{d[3] & 15}"); break
             except socket.timeout:
                 pass
     out.append((got, round(time.time() - t, 2)))
@@ -343,6 +356,46 @@ def real():
     finally:
         api("PUT", "server", {"client_dns": [DNS], "panel_dns": True, "panel_dns_enc": "plain", "confirm": True})
     settle(T.pe, D, 60)
+
+
+def times():
+    """«Время ответа» на «Сервере», когда все ходят напрямую: против того, что ждёт клиент; первый замолчал; ни у кого нет имён, а вкладка открыта."""
+    d = T.pe[0]
+    dns = dns_of(d.conf)
+    keep = [(T.ivan, {"outbound": T.up1}), (T.gleb, {"outbound": T.up1, "rules_mode": "custom", "rules": T.rules}), (T.vera, {"balance": [T.e1.uid, T.e2.uid], "balance_fb": "block"})]
+    page = lambda: [(x["server"], x.get("ms"), x.get("down")) for x in (api("GET", "server").get("panel_dns_state") or {}).get("servers") or []]  # noqa: E731
+    try:
+        for c, _ in keep:
+            api("PUT", f"clients/{q(c)}", {"outbound": "direct"})
+        api("PUT", "server", {"client_dns": ["https://dns.google/dns-query", "tls://one.one.one.one", "9.9.9.9", "https://dns.adguard-dns.com/dns-query"], "panel_dns": True, "panel_dns_enc": "doh", "confirm": True})
+        time.sleep(3)
+        for _ in range(8):
+            v = page()
+            time.sleep(1.5)
+        r = json.loads(nx(d.ns, sys.executable, "-I", "-c", REAL, dns, ",".join(f"t{i}.github.io" for i in range(12)), timeout=60).stdout)
+        res(all(x[1] and not x[2] for x in v), "all go directly: every one of four real servers has its time", f"{v}; a client waited {sorted(x[1] for x in r)}")
+        rules = [[c, "-d", a, "-p", "tcp", "--dport", "443", "-j", "DROP"] for c in ("FORWARD", "OUTPUT") for a in ("8.8.8.8", "8.8.4.4")]
+        for x in rules:
+            sh("iptables", "-w", "-I", *x)
+        r = json.loads(nx(d.ns, sys.executable, "-I", "-c", REAL, dns, ",".join(f"s{i}.github.io" for i in range(15)), timeout=120).stdout)
+        time.sleep(8)
+        page()
+        time.sleep(3)
+        v = page()
+        res(bool(v) and v[0][2] and not any(x[2] for x in v[1:]) and all(x[0] == "ok" for x in r), "the first went silent: the page says so about it alone, names go on", f"{v}; waited {[x[1] for x in r]}")
+        for x in rules:
+            sh("iptables", "-w", "-D", *x)
+        t0 = time.time()
+        while time.time() - t0 < 60 and (v := page())[0][2]:
+            time.sleep(2)
+        res(not v[0][2], "it answers again: the page knows", f"after {round(time.time() - t0)}s {v}")
+        change_ = json.loads(json.dumps(api("PUT", "server", {"client_dns": ["https://wrong.host.badssl.com/dns-query"], "panel_dns": True, "panel_dns_enc": "doh", "confirm": False})))
+        note(f"a server with a certificate of another name, before saving the panel asks: {json.dumps(change_, ensure_ascii=False)[:300]}")
+    finally:
+        for c, p in keep:
+            api("PUT", f"clients/{q(c)}", p)
+        api("PUT", "server", {"client_dns": [DNS], "panel_dns": True, "panel_dns_enc": "plain", "confirm": True})
+    settle(T.iv, E1, 60)
 
 
 def moved():
