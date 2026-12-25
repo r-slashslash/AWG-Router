@@ -93,6 +93,7 @@ def net():
     sh("ip", "link", "add", "wcli", "type", "veth", "peer", "name", "wout", "netns", "nat")
     sh("ip", "addr", "add", "203.0.113.1/32", "dev", "wcli")
     sh("ip", "link", "set", "wcli", "up")
+    sh("ip", "addr", "add", A2 + "/32", "dev", WAN)       # своя: у адреса без интернета панель свою снимает и пробует снова
     gw = json.loads(sh("ip", "-j", "-4", "route", "show", "default").stdout)[0]["gateway"]
     sh("ping", "-c1", "-W1", gw, check=False)
     mac = re.search(r"lladdr (\S+)", sh("ip", "neigh", "show", gw, "dev", WAN).stdout).group(1)
