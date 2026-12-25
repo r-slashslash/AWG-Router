@@ -79,6 +79,52 @@ def split():
     settle(T.iv, E1, 60)
 
 
+def split2():
+    """Как split, но у WireGuard — балансировка E1 и E2 с «Если все выходы недоступны» — «Блокировать»; у SOCKS5 — как у AmneziaWG («Блокировать» и правило).
+    Легли оба выхода: имена клиента WireGuard — никуда. И наоборот: балансировка у AmneziaWG, у WireGuard — «Блокировать» и правило: его имена идут как решено (#65)."""
+    ds = [one_client("sbwg", "wg"), one_client("sbawg", "awg")]
+    allow = [{"lists": [T.lip], "outbound": "direct", "enabled": True}]
+    bal = {"default": "block", "balance": {"on": True, "skip": []}}
+    try:
+        for label, body, who in (("WireGuard balances, AmneziaWG — Block and a rule", {"default": "block", "rules": allow, "protos": {"wg": bal, "socks": None}}, ds[0]),
+                                 ("AmneziaWG balances, WireGuard — Block and a rule", {**bal, "rules": allow, "protos": {"wg": {"default": "block"}, "socks": None}}, ds[1])):
+            api("PUT", "routing", body)
+            ok = settle([who], W_("E1", "E2", r=["D"]), 90)
+            v = seen.of({who.tag}, time.time() - 4)
+            res(any(e[3] in ("E1", "E2") for e in v) and not [e for e in v if e[3] == "D" and e[2] != "r"], f"split2, {label}: the balancing client goes by the exits", f"{ok}s {tally(v)[:300]}")
+            t0 = time.time()
+            T.e1.cut(True)
+            a = exit_down(T.e2)
+            for _ in range(200):
+                if not any((u.get("health") or {}).get("healthy") for u in state()["upstreams"]):
+                    break
+                time.sleep(1)
+            time.sleep(25)
+            n = [e for e in names_of([who], t0) if e[3] == "D"]
+            other = [e for e in seen.of({who.tag}, t0) if e[2] not in "dr" and e[3] == "D"]
+            res(a is not None and not n, f"split2, {label}: both exits are down — no names past them", f"down after {a}s; names from the server itself {len(n)} {tally(n)[:200]}, other traffic past {len(other)}; "
+                f"first +{round(n[0][0] - t0, 1) if n else '-'}s")
+            t2 = time.time()
+            sh("docker", "restart", "awg-router", timeout=120)
+            time.sleep(25)
+            n = [e for e in names_of([who], t2) if e[3] == "D"]
+            res(not n, f"split2, {label}: the panel restarted while both are down — no names past them", f"{len(n)} {tally(n)[:200]}")
+            T.e1.cut(False)
+            T.e2.cut(False)
+            for _ in range(200):
+                if all((u.get("health") or {}).get("healthy") for u in state()["upstreams"]):
+                    break
+                time.sleep(1)
+    finally:
+        for x in (T.e1, T.e2):
+            x.cut(False)
+        for d in ds:
+            api("DELETE", f"users/{q(d.key)}", quiet=True)
+            d.down()
+        api("PUT", "routing", {"default": "direct", "rules": [], "balance": {"on": False}, "protos": {"wg": None, "socks": None}})
+    settle(T.iv, E1, 200)
+
+
 def gone():
     """Д1: панели нет — все способы её лишиться, оба «Когда панель останавливают»; имя — никуда, ни у кого, SOCKS5 тоже. Потом панель вернулась."""
     devs = T.iv + T.bo + T.gl + T.pe
@@ -274,6 +320,70 @@ def neighbor2():
         open("/etc/resolv.conf", "w").write(keep)
         sh("systemctl", "start", "systemd-resolved", check=False)
     assert who
+
+
+def load():
+    """300 новых имён в секунду на маленьком сервере: четыре клиента, система повторяет вопрос через 5 с (Android, Linux). Имён *.awgr6.test нет — ответ NXDOMAIN.
+    Настоящие серверы DNS именем; потом первый замолчал; потом то же без шифрования (Ю2.07)."""
+    who = [T.pe[0], T.bo[0], T.bo[1], T.iv[0]]
+    here = os.path.dirname(os.path.abspath(__file__))
+    tool = next(x for x in (f"{here}/../yu2/dnsload.py", f"{here}/dnsload.py") if os.path.exists(x))
+    pid = lambda: sh("sh", "-c", "pgrep -f 'dnsproxy.py' | head -1", check=False).stdout.strip()  # noqa: E731
+
+    def cpu(p):
+        try:
+            f = open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()
+            return (int(f[11]) + int(f[12])) / os.sysconf("SC_CLK_TCK"), int(open(f"/proc/{p}/status").read().split("VmRSS:")[1].split()[0]) // 1024
+        except (OSError, IndexError):
+            return 0, 0
+
+    def go(what, rate, secs):
+        p0 = pid()
+        c0, t0 = cpu(p0), time.time()
+        ps = [subprocess.Popen(["ip", "netns", "exec", d.ns, sys.executable, "-I", tool, dns_of(d.conf), str(rate / len(who)), str(secs), "awgr6.test", d.tag, "10"],
+                               stdout=subprocess.PIPE, text=True, env={**os.environ, "REPEAT": "5"}) for d in who]
+        outs = [p.communicate(timeout=secs + 60)[0] for p in ps]
+        c1, el = cpu(p0), time.time() - t0
+        good = tot = none = sf = 0
+        per = collections.Counter()
+        for o in outs:
+            for ln in o.splitlines():
+                if ln.startswith("RESULT"):
+                    tot += int(re.search(r"sent (\d+)", ln)[1])
+                    good += sum(int(x) for x in re.findall(r"'RC[03]': (\d+)", ln))
+                    sf += sum(int(x) for x in re.findall(r"'RC[25]': (\d+)", ln))
+                    none += int(re.search(r"no answer in \d+ s: (\d+)", ln)[1])
+                    note(f"  {ln[:260]}")
+                elif ln.startswith("T "):
+                    m = re.search(r"\+ *(\d+)s started (\d+) answered<=2s (\d+)", ln)
+                    if m:
+                        per[int(m[1])] += int(m[2]) - int(m[3])
+        same = pid() == p0
+        res(good >= tot * 0.99, f"{what}: {rate} new names a second from {len(who)} clients for {secs}s", f"answered {good} of {tot}, SERVFAIL/REFUSED {sf}, nothing {none}; later than 2 s or none, by second: "
+            f"{ {k: v for k, v in sorted(per.items()) if v} }; the program: {round((c1[0] - c0[0]) / el * 100)} % of a core, {c1[1]} MB, the same process {same}")
+        time.sleep(12)
+    drop = [[c, "-d", a, "-p", p, "--dport", n, "-j", "DROP"] for c in ("FORWARD", "OUTPUT") for a in ("8.8.8.8", "8.8.4.4") for p, n in (("tcp", "443"), ("udp", "53"), ("tcp", "53"))]
+    secs = int(os.environ.get("LOAD_S", "30"))
+    try:
+        api("PUT", "server", {"client_dns": ["https://dns.google/dns-query", "https://common.dot.dns.yandex.net/dns-query"], "panel_dns": True, "panel_dns_enc": "doh", "confirm": True})
+        time.sleep(8)
+        go("two servers by name (DoH), both answer", 300, secs)
+        for x in drop:
+            sh("iptables", "-w", "-I", *x)
+        go("two servers by name (DoH), the first has just gone silent", 300, secs)
+        for x in drop:
+            sh("iptables", "-w", "-D", *x)
+        api("PUT", "server", {"client_dns": ["8.8.8.8", "77.88.8.8"], "panel_dns": True, "panel_dns_enc": "plain", "confirm": True})
+        time.sleep(8)
+        go("no encryption, both answer", 300, secs)
+        for x in drop:
+            sh("iptables", "-w", "-I", *x)
+        go("no encryption, the first has just gone silent", 300, secs)
+    finally:
+        for x in drop:
+            sh("iptables", "-w", "-D", *x, check=False)
+        api("PUT", "server", {"client_dns": [DNS], "panel_dns": True, "panel_dns_enc": "plain", "confirm": True})
+    settle(T.pe, D, 60)
 
 
 def deadres():

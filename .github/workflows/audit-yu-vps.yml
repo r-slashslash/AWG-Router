@@ -14,7 +14,7 @@ env:
   VPS: sudo env PYTHONDONTWRITEBYTECODE=1 SXK=wg bash e2e-src/audit/vps25/vps.sh own
 jobs:
   images:
-    if: contains(github.event.head_commit.message, 'vps:')
+    if: contains(github.event.head_commit.message, 'vps:') || contains(github.event.head_commit.message, 'rb:')
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -34,7 +34,7 @@ jobs:
           python3 - >>"$GITHUB_OUTPUT" <<'PY'
           import os, re
           m = os.environ["MSG"]
-          print("mode=" + re.search(r"vps:(container|host);", m).group(1))
+          print("mode=" + re.search(r"(?:vps|rb):(container|host);", m).group(1))
           d = re.search(r"dvv:([a-z0-9,]+);", m)
           print("dv=" + (d.group(1) if d else "basic,paths,newdev,proto,moves,speed,quota,restarts,backup,thin,share,back,fresh,cross"))
           PY
@@ -69,7 +69,7 @@ jobs:
         run: rm -rf "$GITHUB_WORKSPACE/yu-src"
 
   n1:
-    if: ${{ needs.images.result == 'success' }}
+    if: ${{ needs.images.result == 'success' && contains(github.event.head_commit.message, 'vps:') }}
     needs: [images]
     runs-on: [self-hosted, russia]
     timeout-minutes: 200
@@ -117,9 +117,95 @@ jobs:
         if: always()
         run: $ST clean
 
+  rb1:     # настоящая перезагрузка (слово «rb:host;» или «rb:container;»), audit/yu2/rb.sh
+    if: ${{ needs.images.result == 'success' && contains(github.event.head_commit.message, 'rb:') }}
+    needs: [images]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 90
+    outputs:
+      free: ${{ steps.free.outcome }}
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          for i in $(seq 1 12); do      # до GitHub из России соединение рвётся
+            curl -fsSL --max-time 120 -o code.tgz "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" && tar -tzf code.tgz >/dev/null && break
+            [ "$i" = 12 ] && exit 1; sleep 15
+          done
+          tar -xzf code.tgz --strip-components=1 -C e2e-src; rm -f code.tgz
+      - name: Nothing of the panel here before the stand (else nothing is installed and nothing is removed)
+        id: free
+        run: |
+          bad=""
+          for x in /opt/awg-router /opt/awgr25; do [ -e "$x" ] && bad="$bad $x"; done
+          [ -n "$(sudo ls -A /etc/amnezia/amneziawg 2>/dev/null)" ] && bad="$bad /etc/amnezia/amneziawg"
+          for x in amnezia-awg2 awg-router awg-router-net awg-router-wg awg-router-socks; do sudo docker container inspect "$x" >/dev/null 2>&1 && bad="$bad container:$x"; done
+          [ -z "$bad" ] || { echo "the VPS is not clean:$bad"; exit 1; }
+          echo "clean"
+      - name: iptables lines left by the last run
+        run: $VPS iptclean
+      - name: The system before the stand
+        run: |
+          $VPS sysnap before
+          sudo sh -c "ufw status 2>/dev/null | grep -E '^[0-9]+(/(udp|tcp))?' | awk '{print \$1}' | sort -u >/opt/awgr25/ufw-before"
+      - name: The machine and ghcr.io
+        run: $VPS machine
+      - name: The branch archive (for the way back of the system)
+        run: $VPS branch "${{ needs.images.outputs.panel }}"
+      - run: $VPS pre ${{ needs.images.outputs.mode }}
+      - run: $VPS prep
+      - run: $VPS up branch
+      - run: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/yu2/rb.sh prep
+      - run: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/yu2/rb.sh boot dead
+  gap1:
+    needs: [rb1]
+    runs-on: ubuntu-24.04
+    steps:
+      - run: sleep 270
+  rb2:
+    needs: [gap1]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 40
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          for i in $(seq 1 12); do      # до GitHub из России соединение рвётся
+            curl -fsSL --max-time 120 -o code.tgz "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" && tar -tzf code.tgz >/dev/null && break
+            [ "$i" = 12 ] && exit 1; sleep 15
+          done
+          tar -xzf code.tgz --strip-components=1 -C e2e-src; rm -f code.tgz
+      - run: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/yu2/rb.sh post "DNS of the server silent for 4 minutes at boot"
+      - run: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/yu2/rb.sh boot quick
+  gap2:
+    needs: [rb2]
+    runs-on: ubuntu-24.04
+    steps:
+      - run: sleep 270
+  rb3:
+    needs: [gap2]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 40
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          for i in $(seq 1 12); do      # до GitHub из России соединение рвётся
+            curl -fsSL --max-time 120 -o code.tgz "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" && tar -tzf code.tgz >/dev/null && break
+            [ "$i" = 12 ] && exit 1; sleep 15
+          done
+          tar -xzf code.tgz --strip-components=1 -C e2e-src; rm -f code.tgz
+      - run: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/yu2/rb.sh post "Leave the rules chosen and the server rebooted at once"
+
   fin:
-    if: ${{ always() && (needs.n1.outputs.free == 'success' || contains(github.event.head_commit.message, 'phase:cl')) }}
-    needs: [n1]
+    if: ${{ always() && (needs.n1.outputs.free == 'success' || needs.rb1.outputs.free == 'success' || contains(github.event.head_commit.message, 'phase:cl')) }}
+    needs: [n1, rb1, rb3]
     runs-on: [self-hosted, russia]
     timeout-minutes: 150
     steps:
@@ -136,6 +222,9 @@ jobs:
       - name: The stand is here (else nothing is removed)
         id: here
         run: sudo test -d /opt/awgr25
+      - name: The names watch gone
+        if: always() && steps.here.outcome == 'success'
+        run: sudo env PYTHONDONTWRITEBYTECODE=1 bash e2e-src/audit/yu2/rb.sh off
       - name: The network of the stand gone
         if: always() && steps.here.outcome == 'success'
         run: sudo env PYTHONDONTWRITEBYTECODE=1 DV_DIR=/opt/awgr25/dv python3 e2e-src/audit/s32f/dv.py clean
