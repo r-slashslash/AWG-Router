@@ -187,7 +187,7 @@ client_on() { # $1 — ключ клиента панели
 # адресу не открывается — значит, запрос и правда шёл через посредник
 tls_get() { # $1 — имя в запросе, пусто — по адресу
   if [ -n "$1" ]; then ip netns exec "$CLI" curl -sk --max-time 5 --resolve "$1:443:$GATE" "https://$1/" 2>/dev/null
-  else ip netns exec "$CLI" curl -sk --max-time 5 "https://$GATE/" 2>/dev/null; fi | grep -q "Cipher"
+  else ip netns exec "$CLI" curl -sk --max-time 5 "https://$GATE/" 2>/dev/null; fi | grep "Cipher" >/dev/null      # не -q: с pipefail ранний уход grep — отказ curl, раз из десяти
 }
 panel_443() {
   local id
