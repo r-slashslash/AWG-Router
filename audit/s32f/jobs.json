@@ -163,5 +163,55 @@
   "inst": "new",
   "docker": "29.1.3",
   "dv": "busy"
+ },
+ {
+  "id": "y1c",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,mid"
+ },
+ {
+  "id": "y2c",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,routerx,guardx"
+ },
+ {
+  "id": "y3c",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,v6,holdx,applike"
+ },
+ {
+  "id": "y4c",
+  "mode": "container",
+  "inst": "new",
+  "one": 1,
+  "dv": "basic,stopt"
+ },
+ {
+  "id": "y5c",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,nathost,dockq"
+ },
+ {
+  "id": "y1h",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,mid,holdx"
+ },
+ {
+  "id": "y2h",
+  "mode": "host",
+  "inst": "new",
+  "one": 1,
+  "dv": "basic,stopt"
+ },
+ {
+  "id": "y3h",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,v6,nathost,dockq"
  }
 ]
