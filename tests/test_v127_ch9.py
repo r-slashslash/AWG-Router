@@ -206,13 +206,13 @@ class FirstStepsTest(unittest.TestCase):
             self.assertIn("install.sh", text)
 
     def test_links_inside_the_file(self):
-        """Ссылки на разделы: якорь GitHub — заголовок строчными, без знаков препинания, пробелы — дефисами (полупробел в нём
-        пропадает)."""
+        """Ссылки на разделы: якорь GitHub — заголовок строчными, без знаков препинания, пробелы — дефисами. Полупробел (U+200C) в
+        нём остаётся: сверено со страницей на GitHub 2026-12-26 — без него ссылки персидского README не вели никуда."""
         for name in self.FILES.values():
             text = re.sub(r"(?s)```.*?```", "", read(name))
             anchors = set()
             for h in re.findall(r"(?m)^#{1,6} (.+)$", text):
-                h = re.sub(r"[^\w\- ]", "", re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", h).strip().lower())
+                h = re.sub(r"[^\w\- \u200c]", "", re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", h).strip().lower())
                 anchors.add(h.replace(" ", "-"))
             for link in re.findall(r"\]\(#([^)]+)\)", text):
                 self.assertIn(link, anchors, name)

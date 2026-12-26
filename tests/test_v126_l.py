@@ -945,7 +945,7 @@ class RollbackCheckTest(unittest.TestCase):
         for name, phrase in (("README.md", "checked against the `.sha256` next to it"),
                              ("README.ru.md", "сверяется с `.sha256` рядом с ним"),
                              ("README.zh.md", "按其旁边的 `.sha256` 检查"),
-                             ("README.fa.md", "با <bdi>`.sha256`</bdi> کنار آن بررسی می‌شود")):
+                             ("README.fa.md", 'با <span dir="ltr">`.sha256`</span> کنار آن بررسی می‌شود')):
             with open(os.path.join(ROOT, name), encoding="utf-8") as f:
                 text = f.read()
             self.assertIn(phrase, text, name)

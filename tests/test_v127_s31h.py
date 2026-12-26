@@ -336,7 +336,12 @@ class RoundTest(unittest.TestCase):
     def test_no_hev(self):
         for p in (("Dockerfile",), ("app", "socks.py"), ("tools", "upstream.py"), ("README.md",), ("README.ru.md",), ("README.zh.md",),
                   ("README.fa.md",), ("docs", "ARCHITECTURE.md"), (".github", "workflows", "upstream.yml")):
-            self.assertNotRegex(self.read(*p), r"(?i)(?<![a-z])hev(?![a-z])", p)
+            text = self.read(*p)
+            if p[0].startswith("README"):
+                # одно место — программы самих клиентов у прокси SOCKS5: какой режим UDP в них выбрать (этап 5.2)
+                self.assertEqual(text.count("`hev-socks5-tunnel`"), 1, p)
+                text = text.replace("`hev-socks5-tunnel`", "")
+            self.assertNotRegex(text, r"(?i)(?<![a-z])hev(?![a-z])", p)
 
     def test_the_round_goes_through_an_exit(self):
         up = self.read("tests", "e2e", "upgrade.sh")
