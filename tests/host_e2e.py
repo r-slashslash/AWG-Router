@@ -819,13 +819,14 @@ def ready_rules_host(eng, st, passes, wip, aip, inet):
     sh("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=site.test", "-keyout", pem, "-out", pem + ".crt")
     with open(pem, "a") as f:
         f.write(open(pem + ".crt").read())
-    tls = subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable, "-c", TLS_SRV, S_DIRECT, pem])
+    tls = subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable, "-c", TLS_SRV, "0.0.0.0", pem])
     who = (("WireGuard", WC_NS, wip), ("AmneziaWG", AC_NS, aip))
 
     def web(ns, name) -> tuple[str, str]:
-        """Сайт name по 80 и по 443: каким сервером видит клиента (адрес), не открылся — «нет»."""
-        a = probe(ns, "tcp", S_DIRECT, "80", name)
-        b = nx(ns, "curl", "-sk", "--max-time", "8", "--resolve", f"{name}:443:{S_DIRECT}", f"https://{name}/", check=False).stdout.strip()
+        """Сайт name по 80 и по 443: с какого адреса видит клиента, не открылся — «нет». Сайты .ru — на адресе страны, прочие — нет."""
+        at = S_DIRECT if name.endswith(".ru") else S_EXIT
+        a = probe(ns, "tcp", at, "80", name)
+        b = nx(ns, "curl", "-sk", "--max-time", "8", "--resolve", f"{name}:443:{at}", f"https://{name}/", check=False).stdout.strip()
         return tuple(x.rsplit(" ", 1)[-1] if x.startswith(("SITE", "PANEL")) else "нет" for x in (a, b))
 
     def wait_web(ns, name, want, secs=30):
@@ -872,7 +873,7 @@ def ready_rules_host(eng, st, passes, wip, aip, inet):
             check(f"5.1: {w}: имя .ru разбирает DNS страны (у обычного такого имени нет)", got == [f"DNS rcode=0 {S_DIRECT}"], got)
         note(f"имя 2ip.ru клиенту: {probe(WC_NS, 'dns', '9.9.9.9', '2ip.ru')}")
         # список обновился по сроку: в файле рядом — новый сайт, в самом — не стало checkip.test
-        lid = next(x["id"] for x in s1["lists"] if x["kind"] == "domains" and x["id"] not in had and x["count"] == 3)
+        lid = next(x["id"] for x in s1["lists"] if x["name"] == "IP checkers")
         files.update({"category-ip-geo-detect": "2ip.ru @ru\ninclude:ipip\n", "ipip": "ipip.test @cn\nnew.test\n"})
         old = lambda s: next(x for x in s["lists"] if x["id"] == lid).update(updated=time.time() - 90000, checked=0)  # noqa: E731
         st.mutate(old)
