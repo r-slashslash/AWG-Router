@@ -49,7 +49,7 @@ class MarksTest(unittest.TestCase):
 
     def test_what_only_looks_like_a_mark(self):
         """Слово с «@…» — не зона: «пишите @kanal» увело бы по правилу весь «.пишите»; адрес почты — не сайт с пометкой."""
-        for line in ("пишите @kanal", "news @channel", "user @example.com", "a.com @cn, b.com", "@cn", "a.com @", "regexp:^a @cn"):
+        for line in ("пишите @kanal", "news @channel", "user @example.com", "site.com @example.com", "a.com @cn, b.com", "@cn", "a.com @", "regexp:^a @cn"):
             self.assertEqual(domains.parse(line), [], line)
             self.assertEqual(domains.unread(line)[0], 1, line)
 

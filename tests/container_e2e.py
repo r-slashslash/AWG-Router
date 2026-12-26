@@ -2052,10 +2052,69 @@ def by_proto_router(results, eng, passes, in_ns, wleaks, wreset) -> None:
     n, wn, pn = counts(), wleaks(), past()
     results.append(("3.1: вернули — оба «Напрямую»; за всё время мимо маршрутизатора — 0",
                     got == ("ok", "ok") and n[0] == 0 and wn == 0 and pn == 0, (got, n, wn, pn)))
+    ready_rules_router(results, eng, passes)
     site2.kill()
     sh("nft", "delete", "table", "inet", "e2e_31", check=False)
     sh("ip", "route", "del", f"{SITE2_IP}/32", check=False)
     sh("ip", "netns", "exec", SITE_NS, "ip", "addr", "del", f"{SITE2_IP}/32", "dev", "lo", check=False)
+
+
+HOST_GET = r"""
+import socket, sys
+try:
+    s = socket.create_connection((sys.argv[1], 80), timeout=5)
+    s.sendall(f"GET / HTTP/1.1\r\nHost: {sys.argv[2]}\r\n\r\n".encode())
+    print(s.recv(200).decode() or "EMPTY")
+except OSError as e:
+    print("FAIL", type(e).__name__)
+"""
+
+
+def ready_rules_router(results, eng, passes) -> None:
+    """«Готовые правила» (этап 5.1, часть 2) в маршрутизаторе: их делает настоящий обработчик панели. «По умолчанию» — «Блокировать» (выхода
+    в этом стенде нет): сайт .ru открывается по правилу страны, 2ip.ru — нет, хотя он тоже .ru, остальные — по «По умолчанию».
+    Каскад с выходом — в режиме хоста (host_e2e.ready_rules_host)."""
+    from unittest import mock
+    from app import lists, protos
+    from app.api import routing
+    was = eng.store.snapshot()
+    had = {x["id"] for x in was["lists"]}
+    files = {"category-ip-geo-detect": "2ip.ru @ru\ninclude:ipip\n", "ipip": "ipip.test @cn\n"}
+    req = lambda **b: type("R", (), {"json": lambda self, *a: b})()  # noqa: E731
+
+    def see(name, want, secs=30) -> list[str]:
+        end = time.time() + secs
+        while True:
+            got = [sh("nsenter", f"--net=/var/run/netns/{ns}", "--", sys.executable, "-c", HOST_GET, SITE2_IP, name, check=False, timeout=20).stdout.strip()
+                   for ns in (CLI_NS, WCLI_NS)]
+            if all(g.startswith("SITE2") == want for g in got) or time.time() > end:
+                return got
+            time.sleep(1)
+    try:
+        eng.store.mutate(lambda s: (s["routing"].update(default="direct", rules=[]), protos.set_route(s, "wg", "direct")))
+        passes(2)
+        got = see("2ip.ru", True)
+        results.append(("5.1: без правил 2ip.ru открывается (тест видит дорогу)", all(g.startswith("SITE2") for g in got), got))
+        eng.store.mutate(lambda s: (s["routing"].update(default="block"), protos.set_route(s, "wg", "block")))
+        with mock.patch.object(lists, "_fetch", side_effect=lambda url, *a, **kw: files[url.rsplit("/", 1)[-1]] if "domain-list" in url else "192.0.2.0/24\n"), \
+                mock.patch.multiple(routing, engine=eng, store=eng.store):
+            said = [routing.country_preset(req(cc=c, name="IP checkers", confirm=False)) for c in ("ru", "ip")]
+            end = time.time() + 30
+            while time.time() < end and not all(x.get("count") for x in eng.store.snapshot()["lists"] if x["id"] not in had):
+                time.sleep(0.3)
+        passes(4)
+        got = {n: see(n, w) for n, w in (("shop.ru", True), ("2ip.ru", False), ("ipip.test", False), ("other.test", False))}
+        results.append(("5.1: «Готовые правила» в маршрутизаторе: сайт .ru открывается, 2ip.ru и остальные — нет",
+                        [all(g.startswith("SITE2") for g in v) for v in got.values()] == [True, False, False, False]
+                        and not any(g.startswith("SITE2") for n, v in got.items() if n != "shop.ru" for g in v), (got, said)))
+        eng.store.mutate(lambda s: (s["routing"].update(default="direct"), protos.set_route(s, "wg", "direct")))
+        passes(2)
+        got = {n: see(n, w) for n, w in (("other.test", True), ("2ip.ru", False), ("ipip.test", False))}
+        results.append(("5.1: «По умолчанию» — «Напрямую»: сайты проверки IP не открываются, остальные — да",
+                        [[g.startswith("SITE2") for g in v] for v in got.values()] == [[True, True], [False, False], [False, False]], got))
+    finally:
+        eng.store.mutate(lambda s: s.update(routing=was["routing"], lists=was["lists"], settings=was["settings"]))
+        passes(3)
 
 
 def ask(ns, server=SITE_IP, name="plain.test") -> str:

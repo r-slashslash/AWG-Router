@@ -1,0 +1,21 @@
+name: audit 51c load
+on:
+  push:
+    branches: [audit-tmp-51c]
+    paths: ["audit/s51c/run.txt"]
+permissions:
+  contents: read
+jobs:
+  load:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq nftables >/dev/null
+          python3 -m pip install -q --target "$RUNNER_TEMP/py" pyroute2==0.9.7
+          nproc; uname -r
+          echo "=== все ядра"; sudo env PYTHONPATH="$RUNNER_TEMP/py:." python3 audit/s51c/load.py
+          # одно ядро на всё: и сайт, и клиент, и сервер — хуже, чем у людей
+          for c in 1 2 3; do echo 0 | sudo tee /sys/devices/system/cpu/cpu$c/online >/dev/null || true; done; nproc
+          echo "=== одно ядро"; sudo env PYTHONPATH="$RUNNER_TEMP/py:." python3 audit/s51c/load.py
