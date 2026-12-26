@@ -134,6 +134,8 @@ def stop_once(what, on_stop, before=None, grace=None):
     iv = {e[3] for e in seen.of({d.tag for d in VPN(T.iv)}, t1)}
     bo = {e[3] for e in seen.of({d.tag for d in T.bo}, t1)}
     v = past_all(t) if on_stop == "keep" else []
+    if before:                  # правило «свой список → E2» разрешает и клиенту с «Блокировать»: имена он тогда спрашивает (решение #65)
+        v = [e for e in v if not (e[2] == "d" and e[1].startswith("bo"))]
     # «блокировать»: свой выход и «Блокировать» — никуда; «вернуть напрямую» — все идут
     good = (iv <= {"E1"} and not v) if on_stop == "keep" else iv == {"D"}
     res(good and code != "137", f"{what} ({on_stop})", f"stopped in {took:.1f}s, exit code {code}{' — KILLED' if code == '137' else ''}; Ivan → {iv or 'nowhere'}, Block → {bo or 'nowhere'}; {span(v)}")
@@ -156,7 +158,7 @@ def stopt():
         """Большой набор правил грузится, и тут остановка."""
         rnd = random.Random(7)
         src = "\n".join(f"{rnd.randint(11, 180)}.{rnd.randint(0, 255)}.{rnd.randint(0, 255)}.0/24" for _ in range(90000))
-        if not big:
+        if True:                # правило ушло — ушёл и его список: каждый раз новый
             big["l"] = api("POST", "lists", {"kind": "manual", "source": src, "name": "dv-big"})["id"]
         api("PUT", "routing", {"default": "direct", "rules": [{"lists": [big["l"]], "outbound": T.up2, "enabled": True}]})
         time.sleep(0.6)

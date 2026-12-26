@@ -99,6 +99,21 @@ jobs:
           sudo tail -n 30 /root/dv/site.err 2>/dev/null
           for c in awg-router awg-router-net amnezia-awg2 awg-router-wg awg-router-socks; do echo "== $c"; sudo docker inspect -f "{{.State.Status}} {{.RestartCount}}" $c || true; done
 
+  nfts:     # часть 1б: файл «до панели» режима хоста — на nft старых и новых систем (слово «nfts:yes»)
+    needs: images
+    if: contains(github.event.head_commit.message, 'nfts:yes')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    name: nfts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - run: |
+          python3 audit/s32f/nftgen.py "$PWD" /tmp/nf 60
+          sudo bash audit/s32f/nfts.sh /tmp/nf "${{ needs.images.outputs.panel }}"
+
   owrt:     # часть 4: сервер панели сам звонит настоящему роутеру OpenWrt в QEMU (слово «ow:yes»)
     needs: images
     if: contains(github.event.head_commit.message, 'ow:yes')
