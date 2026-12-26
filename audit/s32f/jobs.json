@@ -213,5 +213,41 @@
   "mode": "host",
   "inst": "new",
   "dv": "basic,v6,nathost,dockq"
+ },
+ {
+  "id": "y6c",
+  "mode": "container",
+  "inst": "upd",
+  "os": "ubuntu-22.04",
+  "docker": "20.10",
+  "dv": "basic,restarts,cold,mid,routerx,guardx"
+ },
+ {
+  "id": "y7c",
+  "mode": "container",
+  "inst": "new",
+  "veth": 1,
+  "dv": "basic,restarts,cold,mid,routerx,guardx,holdx"
+ },
+ {
+  "id": "y8c",
+  "mode": "container",
+  "inst": "new",
+  "docker": "29.",
+  "dv": "basic,applike,routerx"
+ },
+ {
+  "id": "y6h",
+  "mode": "host",
+  "inst": "upd",
+  "os": "ubuntu-22.04",
+  "docker": "20.10",
+  "dv": "basic,restarts,cold,holdboth,mid,nathost"
+ },
+ {
+  "id": "y7h",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,holdboth"
  }
 ]

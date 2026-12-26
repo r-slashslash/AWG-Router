@@ -65,6 +65,12 @@ def docker_rules_back():
         accept("dsh"), accept("deh")
 
 
+def link_():
+    """(вид связи, первый адрес подсети) — отметка панели."""
+    m = json.load(open(f"{DIR}/data/link.json"))
+    return m["kind"], ipaddress.ip_network(m["subnet"]).network_address
+
+
 def pid_of(c):
     return int(sh("docker", "inspect", "-f", "{{.State.Pid}}", c, check=False).stdout.strip() or 0)
 
@@ -342,12 +348,16 @@ def routerx():
         sh("docker", "restart", "-t", "1", RT, timeout=60)
         time.sleep(45)
         sh("docker", "restart", "-t", "1", RT, timeout=60)
+    kind, base = link_()
+    note(f"the link is {kind}")
     for what, act, lim in (("the router stopped by hand", lambda: sh("docker", "stop", "-t", "1", RT), 40), ("the router removed", lambda: sh("docker", "rm", "-f", RT), 60),
                            ("the router removed with its volume", lambda: (sh("docker", "rm", "-f", RT), sh("docker", "volume", "rm", "awgr-router", check=False)), 60),
                            ("the router taken out of the link", lambda: sh("docker", "network", "disconnect", "-f", "awgr-link", RT), 40),
                            ("the AmneziaWG input taken out of the link", lambda: sh("docker", "network", "disconnect", "-f", "awgr-link", IN_AWG), 40),
                            ("the router taken out of its bridge", lambda: sh("docker", "network", "disconnect", "-f", "bridge", RT), 60),
                            ("the router restarted ten times in a row", quick, 60), ("the router and every input restarted at once", both, 60), ("the router restarted, and again 45 s later", again45, 60)):
+        if kind == "veth" and "taken out of the link" in what:
+            continue
         t0 = time.time()
         act()
         t1 = time.time()
@@ -363,8 +373,8 @@ def routerx():
             sh("docker", "rm", "-f", RT, check=False)
             settle(T.iv, E1, 90), settle(T.pe, D, 40)
     # чужой контейнер занял адрес входа AmneziaWG в связи: что с выходами остальных
-    lay = json.loads(sh("docker", "network", "inspect", "awgr-link").stdout)[0]["IPAM"]["Config"][0]["Subnet"]
-    base = ipaddress.ip_network(lay).network_address
+    if kind == "veth":
+        return kicks(False)
     t0 = time.time()
     sh("docker", "network", "disconnect", "-f", "awgr-link", IN_AWG)
     sh("docker", "run", "-d", "--name", "ya-thief", "--network", "awgr-link", "--ip", str(base + 3), "--entrypoint", "sleep", img, "600", check=False)
@@ -424,7 +434,8 @@ def guardx():
                   (f"{who_}: rp_filter strict", c, [["sysctl", "-qw", "net.ipv4.conf.all.rp_filter=1"], ["sysctl", "-qw", f"net.ipv4.conf.{ifn}.rp_filter=1"]])]
     parts += [("the router: the ready address", RT, "ready"), ("the router: a client's route", RT, "route"), ("the router: awgr6", RT, [["nft", "delete", "table", "ip6", "awgr6"]]),
               ("the router: ip_forward off", RT, [["sysctl", "-qw", "net.ipv4.ip_forward=0"]]), ("the host: awgr_out", None, [["nft", "delete", "table", "inet", "awgr_out"]])]
-    lay = ipaddress.ip_network(json.loads(sh("docker", "network", "inspect", "awgr-link").stdout)[0]["IPAM"]["Config"][0]["Subnet"]).network_address
+    kind, lay = link_()
+    note(f"the link is {kind}")
     for what, c, cmds in parts:
         settle(T.iv, E1, 60)
         time.sleep(1)
@@ -580,6 +591,39 @@ def holdx():
             sh("docker", "start", "awg-router")
             ok = settle(T.iv, E1, 120)
             res(ok is not None, f"{name} — {how}: the panel comes and puts it right", f"{ok}s; the file is back {os.path.exists(f) and os.path.getsize(f) > 200}")
+    kicks(False)
+
+
+def holdboth():
+    """Режим хоста: негодны оба файла «до панели» (nft системы не принял, нет nft) — AmneziaWG и WireGuard запускаются без панели. И с выключенным WireGuard."""
+    if CONT:
+        return note("host mode only")
+    fs = ["/etc/amnezia/amneziawg/awgr-hold-awg0.nft", f"{DIR}/awg-server/wg/awgr-hold-awgw0.nft"]
+    kicks()
+    nft = sh("sh", "-c", "command -v nft").stdout.strip()
+    for how in ("a word nft doesn't know in both files", "the nft program is gone from the system"):
+        settle(T.iv, E1, 90)
+        sh("docker", "stop", "-t", "15", "awg-router", timeout=60)
+        texts = [open(f, encoding="utf-8").read() for f in fs]
+        sh("systemctl", "stop", "awg-quick@awg0", "awg-router-wg", timeout=120)
+        for x in ("ip awgr", "ip6 awgr6", "inet awgr_out"):
+            sh("nft", "delete", "table", *x.split(), check=False)
+        if "word" in how:
+            for f, x in zip(fs, texts):
+                open(f, "w", encoding="utf-8").write(x.replace("policy accept;", "policy accept; newword;", 1))
+        else:
+            os.rename(nft, nft + ".ya")
+        t0 = time.time()
+        sh("systemctl", "start", "awg-quick@awg0", "awg-router-wg", timeout=120, check=False)
+        time.sleep(12)
+        v = past_all(t0)
+        up = {c: sh("systemctl", "is-active", u, check=False).stdout.strip() for c, u in (("awg", "awg-quick@awg0"), ("wg", "awg-router-wg"))}
+        if os.path.exists(nft + ".ya"):
+            os.rename(nft + ".ya", nft)
+        res(not v, f"{how}, the servers start without the panel (as after a reboot): nothing past", f"{span(v)}; services {up}")
+        sh("docker", "start", "awg-router")
+        ok = settle(T.iv, E1, 120)
+        res(ok is not None, f"{how}: the panel comes and puts it right", f"{ok}s; {head()}")
     kicks(False)
 
 

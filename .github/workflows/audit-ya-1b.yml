@@ -81,6 +81,13 @@ jobs:
           echo "want $V"
           sudo apt-get install -y -qq --allow-downgrades docker-ce="$V" docker-ce-cli="$V"
           sudo systemctl restart docker
+      - name: No macvlan, as on OpenVZ and some LXC
+        if: matrix.j.veth == 1
+        run: |
+          echo "install macvlan /bin/false" | sudo tee /etc/modprobe.d/ya-nomacvlan.conf
+          sudo rmmod macvlan 2>/dev/null || true
+          sudo modprobe br_netfilter
+          sudo ip link add ya0 type dummy; ! sudo ip link add link ya0 name ya1 type macvlan; sudo ip link del ya0
       - name: Machine
         run: docker version --format 'docker {{.Server.Version}}'; uname -r; nproc; python3 -V
       - name: Install
