@@ -81,7 +81,9 @@ class IncludeTest(unittest.TestCase):
 
     def fetch(self, url, timeout=30, lines=True, limit=None):
         self.asked.append(url)
-        got = self.files.get(url.removeprefix(BASE), urllib.error.HTTPError(url, 404, "Not Found", {}, None))
+        if (name := url.removeprefix(BASE)) not in self.files:
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+        got = self.files[name]
         if isinstance(got, Exception):
             raise got
         return got
@@ -117,6 +119,24 @@ class IncludeTest(unittest.TestCase):
         self.files = {"top": "a.com\ninclude:../secret\ninclude:/etc/x\ninclude:https://b.example/x\ninclude:\ninclude:a b\ninclude:%2e%2e"}
         self.assertEqual(self.get(), (["a.com"], []))
         self.assertEqual(self.asked, [BASE + "top"])
+
+    def test_answers_with_an_error_are_closed(self):
+        """Ответ с ошибкой держит соединение: на список из сотен ссылок — сотни открытых."""
+        left = []
+
+        class Err(urllib.error.HTTPError):
+            def close(self):
+                left.remove(self)
+                super().close()
+
+        def fetch(url, **kw):
+            if url.endswith("top"):
+                return "include:one\ninclude:two\na.com"
+            left.append(e := Err(url, 404 if url.endswith("one") else 503, "x", {}, None))
+            raise e
+        with mock.patch.object(lists, "_fetch", side_effect=fetch), mock.patch.object(lists.time, "sleep"):
+            self.assertEqual(self.get()[0], ["a.com"])
+        self.assertEqual(left, [])
 
     def test_same_query(self):
         """Ссылка «…/top?raw=true» — и файл рядом с тем же хвостом."""
@@ -175,6 +195,7 @@ class IncludeTest(unittest.TestCase):
     def test_busy_site(self):
         """Стенд этапа 5.1: на три файла подряд GitHub ответил «503», через секунды — уже отдал. Повтор — только занятому сайту."""
         busy = urllib.error.HTTPError("u", 503, "Backend.max_conn reached", {}, None)
+        self.addCleanup(busy.close)
         self.files = {"top": "include:one\na.com", "one": "b.com"}
         for left, exc, want, n in ((2, busy, (["a.com", "b.com"], []), 3), (3, busy, (["a.com"], ["raw.example: one: HTTP Error 503: Backend.max_conn reached"]), 3),
                                    (1, RuntimeError("timed out; via exit: HTTP 502"), (["a.com", "b.com"], []), 2),

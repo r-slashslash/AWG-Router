@@ -262,6 +262,12 @@ def _http(e: Exception) -> int | None:
     return int(m[-1]) if m else None
 
 
+def _shut(e: Exception) -> None:
+    """Ответ с ошибкой держит соединение открытым, пока его не закроют."""
+    if isinstance(e, urllib.error.HTTPError):
+        e.close()
+
+
 def _fetch_site(url: str, end: float) -> str:
     """Файл списка доменов; сайт занят (429, 5xx) — ещё раз, если до end есть время."""
     for pause in (*RETRY, None):
@@ -272,6 +278,7 @@ def _fetch_site(url: str, end: float) -> str:
         except Exception as e:  # noqa: BLE001
             if pause is None or _http(e) not in (429, 500, 502, 503, 504) or time.monotonic() + pause > end:
                 raise
+            _shut(e)
         time.sleep(pause)
     raise AssertionError
 
@@ -300,6 +307,7 @@ def _site_file(url: str) -> tuple[list[str], list[str]]:
             size += len(text)
             return text
         except Exception as e:  # noqa: BLE001
+            _shut(e)
             return e
     todo = [(url, frozenset(), frozenset())]
     with ThreadPoolExecutor(INCLUDE_POOL) as pool:

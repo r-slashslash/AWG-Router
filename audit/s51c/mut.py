@@ -41,6 +41,8 @@ M = [  # (имя, файл, что, на что, тесты)
     ("выход не дошёл — напрямую не пробовать", L, "            _alt_sites.pop(site, None)\n", "            pass\n", P),
     ("404 через выход забывает дорогу", L, "if _http(e2) is None:", "if True:", P),
     ("выхода нет, а дорога помнится", L, "if not alt or time.monotonic() >= until:", "if time.monotonic() >= until:", P),
+    ("ответ с ошибкой не закрыт", L, "            _shut(e)\n            return e", "            return e", P),
+    ("занятый ответ не закрыт", L, "                raise\n            _shut(e)\n", "                raise\n", P),
     ("по одному", L, "ThreadPoolExecutor(INCLUDE_POOL)", "ThreadPoolExecutor(1)", P),
     ("страна — в начало", R, "len(rules) if last else 0", "0", P),
     ("IP — в конец", R, "len(rules) if last else 0", "len(rules)", P),
