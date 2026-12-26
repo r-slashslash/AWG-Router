@@ -159,15 +159,11 @@ def build(api: Api, rules: bool = True) -> dict:
         {"lists": [own], "outbound": "up:" + us, "comment": "USA proxy"},
         {"lists": [office], "outbound": "direct", "comment": "Office"}] if rules else []})
     if rules:
-        # правила России — так, как их делают в окне правила (кнопок «Применить для …» с 1.27.0 нет): список страны
-        # (синтетический, run_panel) и список её доменов со своим DNS, оба «Напрямую», перед «Office»; «DNS на сервере»
-        ru = api("POST", "lists", {"kind": "country", "source": "ru"})["id"]
-        dom = api("POST", "lists", {"kind": "domains", "source": ".ru\n.su\n.рф", "name": ".ru .su .рф"})["id"]
+        # правила России — «Готовыми правилами» (список страны — синтетический, run_panel; «DNS на сервере» включается с ними); встают в конец —
+        # на снимке «Office» после них
+        api("POST", "country-preset", {"cc": "ru"})
         r = api("GET", "state")["routing"]
-        api("PUT", "routing", {**r, "rules": [
-            r["rules"][0], {"lists": [dom], "outbound": "direct", "dns": ["77.88.8.8", "77.88.8.1"]},
-            {"lists": [ru], "outbound": "direct"}, r["rules"][1]]})
-        api("PUT", "server", {"panel_dns": True})
+        api("PUT", "routing", {**r, "rules": [r["rules"][0], *r["rules"][2:], r["rules"][1]]})
     api("PUT", f"clients/{q('Dad')}", {"outbound": "up:" + de})
     api("PUT", f"clients/{q('Office router')}", {"outbound": "direct", "note": "office"})
     api("PUT", f"clients/{q('Living room TV')}", {"outbound": "up:" + de, "rules_mode": "custom",
