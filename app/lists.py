@@ -10,9 +10,9 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from urllib.parse import quote, urljoin
+from urllib.parse import quote, urlsplit, urlunsplit
 
-from . import config, countries, domains, srcnet
+from . import config, domains, srcnet
 from .i18n import Msg
 
 COUNTRY_SOURCES = [
@@ -225,12 +225,12 @@ def fetch_domains(lst: dict) -> tuple[list[str], list[str]]:
     lost = 0
     for url in urls:
         try:
-            got, bad = _site_file(url)
+            got, missed = _site_file(url)
             if not got:
                 # пустой ответ 200 — тоже сбой: иначе домены этой ссылки молча пропадали до следующего обновления
                 raise RuntimeError("empty")
             found += got
-            errors += bad
+            errors += missed
         except TooLarge:
             # больше MAX_DOMAINS имён наверняка — отказ сразу, без разбора: десятки мегабайт текста на сервере с 1–2 ГБ
             # убивали панель, и после перезапуска — снова, по кругу (Л10.08)
@@ -248,23 +248,31 @@ def fetch_domains(lst: dict) -> tuple[list[str], list[str]]:
     return names, errors
 
 
-INCLUDE_MAX = 400           # файлов, на которые список ссылается: у самых больших списков v2fly — до 360
+INCLUDE_MAX = 400           # файлов, на которые список ссылается: у самых больших списков v2fly — до 362
+
+
+def _beside(url: str, name: str) -> str:
+    """Ссылка на файл name рядом с файлом url: та же папка того же сайта («?raw=true» — как у него)."""
+    u = urlsplit(url)
+    return urlunsplit((u.scheme, u.netloc, u.path.rsplit("/", 1)[0] + "/" + quote(name, safe="!"), u.query, ""))
 
 
 def _site_file(url: str) -> tuple[list[str], list[str]]:
     """Список доменов по ссылке вместе с файлами рядом, на которые он ссылается («include:ipip»; так устроены списки v2fly): до 1.27.0
     такие строки пропадали, и сайты этих файлов молча шли не по правилу. → (домены, что из файлов рядом не скачалось)."""
-    out, errors, seen, texts = [], [], set(), {}
-    queue = [(url, frozenset(), frozenset())]
+    out, errors, seen, texts, size = [], [], set(), {}, 0
+    queue, end = [(url, frozenset(), frozenset())], time.monotonic() + FETCH_DEADLINE
     while queue:
         u, need, no = job = queue.pop(0)
         if job in seen:
             continue
         seen.add(job)
         if u not in texts:
-            if len(texts) > INCLUDE_MAX:
-                raise RuntimeError(f"more than {INCLUDE_MAX} included files")
             try:
+                if len(texts) > INCLUDE_MAX:
+                    raise RuntimeError(f"more than {INCLUDE_MAX} files")
+                if time.monotonic() > end:
+                    raise RuntimeError(f"too slow: {len(texts)} files in {FETCH_DEADLINE} s")
                 texts[u] = _fetch(u, limit=DOMAINS_FETCH_MAX)
             except TooLarge:
                 raise
@@ -272,12 +280,17 @@ def _site_file(url: str) -> tuple[list[str], list[str]]:
                 if u == url:
                     raise
                 texts[u] = ""
-                errors.append(f"{u.rsplit('/', 1)[-1]}: {e}")
+                # такого файла рядом нет (копия одного файла, чужой формат) — как до 1.27.0, без него: ошибка держала бы список прежним
+                if getattr(e, "code", None) not in (404, 410) and not re.search(r"\bHTTP (404|410)\b", str(e)):      # второе — через выход
+                    errors.append(f"{u.split('/')[2]}: {u.split('?')[0].rsplit('/', 1)[-1]}: {e}")
+                    if len(texts) > INCLUDE_MAX or time.monotonic() > end:
+                        break
+            size += len(texts[u])
+            if size > DOMAINS_FETCH_MAX:
+                raise TooLarge(f"larger than {DOMAINS_FETCH_MAX // 2**20} MB")
         out += domains.parse(texts[u], need, no)
         # отбор складывается: «include:a @cn» — и для файлов, на которые ссылается сам a
-        queue += [(urljoin(u, quote(name, safe="!")), need | a, no | b) for name, a, b in domains.includes(texts[u])]
-    if countries.is_ipcheck(url):
-        out = [d for d in out if not domains.matches(d, countries.IPCHECK_SKIP)]
+        queue += [(_beside(u, name), need | a, no | b) for name, a, b in domains.includes(texts[u])]
     return out, errors
 
 
