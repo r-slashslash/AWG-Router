@@ -249,5 +249,17 @@
   "mode": "host",
   "inst": "new",
   "dv": "basic,holdboth"
+ },
+ {
+  "id": "y9c",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,midf"
+ },
+ {
+  "id": "y9h",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,midf"
  }
 ]

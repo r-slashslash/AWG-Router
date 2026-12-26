@@ -115,6 +115,45 @@ def mid():
     kicks(False)
 
 
+def midf():
+    """То же наверняка: панель замерла (не дали процессора) посреди прохода, вход за это время перезапустился, проход идёт дальше со старым процессом."""
+    n = int(os.environ.get("N", "8")) * 3
+    acts = [("the AmneziaWG input", IN_AWG), ("the WireGuard input", IN_WG), ("the SOCKS5 input", "awg-router-socks")] if CONT else [("the SOCKS5 input", "awg-router-socks")]
+    kicks()
+    main_ = [p for p in helpers("-m app") if "python" in open(f"/proc/{p}/comm").read()]
+    a = Api()
+    a("GET", "state")
+    lens = []
+    for _ in range(5):                  # сколько идёт проход
+        b = a("GET", "state")["engine"]["last_reconcile"]
+        t = time.time()
+        a("POST", "reapply", {})
+        while a("GET", "state")["engine"]["last_reconcile"] == b and time.time() - t < 20:
+            time.sleep(0.03)
+        lens.append(round(time.time() - t, 2))
+        time.sleep(1)
+    note(f"a pass takes {lens} s; the panel's processes {main_}")
+    top = sorted(lens)[2]
+    for what, c in acts:
+        t0 = time.time()
+        for _ in range(n):
+            t = time.time()
+            threading.Thread(target=lambda: Api()("POST", "reapply", {}, quiet=True), daemon=True).start()
+            time.sleep(random.uniform(0.02, top + 0.05))
+            for p in main_:
+                os.kill(p, signal.SIGSTOP)
+            sh("docker", "restart", "-t", "1", c, timeout=60)
+            for p in main_:
+                os.kill(p, signal.SIGCONT)
+            settle(T.iv, E1, 40)
+            time.sleep(max(0.5, 8 - (time.time() - t)))
+        v, e = past_all(t0), evs_of(t0)
+        false = [x for x in e if x[2] in ("error", "warn")]
+        res(not v, f"the panel stood still in the middle of a pass while {what} restarted, ×{n}: nothing past", span(v))
+        res(not false, f"… {what}: no false alarm", f"{evc(t0)}; {[(x[1], x[3][:160]) for x in false[:3]]}; head {head()}")
+    kicks(False)
+
+
 # ------------------------------------------------------------------------------------------------ Г6: остановка за 10 с
 def many_exits(n=8):
     """Ещё n выходов, которые никогда не отвечают (туннель и программа у каждого — как у настоящих)."""
