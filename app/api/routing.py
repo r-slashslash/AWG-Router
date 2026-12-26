@@ -309,15 +309,15 @@ KEEP_ON_APPLY = ("id", "comment", "quota", "quota_action", "quota_hit", "quota_w
 
 
 def _country_rules(st: dict, cc: str, name: str, texts: dict[str, str]) -> list[str]:
-    """Три правила страны в общих (внутри Store.mutate). texts — тексты списков доменов. → новые списки (их скачать).
-    «Сайты проверки IP» — «Блокировать», первым: 2ip.ru — это и «.ru»; одни на все страны, стоят где стояли. Зоны и адреса страны —
-    «Напрямую», в конец: они широкие и точных правил человека перебивать не должны."""
+    """Готовые правила в общих (внутри Store.mutate): страны cc или («ip») сайтов проверки IP. texts — тексты списков доменов. → новые
+    списки (их скачать). Зоны и адреса страны — «Напрямую», в конец: они широкие и точных правил человека перебивать не должны. «Сайты
+    проверки IP» — «Блокировать», первым: 2ip.ru — это и «.ru»; стоят, где их поставил человек."""
     r, made = st["routing"], []
 
     def sites(lid):
         l = Store.lst(st, lid) or {}
         return domains.split_source(texts.get(lid, "")) if l.get("kind") == "domains" else None
-    want = countries.zones(cc)
+    want = countries.zones(cc) if cc != "ip" else []
 
     def is_check(lid):
         return bool((s := sites(lid)) and any(map(countries.is_ipcheck, s[0])))
@@ -359,29 +359,31 @@ def _country_rules(st: dict, cc: str, name: str, texts: dict[str, str]) -> list[
         else:
             rest.insert(len(rest) if end else 0, got)
         r["rules"] = rest
-    rule("block", is_check, is_check, lambda: new({"kind": "domains", "source": countries.IPCHECK_URL, "name": name}), {}, False)
-    rule("direct", has_zones, only_zones,
-         lambda: new({"kind": "domains", "source": countries.zones_text(cc), "name": " ".join(countries.PRESETS[cc]["zones"])}),
-         {"dns": list(countries.PRESETS[cc]["dns"])}, True)
-    rule("direct", lambda x: x == cc, lambda x: x == cc, lambda: new({"kind": "country", "source": cc}, cc), {}, True)
+    if cc == "ip":
+        rule("block", is_check, is_check, lambda: new({"kind": "domains", "source": countries.IPCHECK_URL, "name": name}), {}, False)
+    else:
+        p = countries.PRESETS[cc]
+        rule("direct", has_zones, only_zones, lambda: new({"kind": "domains", "source": countries.zones_text(cc),
+                                                           "name": " ".join(p["zones"])}), {"dns": list(p["dns"])}, True)
+        rule("direct", lambda x: x == cc, lambda x: x == cc, lambda: new({"kind": "country", "source": cc}, cc), {}, True)
     r["rules"] = checks.rules(st, r["rules"])
     return made
 
 
 @app.post("/api/country-preset")
 def country_preset(req):
-    """«Готовые правила» → «Применить для …»: {"cc", "name" — имя списка «Сайты проверки IP» на языке панели, "confirm"}. Повторное
+    """«Готовые правила»: {"cc": страна или «ip» — «Блокировать сайты проверки IP», "name" — имя списка «Сайты проверки IP» на языке панели, "confirm"}. Повторное
     нажатие копий не делает. Своему DNS страны нужен «DNS на сервере» — выключенный включается, и раньше правил: не вышло — не
     меняется ничего. confirm: false — серверы DNS молчат по DoH: сперва спросить, как на «Сервере» (_dns_enc_ask)."""
     body = req.json()
     cc = body.get("cc")
-    if not countries.preset(cc):
+    if cc != "ip" and not countries.preset(cc):
         bad("err.bad_value")
     name = checks.name(body.get("name") or "IP checkers")
     st0 = store.snapshot()
     texts = {l["id"]: store.list_text(l["id"]) for l in st0["lists"] if l["kind"] == "domains"}
     _country_rules(store.snapshot(), cc, name, texts)            # не поместятся — отказ до первой записи
-    dns_on = not st0["settings"].get("panel_dns")
+    dns_on = cc != "ip" and not st0["settings"].get("panel_dns")
     if dns_on:
         try:
             res = engine.srv.update_server({"panel_dns": True, **({"confirm": False} if body.get("confirm") is False else {})},

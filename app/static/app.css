@@ -458,7 +458,10 @@ select.rule-pos:hover, select.rule-pos:focus { color: var(--ink); border-color: 
 .add-row .btn { flex: none; white-space: nowrap; }
 /* «+ Добавить правило» — строкой под заголовком «Общих правил», с начала строки на всех языках */
 .rules-add { margin-bottom: 12px; }
-.ready { display: grid; gap: 8px; margin-bottom: 14px; }
+.ready { display: grid; gap: 8px; }
+.ready + .ready { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--rule); }
+.ready h3, .ready p { margin: 0; }
+.ready p { margin-bottom: 4px; }
 .soon-bar { margin: -2px 0 12px; }
 .btn[aria-pressed="true"] { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, var(--surface)); }
 @media (max-width: 560px) { .section-head > .add-row { flex-wrap: wrap; } }

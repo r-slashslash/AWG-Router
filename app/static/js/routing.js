@@ -418,27 +418,28 @@ function withRule(rules, i, r) {
 /* ------------------------------------------------ «Готовые правила» (этап 5.1, владелец 2026-12-26) */
 const COUNTRY_ORDER = { ru: ["ru", "cn", "ir"], zh: ["cn", "ru", "ir"], fa: ["ir", "ru", "cn"] };      // первой — страна языка панели
 const readyBtn = (cls = "") => `<button type="button" class="btn${cls}" data-ready>${esc(t("cp.title"))}</button>`;
-/** Окно «Применить для России / Китая / Ирана»: нажатие — правила сохранены (POST country-preset), окно закрыто */
+/** Окно «Готовые правила»: правила страны для каскада и отдельно — сайты проверки IP. Нажатие сохраняет правила (POST country-preset),
+    окно остаётся: оба дела независимы, а в «Обзоре» после первого кнопки уже нет */
 function readyRules() {
-  openModal2(t("cp.title"), `<div class="ready">${(COUNTRY_ORDER[LANG] || COUNTRY_ORDER.ru)
-    .map((cc) => `<button type="button" class="btn" data-cc="${cc}">${esc(t("cp.apply_" + cc))}</button>`).join("")}</div>
-    <p class="small muted" style="margin:0">${esc(t("cp.hint"))}</p>`,
-  `<button class="btn" data-close>${esc(t("btn.cancel"))}</button>`);
+  const btn = (cc, label) => `<button type="button" class="btn" data-cc="${cc}">${esc(label)}</button>`;
+  openModal2(t("cp.title"), `<div class="ready"><h3>${esc(t("cp.cascade"))}</h3><p class="small muted">${esc(t("cp.cascade_hint"))}</p>
+      ${(COUNTRY_ORDER[LANG] || COUNTRY_ORDER.ru).map((cc) => btn(cc, t("cp.apply_" + cc))).join("")}</div>
+    <div class="ready"><h3>${esc(t("cp.ip"))}</h3><p class="small muted">${esc(t("cp.ip_hint"))}</p>${btn("ip", t("cp.ip_block"))}</div>`,
+  `<button class="btn" data-close>${esc(t("btn.close"))}</button>`);
   const m = $("#modal2"), all = $$("[data-cc]", m);
   all.forEach((b) => b.onclick = async () => {
     const send = (confirm) => api("POST", "country-preset", { cc: b.dataset.cc, name: t("cp.ipcheck"), confirm });
     all.forEach((x) => { x.disabled = true; });
     try {
       let r = await send(false);
-      // «DNS на сервере» включается вместе с правилами, а его серверы по DoH молчат — тот же вопрос, что на «Сервере»
+      // «DNS на сервере» включается вместе с правилами страны, а его серверы по DoH молчат — тот же вопрос, что на «Сервере»
       if (r.confirm) r = await ask(addrConfirmText(r.confirm), { from: b, ok: t("btn.continue"), warn: true }) ? await send(true) : null;
       if (r) {
-        closeModal2();
+        if (!b.textContent.startsWith("✓")) b.textContent = "✓ " + b.textContent;
         toast(t("toast.rules_saved"));
         if (r.dns_on) toast(t("cp.dns_on"));
         reconnectToast(r);
         await refreshKeep();
-        return;
       }
     } catch (e) { toast(e.message, true); }
     all.forEach((x) => { x.disabled = false; });
@@ -602,8 +603,11 @@ bind.routing = () => {
   bindReady();
   $$("[data-gd]").forEach((sel) => sel.onchange = () => {
     const p = sel.dataset.gd, d = draft.rows[p], v = sel.value;
+    const was = defOf(p);
+    // включили балансировку — «Если все выходы недоступны» сначала «Блокировать», а не прежний выход, часто «Напрямую» (владелец
+    // 2026-12-26); сохранённая включённой — со своим
+    if (v !== "balance") d.default = v; else if (!d.balance.on) d.default = was.balance.on ? was.default : "block";
     d.balance.on = v === "balance";
-    if (v !== "balance") d.default = v;
     $("#g-bal-" + p).hidden = !d.balance.on;
     $("#g-bal-fb-" + p).value = d.default;
     upd();

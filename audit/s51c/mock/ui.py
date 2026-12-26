@@ -2,7 +2,7 @@ import json, os, sys, time
 sys.path.insert(0, "/home/claude/mock")
 from api import api as mkapi
 from playwright.sync_api import sync_playwright
-OUT = "/home/claude/mock/page2/shots"
+OUT = "/home/claude/mock/page3/shots"
 class UI:
     def __init__(s, pw, which, lang="ru", w=1280, theme="dark", h=None, scale=None):
         s.D = json.load(open(f"/home/claude/mock/{which}.json")); s.errs = []
