@@ -1,0 +1,277 @@
+# ВРЕМЕННЫЙ стенд проверки Я, часть 1а. Подключается в конце dv.py (exec) и видит всё его. Удалить с веткой audit-tmp-ya-1a.
+# Главное отличие: слушаем не только сайт, но и саму внешнюю карту сервера — сайт не видит пакетов, которые до него не дошли, а провайдер видит.
+import struct
+
+STREAM = r"""
+import socket, struct, sys, time, threading
+# сайт-поток: «секунд пакетов/с размер» → шлёт, не слушая никого (звонок, видео); сами размеры — без дробления (DF)
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind((sys.argv[1], 5777)); s.setsockopt(0, 10, 3)
+def go(a, secs, rate, size):
+    end, n = time.time() + secs, 0
+    while time.time() < end:
+        try: s.sendto(struct.pack("!I", n) + b"s" * (size - 4), a)
+        except OSError: pass
+        n += 1; time.sleep(1 / rate)
+seen = set()
+while True:
+    try: d, a = s.recvfrom(200)
+    except OSError: continue
+    if a in seen: continue
+    seen.add(a); x = [int(v) for v in d.split()]
+    threading.Thread(target=go, args=(a, *x), daemon=True).start()
+"""
+RECV = r"""
+import socket, sys, time
+ip, secs, rate, size = sys.argv[1], *map(int, sys.argv[2:5])
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect((ip, 5777)); s.settimeout(0.2)
+end, last, got = time.time() + secs, 0, 0
+while time.time() < end:
+    if time.time() - last > 0.2: s.send(b"%d %d %d" % (secs, rate, size)); last = time.time()
+    try: s.recv(3000); got += 1; print("%.3f" % time.time(), flush=True)
+    except OSError: pass
+"""
+ECHO = r"""
+import socket, sys, time
+# один сокет на весь прогон: «звонок»; печатает время и адрес, который увидел сайт
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect((sys.argv[1], 5353)); s.settimeout(0.5)
+end, i = time.time() + int(sys.argv[2]), 0
+while time.time() < end:
+    i += 1; s.send(b"%s|q|%d" % (sys.argv[3].encode(), i))
+    try: print("%.3f %s" % (time.time(), s.recv(100).decode()), flush=True)
+    except OSError: print("%.3f -" % time.time(), flush=True)
+    time.sleep(0.2)
+"""
+
+
+class Wire:
+    """Что сервер отдал наружу: пакеты IPv4, ушедшие с карты (PACKET_OUTGOING), — [(время, карта, протокол, откуда, куда, порты, длина, ICMP)]."""
+
+    def __init__(self, *devs):
+        self.got, self.on = [], True
+        for d in devs:
+            s = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(3))
+            s.bind((d, 3))
+            s.settimeout(0.3)
+            threading.Thread(target=self.run, args=(s, d), daemon=True).start()
+
+    def run(self, s, d):
+        while self.on:
+            try:
+                p, a = s.recvfrom(3000)
+            except OSError:
+                continue
+            if a[2] != 4 or a[1] != 0x0800 or len(p) < 28:
+                continue
+            src, dst, pr, h = socket.inet_ntoa(p[12:16]), socket.inet_ntoa(p[16:20]), p[9], (p[0] & 15) * 4
+            if not re.match(r"198\.51\.100\.|10\.97\.|192\.0\.2\.|172\.30\.99\.", src) and not re.match(r"198\.51\.100\.|10\.97\.|192\.0\.2\.|172\.30\.99\.", dst):
+                continue
+            x = f"{p[h]}/{p[h + 1]}" if pr == 1 else ":".join(map(str, struct.unpack("!HH", p[h:h + 4])))
+            self.got.append((time.time(), d, {1: "ICMP", 6: "TCP", 17: "UDP"}.get(pr, pr), src, dst, x, len(p)))
+
+    def of(self, t0, fn=lambda e: True):
+        return [e for e in list(self.got) if e[0] >= t0 and fn(e)]
+
+
+def wtally(evs):
+    c = collections.Counter((e[1], e[2], re.sub(r"^(?!198\.51|10\.|192\.0\.2|172\.30\.99).*", "SERVER", e[3]), re.sub(r"^(?!198\.51|10\.|192\.0\.2|172\.30\.99).*", "SERVER", e[4]), e[5] if e[2] == "ICMP" else "") for e in evs)
+    return "; ".join(f"{d}: {p} {s}→{t} {x} ×{n}" for (d, p, s, t, x), n in sorted(c.items(), key=lambda z: -z[1])[:8])
+
+
+def wan_dev():
+    return sh("ip", "-4", "route", "get", "1.1.1.1").stdout.split(" dev ")[1].split()[0]
+
+
+def in_ns(d, code, *a):
+    return subprocess.Popen(["ip", "netns", "exec", d.ns, sys.executable, "-I", "-c", code, *map(str, a)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+
+
+def mtus():
+    ns = ["docker", "exec", "awg-router-net"] if MODE == "container" else []
+    a = sh(*ns, "ip", "-br", "link", check=False).stdout
+    out = [ln.split()[0] for ln in a.splitlines()]
+    d = sh(*ns, "sh", "-c", "for i in /sys/class/net/*; do echo $(basename $i) $(cat $i/mtu); done", check=False).stdout
+    i = "" if MODE == "host" else sh("docker", "exec", "amnezia-awg2", "sh", "-c", "for i in /sys/class/net/*; do echo in:$(basename $i) $(cat $i/mtu); done", check=False).stdout
+    note("MTU: " + ", ".join(x for x in (d + i).splitlines() if re.match(r"(in:)?(awg|awlink)", x)) + f" ({len(out)} links)")
+
+
+def stray():
+    """Г1–Г3: что уходит с карты сервера мимо выхода — ответы сайта без записи соединения, ошибки ICMP самого ядра, пакеты выходного сервера."""
+    w0 = wan_dev()
+    spawn("ds", sys.executable, "-I", "-c", STREAM, SITE)
+    mtus()
+    w = Wire(w0, "dsh")
+    past = lambda e: e[1] == w0 or (e[2] == "ICMP" and e[4].startswith("198.51.100.") and not e[3].startswith("198.51.101."))  # noqa: E731
+    cl = f"clients/{q(T.ivan)}"
+    ph = T.iv[0]
+    # контроль прибора: клиент «Напрямую» шлёт в 192.0.2.1 — с карты сервера это уходит, и прибор обязан видеть
+    t0 = time.time()
+    nx(T.pe[0].ns, "ip", "route", "replace", "192.0.2.0/24", "dev", T.pe[0].dev)
+    in_ns(T.pe[0], "import socket; s=socket.socket(2,2); [s.sendto(b'x',('192.0.2.1',9)) for _ in range(5)]").wait()
+    time.sleep(1)
+    res(bool(w.of(t0, past)), "control: the listener sees a packet that leaves the server", wtally(w.of(t0, past)))
+    t0 = time.time()
+    time.sleep(6)
+    note(f"6 s of ordinary life of every device: past {len(w.of(t0, past))} {wtally(w.of(t0, past))}")
+    # а) сменили выход, сайт шлёт дальше
+    for what, fn, back in (("the exit changed E1 → E2 while the site keeps sending (a call, 100 packets a second)", lambda: api("PUT", cl, {"outbound": T.up2}), T.up1),
+                           ("the exit changed to Block while the site keeps sending", lambda: api("PUT", cl, {"outbound": "block"}), T.up1),
+                           ("the device switched off while the site keeps sending", lambda: api("PUT", f"users/{q(ph.key)}", {"enabled": False}), None)):
+        p = in_ns(ph, RECV, SITE, 14, 100, 1000)
+        r = in_ns(T.iv[1], RECV, SITE, 14, 100, 1000)
+        time.sleep(4)
+        t0 = time.time()
+        fn()
+        n = len(p.communicate(timeout=60)[0].split()), len(r.communicate(timeout=60)[0].split())
+        time.sleep(3)
+        v = w.of(t0, past)
+        ends = f", the last {round(v[-1][0] - t0, 1)}s after" if v else ""
+        res(not v, f"{what}: nothing of it leaves the server past the exits", f"received {n}; past {len(v)} ({sum(e[6] for e in v) // 1000} KB){ends}: {wtally(v)}")
+        if back:
+            api("PUT", cl, {"outbound": back})
+        else:
+            api("PUT", f"users/{q(ph.key)}", {"enabled": True})
+        settle(T.iv, E1, 60)
+    # б) загрузка TCP и смена выхода: сайт повторяет
+    p = subprocess.Popen(["ip", "netns", "exec", ph.ns, "curl", "-s", "-o", "/dev/null", "-m", "25", f"http://{SITE}/down"])
+    time.sleep(4)
+    t0 = time.time()
+    api("PUT", cl, {"outbound": T.up2})
+    time.sleep(20)
+    p.kill()
+    v = w.of(t0, past)
+    res(not v, "a download runs, the exit changed: nothing of the site's answers leaves the server past the exits", f"past {len(v)}: {wtally(v)}")
+    api("PUT", cl, {"outbound": T.up1})
+    settle(T.iv, E1, 60)
+    # в) ответ больше, чем туннель клиента: ошибка ICMP сайту
+    for d in T.iv[:2]:
+        for size in (1392, 1360):
+            t0 = time.time()
+            n = len(in_ns(d, RECV, SITE, 5, 20, size).communicate(timeout=60)[0].split())
+            time.sleep(1)
+            v = w.of(t0, past)
+            res(not v, f"answers of {size + 28} bytes to {d.tag}: «too big» goes back by the exit, not past it", f"received {n} of ~100; past {len(v)}: {wtally(v)}")
+    # г) выходной сервер шлёт сам
+    c = T.e1.k["cp"]
+    nx("de", f"{W}/awg", "set", "dx1", "peer", c, "allowed-ips", "0.0.0.0/0")
+    sh("docker", "network", "create", "--subnet", "172.30.99.0/24", "ya-prey", check=False)
+    img = sh("docker", "inspect", "-f", "{{.Config.Image}}", "awg-router").stdout.strip()
+    sh("docker", "run", "-d", "--name", "ya-prey", "--network", "ya-prey", "--ip", "172.30.99.5", "--entrypoint", "python3", img, "-m", "http.server", "8099")
+    br = "br-" + sh("docker", "network", "inspect", "-f", "{{.Id}}", "ya-prey").stdout.strip()[:12]
+    w2 = Wire(br)
+    ip = re.search(r"Address *= *([\d.]+)", ph.conf).group(1)
+    for net in ("192.0.2.0/24", "172.30.99.0/24"):
+        nx("de", "ip", "route", "replace", net, "dev", "dx1")
+    raw = ("import socket,struct,sys\n"
+           "def cs(b):\n s=sum(struct.unpack('!%dH'%(len(b)//2),b)); s=(s&65535)+(s>>16); return ~(s+(s>>16))&65535\n"
+           "s=socket.socket(2,3,255)\n"
+           "for src,dst,pr in [a.split(',') for a in sys.argv[1:]]:\n"
+           " u=struct.pack('!HHHH',4444,8099,9,0)+b'x' if pr=='17' else struct.pack('!HHIIBBHHH',4444,8099,1,0,80,2,999,0,0)\n"
+           " if pr=='6':\n  c=cs(socket.inet_aton(src)+socket.inet_aton(dst)+struct.pack('!BBH',0,6,20)+u); u=u[:16]+struct.pack('!H',c)+u[18:]\n"
+           " h=struct.pack('!BBHHHBBH4s4s',69,0,20+len(u),7,0,60,int(pr),0,socket.inet_aton(src),socket.inet_aton(dst)); s.sendto(h+u,(dst,0))\n")
+    for what, src in (("its own address", "10.97.1.1"), ("the address of our client", ip)):
+        t0 = time.time()
+        for _ in range(5):
+            nx("de", sys.executable, "-I", "-c", raw, f"{src},192.0.2.1,17", f"{src},172.30.99.5,6", check=False)
+        time.sleep(1.5)
+        v, v2 = w.of(t0, lambda e: e[1] == w0), w2.of(t0)
+        res(not v, f"the exit server sends into the tunnel with {what} to the internet: nothing leaves our server", f"{len(v)}: {wtally(v)}")
+        res(not v2, f"… and to a closed container of this server: nothing reaches it", f"{len(v2)}: {wtally(v2)}")
+    nx("de", f"{W}/awg", "set", "dx1", "peer", c, "allowed-ips", "10.97.1.2/32")
+    for net in ("192.0.2.0/24", "172.30.99.0/24"):
+        nx("de", "ip", "route", "del", net, "dev", "dx1", check=False)
+    sh("docker", "rm", "-f", "ya-prey", check=False)
+    sh("docker", "network", "rm", "ya-prey", check=False)
+    w.on = w2.on = False
+
+
+def told(p):
+    """Что сказал «звонок»: [(время, адрес | '-')]."""
+    return [(float(a), b) for a, b in (x.split() for x in p.communicate(timeout=120)[0].splitlines())]
+
+
+def rows(r, t0):
+    c = collections.Counter(NAMES.get(b, b) for a, b in r if a >= t0)
+    return dict(c)
+
+
+def rquota():
+    """Г14: лимит правила кончился (путь — E2), лимит подняли: открытый «звонок» (один сокет) идёт дальше или молчит."""
+    p = T.pe[0]
+    base = {"lists": [T.lip], "outbound": T.up1, "enabled": True, "comment": "dv-q"}
+    put = lambda rule: api("PUT", "routing", {"default": "direct", "rules": [rule]})  # noqa: E731
+    put({**base, "quota_gb": "0.02", "quota_action": T.up2})
+    settle([p], W_("D", r=["E1"]), 30)
+    subprocess.run(["ip", "netns", "exec", p.ns, "curl", "-s", "-o", "/dev/null", "-m", "20", "--limit-rate", "4M", f"http://{RIP}/down"], check=False)
+    for _ in range(40):
+        rule = state()["routing"]["rules"][0]
+        if rule.get("quota_hit"):
+            break
+        time.sleep(1)
+    ok = settle([p], W_("D", r=["E2"]), 30)
+    res(bool(rule.get("quota_hit")) and ok is not None, "the rule's limit is used up: its site goes by E2", f"{ok}s")
+    for what, act, new in (("the limit raised (as at the start of a month): the open call goes on", {**rule, "quota_gb": "50"}, "E1"),
+                           ("«When the limit is used up» changed E2 → E1 while it is used up: the open call goes on", {**rule, "quota_action": T.up1}, "E1")):
+        put(rule)
+        settle([p], W_("D", r=["E2"]), 30)
+        c = in_ns(p, ECHO, RIP, 45, "petya")
+        time.sleep(5)
+        t0 = time.time()
+        r = put(act)
+        z = told(c)
+        before, after = rows([x for x in z if x[0] < t0], 0), rows(z, t0 + 12)
+        fresh = settle([p], W_("D", r=[new]), 5)
+        res(set(after) == {new}, what, f"before {before}; 12–40 s after {after}; a new call by {new} in {fresh}s; the answer said reconnect: {r.get('reconnect', False)}")
+    # то же — обычная правка выхода: контроль, соединение обязано ожить
+    put({**base})
+    settle([p], W_("D", r=["E1"]), 30)
+    c = in_ns(p, ECHO, RIP, 25, "petya")
+    time.sleep(5)
+    t0 = time.time()
+    put({**base, "outbound": T.up2})
+    after = rows(told(c), t0 + 8)
+    res(set(after) == {"E2"}, "control: the rule's exit changed by hand E1 → E2: the open call goes on by E2", after)
+    api("PUT", "routing", {"default": "direct", "rules": []})
+
+
+def adddom():
+    """Г5: правило по сайту добавили, когда загрузка с него уже идёт."""
+    p = T.pe[0]
+    f = f"{W}/down.bin"
+    c = subprocess.Popen(["ip", "netns", "exec", p.ns, "curl", "-s", "-o", f, "-m", "30", "--limit-rate", "300k", "-H", "Host: rule.t.test", f"http://{RNAME}/down"])
+    time.sleep(5)
+    size = lambda: os.path.getsize(f) if os.path.exists(f) else 0  # noqa: E731
+    r = api("PUT", "routing", {"default": "direct", "rules": [{"lists": [T.ldom], "outbound": T.up2, "enabled": True}]})
+    ok = settle([p], W_("D", h=["E2"]), 30)
+    a = size()
+    time.sleep(8)
+    b = size()
+    alive = c.poll() is None and b > a
+    res(not (alive and r.get("reconnect")), "a rule by site added: the panel says open connections drop — and they do", f"new connections by E2 in {ok}s; reconnect said {r.get('reconnect', False)}; the open download goes on: {alive}, +{(b - a) // 1000} KB in 8 s by the old way")
+    c.kill()
+    # и обратно: соединения посредника
+    api("PUT", "routing", {"default": "direct", "rules": []})
+    settle([p], W_("D"), 30)
+
+
+def tracer():
+    """Г9: «Проверка маршрута» против настоящего пути."""
+    d = T.iv[0]
+    say_ = lambda ip: api("POST", "trace", {"client": d.key, "ip": ip})  # noqa: E731
+    srv = subprocess.Popen([sys.executable, "-I", "-c", "import socket\ns=socket.create_server(('198.51.100.1',8098))\nwhile 1:\n c,a=s.accept(); c.sendall(a[0].encode()); c.close()"])
+    time.sleep(1)
+    r = nx(d.ns, sys.executable, "-I", "-c", "import socket; s=socket.create_connection(('198.51.100.1',8098),5); print(s.recv(50).decode())", check=False).stdout.strip()
+    srv.kill()
+    t = say_("198.51.100.1")
+    real = NAMES.get(r, "the server itself, without an exit" if r.startswith("10.") else r or "nothing")
+    note(f"the server's own address: the check says {t['result']} / {t['effective']} {t['steps']}; in fact — {real}")
+    sh("docker", "network", "create", "--subnet", "172.30.98.0/24", "ya-shut", check=False)
+    img = sh("docker", "inspect", "-f", "{{.Config.Image}}", "awg-router").stdout.strip()
+    sh("docker", "run", "-d", "--name", "ya-shut", "--network", "ya-shut", "--ip", "172.30.98.5", "--entrypoint", "python3", img, "-m", "http.server", "8099")
+    api("POST", "reapply", {})
+    time.sleep(65)
+    nx(d.ns, "ip", "route", "replace", "172.30.98.0/24", "dev", d.dev)
+    r = nx(d.ns, "curl", "-s", "-m", "4", "-o", "/dev/null", "-w", "%{http_code}", "http://172.30.98.5:8099/", check=False)
+    t = say_("172.30.98.5")
+    note(f"a closed container of this server: the check says {t['result']} {t['steps']}; in fact curl {r.stdout or '-'} rc {r.returncode}")
+    sh("docker", "rm", "-f", "ya-shut", check=False)
+    sh("docker", "network", "rm", "ya-shut", check=False)
