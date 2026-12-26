@@ -849,9 +849,13 @@ class InstallerIfbTest(unittest.TestCase):
 
     def test_no_early_exit_in_pipes(self):
         """Л5.11: «… | grep -q» при pipefail — ложное «нет», когда пишущий пишет больше одного раза (apt-cache,
-        ufw, docker, gpg); в install.sh так больше не пишется."""
-        with open(os.path.join(ROOT, "install.sh"), encoding="utf-8") as f:
-            bad = [ln.strip() for ln in f if not ln.lstrip().startswith("#") and re.search(r"\|\s*grep\s+-\w*q", ln)]
+        ufw, docker, gpg); в install.sh так больше не пишется. И в сценариях E2E: так проверка порта 443 (2026-12-26) отказывала раз из
+        десяти, а закрытый сайт могла и «подтвердить»."""
+        e2e = os.path.join(ROOT, "tests", "e2e")
+        bad = []
+        for path in (os.path.join(ROOT, "install.sh"), *(os.path.join(e2e, x) for x in sorted(os.listdir(e2e)) if x.endswith(".sh"))):
+            with open(path, encoding="utf-8") as f:
+                bad += [ln.strip() for ln in f if not ln.lstrip().startswith("#") and re.search(r"\|\s*grep\s+-\w*q", ln)]
         self.assertEqual(bad, [])
 
 
