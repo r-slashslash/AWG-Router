@@ -31,6 +31,8 @@ while True:
             break
         line += data
         *done, line = line.split("\n")
+        if done:
+            asked = ""          # вопросы бывают одинаковые: «Enter a number [1]: » — трижды
         for x in done:
             x = x.rstrip("\r").split("\r")[-1]
             print(f"{time.time() - t0:6.1f}|{clean(x)}", flush=True)
