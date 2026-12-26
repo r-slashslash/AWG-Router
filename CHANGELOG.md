@@ -308,6 +308,19 @@ narrow checks of their fixes (37 and 7), are worked into the items below. Most i
   client's own with the list `0.0.0.0/0`; such rules go on working. A client that follows the balancing of everyone
   now reads **Default “Load balancing”** there, not the name of the exit for when all are down. After a rollback,
   1.26.0 leads such a client through one of its exits, one that doesn't fall back to Direct if there is such.
+- **Ready-made rules.** The **Ready-made rules** button on **Routing**, and on **Overview** while there are no rules,
+  replaces **Apply for Russia / China / Iran**. For a cascade, **Apply for Russia**, **China** or **Iran** adds two
+  **Direct** rules after yours: a domain list of the country's zones with its own DNS, and the country's addresses. DNS on
+  the server, which a rule's own DNS needs, is switched on first; if it can't be, nothing changes, and if the DNS servers
+  don't answer over DoH from here, the panel asks first, as on **Server**. Separately, **Block IP checkers** adds one
+  **Block** rule, the first one: the list `category-ip-geo-detect` of v2fly with about 1,700 sites like 2ip.ru and
+  whatismyip.com, through which apps see the exit's IP and notice the VPN. The whole list is taken, dadata.ru included. A
+  second press makes no copies and puts the rule back as the button makes it — exit, DNS, on — but keeps the name, the
+  monthly and speed limits typed by hand. Rules of the old buttons and the same rules made by hand are recognized; a rule
+  for one protocol or with other lists in it stays as it is.
+- **Load balancing starts with Block for when all exits are down.** Turning load balancing on for **Default** used to put
+  the previous choice into **If all exits are unavailable** — on a new install **Direct**, so with every exit down clients
+  went out from the server's own address. Load balancing you already have keeps its choice.
 - **The Server tab per server.** At the top of **Server** you pick the protocol — AmneziaWG, WireGuard or SOCKS5 — and
   below it are all of that server's settings and nothing of the others': its switch, where it runs and whether it is
   running, what its client configs get as DNS, its incoming and outgoing addresses, port, subnet, MTU, keepalive (for
@@ -456,6 +469,15 @@ narrow checks of their fixes (37 and 7), are worked into the items below. Most i
   orange under the list and after saving, in address lists too. An address list takes a netmask
   (`1.2.3.0/255.255.255.0` used to be read as `/25`), and several links to address lists may stand on one line. The commas
   of the Persian and Chinese keyboards separate sites too.
+- **v2fly lists added by link are read whole.** In `v2fly/domain-list-community` a site can carry marks (`ip.cn @cn`), and a
+  list can refer to others (`include:ipip`, `include:espressif @!cn`). Both kinds of lines were dropped without a word:
+  `category-ru` had 73 sites instead of about 900, and `category-ads-all`, which only refers to others, gave an error. Marks
+  are now left out, and the files next to the list are downloaded with it — four at a time, up to 400, with the marks a
+  reference asks for. One of them can't be downloaded — the previous list stays whole, and the error is shown; there is no
+  such file — the list goes without it, as before. A site that says it is busy (503) is asked again, and where GitHub is
+  closed only the first file waits for a direct answer: the rest go through the exit at once. If you have such links, more
+  sites follow those rules after the update than before. 1.26.0 doesn't know marks: the panel keeps lists typed by hand
+  without them, so a backup still opens there.
 - **The speed limit of a rule with sites holds all their connections.** Since 1.24.0 it held only HTTP/3: ordinary
   connections (TCP) to the sites of a domain rule went at full speed, whatever the rule said. Rules with countries,
   networks and the limits of exits and clients worked.
@@ -646,9 +668,6 @@ narrow checks of their fixes (37 and 7), are worked into the items below. Most i
   **DNS servers** instead (for Russia `77.88.8.8`, for China `223.5.5.5`, for Iran `178.22.122.100` with **No
   encryption**). Where the fallback was on, the panel says once after the update that it is gone — an event and a
   Telegram message.
-- Removed: the **Apply for Russia / China / Iran** buttons on **Overview** and **Routing**. Country rules are made
-  like any other in the rule window — a domain list of the country's zones with its own DNS and a country list, both
-  **Direct** (the zones and each country's DNS are in the README); rules the buttons made earlier stay as they are.
 
 ## 1.26.0 — 2026-12-04
 

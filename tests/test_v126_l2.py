@@ -1390,7 +1390,7 @@ class BigDomainListTest(unittest.TestCase):
         parsed = []
         real = lists.domains.parse
         with mock.patch("urllib.request.urlopen", return_value=self.resp(data, headers or {})), \
-                mock.patch.object(lists.domains, "parse", lambda t: parsed.append(len(t)) or real(t)):
+                mock.patch.object(lists.domains, "parse", lambda t, *a: parsed.append(len(t)) or real(t, *a)):
             try:
                 return lists.fetch_domains({"source": "https://lists.example/big.txt"}), parsed
             except lists.ListError as e:

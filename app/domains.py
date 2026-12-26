@@ -42,6 +42,9 @@ def normalize(name: str) -> str | None:
     return s
 
 
+_INCLUDE = re.compile(r"[A-Za-z0-9!._-]+")        # имя файла рядом: ни «/», ни другого сайта
+
+
 # запятые и точки с запятой персидской и китайской раскладок: «netflix.com، hulu.com» читалось как сайт netflix.xn--com-nwe, и Netflix
 # молча шёл не по правилу (Ю3.06)
 COMMAS = str.maketrans("،、，؛；", ",,,;;")
@@ -54,6 +57,16 @@ def _bare(line: str) -> str:
     if not s or s[0] in "#!;[" and not s.startswith(("['", '["')) or s.startswith("//"):
         return ""
     return re.split(r"\s#|\s//", s, maxsplit=1)[0].strip().translate(COMMAS)
+
+
+# пометки списков v2fly после домена: «ip.cn @cn», «full:a.example @ads @!cn» (и «&список»). До 1.27.0 такая строка пропадала вся
+_TAGS = re.compile(r"(?:\s+[@&][!\w-]+)+\Z")
+
+
+def _untag(s: str) -> tuple[str, list[str]]:
+    """Строка без пометок в конце и сами пометки («@cn» → «cn»)."""
+    m = _TAGS.search(s) if "@" in s or "&" in s else None
+    return (s[:m.start()], [x[1:] for x in m.group().split() if x[0] == "@"]) if m else (s, [])
 
 
 def links(text: str) -> list[str]:
@@ -83,7 +96,7 @@ def _site(tok: str) -> str:
 
 def _candidates(line: str, whole: bool = False) -> list[str]:
     """Строка любого из поддерживаемых форматов → кандидаты в домены. whole — [] и тогда, когда часть строки пришлось бы отбросить."""
-    s = _bare(line)
+    s, tags = _untag(_bare(line))
     if not s:
         return []
     m = _DNSMASQ.match(s)
@@ -95,7 +108,7 @@ def _candidates(line: str, whole: bool = False) -> list[str]:
     low = s.lower()
     for p in ("domain:", "full:", "domain-suffix,", "domain,", "host-suffix,", "host,", "+."):
         if low.startswith(p):                               # v2ray / Clash / Surge
-            if whole and p in ("domain:", "full:") and re.search(r"[,;]|\s(?!@)", s):
+            if whole and p in ("domain:", "full:") and re.search(r"[,;\s]", s):
                 return []                                   # «domain:a, domain:b»: прочитан был бы только первый
             return [s[len(p):].split(",", 1)[0].split(":@", 1)[0]]
     if low.startswith(("regexp:", "keyword:", "include:", "domain-keyword,", "ip-cidr", "geoip")):
@@ -107,15 +120,30 @@ def _candidates(line: str, whole: bool = False) -> list[str]:
         return [_site(x) for x in many]
     if len(parts) == 1:
         tok, _, tail = _site(parts[0].strip(",;")).partition(",")
-        return [] if whole and tail else [tok]
+        # «пишите @kanal» — не зона «пишите»: у домена с пометкой есть точка
+        return [] if whole and tail or tags and "." not in tok else [tok]
     return []
 
 
-def parse(text: str) -> list[str]:
+def includes(text: str) -> list[tuple[str, frozenset, frozenset]]:
+    """Файлы, на которые список v2fly ссылается строкой «include:имя»: [(имя, нужные пометки, ненужные)]. «include:x @cn» — из x
+    только строки с @cn, «@-cn» — только без неё."""
+    out = []
+    for line in text.splitlines():
+        if line.lstrip()[:8].lower() == "include:":
+            s, tags = _untag(_bare(line))
+            if _INCLUDE.fullmatch(name := s[8:].strip()):
+                out.append((name, frozenset(x for x in tags if x[0] != "-"), frozenset(x[1:] for x in tags if x[0] == "-")))
+    return out
+
+
+def parse(text: str, need=frozenset(), no=frozenset()) -> list[str]:
     """Текст списка → домены без повторов, в исходном порядке. Поддомены уже вошедших
-    доменов отбрасываются: `example.com` их и так покрывает."""
+    доменов отбрасываются: `example.com` их и так покрывает. need, no — только строки с этими пометками и без тех (includes)."""
     seen: dict[str, None] = {}
     for line in text.splitlines():
+        if (need or no) and not (need <= (tags := set(_untag(_bare(line))[1])) and not no & tags):
+            continue
         for c in _candidates(line):
             d = normalize(c)
             if d:
@@ -164,6 +192,8 @@ def one_per_line(text: str) -> str:
     out = []
     for line in text.splitlines():
         got = several(line) or (links(line) if is_url(line) else [])
+        if not got and (bare := _untag(_bare(line)))[1] and _candidates(line, whole=True):
+            got = [bare[0]]             # пометок «@cn» 1.26.0 тоже не понимает
         if got and (note := re.search(r"\s(?:#|//).*", line)):
             out.append(note.group().strip())
         # «netflix.com،»: сайт один, а знак 1.26.0 тоже не понимает; в заметке он — её текст

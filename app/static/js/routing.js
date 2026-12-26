@@ -165,8 +165,7 @@ function bindBalFields(m) {
 }
 /** Окно правила. ok(правило, новые списки) — сохранить (страница) или положить в черновик (окно клиента); false —
     остаться в окне. del — удалить правило (нет — новое). Готовых правил стран здесь нет (владелец, 2026-11-20): список
-    страны — просто список; правило её доменов со своим DNS делается так же, как любое (кнопок «Применить для …» с
-    этапа 2.4, части 2е нет). «Для клиентов» (этап 3.1, Р14) — только у общих правил: у своих клиент один (pk, pick) */
+    страны — просто список; правило её доменов со своим DNS делается так же, как любое. Готовые — в своём окне (readyRules). «Для клиентов» (этап 3.1, Р14) — только у общих правил: у своих клиент один (pk, pick) */
 function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null, top = false, pk = null }) {
   const r = structuredClone(rule0);
   // ключ балансировки правила (сколько клиентов на каждом выходе): общее правило — id, своё правило клиента — «клиент|id»
@@ -415,6 +414,38 @@ function withRule(rules, i, r) {
   return out;
 }
 
+/* ------------------------------------------------ «Готовые правила» (этап 5.1, владелец 2026-12-26) */
+const COUNTRY_ORDER = { ru: ["ru", "cn", "ir"], zh: ["cn", "ru", "ir"], fa: ["ir", "ru", "cn"] };      // первой — страна языка панели
+const readyBtn = (cls = "") => `<button type="button" class="btn${cls}" data-ready>${esc(t("cp.title"))}</button>`;
+/** Окно «Готовые правила»: правила страны для каскада и отдельно — сайты проверки IP. Нажатие сохраняет правила (POST country-preset),
+    окно остаётся: оба дела независимы, а в «Обзоре» после первого кнопки уже нет */
+function readyRules() {
+  const btn = (cc, label) => `<button type="button" class="btn" data-cc="${cc}">${esc(label)}</button>`;
+  openModal2(t("cp.title"), `<div class="ready"><h3>${esc(t("cp.cascade"))}</h3><p class="small muted">${esc(t("cp.cascade_hint"))}</p>
+      ${(COUNTRY_ORDER[LANG] || COUNTRY_ORDER.ru).map((cc) => btn(cc, t("cp.apply_" + cc))).join("")}</div>
+    <div class="ready"><h3>${esc(t("cp.ip"))}</h3><p class="small muted">${esc(t("cp.ip_hint"))}</p>${btn("ip", t("cp.ip_block"))}</div>`,
+  `<button class="btn" data-close>${esc(t("btn.close"))}</button>`);
+  const m = $("#modal2"), all = $$("[data-cc]", m);
+  all.forEach((b) => b.onclick = async () => {
+    const send = (confirm) => api("POST", "country-preset", { cc: b.dataset.cc, name: t("cp.ipcheck"), confirm });
+    all.forEach((x) => { x.disabled = true; });
+    try {
+      let r = await send(false);
+      // «DNS на сервере» включается вместе с правилами страны, а его серверы по DoH молчат — тот же вопрос, что на «Сервере»
+      if (r.confirm) r = await ask(addrConfirmText(r.confirm), { from: b, ok: t("btn.continue"), warn: true }) ? await send(true) : null;
+      if (r) {
+        if (!b.textContent.startsWith("✓")) b.textContent = "✓ " + b.textContent;
+        toast(t("toast.rules_saved"));
+        if (r.dns_on) toast(t("cp.dns_on"));
+        reconnectToast(r);
+        await refreshKeep();
+      }
+    } catch (e) { toast(e.message, true); }
+    all.forEach((x) => { x.disabled = false; });
+  });
+}
+const bindReady = () => $$("[data-ready]").forEach((b) => { b.onclick = readyRules; });
+
 /* ================================================================ вкладка «Маршрутизация» */
 /** то, что на вкладке сохраняется строкой «несохранённые изменения» (правила сохраняются сразу): строки «По умолчанию» с
     балансировкой, у каждого включённого протокола своя (этап 3.1), и «блокировать» — из черновика или как сохранено */
@@ -491,14 +522,14 @@ function defaultRowHtml(p, d) {
 }
 function viewRouting() {
   const { rows, strict } = routingNow();
-  // «+ Добавить правило» — своей строкой под заголовком: в шапке рядом с коротким подзаголовком (en, zh) кнопки уезжали
-  // вправо (владелец, 2026-11-20). «Применить для …» рядом с ней нет (владелец 2026-12-10 18:00)
+  // «+ Добавить правило» и «Готовые правила» — своей строкой под заголовком: в шапке рядом с коротким подзаголовком (en, zh)
+  // кнопки уезжали вправо (владелец, 2026-11-20)
   return `
   <div class="savebar" id="savebar" hidden><span>${esc(t("rt.unsaved"))}</span>
     <span class="actions"><button class="btn sm" id="g-reset">${esc(t("btn.discard"))}</button><button class="btn sm primary" id="g-save">${esc(t("rt.save"))}</button></span></div>
   <section class="section">
     <div class="section-head"><div><h2>${esc(t("rt.title"))}</h2><p class="muted small">${esc(t("rt.subtitle"))}</p></div></div>
-    <div class="add-row rules-add"><button class="btn primary" id="g-add">${esc(t("rw.add"))}</button></div>
+    <div class="add-row rules-add"><button class="btn primary" id="g-add">${esc(t("rw.add"))}</button>${readyBtn()}</div>
     ${S.rule_traffic && S.rule_traffic.state === "off" ? `<p class="small muted" style="margin:0 0 8px">${esc(t("rt.off"))}</p>` : ""}
     <div id="g-rules">${ruleRowsHtml(S.routing.rules, "g")}</div>
     ${Object.entries(rows).map(([p, d]) => defaultRowHtml(p, d)).join("")}
@@ -568,10 +599,14 @@ bind.routing = () => {
   bindListHours();
   if (scrollToLists) { scrollToLists = false; $("#g-rules").scrollIntoView(); }
   $("#g-add").onclick = () => openRoutingRule(null);
+  bindReady();
   $$("[data-gd]").forEach((sel) => sel.onchange = () => {
     const p = sel.dataset.gd, d = draft.rows[p], v = sel.value;
+    const was = defOf(p);
+    // включили балансировку — «Если все выходы недоступны» сначала «Блокировать», а не прежний выход, часто «Напрямую» (владелец
+    // 2026-12-26); сохранённая включённой — со своим
+    if (v !== "balance") d.default = v; else if (!d.balance.on) d.default = was.balance.on ? was.default : "block";
     d.balance.on = v === "balance";
-    if (v !== "balance") d.default = v;
     $("#g-bal-" + p).hidden = !d.balance.on;
     $("#g-bal-fb-" + p).value = d.default;
     upd();

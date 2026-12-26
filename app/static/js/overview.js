@@ -86,6 +86,7 @@ function viewOverview() {
     <div class="ov-c2">
       <div class="panel panel-pad">
         ${rulesSummary(S.routing.rules)}
+        ${S.routing.rules.length ? "" : `<div style="margin-top:10px">${readyBtn(" sm")}</div>`}
         ${defaultLines()}
       </div>
       <div class="section-head" style="margin-top:20px"><h2>${esc(t("ov.log"))}</h2></div>
@@ -93,8 +94,7 @@ function viewOverview() {
     </div>
   </div>`;
 }
-/* Кнопок «Применить для России / Китая / Ирана» нет (владелец 2026-12-10 18:00; этап 2.4, часть 2е): пока правил нет —
-   строка «Правил нет…» и «Изменить» в заголовке; правила страны делаются в окне правила, как любые другие. */
+/* «Готовые правила» — пока нет ни одного общего правила (владелец 2026-12-26): дальше они на «Маршрутизации» (readyRules) */
 
 bind.overview = () => {
   // общий переход: закрывает вопрос в полосе сверху и прокручивает наверх; «Добавить выход» сразу открывает окно (П64)
@@ -102,5 +102,6 @@ bind.overview = () => {
     goTab(b.dataset.goto);
     if (b.hasAttribute("data-add") && tab === "exits") editUpstream(null);
   });
+  bindReady();
   $$("[data-probe]").forEach((b) => b.onclick = () => runProbe(b.dataset.probe, render));
 };

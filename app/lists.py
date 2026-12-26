@@ -10,6 +10,8 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import quote, urlsplit, urlunsplit
 
 from . import config, domains, srcnet
 from .i18n import Msg
@@ -221,20 +223,23 @@ def fetch_domains(lst: dict) -> tuple[list[str], list[str]]:
     urls, text = domains.split_source(lst.get("source", ""))
     found = domains.parse(text)
     errors = []
+    lost = 0
     for url in urls:
         try:
-            got = domains.parse(_fetch(url, limit=DOMAINS_FETCH_MAX))
+            got, missed = _site_file(url)
             if not got:
                 # пустой ответ 200 — тоже сбой: иначе домены этой ссылки молча пропадали до следующего обновления
                 raise RuntimeError("empty")
             found += got
+            errors += missed
         except TooLarge:
             # больше MAX_DOMAINS имён наверняка — отказ сразу, без разбора: десятки мегабайт текста на сервере с 1–2 ГБ
             # убивали панель, и после перезапуска — снова, по кругу (Л10.08)
             raise ListError(Msg("list.too_many_domains", n=domains.MAX_DOMAINS)) from None
         except Exception as e:  # noqa: BLE001
+            lost += 1
             errors.append(f"{url.split('/')[2]}: {e}")
-    if errors and (not found or len(errors) == len(urls) and not text.strip()):
+    if errors and (not found or lost == len(urls) and not text.strip()):
         raise ListError(Msg("list.fetch_failed", detail="; ".join(errors)))
     names = domains.compact(list(dict.fromkeys(found)))
     if not names:
@@ -242,6 +247,91 @@ def fetch_domains(lst: dict) -> tuple[list[str], list[str]]:
     if len(names) > domains.MAX_DOMAINS:
         raise ListError(Msg("list.too_many_domains", n=domains.MAX_DOMAINS))
     return names, errors
+
+
+INCLUDE_MAX = 400           # файлов, на которые список ссылается: у самых больших списков v2fly — до 362
+INCLUDE_POOL = 4            # сколько из них скачивать разом: через далёкий выход каждый — секунда-две
+RETRY = (2, 5)              # паузы перед повтором, с: на частые запросы GitHub изредка отвечает 503 (стенд этапа 5.1), и повтор проходит
+
+
+def _http(e: Exception) -> int | None:
+    """Код ответа сайта, если он ответил: у urllib — e.code, через выход — словами «HTTP 404»."""
+    if isinstance(code := getattr(e, "code", None), int):
+        return code
+    m = re.findall(r"\bHTTP (\d{3})\b", str(e))
+    return int(m[-1]) if m else None
+
+
+def _shut(e: Exception) -> None:
+    """Ответ с ошибкой держит соединение открытым, пока его не закроют."""
+    if isinstance(e, urllib.error.HTTPError):
+        e.close()
+
+
+def _fetch_site(url: str, end: float) -> str:
+    """Файл списка доменов; сайт занят (429, 5xx) — ещё раз, если до end есть время."""
+    for pause in (*RETRY, None):
+        try:
+            return _fetch(url, limit=DOMAINS_FETCH_MAX)
+        except TooLarge:
+            raise
+        except Exception as e:  # noqa: BLE001
+            if pause is None or _http(e) not in (429, 500, 502, 503, 504) or time.monotonic() + pause > end:
+                raise
+            _shut(e)
+        time.sleep(pause)
+    raise AssertionError
+
+
+def _beside(url: str, name: str) -> str:
+    """Ссылка на файл name рядом с файлом url: та же папка того же сайта («?raw=true» — как у него)."""
+    u = urlsplit(url)
+    return urlunsplit((u.scheme, u.netloc, u.path.rsplit("/", 1)[0] + "/" + quote(name, safe="!"), u.query, ""))
+
+
+def _site_file(url: str) -> tuple[list[str], list[str]]:
+    """Список доменов по ссылке вместе с файлами рядом, на которые он ссылается («include:ipip»; так устроены списки v2fly): до 1.27.0
+    такие строки пропадали, и сайты этих файлов молча шли не по правилу. → (домены, что из файлов рядом не скачалось)."""
+    end = time.monotonic() + FETCH_DEADLINE
+    texts = {url: _fetch_site(url, end)}
+    size, out, errors, seen = len(texts[url]), [], [], set()
+
+    def load(u: str) -> str | Exception:
+        nonlocal size
+        try:
+            if size > DOMAINS_FETCH_MAX:
+                raise TooLarge(f"larger than {DOMAINS_FETCH_MAX // 2**20} MB")
+            if time.monotonic() > end:
+                raise RuntimeError(f"too slow: more than {FETCH_DEADLINE} s")
+            text = _fetch_site(u, end)
+            size += len(text)
+            return text
+        except Exception as e:  # noqa: BLE001
+            _shut(e)
+            return e
+    todo = [(url, frozenset(), frozenset())]
+    with ThreadPoolExecutor(INCLUDE_POOL) as pool:
+        while todo := [x for x in dict.fromkeys(todo) if x not in seen]:
+            seen.update(todo)
+            new = [u for u in dict.fromkeys(x[0] for x in todo) if u not in texts]
+            if len(new) > (room := INCLUDE_MAX + 1 - len(texts)):
+                errors.append(f"more than {INCLUDE_MAX} files")
+                new = new[:room]
+            for u, got in zip(new, pool.map(load, new)):
+                texts[u] = got if isinstance(got, str) else ""
+                if isinstance(got, TooLarge):
+                    raise got
+                # такого файла рядом нет (копия одного файла, чужой формат) — как до 1.27.0, без него: ошибка держала бы список прежним
+                if isinstance(got, Exception) and _http(got) not in (404, 410):
+                    errors.append(str(got) if "too slow" in str(got) else f"{u.split('?')[0].rsplit('/', 1)[-1]}: {got}")
+            if size > DOMAINS_FETCH_MAX:
+                raise TooLarge(f"larger than {DOMAINS_FETCH_MAX // 2**20} MB")
+            step, todo = todo, []
+            for u, need, no in step:
+                out += domains.parse(texts.get(u, ""), need, no)
+                # отбор складывается: «include:a @cn» — и для файлов, на которые ссылается сам a
+                todo += [(_beside(u, name), need | a, no | b) for name, a, b in domains.includes(texts.get(u, ""))]
+    return out, [f"{url.split('/')[2]}: {e}" for e in dict.fromkeys(errors)]
 
 
 FETCH_MAX = 64 * 1024 * 1024
@@ -308,26 +398,38 @@ def _fetch(url: str, timeout: int = 30, lines: bool = True, limit: int | None = 
     return whole_lines(text, framed) if lines else text
 
 
+ALT_FOR = 600       # секунд: сайт напрямую не открылся, а через выход — да: остальное с него сразу через выход. Список v2fly — это и сотня
+                    # файлов, и там, где GitHub закрыт, каждый ждал бы напрямую по полминуты
+_alt_sites: dict[str, tuple[float, str]] = {}       # сайт → (до когда, почему не открылся напрямую)
+
+
 def _fetch_any(url: str, timeout: int, limit: int | None = None) -> tuple[str, bool]:
     limit = FETCH_MAX if limit is None else limit
-    try:
-        return _fetch_direct(url, timeout, limit)
-    except urllib.error.HTTPError:
-        raise                                       # сайт ответил (404 и т. п.): через выход ответ тот же
-    except TooLarge:
-        raise                                       # через выход он не меньше
-    except OSError as e:                            # не дошли: нет связи, сброс, подмена сертификата
-        if alt_fetch is None or not url.startswith("https://"):
-            raise
+    site, alt = url.split("/")[2], alt_fetch is not None and url.startswith("https://")
+    until, why = _alt_sites.get(site, (0.0, ""))
+    if not alt or time.monotonic() >= until:
         try:
-            text, framed = alt_fetch(url, limit)
-        except Exception as e2:  # noqa: BLE001
-            if "larger than" in str(e2):
-                raise TooLarge(str(e2)) from None
-            raise RuntimeError(f"{e}; via exit: {e2}") from None
-        if len(text) > limit:
-            raise TooLarge(f"larger than {limit // 2**20} MB") from None
-        return text, framed
+            return _fetch_direct(url, timeout, limit)
+        except urllib.error.HTTPError:
+            raise                                       # сайт ответил (404 и т. п.): через выход ответ тот же
+        except TooLarge:
+            raise                                       # через выход он не меньше
+        except OSError as e:                            # не дошли: нет связи, сброс, подмена сертификата
+            if not alt:
+                raise
+            why = str(e)
+    try:
+        text, framed = alt_fetch(url, limit)
+    except Exception as e2:  # noqa: BLE001
+        if "larger than" in str(e2):
+            raise TooLarge(str(e2)) from None
+        if _http(e2) is None:                           # не дошёл и выход: в следующий раз — снова напрямую
+            _alt_sites.pop(site, None)
+        raise RuntimeError(f"{why}; via exit: {e2}") from None
+    _alt_sites[site] = (time.monotonic() + ALT_FOR, why)
+    if len(text) > limit:
+        raise TooLarge(f"larger than {limit // 2**20} MB")
+    return text, framed
 
 
 def fetch_list(lst: dict, stats: dict | None = None) -> Nets:

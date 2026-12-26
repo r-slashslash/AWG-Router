@@ -20,7 +20,7 @@ os.environ.setdefault("PANEL_PASSWORD", "test-password")
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 
-from app import awgserver, config, lists, panel, protos, system, wginput  # noqa: E402
+from app import awgserver, config, countries, lists, panel, protos, system, wginput  # noqa: E402
 from app.api import backup  # noqa: E402
 from app.web import HTTPError  # noqa: E402
 from app.store import Store  # noqa: E402
@@ -563,6 +563,10 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
         with mock.patch.object(lists, "_fetch", return_value="1.2.3.0/24\n"):
             kino = r_api.add_list(R(kind="domains", name="Кино", source="netflix.com, hulu.com"))["id"]
             nets = r_api.add_list(R(kind="url", name="Сети", source="https://a.example/1, https://b.example/2"))["id"]
+            # список из одной строки с пометкой v2fly и «Готовые правила» (этап 5.1, часть 2): «ip.cn @cn» прошлый выпуск не понимает
+            mark = r_api.add_list(R(kind="domains", name="Пометка", source="ip.cn @cn"))["id"]
+            for what in ("ru", "ip"):
+                r_api.country_preset(R(cc=what, name="Сайты проверки IP"))
         panel.store.mutate(lambda st: Store.lst(st, kino).update(unread=1, unread_line="x y"))
         # «Серверы DNS» — одни записи с именем (этап 3.2, часть 7, #96), и адрес, вписанный руками, у правила: на «https://…» в общих и на
         # «#» прошлый выпуск отказал бы во всей копии
@@ -637,6 +641,10 @@ print(json.dumps({"res": res, "state": panel.store.snapshot(texts=True), "conf":
         there = {x["id"]: x for x in st["lists"]}
         self.assertEqual((there[kino]["source"], there[nets]["source"]), ("netflix.com\nhulu.com", "https://a.example/1\nhttps://b.example/2"))
         self.assertNotIn("unread", there[kino])
+        self.assertEqual(there[mark]["source"], "ip.cn")
+        r0 = st["routing"]["rules"][0]
+        self.assertEqual((there[r0["lists"][0]]["source"], r0["outbound"]), (countries.IPCHECK_URL, "block"))
+        self.assertEqual([r["outbound"] for r in st["routing"]["rules"] if r.get("dns") == ["77.88.8.8", "77.88.8.1"]], ["direct"])
         for k in ("client_dns", "client_mtu", "client_keepalive", "panel_dns", "shaping"):
             self.assertEqual(st["settings"].get(k), new["settings"].get(k), k)
         self.assertEqual((new["settings"]["client_dns"], len(new["settings"]["client_dns_all"])), ([], 2))     # цифр нет — там 1.1.1.1 и 1.0.0.1

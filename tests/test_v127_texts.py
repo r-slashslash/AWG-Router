@@ -26,8 +26,9 @@ HINT_KEY = re.compile(r"(?:hint|_sub$|subtitle|_ph$|_note$|_how$|_why$|_text$|_t
 # поставила часть 4. Опущен до того, что вышло, частью 6 — мерка владельца 2026-12-24 14:16: «оставить только то, что пользователь среднего
 # уровня не догадается» (было 65 и ru 3456, en 3702, zh 1582, fa 3575)
 # Четвёртый — одна подсказка «да» 2026-12-26 (этап 4): ra.relay_hint, «Пересылать на {адрес}:{порт}», — порт сервера случайный, самому не угадать
-HINT_COUNT = 51
-HINT_CHARS = {"ru": 2625, "en": 2854, "zh": 1252, "fa": 2727}
+# Пятый — две в окне «Готовые правила» (владелец 2026-12-26 13:32, этап 5.1): cp.cascade_hint и cp.ip_hint — зачем это и какие правила добавятся
+HINT_COUNT = 53
+HINT_CHARS = {"ru": 2881, "en": 3118, "zh": 1350, "fa": 2998}
 # очевидное, убранное частью 6 этапа 3.2: не возвращать ни под этим именем, ни с этими словами
 GONE = """ls.cc_hint ls.asn_hint ls.cidrs_hint srv.ka_hint_wg srv.side_client_hint login.code_hint cl.expires_hint bk.enc_hint tls.custom_hint
     srv.in_extra_hint srv.socks_subnet_hint ra.in_text ra.in_text_main ra.in_note ra.exits_text ex.kind_locked bk.sub bk.restore_what share.sx_step2

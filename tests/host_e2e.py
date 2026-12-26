@@ -21,6 +21,7 @@ amneziawg-go в своей сети за хостом, который выпус
   * клиенты AmneziaWG и WireGuard друг друга не видят; клиенты WireGuard друг друга — по своей настройке;
   * «По умолчанию», правила и «Напрямую» — по протоколам (этап 3.1, часть 2): выход, «Блокировать», резерв, DNS и правило по
     сайтам у клиентов WireGuard свои, у AmneziaWG и пользователей SOCKS5 — свои; со своим основным исходящим адресом;
+  * «Готовые правила» (этап 5.1): каскад с правилами страны и «Блокировать сайты проверки IP», сделанными обработчиком панели;
   * скорость по протоколам (этап 2.3, часть 3): своё дерево tc на awgw0 и свой ifb отдачи (awgqw0) по настройкам WireGuard —
     его общий и личный лимит, AmneziaWG не задет; служба перезапущена — дерево снова; сняли — ничего не осталось;
   * ufw включён — порт открыт; выключатель и смена порта WireGuard под трафиком — клиенты AmneziaWG ничего не замечают;
@@ -735,6 +736,9 @@ def run(procs, exit_conf):
     # ---------------------------------------------------------------- 3а. «По умолчанию» и правила по протоколам (этап 3.1)
     by_proto_host(eng, st, passes, wip, wip2, aip)
 
+    # ---------------------------------------------------------------- 3а'. «Готовые правила» (этап 5.1, часть 2)
+    ready_rules_host(eng, st, passes, wip, aip, inet)
+
     # ---------------------------------------------------------------- 3б. скорость по протоколам (этап 2.3, часть 3)
     # после c2c: перезапуск службы WireGuard здесь — второй клиент WireGuard молчит и до своего keepalive недоступен
     speed_host(eng, st, passes, wpk, wip, aip)
@@ -789,6 +793,126 @@ def run(procs, exit_conf):
     # последним: настоящий app.uninstall снимает службу WireGuard и правила панели — и включённый вход SOCKS5 (часть 3в2)
     socks_on_again(eng, st, passes)
     uninstall_kept_host(eng, st, passes)
+
+
+def ready_rules_host(eng, st, passes, wip, aip, inet):
+    """«Готовые правила» (этап 5.1, часть 2): каскад — «По умолчанию» выход, правило «Россия» и «Блокировать сайты проверки IP», сделанные
+    настоящим обработчиком панели, и списки, скачанные как у v2fly — с пометками и «include:». Сайты страны (по имени и по адресу) —
+    «Напрямую», остальное через выход, сайты проверки IP не открываются ни по 80, ни по 443, хотя 2ip.ru — тоже «.ru»; правило человека
+    про сайт .ru стоит выше правила страны; имена .ru разбирает DNS страны; список обновился по сроку, не скачался — работает прежний.
+    И проверка выхода у следующей панели каскада (она — клиент этой) по-прежнему узнаёт IP и страну."""
+    from unittest import mock
+    from app.api import routing
+    print("\n----- «Готовые правила»")
+    was, req = st.snapshot(), lambda **b: type("R", (), {"json": lambda self, *a: b})()
+    files = {"category-ip-geo-detect": "2ip.ru @ru\nfull:checkip.test\ninclude:ipip\n", "ipip": "# рядом\nipip.test @cn\n"}
+
+    def fetch(url, *a, **kw):
+        name = url.rsplit("/", 1)[-1]
+        return files[name] if "domain-list-community" in url else f"{S_DIRECT}/32\n"
+    names = ("shop.ru", "2ip.ru", "kino.ru", "ipip.test", "checkip.test", "new.test", "other.test")
+    dns = [subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable, os.path.join(ROOT, "tests", "e2e_servers.py"), "dns", a,
+                             *(f"{n}={S_DIRECT}" for n in names if n.endswith(".ru"))]) for a in ("77.88.8.8", "77.88.8.1")
+           if nx(SITE_NS, "ip", "addr", "add", a + "/32", "dev", "lo", check=False) and sh("ip", "route", "add", a + "/32", "via", S_DIRECT)]
+    d = tempfile.mkdtemp()
+    pem = os.path.join(d, "s.pem")
+    sh("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=site.test", "-keyout", pem, "-out", pem + ".crt")
+    with open(pem, "a") as f:
+        f.write(open(pem + ".crt").read())
+    tls = subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable, "-c", TLS_SRV, "0.0.0.0", pem])
+    who = (("WireGuard", WC_NS, wip), ("AmneziaWG", AC_NS, aip))
+
+    def web(ns, name) -> tuple[str, str]:
+        """Сайт name по 80 и по 443: с какого адреса видит клиента, не открылся — «нет». Сайты .ru — на адресе страны, прочие — нет."""
+        at = S_DIRECT if name.endswith(".ru") else S_EXIT
+        a = probe(ns, "tcp", at, "80", name)
+        b = nx(ns, "curl", "-sk", "--max-time", "8", "--resolve", f"{name}:443:{at}", f"https://{name}/", check=False).stdout.strip()
+        return tuple(x.rsplit(" ", 1)[-1] if x.startswith(("SITE", "PANEL")) else "нет" for x in (a, b))
+
+    def wait_web(ns, name, want, secs=30):
+        end = time.time() + secs
+        while (got := web(ns, name)) != want and time.time() < end:
+            time.sleep(1)
+        return got
+
+    def ready():
+        end = time.time() + 30
+        while time.time() < end and any(x.get("busy") or not x.get("count") for x in st.snapshot()["lists"] if x["id"] not in had):
+            time.sleep(0.3)
+    exit_, direct, shut = (EXIT_OUT, EXIT_OUT), (HOST_SITE, HOST_SITE), ("нет", "нет")
+    had = {x["id"] for x in was["lists"]} | {"lkino"}
+    fake = mock.patch.object(lists, "_fetch", side_effect=fetch)
+    m = Mark()
+    try:
+        add_list(st, "lkino", "domains", "kino.ru\n", "Kino")
+        st.mutate(lambda s: (s["routing"].update(default="up:ue2e", rules=[]), protos.set_route(s, "wg", "up:ue2e"), s["settings"].update(panel_dns=False)))
+        passes(3)
+        for w, ns, _ in who:
+            got = [wait_web(ns, n, exit_) for n in ("shop.ru", "2ip.ru")]
+            check(f"5.1: {w}: без правил всё через выход, и 2ip.ru открывается (тест видит дорогу)", got == [exit_, exit_], got)
+        with fake, mock.patch.multiple(routing, engine=eng, store=st):
+            st.mutate(lambda s: s["routing"]["rules"].append({"id": "r_kino", "lists": ["lkino"], "outbound": "up:ue2e", "enabled": True, "comment": ""}))
+            got = [routing.country_preset(req(cc=c, name="IP checkers", confirm=False)) for c in ("ru", "ip", "ru", "ip")]
+            ready()
+        s1 = st.snapshot()
+        check("5.1: «DNS на сервере» включился с правилами страны, один раз", [x.get("dns_on") for x in got] == [True, False, False, False]
+              and s1["settings"].get("panel_dns") is True, got)
+        order = [(r["lists"][0] if r["lists"][0] in ("ru", "lkino") else r["outbound"], r["outbound"]) for r in s1["routing"]["rules"]]
+        check("5.1: порядок правил: сайты проверки IP, правило человека, страна; повторное нажатие копий не сделало",
+              order == [("block", "block"), ("lkino", "up:ue2e"), ("direct", "direct"), ("ru", "direct")], order)
+        passes(4)
+        for w, ns, ip in who:
+            got = {n: wait_web(ns, n, x) for n, x in (("shop.ru", direct), ("kino.ru", exit_), ("other.test", exit_))}
+            check(f"5.1: {w}: сайт .ru — «Напрямую», свой сайт .ru из правила выше и остальные — через выход",
+                  got == {"shop.ru": direct, "kino.ru": exit_, "other.test": exit_}, got)
+            got = {n: wait_web(ns, n, shut) for n in ("2ip.ru", "www.2ip.ru", "checkip.test", "ipip.test")}
+            check(f"5.1: {w}: сайты проверки IP не открываются — и с пометкой «@ru», и из файла по «include:»", set(got.values()) == {shut}, got)
+            got = [probe(ns, "tcp", a, "8080") for a in (S_DIRECT, S_EXIT)]
+            check(f"5.1: {w}: адреса страны — «Напрямую», остальные — через выход", ok_from(ip)(got[0]) and ok_from(EXIT_OUT)(got[1]), got)
+            got = [wait_probe(ns, lambda g: g == f"DNS rcode=0 {S_DIRECT}", "dns", "9.9.9.9", "shop.ru", secs=15)]
+            check(f"5.1: {w}: имя .ru разбирает DNS страны (у обычного такого имени нет)", got == [f"DNS rcode=0 {S_DIRECT}"], got)
+        note(f"имя 2ip.ru клиенту: {probe(WC_NS, 'dns', '9.9.9.9', '2ip.ru')}")
+        # список обновился по сроку: в файле рядом — новый сайт, в самом — не стало checkip.test
+        lid = next(x["id"] for x in s1["lists"] if x["name"] == "IP checkers")
+        files.update({"category-ip-geo-detect": "2ip.ru @ru\ninclude:ipip\n", "ipip": "ipip.test @cn\nnew.test\n"})
+        old = lambda s: next(x for x in s["lists"] if x["id"] == lid).update(updated=time.time() - 90000, checked=0)  # noqa: E731
+        st.mutate(old)
+        with fake:
+            eng.refresh_lists()
+        passes(2)
+        got = [wait_web(WC_NS, n, x) for n, x in (("new.test", shut), ("checkip.test", exit_), ("2ip.ru", shut))]
+        check("5.1: список обновился по сроку: новый сайт закрыт, убранный открыт", got == [shut, exit_, shut], got)
+        files.pop("ipip")               # файл рядом не скачался: прежний список целиком
+        st.mutate(old)
+        with fake:
+            eng.refresh_lists()
+        passes(2)
+        got = [wait_web(WC_NS, n, x) for n, x in (("new.test", shut), ("2ip.ru", shut), ("shop.ru", direct))]
+        x = next(x for x in st.snapshot()["lists"] if x["id"] == lid)
+        check("5.1: файл рядом не скачался — работает прежний список, ошибка видна", got == [shut, shut, direct] and x["error"] and x["count"] == 3, (got, x))
+        lk = m.leaks()
+        check("5.1: мимо выхода — 0 пакетов", lk[1] == 0, lk)
+        if inet:                        # каскад: клиент этой панели — следующая панель; её проверка выхода — app/probe.py
+            st.mutate(lambda s: (s["routing"].update(default="direct"), protos.set_route(s, "wg", "direct")))
+            files.update({"category-ip-geo-detect": "2ip.ru\nipinfo.io\nifconfig.me\n"})
+            st.mutate(old)
+            with fake:
+                eng.refresh_lists()
+            passes(3)
+            got = json.loads(nx(WC_NS, sys.executable, os.path.join(ROOT, "app", "probe.py"), "0", check=False, timeout=60).stdout or "{}")
+            check("5.1: каскад: проверка выхода у следующей панели видит IP и страну, хотя ipinfo.io закрыт", bool(got.get("ok") and got.get("ip") and got.get("cc")), got)
+    finally:
+        for p in (*dns, tls):
+            p.kill()
+            p.wait()
+        shutil.rmtree(d, ignore_errors=True)
+        for a in ("77.88.8.8", "77.88.8.1"):
+            sh("ip", "route", "del", a + "/32", check=False)
+            nx(SITE_NS, "ip", "addr", "del", a + "/32", "dev", "lo", check=False)
+        st.mutate(lambda s: s.update(routing=was["routing"], lists=was["lists"], settings=was["settings"]))
+        passes(3)
+    got = [wait_probe(ns, ok_from(ip), "tcp", S_DIRECT, "8080", secs=30) for _, ns, ip in who]
+    check("5.1: прежние правила вернулись — клиенты «Напрямую»", ok_from(wip)(got[0]) and ok_from(aip)(got[1]), got)
 
 
 def dns_from() -> dict[str, int]:
