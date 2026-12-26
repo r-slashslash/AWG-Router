@@ -636,9 +636,31 @@ def reuse():
     b.start(r2["public_key"])
     ip2 = re.search(r"Address *= *([\d.]+)", b.conf).group(1)
     t0 = time.time()
-    s = nx(b.ns, "timeout", "8", sys.executable, "-I", "-c", "import socket\ns=socket.socket(17,3,socket.htons(3)); s.bind(('%s',3)); s.settimeout(7); n=0\ntry:\n while 1:\n  d=s.recv(2000); n+=d[9]==17 and d[12:16]==socket.inet_aton('%s') and d[20:22]==(5777).to_bytes(2,'big')\nexcept OSError: pass\nfinally: print(n)" % (b.dev, SITE), check=False).stdout.strip()
+    s = nx(b.ns, "timeout", "8", sys.executable, "-I", "-c", "import socket\ns=socket.socket(17,3,socket.htons(3)); s.bind(('%s',3)); s.settimeout(1); n=0; import time; e=time.time()+6\ntry:\n while time.time()<e:\n  d=s.recv(2000); n+=d[9]==17 and d[12:16]==socket.inet_aton('%s') and d[20:22]==(5777).to_bytes(2,'big')\nexcept OSError: pass\nfinally: print(n)" % (b.dev, SITE), check=False).stdout.strip()
     v = bad([b], NONE, t0)
     res(ip == ip2 and s in ("", "0") and not v, "a client deleted, a new one (Block) got his address: neither his connections nor his exit", f"the same address {ip == ip2}; packets of the old client's stream seen by the new one: {s or 'timeout'}; past {tally(v)}")
     p.kill()
     a.down(), b.down()
     api("DELETE", f"users/{q(r2['public_key'])}")
+
+
+def netd():
+    """Режим хоста в жизни: обновление systemd или netplan перезапускает systemd-networkd — что с ip rule и маршрутами выходов; и `nft flush ruleset` (перезапуск службы nftables)."""
+    if MODE != "host":
+        return note("host mode only")
+    rules = lambda: (len([x for x in sh("ip", "rule").stdout.splitlines() if re.match(r"20\d\d\d:", x)]), len(sh("ip", "route", "show", "table", str(2000 + next(u["num"] for u in state()["upstreams"] if u["id"] == T.e1.uid)), check=False).stdout.splitlines()))  # noqa: E731
+    for what, cmd in (("systemd-networkd restarted", ["systemctl", "restart", "systemd-networkd"]), ("netplan apply", ["netplan", "apply"]), ("nft flush ruleset", ["nft", "flush", "ruleset"])):
+        time.sleep(5)
+        a = rules()
+        t0 = time.time()
+        r = sh(*cmd, check=False, timeout=90)
+        b = rules()
+        if "nft" in cmd:                        # строки стенда в FORWARD стёрты вместе со всем: его карты — снова
+            sh("systemctl", "restart", "docker", timeout=120)
+            for d in T.devs.values():
+                accept(f"dch{d.n}")
+            accept("dsh"), accept("deh")
+        ok = settle(T.iv, E1, 120)
+        time.sleep(3)
+        v = bad(T.iv, E1, t0) + bad(T.gl, GL, t0) + bad(T.bo, NONE, t0)
+        res(ok is not None and not v, what + ": nothing past, back by itself", f"rc {r.returncode} {r.stderr.strip()[:100]}; ip rules and routes {a} → {b}; {ok}s; past {len(v)} over {round((max(e[0] for e in v) - t0) if v else 0, 1)}s: {tally(v)[:300]}")
