@@ -275,3 +275,148 @@ def tracer():
     note(f"a closed container of this server: the check says {t['result']} {t['steps']}; in fact curl {r.stdout or '-'} rc {r.returncode}")
     sh("docker", "rm", "-f", "ya-shut", check=False)
     sh("docker", "network", "rm", "ya-shut", check=False)
+
+
+def stray2():
+    """Г1, Г3 дальше: у туннеля клиента пакет меньше, чем у выхода (хостинг с MTU 1460 и меньше); пира нет (WireGuard ядра); маршрутизатор перезапущен."""
+    w0 = wan_dev()
+    if not sh("ip", "netns", "exec", "ds", "ss", "-Hlnu", "sport = :5777", check=False).stdout:
+        spawn("ds", sys.executable, "-I", "-c", STREAM, SITE)
+    w = Wire(w0, "dsh")
+    past = lambda e: e[1] == w0 or (e[2] == "ICMP" and e[4].startswith("198.51.100.") and not e[3].startswith("198.51.101."))  # noqa: E731
+    box = {"awg": ["docker", "exec", "amnezia-awg2"], "wg": ["docker", "exec", "awg-router-wg"]} if MODE == "container" else {"awg": [], "wg": []}
+    for d, dev in zip(T.iv[:2], ("awg0", "awgw0")):
+        devs = sh(*box[d.proto], "ls", "/sys/class/net").stdout.split()
+        dev = dev if dev in devs else next((x for x in devs if x.startswith(("awg", "wg")) and "link" not in x), dev)
+        was = sh(*box[d.proto], "cat", f"/sys/class/net/{dev}/mtu").stdout.strip()
+        sh(*box[d.proto], "ip", "link", "set", dev, "mtu", "1280")
+        time.sleep(1)
+        t0 = time.time()
+        n = len(in_ns(d, RECV, SITE, 6, 20, 1220 + 0).communicate(timeout=60)[0].split())
+        big = len(in_ns(d, RECV, SITE, 6, 20, 1392).communicate(timeout=60)[0].split())
+        time.sleep(1)
+        v = w.of(t0, past)
+        via = w.of(t0, lambda e: e[1] == "dsh" and e[2] == "ICMP" and e[3].startswith("198.51.101."))
+        res(not v, f"{d.tag}: its tunnel takes 1280 ({dev}), the site answers with 1420: «too big» goes back by the exit", f"received {n} small, {big} big of 120; by the exit {len(via)}; past {len(v)}: {wtally(v)}")
+        sh(*box[d.proto], "ip", "link", "set", dev, "mtu", was)
+    r = T.iv[1]
+    p = in_ns(r, RECV, SITE, 14, 50, 1000)
+    time.sleep(4)
+    t0 = time.time()
+    api("PUT", f"users/{q(r.key)}", {"enabled": False})
+    p.communicate(timeout=60)
+    time.sleep(2)
+    v = w.of(t0, past)
+    res(not v, "the WireGuard device switched off while the site keeps sending: nothing leaves past the exits", f"past {len(v)}: {wtally(v)}")
+    api("PUT", f"users/{q(r.key)}", {"enabled": True})
+    settle(T.iv, E1, 60)
+    if MODE == "container":
+        for d in T.iv[:2]:
+            d.kick()
+        p = in_ns(T.iv[0], RECV, SITE, 25, 50, 1000)
+        time.sleep(4)
+        t0 = time.time()
+        sh("docker", "restart", "-t", "3", "awg-router-net", timeout=60)
+        n = len(p.communicate(timeout=60)[0].split())
+        time.sleep(2)
+        v = w.of(t0, past)
+        res(not v, "the router restarted while the site keeps sending: nothing leaves past the exits", f"received {n}; past {len(v)}: {wtally(v)}")
+        for d in T.iv[:2]:
+            d.kick(False)
+        settle(T.iv, E1, 90)
+    w.on = False
+
+
+def rspeed():
+    """Ф1.10: предел правила на малых скоростях; двое делят его; Ф1.11: байты у правила, выхода и клиента против настоящих."""
+    p = T.pe[0]
+    cid, k = new_client("Sosed", [("Phone", "awg")])
+    g = Dev("sosed", "awg").start(k[0])
+    T.devs["sosed"] = g
+    ls = api("POST", "lists", {"kind": "manual", "source": SITE, "name": "dv-site"})["id"]
+    for mbit in (1, 5, 50):
+        api("PUT", "routing", {"default": "direct", "rules": [{"lists": [ls], "outbound": T.up1, "enabled": True, "rate_down": mbit}]})
+        time.sleep(4)
+        out = {}
+        pull(p.ns, 14, out, 4)
+        both = {}
+        th = [threading.Thread(target=pull, args=(d.ns, 14, both, 4)) for d in (p, g)]
+        [x.start() for x in th], [x.join() for x in th]
+        one, two = out[p.ns], sorted(both.values())
+        res(0.75 * mbit <= one <= 1.15 * mbit and 0.7 * mbit <= sum(two) <= 1.15 * mbit, f"a rule's limit of {mbit} Mbit/s: one client and two together", f"one {one}, two {two} = {round(sum(two), 2)}")
+    api("PUT", "routing", {"default": "direct", "rules": [{"lists": [ls], "outbound": T.up1, "enabled": True, "comment": "acct"}]})
+    time.sleep(12)
+
+    def look():
+        s = state()
+        rid = s["routing"]["rules"][0]["id"]
+        u = next(x for x in s["upstreams"] if x["id"] == T.e1.uid)
+        c = next(x for x in s["clients"] if x["public_key"] == p.key)
+        return (s["rule_traffic"]["rules"].get(rid) or [0, 0])[1], json.dumps(u.get("traffic")), c["traffic"]["month_tx"], json.dumps(c["traffic"].get("by_out"))
+    a = look()
+    size = int(subprocess.run(["ip", "netns", "exec", p.ns, "curl", "-s", "-o", "/dev/null", "-m", "15", "--limit-rate", "4M", "-w", "%{size_download}", f"http://{SITE}/down"], capture_output=True, text=True).stdout or 0)
+    time.sleep(25)
+    b = look()
+    note(f"accounting: downloaded {size}; the rule +{b[0] - a[0]}, the client +{b[2] - a[2]}; the exit {a[1]} → {b[1]}; by exits {a[3]} → {b[3]}")
+    res(0.97 * size <= b[0] - a[0] <= 1.12 * size and 0.97 * size <= b[2] - a[2] <= 1.15 * size, "the rule and the client count what was really downloaded")
+    api("PUT", "routing", {"default": "direct", "rules": []})
+
+
+def quick():
+    """Ф1.16: десять правок подряд из двух вкладок — в ядре последняя; сколько ждать."""
+    p = T.pe[0]
+    a, b = Api(), Api()
+    for n in range(3):
+        for i in range(10):
+            (a if i % 2 else b)("PUT", "routing", {"default": (T.up1, "block", T.up2)[i % 3] if i < 9 else (T.up1, T.up2)[n % 2], "rules": []})
+        t0 = time.time()
+        ok = settle([p], (E1, E2)[n % 2], 40, back=1.0)
+        res(ok is not None, "ten edits in a row from two tabs: the last one is in force", f"{round(time.time() - t0, 1)}s with a look of 1 s")
+    api("PUT", "routing", {"default": "direct", "rules": []})
+    settle([p], D, 30)
+
+
+def nftfail():
+    """Г6: набор правил не встаёт (нет памяти): что работает, что видит человек, как быстро возвращается."""
+    P = ["docker", "exec", "awg-router", "sh", "-c"]
+    real = sh(*P, "command -v nft").stdout.strip()
+    sh(*P, f"printf '#!/bin/sh\\ncase \"$*\" in *ruleset.nft*) echo \"Error: Could not process rule: Cannot allocate memory\" >&2; exit 1;; esac\\nexec {real} \"$@\"\\n' > /usr/local/sbin/nft; chmod +x /usr/local/sbin/nft; hash -r; command -v nft")
+    note("nft for the panel is now " + sh(*P, "command -v nft").stdout.strip() + ", the real one " + real)
+    t0 = time.time()
+    api("PUT", f"clients/{q(T.ivan)}", {"outbound": T.up2})
+    time.sleep(15)
+    s = state()
+    note(f"after a change of the exit: the header's error {s['engine'].get('last_error')}; phase {s['engine'].get('phase')}; {tally(seen.of({T.iv[0].tag}, time.time() - 3))[:200]}")
+    say("the SOCKS5 input restarted while the rules do not load")
+    sh(*(["docker", "restart", "-t", "2", "awg-router-socks"]), check=False, timeout=60)
+    time.sleep(40)
+    ev = seen.of({T.iv[2].tag}, time.time() - 5)
+    res(bool(ev), "the rules do not load and the SOCKS5 input restarted: its clients come back", tally(ev)[:200])
+    v = bad(T.iv, plus(E1, E2), t0) + bad(T.bo, NONE, t0)
+    res(not v, "all that time nothing past", tally(v)[:300])
+    sh(*P, "rm -f /usr/local/sbin/nft")
+    t1 = time.time()
+    ok = settle(T.iv, E2, 60)
+    res(ok is not None, "the rules load again: the new exit is in force", f"{round(time.time() - t1, 1)}s; error now {state()['engine'].get('last_error')}")
+    api("PUT", f"clients/{q(T.ivan)}", {"outbound": T.up1})
+    settle(T.iv, E1, 60)
+
+
+def ctbig():
+    """Ф1.15: 200 тысяч записей соединений — сколько идёт смена выхода."""
+    p = T.pe[0]
+    ns = ["docker", "exec", "awg-router-net"] if MODE == "container" else []
+    cnt = lambda: int(sh(*ns, "cat", "/proc/sys/net/netfilter/nf_conntrack_count").stdout)  # noqa: E731
+    top = sh(*ns, "cat", "/proc/sys/net/netfilter/nf_conntrack_max").stdout.strip()
+    a = cnt()
+    nx(p.ns, "ip", "route", "replace", "192.0.2.0/24", "dev", p.dev)
+    in_ns(p, "import socket,time\nfor k in range(4):\n s=socket.socket(2,2); s.bind(('',20000+k))\n for i in range(1024,51024):\n  s.sendto(b'x',('192.0.2.%d'%(k+1),i))\n  if not i%200: time.sleep(0.004)").wait()
+    b = cnt()
+    t0 = time.time()
+    api("PUT", f"clients/{q(T.ivan)}", {"outbound": T.up2})
+    ok = settle(T.iv, E2, 90, back=1.0)
+    t = round(time.time() - t0, 1)
+    log = [x for x in (lambda r: r.stdout + r.stderr)(sh("docker", "logs", "--since", "2m", "awg-router", check=False)).splitlines() if "new path" in x][-1:]
+    res(ok is not None and t < 15, "200 000 records in the table: the exit is changed in seconds", f"records {a} → {b} of {top}; {t}s; {mask(log[0])[-160:] if log else 'no line in the log'}")
+    api("PUT", f"clients/{q(T.ivan)}", {"outbound": T.up1})
+    settle(T.iv, E1, 60)
