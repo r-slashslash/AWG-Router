@@ -121,6 +121,26 @@ jobs:
           python3 audit/s32f/nftgen.py "$PWD" /tmp/nf 60
           sudo bash audit/s32f/nfts.sh /tmp/nf "${{ needs.images.outputs.panel }}"
 
+  brk:      # часть 1б: поломки защит — юнит-тесты (слово «brk:yes»)
+    if: contains(github.event.head_commit.message, 'brk:yes')
+    strategy:
+      fail-fast: false
+      matrix:
+        s: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    name: brk-${{ matrix.s }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq nftables >/dev/null
+          git fetch -q --depth 1 origin tag v1.26.0; mkdir -p /tmp/prev && git archive v1.26.0 | tar -x -C /tmp/prev; chmod -R a+rX /tmp/prev
+          mkdir -p /tmp/code && git archive HEAD | tar -x -C /tmp/code && rm -rf /tmp/code/audit /tmp/code/.github/workflows/audit-ya-1b.yml; cp audit/s32f/mut1b.py /tmp/mut1b.py; chmod -R a+rX /tmp/code
+          sudo env PATH="$PATH" PREV=/tmp/prev script -qefc "$(which python3) -I /tmp/mut1b.py /tmp/code 4 /tmp/mut.tsv --all --shard=${{ matrix.s }}/12" /dev/null
+
   owrt:     # часть 4: сервер панели сам звонит настоящему роутеру OpenWrt в QEMU (слово «ow:yes»)
     needs: images
     if: contains(github.event.head_commit.message, 'ow:yes')
