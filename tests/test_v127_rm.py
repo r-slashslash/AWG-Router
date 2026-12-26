@@ -340,6 +340,10 @@ elif tool == "ufw":
         print("Added user rules (see 'ufw status' for running firewall):")
         for r in R:
             print("ufw " + r)
+    elif a[:1] == ["status"] and S.get("ufw_active"):
+        print("Status: active")
+        for r in R:
+            print(r.split()[1] + " ALLOW Anywhere")
     elif a[:1] == ["delete"]:
         spec = " ".join(a[1:])
         left = [r for r in R if r != spec and not r.startswith(spec + " comment ")]
@@ -650,10 +654,53 @@ class UfwTest(Shell):
                            ([], ["allow 80/tcp comment 'awg-router'"]),
                            (["allow 80/tcp comment 'awg-router'"], ["allow 80/tcp comment 'awg-router'"])):
             self.rules(*have)
-            r, _ = self.run_sh(self.fns("ufw_allow", "ufw_allow_80") + "ufw_allow_80; echo rc=$?\n")
+            r, _ = self.run_sh(self.fns("ufw_allow", "ufw_allow_web") + "ufw_allow_web 80; echo rc=$?\n")
             self.assertEqual(self.now()["ufw"], want, have)
             self.assertIn("rc=0", r.stdout)
-        self.assertNotIn("ufw_allow 80/tcp", SH.split("# ---- firewall", 1)[-1].replace("|| ufw_allow 80/tcp", ""))
+
+    def firewall(self, port, *have, access="public"):
+        """Шаг установщика «firewall» с этим портом панели."""
+        self.S["ufw_active"] = True
+        self.rules(*have)
+        step = piece("if command -v ufw >/dev/null && ufw status 2>/dev/null | grep \"Status: active\" >/dev/null; then\n  if [ \"$ACCESS\"", '\n  [ -n "$AWG_PORT" ]')
+        r, _ = self.run_sh(self.fns("ufw_allow", "ufw_allow_web") + f"ACCESS={access}; PANEL_PORT={port}\n" + step + "\nfi; echo rc=$?\n")
+        self.assertIn("rc=0", r.stdout, r.stderr)
+        return self.now()["ufw"]
+
+    def test_panel_on_443_beside_a_sites_rule(self):
+        """Панель на 443 (1.27.0): разрешение 443/tcp, которое было до неё, — чужое, как и у порта 80: пометки не получает, удаление панели его
+        не трогает и говорит об этом; своё — ставится и уходит. Прежнее правило другого порта — по-прежнему с пометкой."""
+        ours, own80 = "allow 443/tcp comment 'awg-router'", "allow 80/tcp comment 'awg-router'"
+        for have, left, word in (("allow 443/tcp", True, True), ("allow 443/tcp comment 'site'", True, False), (ours, False, False), (None, False, False)):
+            got = self.firewall(443, *([have] if have else []))
+            self.assertEqual(sorted(got), sorted([have or ours, own80]), have)
+            r, _ = self.run_sh(self.fns("tcp_busy", "ufw_gone") + "ufw_gone 443 51820\n")
+            self.assertEqual(self.now()["ufw"], [have] if left else [], have)
+            self.assertEqual("TCP 443 stays open in ufw: the rule is not marked" in r.stdout, word, have)
+        self.assertEqual(self.firewall(8443, "allow 8443/tcp"), ["allow 8443/tcp comment 'awg-router'", own80])
+        self.assertEqual(self.firewall(80, "allow 80/tcp"), ["allow 80/tcp"])
+        self.assertEqual(self.firewall(443, access="ssh"), [])
+
+    def test_443_taken_by_a_site_since_stays(self):
+        """Панель переехала с 443 на другой порт, и 443 слушает сайт — наше правило остаётся; о чужом 443 при панели на другом порту — ни слова."""
+        self.rules("allow 443/tcp comment 'awg-router'", "allow 8443/tcp comment 'awg-router'")
+        self.S["tcp_listen"] = [443]
+        self.save()
+        r, _ = self.run_sh(self.fns("tcp_busy", "ufw_gone") + "ufw_gone 8443\n")
+        self.assertEqual(self.now()["ufw"], ["allow 443/tcp comment 'awg-router'"])
+        self.assertIn("TCP 443 stays open in ufw: a program on this server listens there", r.stdout)
+        self.rules("allow 443/tcp")
+        r, _ = self.run_sh(self.fns("tcp_busy", "ufw_gone") + "ufw_gone 8443\n")
+        self.assertEqual((self.now()["ufw"], r.stdout), (["allow 443/tcp"], ""))
+
+    def test_leftovers_name_only_our_rule_of_443(self):
+        """«Left on the server»: команду убрать правило 443 панель даёт, только если оно её."""
+        self.touch("opt", "awg-router", ".env", text="PANEL_PORT=443\n")
+        self.S["ufw_active"] = True
+        for rule, word in (("allow 443/tcp", False), ("allow 443/tcp comment 'awg-router'", True)):
+            self.rules(rule)
+            r, _ = self.run_sh(self.fns("was_before", "leftovers") + "leftovers\n")
+            self.assertEqual("ufw delete allow 443/tcp" in r.stdout, word, r.stdout + r.stderr)
 
     def test_no_args_no_ufw(self):
         r, _ = self.run_sh(self.fns("tcp_busy", "ufw_gone") + "ufw() { return 127; }; ufw_gone; echo rc=$?\n")

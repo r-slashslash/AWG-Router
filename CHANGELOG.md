@@ -29,8 +29,8 @@ narrow checks of their fixes (37 and 7), are worked into the items below. Most i
   next to it stays), and so do the panel's own container's files a move to the host left behind. With "Remove them
   too" for the panel's settings as well, it removes what the installer put into the system: the programs and the
   service file the panel installed for a server on the host (also when the server went back to a container since), the
-  panel's ufw rules (TCP 80 only if the panel added it and nothing listens on it), and — only when no other AmneziaWG
-  is left on the server — the AmneziaWG kernel module with the Amnezia package source, its boot file and the reboot
+  panel's ufw rules (TCP 80 and 443 only if the panel added them and nothing listens there), and — only when no other
+  AmneziaWG is left on the server — the AmneziaWG kernel module with the Amnezia package source, its boot file and the reboot
   after a kernel panic. What was there before the panel stays: a new install notes whether the module and the package
   source were already on the server. Docker stays. The ufw rules the installer and the panel add are marked
   `awg-router` now, so the ports a port change left open go too. In host mode every uninstall also takes the tunnels to
@@ -557,8 +557,8 @@ narrow checks of their fixes (37 and 7), are worked into the items below. Most i
   installer only asked to do it, and with ufw on clients couldn't connect until then).
 - **The bot's Status screen shows the server's CPU** (#72, OhSirius). **Server → Status** in Telegram has two new
   rows after the server's uptime, before RAM: the number of CPU cores and the load average over 1, 5 and 15 minutes —
-  the same numbers the web panel's status line keeps in its tooltip. Both rows have icons of their own, and the load's
-  label names the minutes; right to left (Persian) the numbers read from the right edge, like the label. When the
+  the same numbers the web panel's status line keeps in its tooltip. Both rows have icons of their own;
+  right to left (Persian) the numbers read from the right edge. When the
   picture can't be drawn, the text version has the same two lines. A server that reports neither shows a dash, as it
   does for uptime and RAM.
 - **The Telegram bot can change a client's exit** (#77, OhSirius). The client's card has a **Change exit** button: as

@@ -1568,13 +1568,12 @@ AMN_PPA='ppa\.launchpad(content)?\.net/amnezia/ppa'
 # ufw allow with the mark (an ufw without comments, older than 0.35, — without it). A rule of the same port that was there gets
 # the mark too: ufw updates the comment of a rule it already has
 ufw_allow() { ufw allow "$1" comment "$UFW_MARK" >/dev/null 2>&1 || ufw allow "$1" >/dev/null 2>&1; }
-# TCP 80 (Let's Encrypt) — a site's port as well: a rule that is there already, without our mark, is not ours and stays so (Ч6.31: it got
-# the mark, and "remove everything" closed the site that happened to be stopped at that minute)
-ufw_allow_80() {
-  ufw show added 2>/dev/null | grep -E '^ufw allow 80/tcp( comment .*)?$' >/dev/null || ufw_allow 80/tcp
+# TCP 80 (Let's Encrypt) and 443 (the panel may be there) — a site's ports as well: a rule that is there already, without our mark, is not ours
+# and stays so (Ч6.31: it got the mark, and "remove everything" closed the site that happened to be stopped at that minute)
+ufw_allow_web() { # $1 80 or 443
+  ufw show added 2>/dev/null | grep -E "^ufw allow $1/tcp( comment .*)?\$" >/dev/null || ufw_allow "$1/tcp"
 }
 conf_port() { sed -n 's/^[[:space:]]*ListenPort[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$1" 2>/dev/null | head -1; }
-tcp_busy() { ss -Hltnu 2>/dev/null | awk '$1 == "tcp" {print $5}' | grep -E "[:.]$1\$" >/dev/null; }
 # The folder of the host's AmneziaWG when nothing is left in it, and /etc/amnezia with it: an empty one that the programs'
 # package made before the panel (was_before module) stays. Returns 1 when other files are there.
 hostdir_gone() {
@@ -1651,28 +1650,30 @@ spares_gone() {
 }
 # ufw: the rules of the panel's ports — the marked ones (every rule the installer and the panel add carries $UFW_MARK since
 # 1.27.0: the ports a port change left behind go too) and, unmarked from before, the ports of now: the panel's TCP, the
-# AmneziaWG and WireGuard UDP; TCP 80 (Let's Encrypt) only with the mark (without it the rule was there before the panel, or the panel
-# before 1.27.0 made it — it can't be told, Ч6.31) and while nothing listens there. ufw deletes a rule by what it allows, with its
-# comment or without, IPv4 and IPv6 together.
+# AmneziaWG and WireGuard UDP; TCP 80 (Let's Encrypt) and 443 (a panel there) only with the mark (without it the rule was there before the
+# panel, or the panel before 1.27.0 made it — it can't be told, Ч6.31) and while nothing listens there. ufw deletes a rule by what it
+# allows, with its comment or without, IPv4 and IPv6 together.
 ufw_gone() { # $1 the panel's TCP port, then the UDP ports of the servers removed
   command -v ufw >/dev/null 2>&1 || return 0
-  local added r p n=0 kept80=0 own80=1 want=()
+  local added r p n=0 kept=() left=() want=() web=(80)
   added="$(ufw show added 2>/dev/null)"
   mapfile -t want < <(printf '%s\n' "$added" | sed -n "s/^ufw \(allow [0-9][0-9]*\/[a-z]*\) comment '$UFW_MARK'\$/\1/p")
-  [ -n "${1:-}" ] && want+=("allow $1/tcp")
+  case "${1:-}" in ""|80) ;; 443) web+=(443) ;; *) want+=("allow $1/tcp") ;; esac
   [ "$#" -gt 0 ] && shift
   for p in "$@"; do [ -n "$p" ] && want+=("allow $p/udp"); done
-  printf '%s\n' "$added" | grep -x 'ufw allow 80/tcp' >/dev/null && own80=0
+  for p in "${web[@]}"; do printf '%s\n' "$added" | grep -x "ufw allow $p/tcp" >/dev/null && left+=("$p"); done
   while read -r r; do
     [ -n "$r" ] || continue
     printf '%s\n' "$added" | grep -E "^ufw $r( comment .*)?\$" >/dev/null || continue
-    if [ "$r" = "allow 80/tcp" ] && tcp_busy 80; then kept80=1; continue; fi
+    case "$r" in "allow 80/tcp"|"allow 443/tcp") p="${r//[!0-9]/}"; if tcp_busy "$p"; then kept+=("$p"); continue; fi ;; esac
     # shellcheck disable=SC2086
     ufw delete $r >/dev/null 2>&1 && n=$((n + 1))
   done < <(printf '%s\n' "${want[@]}" | sort -u)
   [ "$n" -gt 0 ] && ok "Removed $n ufw rules of the panel's ports"
-  [ "$kept80" = 1 ] && ok "TCP 80 stays open in ufw: a program on this server listens there"
-  [ "$own80" = 0 ] && ok "TCP 80 stays open in ufw: the rule is not marked as the panel's (if nothing needs it: ufw delete allow 80/tcp)"
+  for p in ${kept[@]+"${kept[@]}"}; do ok "TCP $p stays open in ufw: a program on this server listens there"; done
+  for p in ${left[@]+"${left[@]}"}; do
+    ok "TCP $p stays open in ufw: the rule is not marked as the panel's (if nothing needs it: ufw delete allow $p/tcp)"
+  done
   return 0
 }
 # Another AmneziaWG on this server that the removal doesn't touch: a container not made by the panel, another config next to the
@@ -2014,6 +2015,7 @@ leftovers() {
   ! was_before source && ls /etc/apt/sources.list.d/ 2>/dev/null | grep -i amnezia >/dev/null && l+=("the Amnezia PPA: rm -f /etc/apt/sources.list.d/*amnezia* && apt update")
   if command -v ufw >/dev/null && ufw status 2>/dev/null | grep "Status: active" >/dev/null; then
     p="$(envget PANEL_PORT)"
+    case "$p" in 80|443) ufw show added 2>/dev/null | grep -x "ufw allow $p/tcp comment '${UFW_MARK:-}'" >/dev/null || p="" ;; esac   # a site's rule isn't ours
     [ -n "$p" ] && ufw status 2>/dev/null | grep -E "^$p/tcp" >/dev/null && l+=("ufw rule for the panel: ufw delete allow $p/tcp (and 80/tcp if nothing else needs it)")
   fi
   [ ${#l[@]} -gt 0 ] || return 0
@@ -2740,7 +2742,10 @@ trap '' HUP
 
 # ------------------------------------------------------------------ firewall
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep "Status: active" >/dev/null; then
-  [ "$ACCESS" = public ] && { ufw_allow "$PANEL_PORT/tcp"; ufw_allow_80; }   # marked: "remove everything" finds them
+  if [ "$ACCESS" = public ]; then      # marked: "remove everything" finds them
+    case "$PANEL_PORT" in 80) ;; 443) ufw_allow_web 443 ;; *) ufw_allow "$PANEL_PORT/tcp" ;; esac
+    ufw_allow_web 80
+  fi
   [ -n "$AWG_PORT" ] && ufw_allow "$AWG_PORT/udp"
   ok "ufw rules added"
 fi

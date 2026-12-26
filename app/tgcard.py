@@ -637,7 +637,7 @@ def status(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
     rows.append(("clock", "ps_uptime", upv, None))
     rows.append(("cores", "ps_cores", sval(a(str(d["cores"]))) if d.get("cores") else sval(a("—")), None))
     # три числа и разделители — своими кусками, как у DNS: справа налево (fa) первым справа стоит 1 мин — как в
-    # подписи «(۱، ۵، ۱۵ دقیقه)», в тексте бота и в подсказке веб-панели (там порядок делает сам Telegram и браузер)
+    # тексте бота и в подсказке веб-панели (там порядок делает сам Telegram и браузер)
     load = []
     for i, x in enumerate((d.get("load") or "—").split(" · ")):
         if i:

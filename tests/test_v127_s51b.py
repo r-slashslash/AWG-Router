@@ -15,7 +15,7 @@ os.environ.setdefault("PANEL_PASSWORD", "test-password")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app import config, system, wginput  # noqa: E402
+from app import config, selfupdate, system, wginput  # noqa: E402
 from app.api import state as api_state  # noqa: E402
 
 import test_v127_s32e as s32e  # noqa: E402
@@ -165,6 +165,17 @@ class ServersCardTest(unittest.TestCase):
             got = api_state._servers_at(mock.Mock(kind="host"))
         self.assertEqual((got["awg"]["at"], got["wg"]), ("awg-quick@awg0", {"at": system.WG_UNIT, "iface": config.WG_IFACE, "conf": "/opt/awg-router/awg-server/wg/awgw0.conf"}))
         self.assertEqual(api_state._servers_at(None), {})
+
+    def test_the_poll_never_asks_docker(self):
+        """Режим хоста, папка установки ещё не известна, а Docker молчит: ответ на опрос его не спрашивает (ждал бы до 10 с, и панель
+        выглядела бы отключённой) — путь появится, когда его узнает проход."""
+        srv = mock.Mock(kind="host", base_kind="host", container="host", iface="awg0", conf_path="/etc/awg0.conf")
+        with mock.patch.object(api_state.users, "server_of", lambda t, p="awg": srv), mock.patch.object(config, "WG_HOST_DIR", ""), \
+                mock.patch.object(selfupdate, "_dir", None), mock.patch.object(system, "docker_api", side_effect=AssertionError("Docker")) as ask:
+            self.assertEqual(api_state._servers_at(mock.Mock(kind="host"))["wg"], {"at": system.WG_UNIT, "iface": config.WG_IFACE, "conf": ""})
+            ask.assert_not_called()
+            with mock.patch.object(selfupdate, "_dir", "/opt/awg-router"):
+                self.assertEqual(api_state._servers_at(mock.Mock(kind="host"))["wg"]["conf"], "/opt/awg-router/awg-server/wg/awgw0.conf")
 
     def test_the_engine_of_a_server_that_is_off(self):
         """Сервер выключен — «выключен», а не движок; выходы AmneziaWG работают сами, их строка прежняя."""

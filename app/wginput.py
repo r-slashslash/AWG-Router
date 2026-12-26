@@ -46,12 +46,14 @@ PRIVATE = (ipaddress.ip_network("10.0.0.0/8"), ipaddress.ip_network("172.16.0.0/
            ipaddress.ip_network("192.168.0.0/16"))
 
 
-def host_dir() -> str | None:
+def host_dir(ask: bool = True) -> str | None:
     """Папка сервера WireGuard на хосте: рядом с папкой своего контейнера AmneziaWG. Нет папки установки (панель не
-    знает, где она) — None: вход не создаётся."""
+    знает, где она) — None: вход не создаётся. ask=False — только если уже известна: Docker, который молчит, держал бы ответ до 10 с."""
     if config.WG_HOST_DIR:
         return config.WG_HOST_DIR.rstrip("/")
     from . import selfupdate
+    if not ask and not selfupdate._dir:
+        return None
     try:
         return os.path.join(selfupdate.host_dir(), "awg-server", "wg")
     except Exception as e:  # noqa: BLE001

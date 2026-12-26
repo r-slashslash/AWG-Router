@@ -58,7 +58,7 @@ def _servers_at(t) -> dict[str, dict]:
     if t is None:
         return {}
     srv, host = users.server_of(t), t.kind == "host"
-    hd = wginput.host_dir() if host else None
+    hd = wginput.host_dir(ask=False) if host else None
     return {"awg": {"at": f"awg-quick@{srv.iface}" if getattr(srv, "base_kind", srv.kind) == "host" else srv.container, "iface": srv.iface, "conf": srv.conf_path},
             "wg": {"at": system.WG_UNIT if host else config.WG_NAME, "iface": config.WG_IFACE,
                    "conf": f"{hd}/{config.WG_IFACE}.conf" if hd else "" if host else wginput.CONF},
