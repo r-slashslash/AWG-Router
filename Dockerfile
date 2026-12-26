@@ -19,7 +19,7 @@ ARG HEV_SHA=c5584feca8f6df70ee53eb2879e034b849a3d15a
 
 FROM ${LEGO_IMAGE} AS lego
 
-FROM golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS awg-go
+FROM golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS awg-go
 ARG AWG_GO_SHA
 RUN apk add --no-cache git
 WORKDIR /src
