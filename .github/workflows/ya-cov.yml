@@ -1,0 +1,203 @@
+name: audit ya-0 coverage
+on:
+  push:
+    branches: [audit-tmp-ya-0-cov]
+permissions:
+  contents: read
+jobs:
+  net:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - run: mkdir -p /tmp/ya-cov && chmod 1777 /tmp/ya-cov
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+
+      - name: Tools (nftables, pyroute2)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables >/dev/null
+          python -m pip install -q --target "$RUNNER_TEMP/py" pyroute2==0.9.7
+          nft --version
+          PYTHONPATH="$RUNNER_TEMP/py" python -c "import pyroute2; print('pyroute2', pyroute2.__version__)"
+          uname -r
+          # модули для ограничения скорости; у облачных ядер ifb бывает только в linux-modules-extra
+          sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall sch_netem 2>/dev/null || {
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null
+            sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall sch_netem
+          }
+          tc -V
+
+      - name: AmneziaWG and WireGuard tools from the Dockerfile stages
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+          ls -l "$RUNNER_TEMP/bin"
+          "$RUNNER_TEMP/bin/awg" --version
+          "$RUNNER_TEMP/bin/wg" --version
+
+      - name: Routing (netns_e2e.py)
+        if: always()
+        run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$PWD/ya-cov:$RUNNER_TEMP/py:." COV_SRC="$PWD" COV_OUT=/tmp/ya-cov "$(which python)" tests/netns_e2e.py
+
+      - name: Container mode router layout (router_e2e.py)
+        # 1.27.0: вход → связь → маршрутизатор; связь — macvlan и пара veth (запасной способ)
+        if: always()
+        run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$PWD/ya-cov:$RUNNER_TEMP/py:." COV_SRC="$PWD" COV_OUT=/tmp/ya-cov "$(which python)" tests/router_e2e.py
+
+      - name: Plain WireGuard server compatibility (wg_compat_e2e.py)
+        # 1.27.0, С4: WireGuard ядра ↔ ядро, amneziawg-go без маскировки ↔ WireGuard ядра в обе стороны; с маскировкой — нет
+        if: always()
+        run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$PWD/ya-cov:." COV_SRC="$PWD" COV_OUT=/tmp/ya-cov "$(which python)" tests/wg_compat_e2e.py
+
+      - name: The roads of exits and the queues in the kernel (test_v127_s31f.py, test_v127_s31j.py, test_v127_shch2.py, test_v127_s32d.py)
+        # 1.27.0, этап 3.1: правила панели и проход движка, клиент в своей сети, программа socksout.py, прокси — без Docker
+        if: always()
+        run: >-
+          sudo env PATH="$PATH" PYTHONPATH="$PWD/ya-cov" COV_SRC="$PWD" COV_OUT=/tmp/ya-cov "$(which python)" -m unittest tests.test_v127_s31f tests.test_v127_s31j tests.test_v127_shch2.RealTest
+          tests.test_v127_s32d.KernelTest -v
+
+      - name: Server outgoing addresses (addrs_e2e.py)
+        # 1.25.0: «Напрямую — адрес», защита, выходы AWG и SOCKS5 со второго адреса
+        if: always()
+        run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$PWD/ya-cov:$RUNNER_TEMP/py:." COV_SRC="$PWD" COV_OUT=/tmp/ya-cov "$(which python)" tests/addrs_e2e.py
+
+      - name: Real AmneziaWG tunnel (awg_real_e2e.py)
+        if: always()
+        run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$PWD/ya-cov:$RUNNER_TEMP/py:." COV_SRC="$PWD" COV_OUT=/tmp/ya-cov "$(which python)" tests/awg_real_e2e.py
+
+      - name: SOCKS5 exit and domain rules (domains_socks_e2e.py)
+        if: always()
+        run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$PWD/ya-cov:$RUNNER_TEMP/py:." COV_SRC="$PWD" COV_OUT=/tmp/ya-cov "$(which python)" tests/domains_socks_e2e.py
+
+      - name: Exit check against the real internet (probe.py)
+        # настоящие 1.1.1.1 и 8.8.8.8: задержка до первого байта ответа, IP, UDP (QUIC). Интернет машины
+        # GitHub — не наш код, поэтому выпуск не держит
+        if: always()
+        continue-on-error: true
+        run: |
+          out=$(python3 app/probe.py 0 --udp)
+          echo "$out"
+          echo "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] and d["ip"] and d["latency_ms"] > 0 and d["udp"] is True, d'
+
+      - name: Speed limits and load balancing (shaping_e2e.py)
+        if: always()
+        run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$PWD/ya-cov:$RUNNER_TEMP/py:." COV_SRC="$PWD" COV_OUT=/tmp/ya-cov "$(which python)" tests/shaping_e2e.py
+
+      - name: AWG server container restart (container_e2e.py)
+        # свой образ сервера AWG: правила панели до подъёма сервера, события Docker
+        if: always()
+        run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$PWD/ya-cov:$RUNNER_TEMP/py:." COV_SRC="$PWD" COV_OUT=/tmp/ya-cov "$(which python)" tests/container_e2e.py
+
+      - name: Moving the AWG server to the host (movehost_e2e.py)
+        # последним: ставит awg-quick@awg0 на саму машину (одноразовую)
+        if: always()
+        run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$PWD/ya-cov:$RUNNER_TEMP/py:." COV_SRC="$PWD" COV_OUT=/tmp/ya-cov "$(which python)" tests/movehost_e2e.py
+
+      - name: Coverage of this job
+        if: always()
+        run: |
+          sudo sh -c 'cat /tmp/ya-cov/*.cov' | sort -u | gzip -9 | base64 -w 200 | sed 's/^/YACOV-net /'
+
+  veth:
+    # Режим контейнера 1.27.0 там, где ядро не умеет macvlan (OpenVZ, LXC): модуль выгружен и запрещён, связь входов и
+    # маршрутизатора — мост в маршрутизаторе и пара veth от каждого входа (кладёт панель). Настоящий Docker, клиенты
+    # amneziawg-go и WireGuard ядра: без панели после перезапуска клиенты ждут её, с ней — ходят; мимо маршрутизатора — ни
+    # пакета (container_e2e.py router). br_netfilter загружен (Docker 24 и 26 грузят его сами): мост — и с ним
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - run: mkdir -p /tmp/ya-cov && chmod 1777 /tmp/ya-cov
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+
+      - name: Tools (nftables, awg, amneziawg-go, wg); macvlan forbidden, br_netfilter loaded
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables >/dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+          sudo modprobe -r macvlan || true
+          echo "install macvlan /bin/false" | sudo tee /etc/modprobe.d/no-macvlan.conf
+          sudo ip link add awgr-d0 type dummy
+          if sudo ip link add link awgr-d0 name awgr-m0 type macvlan; then echo "macvlan still works"; exit 1; fi
+          sudo ip link del awgr-d0
+          sudo modprobe br_netfilter
+          sysctl net.bridge.bridge-nf-call-iptables
+
+      - name: Router and input over a veth pair (container_e2e.py router)
+        run: sudo env E2E_NO_MACVLAN=1 PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$PWD/ya-cov:." COV_SRC="$PWD" COV_OUT=/tmp/ya-cov "$(which python)" tests/container_e2e.py router
+
+      - name: Coverage of this job
+        if: always()
+        run: |
+          sudo sh -c 'cat /tmp/ya-cov/*.cov' | sort -u | gzip -9 | base64 -w 200 | sed 's/^/YACOV-veth /'
+
+  host:
+    # Режим хоста 1.27.0 на настоящей сети (tests/host_e2e.py, этап 2.2, часть 3б): сервер AmneziaWG и служба WireGuard
+    # awg-router-wg на самой машине, настоящий проход панели, клиенты WireGuard ядра и AmneziaWG, сайт и выход за хостом:
+    # выход, «Напрямую», «Блокировать», правила по доменам, DNS на сервере, IPv6, служебные адреса облака и сети Docker,
+    # пересылка при DROP Docker, сброс правил, ufw, служба без панели, выключатель и порт под трафиком, долгое соединение,
+    # WireGuard ядра запрещён, скорость по протоколам (дерево tc на awgw0). Своя машина: тест включает ufw, сбрасывает
+    # правила и выгружает модуль wireguard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - run: mkdir -p /tmp/ya-cov && chmod 1777 /tmp/ya-cov
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+
+      - name: Tools (nftables, ufw, awg, amneziawg-go, wg)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables ufw >/dev/null
+          # модули ограничения скорости (этап 2.3, часть 3: дерево на awgw0 и его ifb); у облачных ядер ifb — в modules-extra
+          sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall 2>/dev/null || {
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null
+            sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall
+          }
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"
+            docker rm "$id" >/dev/null
+          done
+          uname -r
+
+      - name: Host mode on the real network (host_e2e.py)
+        run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$PWD/ya-cov:." COV_SRC="$PWD" COV_OUT=/tmp/ya-cov "$(which python)" tests/host_e2e.py
+
+      - name: Service logs
+        if: failure()
+        run: |
+          sudo journalctl -u awg-router-wg -u awg-quick@awg0 -n 80 --no-pager || true
+          sudo cat /tmp/awgr-host-*.log 2>/dev/null | tail -40 || true
+
+      - name: Coverage of this job
+        if: always()
+        run: |
+          sudo sh -c 'cat /tmp/ya-cov/*.cov' | sort -u | gzip -9 | base64 -w 200 | sed 's/^/YACOV-host /'
+
