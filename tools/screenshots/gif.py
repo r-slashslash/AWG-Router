@@ -3,16 +3,16 @@
     python3 tools/screenshots/gif.py            # docs/screenshots/install.gif
     python3 tools/screenshots/gif.py --out DIR  # в другую папку
 
-Терминал — настоящий вывод install.sh с сервера владельца (Ubuntu 24.04, контейнер AmneziaVPN), только
-адрес, секретный путь, пароль и имя машины заменены выдуманными. Вывод «проигрывается» строками, с
-паузами примерно там, где их делает установщик. Поменялся вывод install.sh — поменяй INSTALL ниже.
+Терминал — настоящий вывод install.sh: новая установка на Ubuntu 24.04 без Docker, на все вопросы Enter (снят 2026-12-26 на
+машине GitHub; вместо сборки на месте — скачивание готового образа, как у людей). Адрес, порт, секретный путь, пароль и ядро
+выдуманные. Вывод «проигрывается» строками, с паузами примерно там, где их делает установщик. Поменялся вывод install.sh —
+поменяй INSTALL ниже: слова строк сверяет с install.sh tests/test_v127_s52.py (GifTest).
 
-Панель — та же демо-панель и тот же набор, что у скриншотов (make.py), но без общих правил, как после
-установки: вход, «Обзор» без правил, «Маршрутизация» → «+ Добавить правило» → в окне правила новый список страны
-«ru» и выход «Напрямую» (кнопок «Применить для …» с 1.27.0 нет), клиенты, новый клиент с QR-кодом, выходы,
-маршрутизация с правилом России. Кадры снимаются по одному (не видеозапись), у каждого своя длительность;
-указатель мыши дорисовывается поверх кадра; палитра общая на все кадры, поэтому цвета не прыгают.
-Нужны Playwright и Pillow, как для make.py.
+Панель — та же демо-панель, что у скриншотов (make.py), но новая: ни клиентов, ни выходов, все серверы выключены. Показ идёт по
+«Первым шагам» README: вход; выход — конфиг со второго сервера; «Маршрутизация» → «Готовые правила» → «Применить для России»;
+новый клиент, вместе с которым включается AmneziaWG, и его QR-код; «Обзор», где всё работает. Кадры снимаются по одному (не
+видеозапись), у каждого своя длительность; указатель мыши дорисовывается поверх кадра; палитра общая на все кадры, поэтому цвета
+не прыгают. Нужны Playwright и Pillow, как для make.py.
 """
 from __future__ import annotations
 
@@ -35,31 +35,62 @@ URL = f"https://{HOST}:{PORT}/{SECRET}/"
 PROMPT = "root@server:~# "
 COMMAND = "curl -fsSL https://raw.githubusercontent.com/r-slashslash/AWG-Router/main/install.sh | bash"
 FONT = os.path.join(make.ROOT, "app", "static", "fonts", "JetBrainsMono.woff2")
+TOAST = 3300                              # мс: всплывающее сообщение ушло
 ARROW = [(0, 0), (0, 19), (5, 14.5), (8.5, 22), (12, 20.5), (8.5, 13), (14, 13)]   # указатель, остриё в (0, 0)
 
-# (строка, пауза после неё в мс). Разметка: [b]жирный[/], [g]зелёный[/], [c]голубой жирный[/]
+# (строка, пауза после неё в мс). Разметка: [b]жирный[/], [g]зелёный[/], [c]голубой жирный[/]. Вопрос (ASK) ждёт Enter
+ASK, osname = "Enter a number [1]: ", "Ubuntu 24.04.5 LTS"
 INSTALL = [
     ("Downloading AWG Router from github.com/r-slashslash/AWG-Router into /opt/awg-router …", 900),
-    ("", 0), ("[b]▸ Checking the system[/]", 400),
-    ("  [g]✓[/] Ubuntu 24.04.4 LTS", 250),
-    ("  [g]✓[/] Kernel module ifb (speed limits)", 250),
-    ("  [g]✓[/] Amnezia container: amnezia-awg2", 500),
-    ("", 0), ("[b]▸ Preparing settings[/]", 400),
-    (f"  [g]✓[/] Public address: {HOST}", 250),
-    (f"  [g]✓[/] Panel port: {PORT}", 250),
-    (f"  [g]✓[/] Address in client configs: {HOST}", 500),
-    ("", 0), ("[b]▸ Docker[/]", 400),
-    ("  [g]✓[/] Docker 29.1.3, Compose 5.7.0, buildx 0.38.2", 600),
-    ("", 0), ("[b]▸ Downloading the panel[/]", 1300),
-    ("  [g]✓[/] Done", 500),
-    ("", 0), ("[b]▸ Starting[/]", 300),
-    ("  Waiting for start-up and the certificate (up to 5 minutes)…", 2200),
+    ("", 0), ("[b]▸ Checking the system[/]", 0),
+    (f"  [g]✓[/] {osname}", 0),
+    ("  [g]✓[/] Kernel module ifb (speed limits)", 0),
+    ("  [g]✓[/] Docker will be installed after a few questions", 400),
+    ("", 0), ("[b]AmneziaWG was not found on this server. Where should the tunnels run?[/]", 0),
+    ("For AmneziaWG and WireGuard both.", 0),
+    ("  1) In Docker containers (recommended)", 0),
+    ("  2) Directly on the host — systemd services", 0),
+    ("  3) No, exit", 0),
+    (ASK, 1500),
+    ("  [g]✓[/] AmneziaWG will be installed into container amnezia-awg2, switched off", 0),
+    ("", 0), ("[b]How will you open the panel?[/]", 0),
+    ("  1) In a browser over HTTPS with a Let's Encrypt certificate (recommended)", 0),
+    ("  2) Only through an SSH tunnel — the panel is hidden from the internet", 0),
+    (ASK, 1500),
+    ("", 0), ("[b]Which AmneziaWG engine should the server use?[/]", 0),
+    ("  1) The Linux kernel module (recommended)", 0),
+    ("  2) amneziawg-go, a regular program", 0),
+    (ASK, 1500),
+    ("", 0), ("[b]▸ Preparing settings[/]", 0),
+    (f"  [g]✓[/] Public address: {HOST}", 0),
+    (f"Panel port [{PORT}]: ", 1000),
+    (f"  [g]✓[/] Panel port: {PORT}", 0),
+    ("", 0), ("[b]Panel domain[/] — only one that points to this server (an A record).", 0),
+    (f"Domain (Enter — open the panel by IP {HOST}): ", 1300),
+    (f"  [g]✓[/] Address in client configs: {HOST}", 300),
+    ("", 0), ("[b]▸ Docker[/]", 0),
+    ("  Installing Docker…", 900),
+    ("  Installing Docker Compose 5.8.1…", 0),
+    ("  Installing Docker buildx 0.39.1…", 500),
+    ("  [g]✓[/] Docker 29.1.3, Compose 5.8.1, buildx 0.39.1", 0),
+    ("", 0), ("[b]▸ Downloading the panel[/]", 1200),
+    ("  [g]✓[/] Done", 0),
+    ("", 0), ("[b]▸ AmneziaWG kernel module[/]", 0),
+    ("  The module is built here for kernel 6.8.0-90-generic (a few minutes).", 0),
+    ("  Building the module (amneziawg-dkms) …", 1400),
+    ("  [g]✓[/] Kernel module loaded: version 3.1.20261113-02", 0),
+    ("  [g]✓[/] Loaded at boot too (/etc/modules-load.d/amneziawg.conf)", 0),
+    ("", 0), ("[b]▸ Installing AmneziaWG into container amnezia-awg2[/]", 500),
+    ("  [g]✓[/] AmneziaWG: container amnezia-awg2, switched off", 0),
+    ("", 0), ("[b]▸ Starting[/]", 0),
+    ("  Waiting for start-up and the certificate (up to 5 minutes)…", 1800),
+    ("  [g]✓[/] Off, no ports open until switched on in the panel: AmneziaWG, WireGuard, SOCKS5", 0),
     ("", 0), ("[g]" + "═" * 56 + "[/]", 0),
     ("[b]  AWG Router is ready[/]", 0),
     ("[g]" + "═" * 56 + "[/]", 0),
     (f"  Link:     [c]{URL}[/]", 0),
     (f"  Password: [b]{PASSWORD}[/]", 0),
-    ("  Let's Encrypt certificate valid until 2027-02-17 21:58, renews automatically", 0),
+    ("  Let's Encrypt certificate valid until 2027-01-02 07:40, renews automatically", 0),
     ("  Show this again: awg-router info", 0),
     ("", 0), (PROMPT, 4000),
 ]
@@ -129,7 +160,7 @@ class Frames:
             sheet.paste(im, (0, H * i))
         pal = sheet.quantize(255, method=Image.MEDIANCUT, dither=Image.NONE)
         frames = [im.quantize(palette=pal, dither=Image.NONE) for im, _ in self.items]
-        frames[0].save(path, save_all=True, append_images=frames[1:], loop=0, optimize=False,
+        frames[0].save(path, save_all=True, append_images=frames[1:], loop=0, optimize=True,
                        duration=[ms for _, ms in self.items], disposal=1)
         print(f"  {path}: {len(frames)} frames, {sum(ms for _, ms in self.items) / 1000:.1f} s, "
               f"{os.path.getsize(path) / 1e6:.2f} MB")
@@ -155,12 +186,12 @@ def terminal(b, fr: Frames) -> None:
     done = [html.escape(PROMPT + COMMAND)]
     for text, ms in INSTALL:
         done.append(line_html(text))
-        if ms or text == PROMPT:
-            show(done[:-1] + [done[-1] + (cur if text == PROMPT else "")], ms)
+        if ms:                                      # строка, которая кончается пробелом, ждёт человека: у неё курсор
+            show(done[:-1] + [done[-1] + (cur if text.endswith(" ") else "")], ms)
     pg.close()
 
 
-def panel(b, url: str, fr: Frames) -> None:
+def panel(b, url: str, conf: str, fr: Frames) -> None:
     ctx = b.new_context(viewport={"width": W, "height": H - BAR}, locale="en-US", color_scheme="light",
                         timezone_id="UTC")
     pg = ctx.new_page()
@@ -195,66 +226,87 @@ def panel(b, url: str, fr: Frames) -> None:
         pg.wait_for_timeout(900)
         snap(ms)
 
+    def type_in(sel: str, text: str, ms: int, step: int = 1) -> None:
+        for n in range(step, len(text) + step, step):
+            pg.fill(sel, text[:n])
+            snap(ms)
+
     pg.goto(url + "/")
     pg.wait_for_selector("#login-pass")
     pg.wait_for_timeout(500)
     snap(700)
     click("#login-pass", 300)
-    for n in range(2, len(PASSWORD) + 1, 2):        # ввод пароля
-        pg.fill("#login-pass", PASSWORD[:n])
-        snap(60)
+    type_in("#login-pass", PASSWORD, 60, 2)
     click("#login-form button[type=submit]", 400)
     pg.wait_for_selector("#brand-traffic b", timeout=15000)
     pg.wait_for_timeout(2000)
-    snap(2600)                                      # «Обзор»: правил нет
-    # правило России — в окне правила: новый список страны «ru», выход «Напрямую»
-    tab("routing", 1200)
-    click("#g-add", 300)
-    pg.wait_for_selector("#modal2[open] #rw-add", timeout=5000)
+    snap(2200)                                      # «Обзор» новой установки: серверы выключены
+    # выход: конфиг клиента со второго сервера
+    tab("exits", 900)
+    click("#main .btn.primary", 300)
+    pg.wait_for_selector("#modal[open] #u-name", timeout=5000)
     pg.wait_for_timeout(500)
-    snap(1000)
-    point("#modal2 #rw-add", 400)
-    pg.select_option("#modal2 #rw-add", "new:country")
-    pg.wait_for_selector("#modal2 #l-src", timeout=5000)
+    snap(600)
+    type_in("#u-name", "Netherlands", 60, 2)
+    click("#modal #u-conf", 300)
+    pg.fill("#modal #u-conf", conf)                 # вставили целиком
     pg.wait_for_timeout(300)
-    snap(700)
-    for n in (1, 2):                                # код страны
-        pg.fill("#modal2 #l-src", "ru"[:n])
-        snap(160)
-    snap(400)
-    click("#modal2 #lf-save", 300)
-    pg.wait_for_selector("#modal2 [data-rm=ru]", timeout=10000)
+    snap(1600)
+    click("#modal #u-save", 300)
+    pg.wait_for_selector("#modal", state="hidden", timeout=15000)
+    pg.locator("#main .dot.ok").first.wait_for(timeout=20000)
+    pg.wait_for_timeout(TOAST)
+    snap(2200)
+    # «Готовые правила» → Россия
+    tab("routing", 900)
+    click("#main [data-ready]", 400)
+    pg.wait_for_selector("#modal2[open] [data-cc=ru]", timeout=5000)
+    pg.wait_for_timeout(500)
+    snap(1800)
+    click("#modal2 [data-cc=ru]", 400)
+    pg.locator("#modal2 [data-cc=ru]", has_text="✓").wait_for(timeout=15000)
+    pg.wait_for_timeout(TOAST)
+    snap(1200)
+    click("#modal2 .btn[data-close]", 300)
+    pg.wait_for_selector("#modal2", state="hidden", timeout=5000)
     pg.wait_for_timeout(700)
-    snap(1000)
-    point("#modal2 #rw-out", 400)
-    pg.select_option("#modal2 #rw-out", "direct")
-    pg.wait_for_timeout(300)
-    snap(1000)
-    click("#modal2 #rw-ok", 300)
-    pg.wait_for_selector("#modal2", state="hidden", timeout=10000)
-    pg.locator("#g-rules [data-open]").first.wait_for(timeout=10000)
-    pg.wait_for_timeout(700)
-    snap(2600)                                      # правило России в «Общих правилах»
-    tab("clients", 1800)
+    snap(2600)                                      # правила России в «Общих правилах»
+    # клиент — и сервер вместе с ним: «Включить AmneziaWG» уже отмечено
+    tab("clients", 700)
     click("#add-client", 300)
     pg.wait_for_selector("#n-name")
     pg.wait_for_timeout(400)
-    snap(500)
-    name = "Laptop"
-    for n in range(1, len(name) + 1):
-        pg.fill("#n-name", name[:n])
-        snap(110)
-    snap(500)
-    pg.press("#n-name", "Enter")
-    pg.wait_for_selector("#modal[open] .connect img.qr[src]", timeout=15000)
-    pg.wait_for_timeout(1200)
+    type_in("#n-name", "Phone", 110)
+    point("#modal [data-turn]", 1800)
+    click("#n-save", 300)
+    pg.wait_for_selector("#modal[open] .connect img.qr[src]", timeout=20000)
+    pg.evaluate("document.querySelector('#modal .connect img.qr').scrollIntoView({ block: 'center' })")
+    pg.wait_for_timeout(TOAST)
     snap(3500)
     pg.keyboard.press("Escape")
-    pg.wait_for_timeout(600)
-    snap(1200)
-    tab("exits", 2600)
-    tab("routing", 4000)                            # правило России в «Общих правилах»
+    # клиент в сети, и скорость уже есть (два замера счётчиков)
+    pg.locator("#main [data-speed]:not(:empty)").first.wait_for(timeout=20000)
+    pg.wait_for_timeout(500)
+    snap(2200)
+    tab("overview", 4500)                           # выход, правила, клиент — всё работает
     ctx.close()
+
+
+def fresh(api: make.Api) -> str:
+    """Новая установка: ни клиентов, ни выходов, все серверы выключены. → конфиг для выхода, «созданный на втором сервере»."""
+    api("POST", "login", {"password": PASSWORD})
+    pk = api("POST", "users", {"name": "exit"})["public_key"]
+    q = lambda k: make.urllib.parse.quote(k, safe="")
+    conf = make.awg_exit(api("GET", f"users/{q(pk)}/config")["conf"], "10.9.0.2/32", "203.0.113.10:47823")
+    for _ in range(40):
+        st = api("GET", "state")
+        if any(c["public_key"] == pk for c in st["clients"]):
+            break
+        time.sleep(0.5)
+    for c in st["clients"]:
+        api("DELETE", f"users/{q(c['public_key'])}")
+    api("PUT", "server", {"awg_on": False, "wg": {"on": False}})
+    return conf
 
 
 def main() -> None:
@@ -271,16 +323,17 @@ def main() -> None:
     try:
         print("demo panel:", data_dir)
         pnl.start()
-        ids = make.build(make.Api(pnl.url), rules=False)
+        conf = fresh(make.Api(pnl.url))
         time.sleep(3)
-        pnl.stop()
-        make.write_traffic(data_dir, ids)
+        pnl.stop()                                  # журнал и трафик — с нуля, как у новой панели
+        if os.path.exists(os.path.join(data_dir, "traffic.json")):
+            os.remove(os.path.join(data_dir, "traffic.json"))
         pnl.start()
-        time.sleep(15)
+        time.sleep(8)
         with sync_playwright() as p:
             b = p.chromium.launch()
             terminal(b, fr)
-            panel(b, pnl.url, fr)
+            panel(b, pnl.url, conf, fr)
             b.close()
         fr.save(os.path.join(a.out, "install.gif"))
     finally:
