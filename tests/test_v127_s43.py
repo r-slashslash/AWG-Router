@@ -111,6 +111,24 @@ class CardsTest(unittest.TestCase):
         got = routing(CARDS + "return cards()[1][3][0];", state(ports={A2: {"awg": 443, "err": {"awg": ERR}}}))
         self.assertEqual(got, "Порт 443 уже занят на этом сервере.")
 
+    def test_the_state_in_the_window(self):
+        """«Работает» / «Не работает»; причины нет — без «: —»; порт не открыт — «Работает» нет: рядом красная строка о порте."""
+        def shown(known, ports=None):
+            return routing(OPEN + 'await open("203.0.113.20"); const s = $("#ra-state"); return s && text(s);', state(known=[{"ip": A2, **known}], ports=ports))
+        self.assertEqual(shown({"state": "ok"}), "Работает")
+        self.assertEqual(shown({"state": "bad", "error": {"$t": "addr.gone", "p": {}}}), "Не работает: адреса больше нет в системе сервера")
+        self.assertEqual(shown({"state": "bad"}), "Не работает")
+        self.assertEqual(shown({"state": "checking"}), "Проверяется…")
+        shut = {A2: {"awg": 443, "err": {"awg": ERR}}}
+        self.assertIsNone(shown({"state": "ok"}, shut))
+        self.assertEqual(shown({"state": "bad"}, shut), "Не работает")
+
+    def test_forwarding_over_a_port_that_is_not_open(self):
+        """Строки состояния нет — галочка «Это другой сервер» работает всё равно."""
+        got = routing(OPEN + '''await open("203.0.113.20"); $("#ra-relay").checked = true; $("#ra-relay").fire("change"); await press("#ra-ok"); return sent()[0].relay;''',
+                      state(ports={A2: {"awg": 443, "err": {"awg": ERR}}}))
+        self.assertIs(got, True)
+
     def test_a_forwarder_as_the_main_address(self):
         """Пересыльщик — «Входящий адрес сервера»: и карточка, и окно говорят «пересылка», а не «проверяется…» без конца; пересылать — на этот сервер."""
         s = state(ports={RL: {"relay": True}}, mains={"awg": RL, "wg": RL})
@@ -343,12 +361,33 @@ class ReverseExitTest(unittest.TestCase):
 
 
 class ServerTabTest(unittest.TestCase):
-    """Р36: под «Дополнительными входящими адресами» у пересылки — «пересылка», а не «проверяется…»."""
+    """Р36: под «Дополнительными входящими адресами» у пересылки — «пересылка», а не «проверяется…». Адрес — «работает» / «не работает»
+    (владелец 2026-12-26)."""
+    LINES = TEXT + '''SRV = { extra_hosts: ["203.0.113.20", "198.51.100.77"], wg: { extra_hosts: ["203.0.113.20"] } }; srvProto = PROTO; const d = document.createElement("div"); d.innerHTML = addrStatusHtml("in"); return $$(".addr-st", d).map(text);'''
+
+    def line(self, s, proto="awg"):
+        return page(self.LINES.replace("PROTO", json.dumps(proto)), s, tab="server")[0]
+
+    def test_works_or_not(self):
+        gone = {"$t": "addr.gone", "p": {}}
+        for x, want in (({"state": "ok", "ours": False}, "✓ {} — работает"), ({"state": "ok", "ours": True}, "✓ {} — работает"),
+                        ({"state": "failed", "error": gone}, "✕ {} — не работает: адреса больше нет в системе сервера"),
+                        ({"state": "bad"}, "✕ {} — не работает"),                       # причины нет после перезапуска панели
+                        ({"state": "checking"}, "… {} — проверяется…")):
+            self.assertEqual(self.line(state(known=[{"ip": A2, **x}])), want.format(A2), x)
+
+    def test_its_port_is_not_open(self):
+        """Порт адреса не открыт — вместо зелёного «работает» красная строка о порте; о порте другого протокола эта вкладка не говорит."""
+        s = state(ports={A2: {"awg": 443, "wg": 8443, "err": {"awg": "nft: Operation not supported"}}})
+        self.assertEqual(self.line(s), f"✕ {A2} — Порт 443 не открыт: nft: Operation not supported")
+        self.assertEqual(self.line(s, "wg"), f"✓ {A2} — работает")
+        s["addrs"]["in"] = [{"ip": A2, "state": "bad"}]
+        self.assertEqual(self.line(s), f"✕ {A2} — не работает")
 
     def test_forwarding(self):
         s = state(awg=(A2, "198.51.100.77"), ports={"198.51.100.77": {"relay": True}})
         got = page(TEXT + f'''SRV = {{ extra_hosts: ["{A2}", "198.51.100.77"] }}; srvProto = "awg"; const d = document.createElement("div"); d.innerHTML = addrStatusHtml("in"); return $$(".addr-st", d).map(text);''', s, tab="server")
-        self.assertEqual(got, [f"✓ {A2} — панель добавила его в систему сервера", "• 198.51.100.77 — пересылка"])
+        self.assertEqual(got, [f"✓ {A2} — работает", "• 198.51.100.77 — пересылка"])
 
 
 if __name__ == "__main__":

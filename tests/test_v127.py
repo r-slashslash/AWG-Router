@@ -45,7 +45,7 @@ class BotStatusTextTest(unittest.TestCase):
         """Сервер не сообщил (контейнер без /proc/loadavg) — прочерк, а не ошибка."""
         t = self.screen(cores=None, load=None)
         self.assertIn("Ядер CPU: —", t)
-        self.assertIn("(1, 5, 15 мин): —", t)
+        self.assertIn("Нагрузка CPU: —", t)
 
 
 class StatusCardTest(unittest.TestCase):
@@ -72,8 +72,8 @@ class StatusCardTest(unittest.TestCase):
 
 
 class OwnLookTest(unittest.TestCase):
-    """Доработка PR #72: у «Ядер CPU» свой значок (не как у строк серверов), подпись нагрузки на картинке называет минуты,
-    три числа справа налево (fa) идут, как в тексте бота и в подсказке веб-панели — 1 мин с правого края."""
+    """Доработка PR #72: у «Ядер CPU» свой значок (не как у строк серверов), подпись нагрузки — без пояснения в скобках
+    (владелец 2026-12-26), три числа справа налево (fa) идут, как в тексте бота и в подсказке веб-панели — 1 мин с правого края."""
 
     def test_cores_icon_is_not_the_servers_one(self):
         _, _, rows = decode(tgcard.status(tgbot.TEXTS["en"], "en", CARD))
@@ -89,9 +89,12 @@ class OwnLookTest(unittest.TestCase):
             self.assertNotIn(server, heads, lang)
             self.assertEqual(len(heads), 2, lang)
 
-    def test_label_names_the_minutes(self):
+    def test_label_has_no_explanation(self):
+        """«Нагрузка CPU» — и на картинке, и в тексте; что за три числа, говорит подсказка в шапке панели."""
         for lang in tgcard.LANGS:
-            self.assertTrue(any(m in tgbot.TEXTS[lang]["ps_load"] for m in ("15", "۱۵")), lang)
+            tx = tgbot.TEXTS[lang]
+            self.assertNotRegex(tx["ps_load"] + tx["st_load"].replace("{load}", ""), r"[()（）\d۰-۹]", lang)
+            self.assertIn(tx["ps_load"], tx["st_load"], lang)
 
     def test_load_numbers_are_pieces(self):
         """Каждое число и разделитель — свой кусок: справа налево Painter ставит куски от правого края (как у DNS)."""

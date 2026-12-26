@@ -35,6 +35,11 @@ def unsafe_block() -> str:
     return m.group(0)
 
 
+def port_funcs() -> str:
+    """Проверка порта панели и всё, что она зовёт."""
+    return func("port_busy") + func("tcp_busy") + func("conf_port") + unsafe_block() + func("panel_port_problem")
+
+
 def port_section() -> str:
     """Выбор порта панели: от чтения .env до конца вопроса (поиск по строкам, без регулярных выражений)."""
     text = install_sh()
@@ -65,8 +70,7 @@ class PanelPortTest(unittest.TestCase):
 
     # ---------------------------------------------------------------- проверка порта
     def problem(self, port, current=""):
-        body = func("port_busy") + unsafe_block() + func("panel_port_problem") + \
-            f'panel_port_problem "{port}" "{current}"'
+        body = f'SOCKS_DATA="{self.tmp}"\n' + port_funcs() + f'panel_port_problem "{port}" "{current}"'
         r = self.bash(body)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.strip()
@@ -82,11 +86,42 @@ class PanelPortTest(unittest.TestCase):
             with self.subTest(p=p):
                 self.assertIn("from 1 to 65535", self.problem(p))
 
-    def test_80_and_443_are_not_the_panels(self):
-        for p in ("80", "443"):
-            with self.subTest(p=p):
-                self.assertIn("can't be the panel's", self.problem(p))
-                self.assertEqual(self.problem(p, current=p), "")      # у кого уже там — остаётся
+    def listening(self, *lines):
+        with open(os.path.join(self.tmp, "bin", "ss"), "w") as f:
+            f.write("#!/bin/sh\n" + "".join(f"echo '{x}'\n" for x in lines))
+
+    def test_80_is_not_the_panels(self):
+        self.assertIn("can't be the panel's", self.problem("80"))
+        self.assertEqual(self.problem("80", current="80"), "")        # у кого уже там — остаётся
+
+    def test_443_when_it_is_free(self):
+        """443 — можно, если его не слушает никто по TCP (владелец 2026-12-26); сервер AmneziaWG на UDP 443 не мешает."""
+        self.assertEqual(self.problem("443"), "")
+        self.listening("udp UNCONN 0 0 0.0.0.0:443 0.0.0.0:*")
+        self.assertEqual(self.problem("443"), "")
+        for addr in ("0.0.0.0:443", "[::]:443", "127.0.0.1:443"):
+            self.listening(f"tcp LISTEN 0 511 {addr} 0.0.0.0:*")
+            self.assertEqual(self.problem("443"), "Port 443 is in use, pick another", addr)
+        self.assertEqual(self.problem("443", current="443"), "")
+
+    def test_the_port_of_a_socks5_server_that_is_off(self):
+        """Выключенный прокси порта не слушает: панель на его порту — и включить его было бы нельзя."""
+        with open(os.path.join(self.tmp, "socks.conf"), "w") as f:
+            f.write("[Interface]\nListenPort = 443\n")
+        self.assertIn("SOCKS5 server's", self.problem("443"))
+        self.assertEqual(self.problem("4443"), "")
+
+    def test_443_is_chosen_everywhere(self):
+        """Вопрос, AWGR_PORT и --reconfigure; случайный порт — по-прежнему четырёхзначный."""
+        self.assertEqual(self.choose(["443"])[1], "443")
+        self.assertEqual(self.choose([], AWGR_PORT="443")[1], "443")
+        self.assertEqual(self.choose(["443"], env_port="4821", reconf=1)[1], "443")
+        self.assertEqual(self.choose([""], env_port="443", reconf=1)[1], "443")
+        self.listening("tcp LISTEN 0 511 0.0.0.0:443 0.0.0.0:*")
+        r, port = self.choose(["443", "5000"])
+        self.assertEqual(port, "5000")
+        self.assertIn("Port 443 is in use", r.stdout)
+        self.assertIn("DIE AWGR_PORT=443: Port 443 is in use", self.choose([], AWGR_PORT="443")[0].stdout)
 
     def test_browsers_refuse(self):
         self.assertIn("Browsers refuse", self.problem("6697"))
@@ -129,7 +164,7 @@ class PanelPortTest(unittest.TestCase):
             ask() {{ printf '%s' "$1"; REPLY="$(head -n 1 "{answers_file}")"; sed -i 1d "{answers_file}"
                     REPLY="${{REPLY:-$2}}"; echo "$REPLY"; }}
             """)
-        body = stubs + func("port_busy") + unsafe_block() + func("panel_port_problem") + port_section() + \
+        body = stubs + port_funcs() + port_section() + \
             'echo "PORT=$PANEL_PORT"'
         r = self.bash(body, **env)
         m = re.search(r"PORT=(\S*)", r.stdout)

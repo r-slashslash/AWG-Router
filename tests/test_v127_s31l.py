@@ -278,7 +278,7 @@ class NoCallTest(unittest.TestCase):
     def setUp(self):
         self.e = engine.Engine.__new__(engine.Engine)
         self.e.event = mock.Mock()
-        self.e._exit_said = mock.Mock()
+        self.e._down_ids = set()
         self.u = {"id": "u1", "name": "B"}
         self.r = common.UpRT(1, "h", "k")
         self.r.rev = True
@@ -288,23 +288,23 @@ class NoCallTest(unittest.TestCase):
 
     def test_never_called_once_after_the_limit(self):
         now = self.r.started
-        self.e._no_call({}, self.u, self.r, False, None, None, now + 100, 190)
+        self.e._no_call({}, self.u, self.r, False, None, now + 100, 190)
         self.assertEqual(self.said(), [])
         for dt in (191, 250, 900):
-            self.e._no_call({}, self.u, self.r, False, False, None, now + dt, 190)
-        self.assertEqual(self.said(), ["ev.exit_no_call"])
-        self.e._exit_said.assert_not_called()            # не «выход лёг» второй раз
+            self.e._no_call({}, self.u, self.r, False, None, now + dt, 190)
+        self.assertEqual(self.said(), ["ev.exit_no_call"])           # не «выход лёг» второй раз
 
     def test_fell_then_back(self):
-        self.e._no_call({}, self.u, self.r, True, None, 5, 0, 190)
-        self.e._no_call({}, self.u, self.r, False, True, 200, 0, 190)
-        self.e._no_call({}, self.u, self.r, False, False, 400, 0, 190)
+        self.e._no_call({}, self.u, self.r, True, 5, 0, 190)
+        self.assertEqual(self.said(), [])                                   # первый звонок — не «снова работает»
+        self.e._no_call({}, self.u, self.r, False, 200, 0, 190)
+        self.e._no_call({}, self.u, self.r, False, 400, 0, 190)
         self.assertEqual(self.said(), ["ev.exit_no_call"])
-        self.e._exit_said.assert_not_called()
-        self.e._no_call({}, self.u, self.r, True, False, 3, 0, 190)
-        self.e._exit_said.assert_called_once_with({}, self.u, True)          # «снова работает»
-        self.e._no_call({}, self.u, self.r, False, True, 300, 0, 190)
-        self.assertEqual(self.said(), ["ev.exit_no_call"] * 2)              # новый простой — снова
+        self.e._no_call({}, self.u, self.r, True, 3, 0, 190)
+        self.e._no_call({}, self.u, self.r, True, 4, 0, 190)
+        self.assertEqual(self.said(), ["ev.exit_no_call", "ev.upstream_ok"])
+        self.e._no_call({}, self.u, self.r, False, 300, 0, 190)
+        self.assertEqual(self.said()[2:], ["ev.exit_no_call"])              # новый простой — снова
 
     def test_telegram(self):
         self.assertEqual(notify.ENGINE_EVENTS["ev.exit_no_call"], ("exit", "exit_no_call"))

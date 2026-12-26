@@ -178,7 +178,7 @@ class InstallerPortsTest(unittest.TestCase):
         return r
 
     def ports(self) -> str:
-        return (func("port_busy") + func("udp_busy") + unsafe_block() + re.search(r"^AWG_AVOID=.*\n", install_sh(), re.M).group(0)
+        return (func("port_busy") + func("udp_busy") + func("tcp_busy") + func("conf_port") + unsafe_block() + re.search(r"^AWG_AVOID=.*\n", install_sh(), re.M).group(0)
                 + func("panel_port_problem") + func("awg_port_problem") + func("awg_random_problem")
                 + func("random_port"))
 

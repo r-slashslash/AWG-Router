@@ -616,6 +616,7 @@ port_busy() { ss -Hltnu 2>/dev/null | awk '{print $5}' | grep -E "[:.]$1\$" >/de
 # A UDP port is in use (Н9: the AmneziaWG server's port; a web server on TCP 443 doesn't take UDP 443 — port_busy said it did,
 # and a move from the host was refused "UDP port 443 is taken by another program")
 udp_busy() { ss -Hltnu 2>/dev/null | awk '$1 == "udp" {print $5}' | grep -E "[:.]$1\$" >/dev/null; }
+tcp_busy() { ss -Hltnu 2>/dev/null | awk '$1 == "tcp" {print $5}' | grep -E "[:.]$1\$" >/dev/null; }
 
 # Ports that Chrome, Firefox and Safari refuse to open (ERR_UNSAFE_PORT)
 UNSAFE_PORTS=" 1 7 9 11 13 15 17 19 20 21 22 23 25 37 42 43 53 69 77 79 87 95 101 102 103 104 109 110 111 113 115 117 119 123 135 137 139 143 161 179 389 427 465 512 513 514 515 526 530 531 532 540 548 554 556 563 587 601 636 989 990 993 995 1719 1720 1723 2049 3659 4045 4190 5060 5061 6000 6566 6665 6666 6667 6668 6669 6679 6697 10080 "
@@ -626,7 +627,8 @@ unsafe_port() { [[ "$UNSAFE_PORTS" == *" $1 "* ]]; }
 AWG_AVOID=" 1080 1194 1701 1723 1812 1813 1900 3478 3479 4500 5060 5061 5353 5355 "
 
 # Why a port can't be the panel's (nothing — it can): $1 port, $2 the panel's current port, which is
-# "in use" by the panel itself and stays allowed on --reconfigure (80 and 443 too, if it already is there)
+# "in use" by the panel itself and stays allowed on --reconfigure (80 too, if it already is there). 443 is allowed when nothing listens
+# on it over TCP (1.27.0): an AmneziaWG server on UDP 443 is no obstacle. The port of a SOCKS5 server that is switched off is its own
 panel_port_problem() {
   local p="$1"
   # без ведущих нулей: «0080» для [ ] — это 80, а для сравнений строкой и в .env — не 80
@@ -634,13 +636,15 @@ panel_port_problem() {
     echo "A number from 1 to 65535 is required"
   elif [ "$p" = "${2:-}" ]; then
     :
-  elif [ "$p" = 80 ] || [ "$p" = 443 ]; then
-    echo "Port $p can't be the panel's: 80 is needed for Let's Encrypt, 443 is often taken by a web server"
+  elif [ "$p" = 80 ]; then
+    echo "Port 80 can't be the panel's: it is needed for Let's Encrypt"
   elif unsafe_port "$p"; then
     echo "Browsers refuse to open port $p, pick another"
   elif [ "$p" = "${SNI_PORT:-10443}" ]; then
     echo "Port $p is used by the panel for domain rules, pick another"
-  elif port_busy "$p"; then
+  elif [ "$p" = "$(conf_port "${SOCKS_DATA:-}/socks.conf")" ]; then
+    echo "Port $p is the SOCKS5 server's, pick another"
+  elif if [ "$p" = 443 ]; then tcp_busy "$p"; else port_busy "$p"; fi; then
     echo "Port $p is in use, pick another"
   fi
 }

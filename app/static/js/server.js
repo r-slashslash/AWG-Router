@@ -312,7 +312,9 @@ function engineSection() {
   if (!E) return "";
   const m = E.module || {};
   // после смены движка или перезапуска сервер ещё поднимается — «запускается», а не «не запущен»
-  const srv = E.server === "kernel" ? t("eng.kernel") : E.server === "go" ? "amneziawg-go"
+  // выключенный сервер ничем не работает: «выключен» (или «остановлен командой Docker»), а не движок, на котором он пошёл бы (Р44)
+  const now = (S.servers || {}).awg;
+  const srv = S.target && S.target.off ? t("srv.st_" + (now && now !== "on" ? now : "off")) : E.server === "kernel" ? t("eng.kernel") : E.server === "go" ? "amneziawg-go"
     : t(S.phase === "engine" || S.phase === "server_restart" ? "eng.starting" : "eng.unknown");
   // версия — слева направо и без переноса: в fa «3.1.20260812» иначе рвалась на «.3» и «1.20260812»
   const ver = `<bdi dir="ltr" class="nowrap">${esc(m.version || "?")}</bdi>`;
@@ -340,16 +342,16 @@ function engineSection() {
   </section>`;
 }
 
-/** «Движок» в «Подключении к Amnezia»: на чём работает сервер (у модуля — с версией). Выходы AmneziaWG идут за
+/** «Движок» в «Подключении к серверу» («Системе»): на чём работает сервер (у модуля — с версией). Выходы AmneziaWG идут за
  *  сервером, поэтому отдельной строкой — только если движки разошлись (модуль не запустил туннель, EXIT_ENGINE). */
-function engineKv() {
+function engineKv(title = t("sy.engine")) {
   const E = S.awg_engine;
   if (!E) return "";
   const m = E.module || {};
   const name = (e) => e === "kernel" ? t("sy.kernel") : e === "go" ? "amneziawg-go" : t("eng.unknown");
   const srv = E.server === "kernel" && m.version ? `${esc(t("sy.kernel"))} <bdi dir="ltr" class="nowrap">${esc(m.version)}</bdi>`
     : `<bdi>${esc(name(E.server))}</bdi>`;
-  let h = `<div><span>${esc(t("sy.engine"))}</span><b>${srv}</b></div>`;
+  let h = `<div><span>${esc(title)}</span><b>${srv}</b></div>`;
   if (E.server && E.exits_now !== E.server) h += `<div><span>${esc(t("eng.exits"))}</span><b><bdi>${esc(name(E.exits_now))}</bdi></b></div>`;
   return h;
 }

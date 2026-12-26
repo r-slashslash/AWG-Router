@@ -7,7 +7,7 @@ import json
 import time
 
 from .. import (awgconf, checks, clbal, config, groups, hostnet, inaddr, limits, lists, notify, protos,
-                selfupdate, system, totp, users)
+                selfupdate, system, totp, users, wginput)
 from ..checks import field
 from ..i18n import Msg
 from ..panel import (app, engine, notifier, panel_origin, panel_url, store, tls, updates)
@@ -50,6 +50,19 @@ def _upstream_view(st: dict, u: dict, bal_members: set | None = None, bal_counts
             # сейчас, байт/с: [от клиентов, к клиентам]
             "speed": [round(x) for x in engine.balancer.rate(u["id"])],
             "balance": u["id"] in bal_members, "bal_clients": bal_counts.get(u["id"], 0)}
+
+
+def _servers_at(t) -> dict[str, dict]:
+    """Где серверы протоколов («Система» → «Подключение к серверам»): контейнер или служба на хосте, интерфейс, конфиг — и у того, что
+    сейчас не работает. Прокси SOCKS5 — свой контейнер в обоих режимах, интерфейса клиентов и конфига у него нет."""
+    if t is None:
+        return {}
+    srv, host = users.server_of(t), t.kind == "host"
+    hd = wginput.host_dir() if host else None
+    return {"awg": {"at": f"awg-quick@{srv.iface}" if getattr(srv, "base_kind", srv.kind) == "host" else srv.container, "iface": srv.iface, "conf": srv.conf_path},
+            "wg": {"at": system.WG_UNIT if host else config.WG_NAME, "iface": config.WG_IFACE,
+                   "conf": f"{hd}/{config.WG_IFACE}.conf" if hd else "" if host else wginput.CONF},
+            "socks": {"at": config.SOCKS_NAME}}
 
 
 # что не работает (Engine.server_problem) → строка шапки
@@ -185,7 +198,7 @@ def _state_view() -> dict:
         "target_error": engine.target_error,
         # серверы протоколов (Ч2б2.14): что работает сейчас — вкладка «Сервер» по этому узнаёт, что её шапка устарела; что не
         # работает дольше 20 с — шапка панели; все выключены — «Все серверы выключены», а не «Работает»
-        "servers": dict(engine.servers), "all_off": engine.all_servers_off(),
+        "servers": dict(engine.servers), "all_off": engine.all_servers_off(), "servers_at": _servers_at(t),
         "server_problem": SERVER_PROBLEMS.get(engine.server_problem()),
         "engine": {"last_apply": engine.last_apply, "last_reconcile": engine.last_reconcile,
                    "last_error": engine.last_error, "ruleset_size": len(engine.ruleset)},

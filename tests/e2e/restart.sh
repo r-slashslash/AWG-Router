@@ -65,12 +65,15 @@ fi
 step "Install from this code (AmneziaWG: $MODE)"
 mkdir -p "$DIR"
 tar -C "$SRC" --exclude=.git -cf - . | tar -C "$DIR" -xf -
-AWGR_INSTALL="$MODE" AWGR_ACCESS=ssh AWGR_ENGINE=go bash "$DIR/install.sh" </dev/null >"$LOGS/install.log" 2>&1
+# порт панели 443 (с 1.27.0 можно, если он свободен)
+AWGR_INSTALL="$MODE" AWGR_ACCESS=ssh AWGR_PORT=443 AWGR_ENGINE=go bash "$DIR/install.sh" </dev/null >"$LOGS/install.log" 2>&1
 rc=$?
 hide_secrets "$DIR"
 tail -n 15 "$LOGS/install.log"
 [ "$rc" = 0 ] || die "install.sh exit $rc"
 ok "installed"
+grep -qx "PANEL_PORT=443" "$DIR/.env" && ss -Hltn | awk '{print $4}' | grep -x "127.0.0.1:443" >/dev/null \
+  && ok "the panel is on port 443" || bad "the panel is not on port 443"
 if [ "$MODE" = host ]; then
   command -v nft >/dev/null && ok "the installer put nft on the host" || bad "no nft on the host after install"
   systemctl is-enabled --quiet nftables 2>/dev/null && bad "nftables.service is enabled (it would flush rules at boot)" \
@@ -149,7 +152,7 @@ awg_up() {
 }
 
 # ---------------------------------------------------------------- одно ядро (E2E_ONE=1; Щ4.08)
-CLI=e2e-cli; SITE=198.51.100.80; ANSWER=e2e-one-core          # адрес сайта — не из частных сетей: к ним панель пускает мимо правил
+CLI=e2e-cli; SITE=198.51.100.80; GATE=198.51.100.1; ANSWER=e2e-one-core          # адрес сайта — не из частных сетей: к ним панель пускает мимо правил
 CLIW=$(mktemp -d)                                             # ключ клиента — не в папку журналов: её видят все
 client_net() { # клиент и сайт — в своих сетевых пространствах
   local n h a b c
@@ -168,12 +171,31 @@ client_on() { # $1 — ключ клиента панели
   local port
   api GET "users/$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1")/config" | jq_py 'd["conf"]' >"$CLIW/orig.conf"
   port=$(sed -n 's/^Endpoint *= *.*:\([0-9]*\)$/\1/p' "$CLIW/orig.conf")
-  (umask 077; sed -E "/^(DNS|Address|MTU|Table) *=/d; s#^AllowedIPs *=.*#AllowedIPs = $SITE/32#; s#^Endpoint *=.*#Endpoint = 10.251.0.1:$port#" "$CLIW/orig.conf" >"$CLIW/c.conf")
+  (umask 077; sed -E "/^(DNS|Address|MTU|Table) *=/d; s#^AllowedIPs *=.*#AllowedIPs = $SITE/32, $GATE/32#; s#^Endpoint *=.*#Endpoint = 10.251.0.1:$port#" "$CLIW/orig.conf" >"$CLIW/c.conf")
   ip netns exec "$CLI" "$CLIW/awg-go" e2ec >"$LOGS/client.log" 2>&1; sleep 1
   ip netns exec "$CLI" "$CLIW/awg" setconf e2ec "$CLIW/c.conf" || return 1
   ip netns exec "$CLI" ip addr add "$(sed -n 's/^Address *= *\([^, ]*\).*/\1/p' "$CLIW/orig.conf")" dev e2ec
-  ip netns exec "$CLI" ip link set e2ec up; ip netns exec "$CLI" ip route add "$SITE/32" dev e2ec
+  ip netns exec "$CLI" ip link set e2ec up; ip netns exec "$CLI" ip route add "$SITE/32" dev e2ec; ip netns exec "$CLI" ip route add "$GATE/32" dev e2ec
 }
+# Панель на 443 открывают и через VPN: TCP 443 клиента с правилами по сайтам идёт в посредник, а он подключается к адресу этого же сервера.
+# Панель здесь слушает 127.0.0.1, поэтому на адресе сервера — свой ответчик HTTPS: дорога та же. Сайт из правила «Блокировать» по тому же
+# адресу не открывается — значит, запрос и правда шёл через посредник
+tls_get() { # $1 — имя в запросе, пусто — по адресу
+  if [ -n "$1" ]; then ip netns exec "$CLI" curl -sk --max-time 5 --resolve "$1:443:$GATE" "https://$1/" 2>/dev/null
+  else ip netns exec "$CLI" curl -sk --max-time 5 "https://$GATE/" 2>/dev/null; fi | grep -q "Cipher"
+}
+panel_443() {
+  local id
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=panel.test -keyout "$CLIW/k.pem" -out "$CLIW/crt.pem" >/dev/null 2>&1
+  setsid openssl s_server -accept "$GATE:443" -key "$CLIW/k.pem" -cert "$CLIW/crt.pem" -www >/dev/null 2>&1 &
+  id=$(api POST lists '{"kind": "domains", "name": "e2e", "source": "blocked.test"}' | jq_py 'd["id"]') || { bad "could not add a domain list"; return; }
+  api PUT routing "{\"default\": \"direct\", \"balance\": {\"on\": false, \"skip\": []}, \"rules\": [{\"lists\": [\"$id\"], \"outbound\": \"block\"}]}" >/dev/null \
+    || { bad "could not add a domain rule"; return; }
+  wait_for 40 blocked_443 >/dev/null && ok "a domain rule works on port 443 of this server's address" || bad "the domain rule does not work on port 443"
+  tls_get "" && ok "https to this server's address on port 443 through the VPN" || bad "port 443 of this server does not open through the VPN by address"
+  tls_get panel.test && ok "and by name" || bad "port 443 of this server does not open through the VPN by name"
+}
+blocked_443() { tls_get panel.test && ! tls_get blocked.test; }
 through() { # клиент дошёл до сайта; нет — сессия заново: сам он ещё ~15 с держался бы за ту, которой сервер после запуска не знает
   [ "$(ip netns exec "$CLI" curl -s --max-time 3 "http://$SITE/" 2>/dev/null)" = "$ANSWER" ] && return 0
   ip netns exec "$CLI" "$CLIW/awg" setconf e2ec "$CLIW/c.conf"
@@ -235,6 +257,8 @@ if [ "${E2E_ONE:-0}" = 1 ]; then
     api PUT server '{"awg_on": true}' >/dev/null
     one_check "round $i$how" || die "no connection after the protocols were switched on again"
   done
+  step "Port 443 of this server through the VPN, a client with domain rules"
+  panel_443
   [ "$FAILS" = 0 ] || die "$FAILS checks"
   printf '\n\033[32mPASS\033[0m a new install and switching on, one core\n'
   exit 0
