@@ -415,6 +415,37 @@ function withRule(rules, i, r) {
   return out;
 }
 
+/* ------------------------------------------------ «Готовые правила» (этап 5.1, владелец 2026-12-26) */
+const COUNTRY_ORDER = { ru: ["ru", "cn", "ir"], zh: ["cn", "ru", "ir"], fa: ["ir", "ru", "cn"] };      // первой — страна языка панели
+const readyBtn = (cls = "") => `<button type="button" class="btn${cls}" data-ready>${esc(t("cp.title"))}</button>`;
+/** Окно «Применить для России / Китая / Ирана»: нажатие — правила сохранены (POST country-preset), окно закрыто */
+function readyRules() {
+  openModal2(t("cp.title"), `<div class="ready">${(COUNTRY_ORDER[LANG] || COUNTRY_ORDER.ru)
+    .map((cc) => `<button type="button" class="btn" data-cc="${cc}">${esc(t("cp.apply_" + cc))}</button>`).join("")}</div>
+    <p class="small muted" style="margin:0">${esc(t("cp.hint"))}</p>`,
+  `<button class="btn" data-close>${esc(t("btn.cancel"))}</button>`);
+  const m = $("#modal2"), all = $$("[data-cc]", m);
+  all.forEach((b) => b.onclick = async () => {
+    const send = (confirm) => api("POST", "country-preset", { cc: b.dataset.cc, name: t("cp.ipcheck"), confirm });
+    all.forEach((x) => { x.disabled = true; });
+    try {
+      let r = await send(false);
+      // «DNS на сервере» включается вместе с правилами, а его серверы по DoH молчат — тот же вопрос, что на «Сервере»
+      if (r.confirm) r = await ask(addrConfirmText(r.confirm), { from: b, ok: t("btn.continue"), warn: true }) ? await send(true) : null;
+      if (r) {
+        closeModal2();
+        toast(t("toast.rules_saved"));
+        if (r.dns_on) toast(t("cp.dns_on"));
+        reconnectToast(r);
+        await refreshKeep();
+        return;
+      }
+    } catch (e) { toast(e.message, true); }
+    all.forEach((x) => { x.disabled = false; });
+  });
+}
+const bindReady = () => $$("[data-ready]").forEach((b) => { b.onclick = readyRules; });
+
 /* ================================================================ вкладка «Маршрутизация» */
 /** то, что на вкладке сохраняется строкой «несохранённые изменения» (правила сохраняются сразу): строки «По умолчанию» с
     балансировкой, у каждого включённого протокола своя (этап 3.1), и «блокировать» — из черновика или как сохранено */
@@ -498,7 +529,7 @@ function viewRouting() {
     <span class="actions"><button class="btn sm" id="g-reset">${esc(t("btn.discard"))}</button><button class="btn sm primary" id="g-save">${esc(t("rt.save"))}</button></span></div>
   <section class="section">
     <div class="section-head"><div><h2>${esc(t("rt.title"))}</h2><p class="muted small">${esc(t("rt.subtitle"))}</p></div></div>
-    <div class="add-row rules-add"><button class="btn primary" id="g-add">${esc(t("rw.add"))}</button></div>
+    <div class="add-row rules-add"><button class="btn primary" id="g-add">${esc(t("rw.add"))}</button>${readyBtn()}</div>
     ${S.rule_traffic && S.rule_traffic.state === "off" ? `<p class="small muted" style="margin:0 0 8px">${esc(t("rt.off"))}</p>` : ""}
     <div id="g-rules">${ruleRowsHtml(S.routing.rules, "g")}</div>
     ${Object.entries(rows).map(([p, d]) => defaultRowHtml(p, d)).join("")}
@@ -568,6 +599,7 @@ bind.routing = () => {
   bindListHours();
   if (scrollToLists) { scrollToLists = false; $("#g-rules").scrollIntoView(); }
   $("#g-add").onclick = () => openRoutingRule(null);
+  bindReady();
   $$("[data-gd]").forEach((sel) => sel.onchange = () => {
     const p = sel.dataset.gd, d = draft.rows[p], v = sel.value;
     d.balance.on = v === "balance";

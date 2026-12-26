@@ -252,9 +252,12 @@ function exitServer(u) { const h = u.health || {}; return (u.enabled && h.spare 
 function upstreamByNum(n) { return S.upstreams.find((u) => u.num === n); }
 function lineVar(u) { return `var(--l${((u.num - 1) % LINE_COLORS) + 1})`; }
 function listObj(id) { return S && S.lists.find((x) => x.id === id); }
+/** список «Сайты проверки IP», который сделали «Готовые правила»: имя — на языке панели, как у стран, пока его не сменили */
+const isCheckers = (l) => l.kind === "domains" && Object.values(I18N).some((d) => d["cp.ipcheck"] === l.name);
 function listName(id) {
   const l = listObj(id);
   if (!l) return id;
+  if (isCheckers(l)) return t("cp.ipcheck");
   if (l.name) return l.name;
   return l.kind === "country" ? countryName(l.source) : (l.source || l.id);
 }
@@ -408,7 +411,7 @@ function listLabel(id) {
     const name = own && l.first
       ? `<bdi>${esc(l.first)}</bdi>${l.count > 1 ? ` <bdi dir="ltr" class="nowrap">+${esc(fmtNum(l.count - 1))}</bdi>` : ""}`
       : `<bdi>${esc(listName(id))}</bdi>${l.count ? ` (${esc(fmtNum(l.count))})` : ""}`;
-    return th("rl.domains", { name });
+    return isCheckers(l) ? name : th("rl.domains", { name });      // «Домены Сайты проверки IP» — одно и то же дважды
   }
   if (l.kind === "manual" && l.count) return `<bdi>${esc(listName(id))}</bdi> (${esc(t("n.networks", { n: l.count }))})`;
   return `<bdi>${esc(listName(id))}</bdi>`;

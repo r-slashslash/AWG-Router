@@ -10,8 +10,9 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import quote, urljoin
 
-from . import config, domains, srcnet
+from . import config, countries, domains, srcnet
 from .i18n import Msg
 
 COUNTRY_SOURCES = [
@@ -221,20 +222,23 @@ def fetch_domains(lst: dict) -> tuple[list[str], list[str]]:
     urls, text = domains.split_source(lst.get("source", ""))
     found = domains.parse(text)
     errors = []
+    lost = 0
     for url in urls:
         try:
-            got = domains.parse(_fetch(url, limit=DOMAINS_FETCH_MAX))
+            got, bad = _site_file(url)
             if not got:
                 # пустой ответ 200 — тоже сбой: иначе домены этой ссылки молча пропадали до следующего обновления
                 raise RuntimeError("empty")
             found += got
+            errors += bad
         except TooLarge:
             # больше MAX_DOMAINS имён наверняка — отказ сразу, без разбора: десятки мегабайт текста на сервере с 1–2 ГБ
             # убивали панель, и после перезапуска — снова, по кругу (Л10.08)
             raise ListError(Msg("list.too_many_domains", n=domains.MAX_DOMAINS)) from None
         except Exception as e:  # noqa: BLE001
+            lost += 1
             errors.append(f"{url.split('/')[2]}: {e}")
-    if errors and (not found or len(errors) == len(urls) and not text.strip()):
+    if errors and (not found or lost == len(urls) and not text.strip()):
         raise ListError(Msg("list.fetch_failed", detail="; ".join(errors)))
     names = domains.compact(list(dict.fromkeys(found)))
     if not names:
@@ -242,6 +246,39 @@ def fetch_domains(lst: dict) -> tuple[list[str], list[str]]:
     if len(names) > domains.MAX_DOMAINS:
         raise ListError(Msg("list.too_many_domains", n=domains.MAX_DOMAINS))
     return names, errors
+
+
+INCLUDE_MAX = 400           # файлов, на которые список ссылается: у самых больших списков v2fly — до 360
+
+
+def _site_file(url: str) -> tuple[list[str], list[str]]:
+    """Список доменов по ссылке вместе с файлами рядом, на которые он ссылается («include:ipip»; так устроены списки v2fly): до 1.27.0
+    такие строки пропадали, и сайты этих файлов молча шли не по правилу. → (домены, что из файлов рядом не скачалось)."""
+    out, errors, seen, texts = [], [], set(), {}
+    queue = [(url, frozenset(), frozenset())]
+    while queue:
+        u, need, no = job = queue.pop(0)
+        if job in seen:
+            continue
+        seen.add(job)
+        if u not in texts:
+            if len(texts) > INCLUDE_MAX:
+                raise RuntimeError(f"more than {INCLUDE_MAX} included files")
+            try:
+                texts[u] = _fetch(u, limit=DOMAINS_FETCH_MAX)
+            except TooLarge:
+                raise
+            except Exception as e:  # noqa: BLE001
+                if u == url:
+                    raise
+                texts[u] = ""
+                errors.append(f"{u.rsplit('/', 1)[-1]}: {e}")
+        out += domains.parse(texts[u], need, no)
+        # отбор складывается: «include:a @cn» — и для файлов, на которые ссылается сам a
+        queue += [(urljoin(u, quote(name, safe="!")), need | a, no | b) for name, a, b in domains.includes(texts[u])]
+    if countries.is_ipcheck(url):
+        out = [d for d in out if not domains.matches(d, countries.IPCHECK_SKIP)]
+    return out, errors
 
 
 FETCH_MAX = 64 * 1024 * 1024

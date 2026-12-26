@@ -86,6 +86,7 @@ function viewOverview() {
     <div class="ov-c2">
       <div class="panel panel-pad">
         ${rulesSummary(S.routing.rules)}
+        ${S.routing.rules.length ? "" : `<div style="margin-top:10px">${readyBtn(" sm")}</div>`}
         ${defaultLines()}
       </div>
       <div class="section-head" style="margin-top:20px"><h2>${esc(t("ov.log"))}</h2></div>
@@ -102,5 +103,6 @@ bind.overview = () => {
     goTab(b.dataset.goto);
     if (b.hasAttribute("data-add") && tab === "exits") editUpstream(null);
   });
+  bindReady();
   $$("[data-probe]").forEach((b) => b.onclick = () => runProbe(b.dataset.probe, render));
 };

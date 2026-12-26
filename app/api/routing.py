@@ -5,11 +5,12 @@ import ipaddress
 import re
 import socket
 
-from .. import (awgconf, checks, domains, groups, lists, protos, srcaddr)
+from .. import (awgconf, checks, countries, domains, groups, lists, protos, srcaddr)
 from ..checks import bad, field
-from ..i18n import Msg
+from ..i18n import Msg, MsgError
 from ..panel import (app, engine, store)
 from ..store import TEXT_KINDS, Store, new_id
+from ..users import UserError
 
 # ------------------------------------------------------------------ routing
 def rule_lists(rules) -> set[str]:
@@ -301,6 +302,101 @@ def add_list(req):
         return lid
     lid = store.mutate(fn)
     return {"id": lid, **(refresh_now_or_bg(lid) or {})}
+
+
+# что остаётся у правила страны при повторном нажатии: вписанное человеком — имя, месячный лимит с отметками, ограничение скорости
+KEEP_ON_APPLY = ("id", "comment", "quota", "quota_action", "quota_hit", "quota_warned", "rate_down", "rate_up")
+
+
+def _country_rules(st: dict, cc: str, name: str, texts: dict[str, str]) -> list[str]:
+    """Три правила страны в общих (внутри Store.mutate). texts — тексты списков доменов. → новые списки (их скачать).
+    «Сайты проверки IP» — «Блокировать», первым: 2ip.ru — это и «.ru»; одни на все страны, стоят где стояли. Зоны и адреса страны —
+    «Напрямую», в конец: они широкие и точных правил человека перебивать не должны."""
+    r, made = st["routing"], []
+
+    def sites(lid):
+        l = Store.lst(st, lid) or {}
+        return domains.split_source(texts.get(lid, "")) if l.get("kind") == "domains" else None
+    want = countries.zones(cc)
+
+    def is_check(lid):
+        return bool((s := sites(lid)) and any(map(countries.is_ipcheck, s[0])))
+
+    def has_zones(lid):                 # и с дописанными сайтами: правило уже делает то же
+        return bool((s := sites(lid)) and set(want) <= set(domains.parse(s[1])))
+
+    def only_zones(lid):
+        return bool((s := sites(lid)) and not s[0] and domains.parse(s[1]) == want)
+
+    def new(fields: dict, lid: str | None = None) -> str:
+        lid = lid or new_id("l")
+        st["lists"].append({"id": lid, **checks.list_fields(fields)})
+        made.append(lid)
+        return lid
+
+    def ours(x: dict, out: str, has, only) -> bool:
+        """Правило уже делает это (ведёт туда же и список среди его списков) или у него один этот список — так его делала кнопка и
+        до 1.27.0. Правило «только для клиентов …» с другим выходом — решение человека."""
+        if x["outbound"] == out and not x.get("balance") and any(map(has, x["lists"])):
+            return True
+        return len(x["lists"]) == 1 and only(x["lists"][0]) and not x.get("protos")
+
+    def wide(x: dict) -> bool:
+        """Правило страны — любой из трёх."""
+        return x["outbound"] == "direct" and len(x["lists"]) == 1 and (x["lists"][0] in countries.PRESETS or any(
+            (s := sites(x["lists"][0])) and not s[0] and domains.parse(s[1]) == countries.zones(c) for c in countries.PRESETS))
+
+    def rule(out: str, has, only, make, extra: dict, end: bool) -> None:
+        mine = [x for x in r["rules"] if ours(x, out, has, only)]
+        old = mine[0] if mine else None
+        ls = old["lists"] if old else [next((l["id"] for l in st["lists"] if only(l["id"])), None) or make()]
+        got = {"comment": "", **{k: old[k] for k in KEEP_ON_APPLY if old and k in old}, "lists": ls, "outbound": out, "enabled": True, **extra}
+        # ещё одно с тем же единственным списком — прочь: стоя выше, оно перехватывало бы сайты страны
+        rest = [x for x in r["rules"] if x is not old and not (x in mine and len(x["lists"]) == 1)]
+        # правило страны — в конец, но не мимо таких же: после него только правила стран — стоит где стояло
+        if old and (not end or len(ls) > 1 or all(map(wide, r["rules"][r["rules"].index(old):]))):
+            rest.insert(sum(1 for x in r["rules"][:r["rules"].index(old)] if x in rest), got)
+        else:
+            rest.insert(len(rest) if end else 0, got)
+        r["rules"] = rest
+    rule("block", is_check, is_check, lambda: new({"kind": "domains", "source": countries.IPCHECK_URL, "name": name}), {}, False)
+    rule("direct", has_zones, only_zones,
+         lambda: new({"kind": "domains", "source": countries.zones_text(cc), "name": " ".join(countries.PRESETS[cc]["zones"])}),
+         {"dns": list(countries.PRESETS[cc]["dns"])}, True)
+    rule("direct", lambda x: x == cc, lambda x: x == cc, lambda: new({"kind": "country", "source": cc}, cc), {}, True)
+    r["rules"] = checks.rules(st, r["rules"])
+    return made
+
+
+@app.post("/api/country-preset")
+def country_preset(req):
+    """«Готовые правила» → «Применить для …»: {"cc", "name" — имя списка «Сайты проверки IP» на языке панели, "confirm"}. Повторное
+    нажатие копий не делает. Своему DNS страны нужен «DNS на сервере» — выключенный включается, и раньше правил: не вышло — не
+    меняется ничего. confirm: false — серверы DNS молчат по DoH: сперва спросить, как на «Сервере» (_dns_enc_ask)."""
+    body = req.json()
+    cc = body.get("cc")
+    if not countries.preset(cc):
+        bad("err.bad_value")
+    name = checks.name(body.get("name") or "IP checkers")
+    st0 = store.snapshot()
+    texts = {l["id"]: store.list_text(l["id"]) for l in st0["lists"] if l["kind"] == "domains"}
+    _country_rules(store.snapshot(), cc, name, texts)            # не поместятся — отказ до первой записи
+    dns_on = not st0["settings"].get("panel_dns")
+    if dns_on:
+        try:
+            res = engine.srv.update_server({"panel_dns": True, **({"confirm": False} if body.get("confirm") is False else {})},
+                                           ask_only=body.get("confirm") is False)
+            if res.get("confirm"):
+                return {"confirm": res["confirm"]}
+            if body.get("confirm") is False:
+                engine.srv.update_server({"panel_dns": True})
+        except (UserError, MsgError) as e:
+            bad(e.msg)
+    made, changed = mutate_paths(lambda st: _country_rules(st, cc, name, texts))
+    for lid in made:
+        refresh_now_or_bg(lid)
+    engine.trigger()
+    return {"ok": True, "dns_on": dns_on, **reconnect(changed)}
 
 
 @app.put("/api/lists/{lid}")
