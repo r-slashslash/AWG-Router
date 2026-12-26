@@ -1,0 +1,28 @@
+name: audit 52 installer output
+on:
+  push:
+    branches: [audit-tmp-52]
+    paths: [audit/s52/inst.py]
+permissions:
+  contents: read
+jobs:
+  inst:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        docker: [keep, purge]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Install by the README command
+        run: |
+          git archive --format=tar.gz --prefix=AWG-Router/ -o /tmp/src.tar.gz HEAD
+          mkdir -p /tmp/src && tar -xzf /tmp/src.tar.gz -C /tmp/src --strip-components=1
+          if [ "${{ matrix.docker }}" = purge ]; then
+            sudo systemctl stop docker.socket docker containerd || true
+            sudo apt-get purge -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin moby-engine moby-cli moby-containerd >/dev/null 2>&1 || true
+            sudo rm -rf /var/lib/docker /usr/local/lib/docker /usr/libexec/docker ~/.docker /root/.docker
+            command -v docker || echo "no docker"
+          fi
+          sudo env AWGR_SRC_URL=file:///tmp/src.tar.gz AWGR_BUILD=1 python3 audit/s52/inst.py
