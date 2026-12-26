@@ -371,8 +371,7 @@ function fmtMbps(bps) {
   return numFmt({ maximumSignificantDigits: m < 10 ? 2 : 3 }).format(m < 0.01 ? 0 : m);
 }
 /** части «↓ 12» «↑ 3» — каждая без переноса, числа слева направо (в fa тоже); единица — на языке интерфейса */
-const mbpsHtml = (parts) => parts.map((x) => `<bdi dir="ltr" class="nowrap">${esc(x)}</bdi>`).join(" ") +
-  ` <span class="nowrap">${esc(t("u.mbps"))}</span>`;
+const mbpsHtml = (parts) => parts.map((x) => `<span class="nowrap spd">${esc(x[0])} <bdi dir="ltr">${esc(x.slice(2))}</bdi> ${esc(t("u.mbps"))}</span>`).join(" ");
 /** ограничение скорости (Мбит/с) «↓ 80 ↑ 20 Мбит/с» (HTML); пусто — ничего не задано */
 function rateHtml(down, up) {
   const parts = [];

@@ -103,7 +103,7 @@ function clientRows(c, many) {
   const rows = [[c.id, `<tr class="click ${c.enabled ? "" : "row-off"}${c.group ? " cl-group" : ""}" ${endingSoon(c) ? 'data-soon="1"' : ""} data-pk="${esc(c.id)}" data-ps="${c.ps.join(" ")}" data-q="${esc(find)}">
       <td>${c.group ? `<button type="button" class="dev-exp" data-exp aria-expanded="${open}" aria-label="${esc(t("dv.title"))}">${chev}</button>` : ""}<span class="client-name"><bdi>${esc(c.name || t("cl.unnamed"))}</bdi></span>${tags}</td>
       <td data-m="${c.group ? "hide" : "sub"}" class="nowrap">${c.group ? "" : `<bdi>${esc(c.ip || "—")}</bdi>`}</td>
-      <td data-m="sub">${activityHtml(c)}</td>
+      <td data-m="sub" class="cl-act">${activityHtml(c)}</td>
       <td data-m="month" class="nowrap muted"><span class="m-label">${esc(t("ex.month"))}: </span>${trafficCell(c)}</td>
       <td data-m="right">${exits.length > 1 ? exits.map((x) => `<div class="cl-exit">${x}</div>`).join("") : exits[0]}</td>
     </tr>`]];
@@ -111,7 +111,7 @@ function clientRows(c, many) {
     rows.push([d.public_key, `<tr class="click dev-row ${d.enabled || d.wait ? "" : "row-off"}" data-pk="${esc(d.public_key)}" data-dev="${esc(c.id)}">
       <td><span class="client-name"><bdi>${esc(d.device || d.ip)}</bdi></span>${many ? protoTag(d.proto || "awg") : ""}${d.enabled || d.wait ? "" : `<span class="tag tag-off">${esc(t("cl.disabled_tag"))}</span>`}${srvOffTag([d])}${d.cps ? `<span class="tag" title="${esc(t("cl.cps"))}">${esc(cpsTag(d.cps))}</span>` : ""}</td>
       <td data-m="sub" class="nowrap"><bdi>${esc(d.ip || "—")}</bdi></td>
-      <td data-m="sub">${activityHtml({ ...d, devs: [d] })}</td>
+      <td data-m="sub" class="cl-act">${activityHtml({ ...d, devs: [d] })}</td>
       <td data-m="month" class="nowrap muted"><span class="m-label">${esc(t("ex.month"))}: </span>${esc(fmtBytes(monthBytes(d)))}</td>
       <td data-m="right">${exits.length > 1 ? exitCell(d, p) : ""}</td>
     </tr>`]);
@@ -188,7 +188,7 @@ function arrowsText(x, period = "month") {
 }
 function arrows(x, period = "month") {
   x = x || {};
-  return `↓ ${esc(fmtBytes(x[period + "_tx"]))} ↑ ${esc(fmtBytes(x[period + "_rx"]))}`;
+  return `<span class="nowrap">↓ ${esc(fmtBytes(x[period + "_tx"]))}</span> <span class="nowrap">↑ ${esc(fmtBytes(x[period + "_rx"]))}</span>`;
 }
 function quotaSwitched(u) { return !!(u.enabled && u.over_quota && u.quota_action !== "notify"); }
 // варианты «Когда лимит исчерпан»: уведомить, блокировать, напрямую, другие выходы (не сам)

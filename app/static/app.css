@@ -302,8 +302,10 @@ textarea.dns-in { min-height: 64px; font: inherit; overflow-wrap: anywhere; fiel
 .state { display: inline-block; font-size: .88rem; }
 .state > .dot { margin-inline-end: 7px; }
 /* скорость клиента сейчас — под «В сети» в списке клиентов (пусто — места не занимает) */
-.cl-speed { display: block; margin-top: 2px; white-space: nowrap; }
-.cl-speed:empty { display: none; }
+.spd:not(:last-child) { padding-inline-end: .3em; }     /* «↓ … Мбит/с» и «↑ … Мбит/с» — чуть дальше друг от друга, чем слова */
+.cl-speed { display: block; min-width: 16.6em; margin-top: 2px; height: 1.55em; line-height: 1.55em; white-space: nowrap; }
+/* планшет: «19,6 ГБ из 20 ГБ» переносится — место отдано скорости (fa, 800 px) */
+@media (min-width: 761px) and (max-width: 900px) { .table.responsive td[data-m="month"] { white-space: normal; } }
 .state-bad { cursor: pointer; }
 .state-bad b { color: var(--bad); }
 
@@ -330,6 +332,10 @@ textarea.dns-in { min-height: 64px; font: inherit; overflow-wrap: anywhere; fiel
   /* трафик клиента за месяц — справа, под выходом, на одной строке с активностью */
   .table.responsive td[data-m="month"] { grid-column: 2; grid-row: 3; justify-self: end; text-align: end; font-size: .85rem; }
   .table.responsive .m-label { display: inline; }
+  /* скорость — своей строкой во всю ширину, под трафиком за месяц и его шкалой */
+  .table.responsive td.cl-act { display: contents; }
+  .cl-act > span { grid-column: 1; }
+  .cl-act > .cl-speed { grid-column: 1 / -1; margin-top: 0; min-width: 0; }
   /* «Напрямую вместо X» не сжимает имя клиента до пары букв: подпись переносится под выход */
   .table.responsive td[data-m="right"] { max-width: 48vw; }
   .table.responsive td[data-m="right"] .line.fallback { flex-wrap: wrap; white-space: normal; row-gap: 0; }
@@ -345,7 +351,7 @@ textarea.dns-in { min-height: 64px; font: inherit; overflow-wrap: anywhere; fiel
 .exit-head .tag { flex: none; white-space: nowrap; margin-inline-start: 0; }
 .kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 20px; }
 .kv > div > span { display: block; font-size: .8rem; color: var(--muted); }
-.kv > div > b { font-weight: 500; word-break: break-all; }
+.kv > div > b { font-weight: 500; overflow-wrap: anywhere; }
 /* окно клиента, «Управление»: суммы трафика колонкой, рядом — «За месяц по выходам», выход на строку (trafficHtml) */
 .c-traffic { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 20px; margin-bottom: 16px; }
 .c-traffic > .kv { grid-template-columns: 1fr; align-content: start; }
@@ -703,3 +709,9 @@ bdi.mono { white-space: nowrap; }
 .addr-st.bad { color: color-mix(in srgb, var(--bad) 85%, var(--ink)); }
 @media (max-width: 560px) { .addr-cards { grid-template-columns: minmax(0, 1fr); } }
 .hint:empty { display: none; }      /* подсказка, которой пока нечего сказать («… подключается с адреса»), — без места */
+
+/* скорость выхода сейчас: каждая сторона — своей строкой, и карточка не меняет высоту, когда числа растут (#95) */
+.speed2 > span { display: block; }
+/* «Система»: включённые серверы — по строке на каждый */
+.kv.srv-list { grid-template-columns: minmax(0, 1fr); margin-bottom: 12px; }
+.srv-list .warn-text { display: inline; }

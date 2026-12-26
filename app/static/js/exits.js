@@ -2,8 +2,18 @@
 "use strict";
 
 /* ================================================================ выходы */
+const exitProto = (u) => (u.kind === "socks5" ? "socks" : u.version ? "awg" : u.config_error ? "" : "wg");
+let exitKind = "";                              // кнопки над карточками: вид выходов; "" — все
+let exitIds = null;                             // какие выходы уже показаны: новый другого вида виден сразу
 function viewExits() {
-  const cards = S.upstreams.map((u) => {
+  const kinds = PROTO_ALL.filter((p) => S.upstreams.some((u) => exitProto(u) === p));
+  const fresh = exitIds && S.upstreams.some((u) => !exitIds.has(u.id) && exitProto(u) !== exitKind);
+  exitIds = new Set(S.upstreams.map((u) => u.id));
+  if (kinds.length < 2 || !kinds.includes(exitKind) || fresh) exitKind = "";
+  const pick = (p, name, short, n) => `<button type="button" data-pick-kind="${p}" aria-pressed="${p === exitKind}"><span class="pp-long">${esc(name)}</span><span class="pp-short">${esc(short)}</span> · ${esc(fmtNum(n))}</button>`;
+  const filter = kinds.length > 1 ? `<div class="seg cl-protos" id="ex-kinds">${pick("", t("cl.all"), t("cl.all"), S.upstreams.length)}${kinds.map((p) =>
+    pick(p, PROTO_TITLE[p], PROTO_SHORT[p], S.upstreams.filter((u) => exitProto(u) === p).length)).join("")}</div>` : "";
+  const cards = S.upstreams.filter((u) => !exitKind || exitProto(u) === exitKind).map((u) => {
     const h = u.health || {};
     const rev = !!u.listen_port;                    // обратный выход (PR #71): его сервер звонит сюда сам
     let st = stateBadge(u);
@@ -33,7 +43,7 @@ function viewExits() {
             ? `<div><span>${esc(t("ex.month"))}</span><b>${arrows(u.traffic)}</b></div>
                <div><span>${esc(t("ex.all_time"))}</span><b>${arrows(u.traffic, "total")}</b></div>`
             : `<div><span>${esc(t("ex.traffic"))}</span><b>↓ ${esc(fmtBytes(h.rx))} ↑ ${esc(fmtBytes(h.tx))}</b></div>`}
-          ${acctOn() && u.enabled ? `<div><span>${esc(t("ex.speed"))}</span><b>${speedHtml(u)}</b></div>` : ""}
+          ${acctOn() && u.enabled ? `<div><span>${esc(t("ex.speed"))}</span><b class="speed2">${speedHtml(u)}</b></div>` : ""}
           ${(u.rate_down || u.rate_up) && !(acctOn() && u.enabled) ? `<div><span>${esc(t("ex.rate"))}</span><b>${rateHtml(u.rate_down, u.rate_up)}</b></div>` : ""}
           ${u.width_down || u.width_up ? `<div><span>${esc(t("ex.width"))}</span><b>${rateHtml(u.width_down, u.width_up)}</b></div>` : ""}
           ${balCount(u) !== null ? `<div><span>${esc(t("ex.bal"))}</span><b>${esc(t("ex.bal_clients", { n: balCount(u) }))}</b></div>` : ""}
@@ -51,7 +61,7 @@ function viewExits() {
       </div>
     </div>`;
   }).join("");
-  const direct = acctOn() ? `
+  const direct = acctOn() && !exitKind ? `
     <div class="panel exit" style="--c:var(--direct)">
       <div class="exit-bar"></div>
       <div class="exit-main">
@@ -70,7 +80,7 @@ function viewExits() {
       <div><h2>${esc(t("ex.title"))}</h2></div>
       <button class="btn primary" id="add-up">${esc(t("ov.add_exit"))}</button>
     </div>
-    ${off}${shapingNotice()}
+    ${off}${shapingNotice()}${filter}
     ${cards || `<div class="panel empty"><p>${esc(t("ex.empty"))}</p></div>`}
     ${direct}
   </section>`;
@@ -78,6 +88,7 @@ function viewExits() {
 bind.exits = () => {
   const add = () => editUpstream(null);
   $("#add-up").onclick = add;
+  $$("[data-pick-kind]").forEach((b) => b.onclick = () => { exitKind = b.dataset.pickKind; render(); });
   $$("[data-edit]").forEach((b) => b.onclick = () => editUpstream(b.dataset.edit));
   $$("[data-probe]").forEach((b) => b.onclick = () => {
     const k = b.dataset.probe;

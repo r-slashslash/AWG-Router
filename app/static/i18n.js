@@ -4441,3 +4441,7 @@ function th(key, params = {}) {
   const v = I18N[LANG][key] ?? I18N.en[key] ?? key;
   return _fill(esc(_pick(v, params.n ?? 0)), params, (x, isNum) => (isNum ? esc(x) : String(x)));
 }
+I18N.ru["sy.conns"] = "Подключение к серверам";
+I18N.en["sy.conns"] = "Server connections";
+I18N.zh["sy.conns"] = "服务器连接";
+I18N.fa["sy.conns"] = "اتصال به سرورها";
