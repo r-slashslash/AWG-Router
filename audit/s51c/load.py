@@ -53,7 +53,8 @@ for u in ("category-ru", "category-ads-all", "google", "category-games", "meta")
     print(f"  {u}: {len(n)} сайтов, {time.time() - t:.1f} с, ошибок {len(e)} {e[:2]}", flush=True)
 
 procs = d.setup()
-procs["inet-stream"] = d.bg("inet", sys.executable, d.SRV, "stream", "8.8.4.4:443", log="inet-stream")
+d.sh("inet", "ip", "addr", "add", "9.9.9.9/32", "dev", "lo")
+procs["inet-stream"] = d.bg("inet", sys.executable, d.SRV, "stream", "9.9.9.9:443", log="inet-stream")
 time.sleep(0.5)
 policy = {"rules": [], "default": "direct"}
 NOLIST = policy
@@ -83,10 +84,10 @@ def nset(on: bool):
 
 def measure(label, name, pin=True):
     c0, t0 = cpu(None), time.time()
-    v = d.speed("8.8.4.4", 443, name, 6.0)
+    v = d.speed("9.9.9.9", 443, name, 6.0)
     c1 = cpu(None)
     vs = []
-    ts = [threading.Thread(target=lambda: vs.append(d.speed("8.8.4.4", 443, name, 6.0))) for _ in range(8)]
+    ts = [threading.Thread(target=lambda: vs.append(d.speed("9.9.9.9", 443, name, 6.0))) for _ in range(8)]
     [t.start() for t in ts]
     [t.join() for t in ts]
     c2 = cpu(None)
