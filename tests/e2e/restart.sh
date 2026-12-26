@@ -70,6 +70,7 @@ AWGR_INSTALL="$MODE" AWGR_ACCESS=ssh AWGR_PORT=443 AWGR_ENGINE=go bash "$DIR/ins
 rc=$?
 hide_secrets "$DIR"
 tail -n 15 "$LOGS/install.log"
+[ "$rc" = 0 ] || { echo "listening on 443:"; ss -Hltnp | awk '$4 ~ /[:.]443$/'; }
 [ "$rc" = 0 ] || die "install.sh exit $rc"
 ok "installed"
 grep -qx "PANEL_PORT=443" "$DIR/.env" && ss -Hltn | awk '{print $4}' | grep -x "127.0.0.1:443" >/dev/null \

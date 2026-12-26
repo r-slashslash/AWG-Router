@@ -459,6 +459,9 @@ DRY_RUN=1 PANEL_PASSWORD=demo DATA_DIR=./demo python3 -m app.main       # demo w
 <td align="center" valign="top" width="33%"><a href="https://github.com/LeoYako"><img src="https://github.com/LeoYako.png?size=128" width="72" alt=""><br><b>LeoYako</b></a><br>🐛<br><sub>خروجی‌ای که از درگاه تازه برمی‌گردد <a href="https://github.com/r-slashslash/AWG-Router/issues/75">&lrm;#75&lrm;</a></sub></td>
 <td align="center" valign="top" width="33%"><a href="https://github.com/tsrman"><img src="https://github.com/tsrman.png?size=128" width="72" alt=""><br><b>tsrman</b></a><br>💡<br><sub>درگاه جداگانه برای آدرس ورودی <a href="https://github.com/r-slashslash/AWG-Router/issues/58">&lrm;#58&lrm;</a></sub></td>
 </tr>
+<tr>
+<td align="center" valign="top" width="33%"><a href="https://github.com/TrlaL"><img src="https://github.com/TrlaL.png?size=128" width="72" alt=""><br><b>TrlaL</b></a><br>💡<br><sub>فهرست کلاینت‌هایی که نمی‌پرد و واحد در کنار هر دو سرعت <a href="https://github.com/r-slashslash/AWG-Router/issues/95">&lrm;#95&lrm;</a></sub></td>
+</tr>
 </table>
 
 🐛 یافتن و بررسی مشکلات · 💡 ایده · 💻 کد · 🔍 آزمایش روی سرورهای واقعی

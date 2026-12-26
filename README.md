@@ -422,6 +422,9 @@ They found problems, traced them down to the line of code and suggested solution
 <td align="center" valign="top" width="33%"><a href="https://github.com/LeoYako"><img src="https://github.com/LeoYako.png?size=128" width="72" alt=""><br><b>LeoYako</b></a><br>🐛<br><sub>an exit that comes back from a new port <a href="https://github.com/r-slashslash/AWG-Router/issues/75">#75</a></sub></td>
 <td align="center" valign="top" width="33%"><a href="https://github.com/tsrman"><img src="https://github.com/tsrman.png?size=128" width="72" alt=""><br><b>tsrman</b></a><br>💡<br><sub>a port of its own at an incoming address <a href="https://github.com/r-slashslash/AWG-Router/issues/58">#58</a></sub></td>
 </tr>
+<tr>
+<td align="center" valign="top" width="33%"><a href="https://github.com/TrlaL"><img src="https://github.com/TrlaL.png?size=128" width="72" alt=""><br><b>TrlaL</b></a><br>💡<br><sub>a client list that doesn't jump, and the unit at both speeds <a href="https://github.com/r-slashslash/AWG-Router/issues/95">#95</a></sub></td>
+</tr>
 </table>
 
 🐛 found and explained problems · 💡 ideas · 💻 code · 🔍 testing on real servers

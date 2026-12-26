@@ -422,6 +422,9 @@ DRY_RUN=1 PANEL_PASSWORD=demo DATA_DIR=./demo python3 -m app.main       # 无需
 <td align="center" valign="top" width="33%"><a href="https://github.com/LeoYako"><img src="https://github.com/LeoYako.png?size=128" width="72" alt=""><br><b>LeoYako</b></a><br>🐛<br><sub>从新端口恢复的出口 <a href="https://github.com/r-slashslash/AWG-Router/issues/75">#75</a></sub></td>
 <td align="center" valign="top" width="33%"><a href="https://github.com/tsrman"><img src="https://github.com/tsrman.png?size=128" width="72" alt=""><br><b>tsrman</b></a><br>💡<br><sub>入站地址自己的端口 <a href="https://github.com/r-slashslash/AWG-Router/issues/58">#58</a></sub></td>
 </tr>
+<tr>
+<td align="center" valign="top" width="33%"><a href="https://github.com/TrlaL"><img src="https://github.com/TrlaL.png?size=128" width="72" alt=""><br><b>TrlaL</b></a><br>💡<br><sub>不再跳动的客户端列表，以及两个速度都带单位 <a href="https://github.com/r-slashslash/AWG-Router/issues/95">#95</a></sub></td>
+</tr>
 </table>
 
 🐛 发现并分析问题 · 💡 想法 · 💻 代码 · 🔍 在真实服务器上测试
