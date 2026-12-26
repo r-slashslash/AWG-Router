@@ -588,3 +588,57 @@ def retr():
             b = look()
             note(f"{way}, {rate}B/s: got {size / 1e6:.1f} MB; " + ", ".join(f"{k} +{(b[k] - a[k]) / 1e6:.1f}M" if "x" in k and "pkts" not in k or k == "rule" else f"{k} +{b[k] - a[k]}" for k in a) + f"; rule/got {(b['rule'] - a['rule']) / max(1, size):.3f}")
     api("PUT", "routing", {"default": "direct", "rules": []})
+
+
+def flusht():
+    """Ф1.4, Ф1.16: стёрли часть сделанного панелью: ip rule и таблицы выходов (netplan apply, перезапуск systemd-networkd), таблицу правил целиком, только её строки."""
+    ns = ["docker", "exec", "awg-router-net"] if MODE == "container" else []
+    mark = lambda x: 0x2000 + next(u["num"] for u in state()["upstreams"] if u["id"] == x.uid)  # noqa: E731
+    n1 = mark(T.e1) - 0x2000
+    who_ = T.iv + T.gl + T.bo
+    for what, cmds in (("the ip rule of the exit is gone", [["ip", "rule", "del", "priority", str(20000 + n1)]]),
+                       ("the exit's routing table is flushed", [["ip", "route", "flush", "table", str(2000 + n1)]]),
+                       ("both", [["ip", "rule", "del", "priority", str(20000 + n1)], ["ip", "route", "flush", "table", str(2000 + n1)]]),
+                       ("the panel's table deleted", [["nft", "delete", "table", "ip", "awgr"]]),
+                       ("the rules of the panel's table flushed, the chains stay", [["nft", "flush", "table", "ip", "awgr"]])):
+        time.sleep(6)
+        t0 = time.time()
+        for c in cmds:
+            r = sh(*ns, *c, check=False)
+            if r.returncode:
+                note(f"{' '.join(c)}: {r.stderr.strip()[:120]}")
+        time.sleep(1)
+        ok = settle(T.iv, E1, 70)
+        t1 = time.time()
+        time.sleep(3)
+        v = bad(T.iv, E1, t0) + bad(T.gl, GL, t0) + bad(T.bo, NONE, t0)
+        good = res(ok is not None and not v, what + ": nothing past, back by itself", f"{round(t1 - t0, 1)}s; past {len(v)} over {round((max(e[0] for e in v) - t0) if v else 0, 1)}s: {tally(v)[:400]}")
+        if not good:
+            api("POST", "reapply", {})
+            note(f"after «Apply the rules again»: {settle(who_[:3], E1, 40)}s")
+
+
+def reuse():
+    """Ф1.3: клиента удалили, а сайт ему ещё шлёт; новый клиент получил тот же адрес."""
+    r = api("POST", "users", {"name": "Old"})
+    api("PUT", f"clients/{q(r['public_key'])}", {"outbound": T.up1})
+    a = Dev("oldc", "awg").start(r["public_key"])
+    settle([a], E1, 40)
+    ip = re.search(r"Address *= *([\d.]+)", a.conf).group(1)
+    if not sh("ip", "netns", "exec", "ds", "ss", "-Hlnu", "sport = :5777", check=False).stdout:
+        spawn("ds", sys.executable, "-I", "-c", STREAM, SITE)
+    p = in_ns(a, RECV, SITE, 40, 50, 500)
+    time.sleep(3)
+    api("DELETE", f"users/{q(r['public_key'])}")
+    r2 = api("POST", "users", {"name": "New"})
+    api("PUT", f"clients/{q(r2['public_key'])}", {"outbound": "block"})
+    b = Dev("newc", "awg")
+    b.start(r2["public_key"])
+    ip2 = re.search(r"Address *= *([\d.]+)", b.conf).group(1)
+    t0 = time.time()
+    s = nx(b.ns, "timeout", "8", sys.executable, "-I", "-c", "import socket\ns=socket.socket(17,3,socket.htons(3)); s.bind(('%s',3)); s.settimeout(7); n=0\ntry:\n while 1:\n  d=s.recv(2000); n+=d[9]==17 and d[12:16]==socket.inet_aton('%s') and d[20:22]==(5777).to_bytes(2,'big')\nexcept OSError: pass\nfinally: print(n)" % (b.dev, SITE), check=False).stdout.strip()
+    v = bad([b], NONE, t0)
+    res(ip == ip2 and s in ("", "0") and not v, "a client deleted, a new one (Block) got his address: neither his connections nor his exit", f"the same address {ip == ip2}; packets of the old client's stream seen by the new one: {s or 'timeout'}; past {tally(v)}")
+    p.kill()
+    a.down(), b.down()
+    api("DELETE", f"users/{q(r2['public_key'])}")
