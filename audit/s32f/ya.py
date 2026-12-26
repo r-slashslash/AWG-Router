@@ -466,3 +466,97 @@ def icmp():
         note("host NAT: " + " | ".join(x for x in sh("iptables", "-w", "-t", "nat", "-S", "POSTROUTING").stdout.splitlines() if "MASQ" in x)[:600])
     w.on = False
     settle(T.iv, E1, 60)
+
+
+def acct2():
+    """Ф1.11: байты на тихом адресе: никто, кроме нас, туда почти не ходит."""
+    p = T.pe[0]
+    api("PUT", "routing", {"default": "direct", "rules": [{"lists": [T.lip], "outbound": T.up1, "enabled": True, "comment": "acct"}]})
+    settle([p], W_("D", r=["E1"]), 30)
+    time.sleep(12)
+
+    def look():
+        s = state()
+        rid = s["routing"]["rules"][0]["id"]
+        return (s["rule_traffic"]["rules"].get(rid) or [0, 0])[1], next(x for x in s["upstreams"] if x["id"] == T.e1.uid)["traffic"]["month_tx"]
+    quiet0 = look()
+    time.sleep(20)
+    a = look()
+    size = int(subprocess.run(["ip", "netns", "exec", p.ns, "curl", "-s", "-o", "/dev/null", "-m", "15", "--limit-rate", "4M", "-w", "%{size_download}", f"http://{RIP}/down"], capture_output=True, text=True).stdout or 0)
+    time.sleep(5)
+    time.sleep(12)
+    b = look()
+    base = [y - x for x, y in zip(quiet0, a)]
+    got = b[0] - a[0] - base[0] * 1.6
+    res(0.99 * size <= got <= 1.09 * size, "accounting by rule: as much as was really downloaded (+ headers 3–4 %)", f"downloaded {size}, the rule +{b[0] - a[0]} (quiet 20 s: {base[0]}), ratio {round(got / max(1, size), 3)}; the exit +{b[1] - a[1]} (quiet {base[1]})")
+    api("PUT", "routing", {"default": "direct", "rules": []})
+
+
+def strictk():
+    """Ф1.12: посредник убит и не даёт встать: с галочкой — ничего у клиентов с правилами по сайтам, без неё — только «правила по сайтам не действуют»."""
+    P = ["docker", "exec", "awg-router", "sh", "-c"]
+    for on in (True, False):
+        api("PUT", "routing", {"default": "direct", "rules": [], "strict": on})
+        time.sleep(3)
+        stop = threading.Event()
+
+        def kill():
+            while not stop.wait(0.2):
+                sh(*P, "for p in /proc/[0-9]*; do grep -qa sniproxy.py $p/cmdline 2>/dev/null && kill -9 ${p#/proc/}; done", check=False)
+        th = threading.Thread(target=kill)
+        t0 = time.time()
+        th.start()
+        time.sleep(30)
+        s = state()
+        ev = seen.of({d.tag for d in T.gl}, time.time() - 8)
+        v = bad(T.gl, GL if on else W_("E1", r=["E2"], h=["E1", "E2"]), t0)
+        stop.set()
+        th.join()
+        res(not v and (not on or not ev), f"the handler of site rules is dead, «block» {'on' if on else 'off'}", f"last 8 s: {tally(ev)[:300]}; past {tally(v)[:200]}; the tab: {json.dumps({k: s.get('sni', {}).get(k) for k in ('state', 'strict')})}; events {[e.get('text', e.get('msg')) for e in s['events'][:2]]}")
+        ok = settle(T.gl, GL, 100)
+        res(ok is not None, "the handler is back", f"{ok}s")
+    api("PUT", "routing", {"default": "direct", "rules": [], "strict": False})
+
+
+def balkeep():
+    """Ф1.6: кто на каком выходе — через перезапуск панели; файл испорчен."""
+    now = lambda: {e[3] for e in seen.of({d.tag for d in T.ve}, time.time() - 3)}  # noqa: E731
+    for what, act in (("the panel restarted twice", None), ("balance.json is broken", lambda: open(f"{DIR}/data/balance.json", "w").write("{\"default\": [")), ("balance.json is a list", lambda: open(f"{DIR}/data/balance.json", "w").write("[1]"))):
+        was = now()
+        sh("docker", "stop", "-t", "15", "awg-router", timeout=60)
+        if act:
+            act()
+        t0 = time.time()
+        sh("docker", "start", "awg-router")
+        if not act:
+            time.sleep(6)
+            sh("docker", "restart", "-t", "15", "awg-router", timeout=60)
+        ok = settle(T.ve, W_("E1", "E2"), 90)
+        time.sleep(5)
+        v = bad(T.ve, W_("E1", "E2"), t0) + bad(T.bo, NONE, t0) + bad(T.iv, E1, t0)
+        got = now()
+        res(ok is not None and len(got) == 1 and not v and (act is not None or got == was), what + ": the client stays on one exit", f"{was} → {got}, {ok}s, past {len(v)}; error {state()['engine'].get('last_error')}")
+
+
+def exq():
+    """Ф1.9: лимит выхода: кончился — открытый звонок по «куда потом», подняли — обратно; ни разу не молчит."""
+    p = T.pe[0]
+    api("PUT", "routing", {"default": T.up1, "rules": []})
+    settle([p], E1, 30)
+    cur = next(u for u in state()["upstreams"] if u["id"] == T.e1.uid)
+    used = sum(cur["traffic"][k] for k in ("month_rx", "month_tx"))
+    c = in_ns(p, ECHO, SITE, 75, "petya")
+    time.sleep(3)
+    t0 = time.time()
+    api("PUT", f"upstreams/{T.e1.uid}", {"quota_gb": round((used + 25e6) / 2 ** 30, 4), "quota_action": T.up2})
+    subprocess.run(["ip", "netns", "exec", p.ns, "curl", "-s", "-o", "/dev/null", "-m", "12", f"http://{SITE}/down"], check=False)
+    ok = settle([p], E2, 40)
+    t1 = time.time()
+    time.sleep(8)
+    t2 = time.time()
+    api("PUT", f"upstreams/{T.e1.uid}", {"quota_gb": 900, "quota_action": "notify"})
+    ok2 = settle([p], E1, 40)
+    z = told(c)
+    res(ok is not None and ok2 is not None and set(rows([x for x in z if t1 + 2 < x[0] < t2], 0)) == {"E2"} and set(rows(z, t2 + 10)) == {"E1"},
+        "an exit's limit is used up and raised again: the open call follows", f"{ok}s, {ok2}s; while used up {rows([x for x in z if t1 + 2 < x[0] < t2], 0)}, after the raise {rows(z, t2 + 10)}; longest silence {round(max((b[0] - a[0] for a, b in zip([x for x in z if x[1] != '-'], [x for x in z if x[1] != '-'][1:])), default=0), 1)}s")
+    api("PUT", "routing", {"default": "direct", "rules": []})
