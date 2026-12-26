@@ -30,7 +30,7 @@ curl -fsSL https://raw.githubusercontent.com/r-slashslash/AWG-Router/main/instal
 安装程序会完成全部配置（包括 Docker Compose），并在结束时显示面板链接和密码。详情见[安装](#安装)。
 
 <p align="center">
-  <img src="docs/screenshots/install.gif" alt="一条命令完成安装，然后是面板：登录、在规则窗口中添加俄罗斯规则、新客户端及其二维码、出口和路由" width="860">
+  <img src="docs/screenshots/install.gif" alt="一条命令完成安装，然后是面板中的入门步骤：用第二台服务器的配置添加出口、俄罗斯的预设规则、新客户端（同时开启 AmneziaWG）及其二维码" width="860">
 </p>
 
 ```
@@ -41,7 +41,7 @@ curl -fsSL https://raw.githubusercontent.com/r-slashslash/AWG-Router/main/instal
 ```
 
 <p align="center">
-  <img src="docs/screenshots/overview.png" alt="概览：出口和流量去向" width="860">
+  <img src="docs/screenshots/overview.png" alt="概览：出口、全局规则，以及每个服务器的流量默认去向" width="860">
 </p>
 
 ## 级联 VPN（双重 VPN / 中转）：国内流量直连，国外流量走境外服务器
@@ -79,7 +79,7 @@ AWG Router 让你的 AmneziaWG 服务器成为级联的入口（中转服务器�
 - 浅色和深色主题，页眉中有日/夜按钮。浏览器标签页显示服务器地址或你为它取的名称（**系统 → 设置 → 服务器名称**）——同时打开多个服务器时很方便。
 
 <p align="center">
-  <img src="docs/screenshots/clients.png" alt="客户端：活动、本月流量、限额和出口" width="860">
+  <img src="docs/screenshots/clients.png" alt="客户端：其中一个有三台设备；活动、本月流量、限额和出口" width="860">
 </p>
 
 **服务器**
@@ -108,8 +108,8 @@ AWG Router 让你的 AmneziaWG 服务器成为级联的入口（中转服务器�
 - **路由检测** 可显示到某个 IP 或域名的流量会走哪条路。
 
 <p align="center">
-  <img src="docs/screenshots/exits.png" alt="出口：各出口和直连的流量、每月限额、当前速度和速度限制" width="860">
-  <img src="docs/screenshots/routing.png" alt="路由：俄罗斯的规则和规则窗口——.ru 网站列表、其专用 DNS 和出口" width="860">
+  <img src="docs/screenshots/exits.png" alt="出口：各出口的流量、每月限额、当前速度和速度限制" width="860">
+  <img src="docs/screenshots/routing.png" alt="路由：全局规则及其流量、“预设规则”按钮，以及每个服务器的“默认”，其中一个使用负载均衡" width="860">
 </p>
 
 **面板**
@@ -127,7 +127,7 @@ AWG Router 让你的 AmneziaWG 服务器成为级联的入口（中转服务器�
 
 <p align="center">
   <img src="docs/screenshots/client-connect.png" alt="用二维码连接客户端" width="420">
-  <img src="docs/screenshots/server.png" alt="服务器设置" width="420">
+  <img src="docs/screenshots/server.png" alt="服务器：每个协议一个按钮——AmneziaWG、WireGuard 和 SOCKS5——以及它的设置" width="420">
 </p>
 
 <p align="center">
@@ -221,6 +221,10 @@ ssh -N -L PORT:127.0.0.1:PORT root@SERVER_IP
 3. **出口。** 在国外的第二台服务器上安装 AmneziaWG——例如用同一条命令安装本面板——同样在那里开启服务器，并创建一个客户端。把它的配置（`.conf` 文件或 `vpn://` 链接）粘贴到这里：**出口 → 添加出口**。不要同时在手机上使用这个客户端。
 4. **预设规则。** **路由 → 预设规则 → 应用于中国**（俄罗斯、伊朗）：该国的网站和地址直连，其余经由默认出口。下方的 **阻止 IP 查询网站** 会关闭 ip138.com 之类的网站——应用通过它们看到出口 IP，从而发现 VPN。具体添加哪些规则，见 [服务器上的 DNS](#服务器上的-dns) 中的 **国家规则**。
 5. **客户端。** **客户端 → 添加客户端**，然后在 AmneziaVPN 或 AmneziaWG 应用中扫描二维码。对于只支持 WireGuard 的设备，或不用 VPN 的 Telegram，请在那里选择其他协议（见 [其他连接方式](#其他连接方式)）。
+
+<p align="center">
+  <img src="docs/screenshots/ready-rules.png" alt="“预设规则”窗口：每个国家一个按钮，另有一个按钮阻止 IP 查询网站" width="620">
+</p>
 
 ## 证书
 

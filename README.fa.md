@@ -38,7 +38,7 @@ curl -fsSL https://raw.githubusercontent.com/r-slashslash/AWG-Router/main/instal
 </div>
 
 <p align="center">
-  <img src="docs/screenshots/install.gif" alt="نصب با یک فرمان، سپس پنل: ورود، قانون روسیه در پنجرهٔ قانون، کلاینت تازه با کد QR، خروجی‌ها و مسیریابی" width="860">
+  <img src="docs/screenshots/install.gif" alt="نصب با یک فرمان، سپس گام‌های نخست در پنل: خروجی با پیکربندی سرور دوم، قانون‌های آماده برای روسیه، کلاینت تازه که AmneziaWG را هم روشن می‌کند، و کد QR آن" width="860">
 </p>
 
 <div dir="rtl">
@@ -52,7 +52,7 @@ curl -fsSL https://raw.githubusercontent.com/r-slashslash/AWG-Router/main/instal
 </div>
 
 <p align="center">
-  <img src="docs/screenshots/overview.png" alt="نمای کلی: خروجی‌ها و مسیر ترافیک" width="860">
+  <img src="docs/screenshots/overview.png" alt="نمای کلی: خروجی‌ها، قوانین مشترک و مسیر پیش‌فرض ترافیک هر سرور" width="860">
 </p>
 
 <div dir="rtl">
@@ -92,7 +92,7 @@ curl -fsSL https://raw.githubusercontent.com/r-slashslash/AWG-Router/main/instal
 - پوستهٔ روشن و تیره با دکمهٔ روز/شب در سربرگ. زبانهٔ مرورگر نشانی سرور یا نامی را که به آن داده‌اید نشان می‌دهد (**سیستم ← تنظیمات ← نام سرور**) — وقتی چند سرور باز است، کاربردی است.
 
 <p align="center">
-  <img src="docs/screenshots/clients.png" alt="کلاینت‌ها: فعالیت، ترافیک این ماه، سقف‌ها و خروجی‌ها" width="860">
+  <img src="docs/screenshots/clients.png" alt="کلاینت‌ها: یکی از آن‌ها با سه دستگاه؛ فعالیت، ترافیک این ماه، سقف‌ها و خروجی‌ها" width="860">
 </p>
 
 **سرور**
@@ -121,8 +121,8 @@ curl -fsSL https://raw.githubusercontent.com/r-slashslash/AWG-Router/main/instal
 - **بررسی مسیر** نشان می‌دهد ترافیک به یک IP یا دامنه از کدام راه می‌رود.
 
 <p align="center">
-  <img src="docs/screenshots/exits.png" alt="خروجی‌ها: ترافیک هر خروجی و مستقیم، سقف ماهانه، سرعت فعلی و محدودیت سرعت" width="860">
-  <img src="docs/screenshots/routing.png" alt="مسیریابی: قانون‌های روسیه و پنجرهٔ قانون — فهرست سایت‌های .ru، DNS ویژهٔ آن‌ها و خروجی" width="860">
+  <img src="docs/screenshots/exits.png" alt="خروجی‌ها: ترافیک هر خروجی، سقف ماهانه، سرعت فعلی و محدودیت سرعت" width="860">
+  <img src="docs/screenshots/routing.png" alt="مسیریابی: قوانین مشترک و ترافیک آن‌ها، دکمهٔ «قانون‌های آماده» و «پیش‌فرض» هر سرور، یکی با توزیع بار" width="860">
 </p>
 
 **پنل**
@@ -142,7 +142,7 @@ curl -fsSL https://raw.githubusercontent.com/r-slashslash/AWG-Router/main/instal
 
 <p align="center">
   <img src="docs/screenshots/client-connect.png" alt="اتصال کلاینت با کد QR" width="420">
-  <img src="docs/screenshots/server.png" alt="تنظیمات سرور" width="420">
+  <img src="docs/screenshots/server.png" alt="سرور: برای هر پروتکل یک دکمه — AmneziaWG، WireGuard و SOCKS5 — و تنظیمات آن" width="420">
 </p>
 
 <p align="center">
@@ -254,6 +254,10 @@ ssh -N -L PORT:127.0.0.1:PORT root@SERVER_IP
 3. **خروجی.** روی سرور دوم در خارج AmneziaWG نصب کنید (مثلاً همین پنل را با همان فرمان)، آن‌جا هم سرور را روشن کنید و یک کلاینت بسازید. پیکربندی آن (فایل <span dir="ltr">`.conf`</span> یا لینک <span dir="ltr">`vpn://`</span>) را این‌جا بچسبانید: **خروجی‌ها ← افزودن خروجی**. این کلاینت را هم‌زمان روی گوشی به کار نبرید.
 4. **قانون‌های آماده.** **مسیریابی ← قانون‌های آماده ← اعمال برای ایران** (روسیه، چین): سایت‌ها و نشانی‌های کشور مستقیم می‌روند و بقیه از خروجی پیش‌فرض. پایین‌تر، **مسدود کردن سایت‌های بررسی IP** سایت‌هایی مانند <span dir="ltr">whatismyip.com</span> را می‌بندد که برنامه‌ها از راه آن‌ها IP خروجی را می‌بینند و متوجه VPN می‌شوند. اینکه دقیقاً چه افزوده می‌شود — **قانون‌های کشور** در بخش [DNS روی سرور](#dns-روی-سرور).
 5. **کلاینت‌ها.** **کلاینت‌ها ← افزودن کلاینت** و کد QR را در برنامهٔ AmneziaVPN یا AmneziaWG اسکن کنید. برای دستگاهی که فقط WireGuard را می‌شناسد، یا برای تلگرام بدون VPN، آن‌جا پروتکل دیگری را انتخاب کنید (بخش [راه‌های دیگر اتصال](#راه‌های-دیگر-اتصال)).
+
+<p align="center">
+  <img src="docs/screenshots/ready-rules.png" alt="پنجرهٔ «قانون‌های آماده»: برای هر کشور یک دکمه و دکمه‌ای که سایت‌های بررسی IP را مسدود می‌کند" width="620">
+</p>
 
 ## گواهی
 

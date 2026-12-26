@@ -30,7 +30,7 @@ curl -fsSL https://raw.githubusercontent.com/r-slashslash/AWG-Router/main/instal
 The installer sets up everything, including Docker Compose, and prints the panel link and password at the end. Details: [Install](#install).
 
 <p align="center">
-  <img src="docs/screenshots/install.gif" alt="Installing with one command, then the panel: sign in, a rule for Russia in the rule window, a new client with its QR code, exits and routing" width="860">
+  <img src="docs/screenshots/install.gif" alt="Installing with one command, then the first steps in the panel: an exit from a second server's config, Ready-made rules for Russia, a new client that turns AmneziaWG on, and its QR code" width="860">
 </p>
 
 ```
@@ -41,7 +41,7 @@ The installer sets up everything, including Docker Compose, and prints the panel
 ```
 
 <p align="center">
-  <img src="docs/screenshots/overview.png" alt="Overview: exits and where traffic goes" width="860">
+  <img src="docs/screenshots/overview.png" alt="Overview: exits, shared rules and where each server's traffic goes by default" width="860">
 </p>
 
 ## Cascade VPN (double VPN): local traffic direct, the rest through a server abroad
@@ -79,7 +79,7 @@ Details are in [How routing works](#how-routing-works).
 - Light and dark themes with a day/night button in the header. The browser tab shows the server's address or a name you give it (**System → Settings → Server name**) — handy with several servers open.
 
 <p align="center">
-  <img src="docs/screenshots/clients.png" alt="Clients: activity, traffic this month, limits and exits" width="860">
+  <img src="docs/screenshots/clients.png" alt="Clients: one of them with three devices, activity, traffic this month, limits and exits" width="860">
 </p>
 
 **Server**
@@ -108,8 +108,8 @@ Details are in [How routing works](#how-routing-works).
 - **Route check** shows which way an IP or domain would go.
 
 <p align="center">
-  <img src="docs/screenshots/exits.png" alt="Exits: traffic per exit and direct, monthly limits, speed now and speed limits" width="860">
-  <img src="docs/screenshots/routing.png" alt="Routing: the rules for Russia and the rule window — the list of .ru sites, their own DNS and the exit" width="860">
+  <img src="docs/screenshots/exits.png" alt="Exits: traffic per exit, monthly limits, speed now and speed limits" width="860">
+  <img src="docs/screenshots/routing.png" alt="Routing: shared rules with their traffic, the Ready-made rules button, and Default of each server, one of them with load balancing" width="860">
 </p>
 
 **Panel**
@@ -127,7 +127,7 @@ Details are in [How routing works](#how-routing-works).
 
 <p align="center">
   <img src="docs/screenshots/client-connect.png" alt="Connecting a client with a QR code" width="420">
-  <img src="docs/screenshots/server.png" alt="Server settings" width="420">
+  <img src="docs/screenshots/server.png" alt="Server: a button for each protocol — AmneziaWG, WireGuard and SOCKS5 — and its settings" width="420">
 </p>
 
 <p align="center">
@@ -221,6 +221,10 @@ Keep it running and open `http://127.0.0.1:PORT/secret-path/`. Run `awg-router i
 3. **Exit.** On a second server abroad install AmneziaWG (for example, this panel with the same command), switch the server on there too and create a client. Paste its config (a `.conf` file or a `vpn://` link) here: **Exits → Add exit**. Don't use that client on a phone at the same time.
 4. **Ready-made rules.** **Routing → Ready-made rules → Apply for Russia** (China, Iran): the country's sites and addresses go direct, the rest through the default exit. Below it, **Block IP checkers** closes sites like 2ip.ru, through which apps see the exit's IP and notice the VPN. What exactly is added — see **Country rules** in [DNS on the server](#dns-on-the-server).
 5. **Clients.** **Clients → Add client** and scan the QR code in the AmneziaVPN or AmneziaWG app. For a device that knows only WireGuard, or for Telegram without a VPN, choose another protocol there (see [Other ways to connect](#other-ways-to-connect)).
+
+<p align="center">
+  <img src="docs/screenshots/ready-rules.png" alt="The Ready-made rules window: a button for each country and one that blocks IP checkers" width="620">
+</p>
 
 ## Certificate
 

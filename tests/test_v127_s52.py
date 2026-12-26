@@ -3,6 +3,7 @@
 добавленный в один язык, или переименованная вкладка здесь краснеют."""
 import os
 import re
+import sys
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -117,11 +118,40 @@ class ReadmeTest(unittest.TestCase):
             for c in re.findall(r"`([^`\n]+)`", bare):
                 self.assertTrue(re.search(r"[\u0600-\u06ff]", c) or c[0].isalnum() and c[-1].isalnum(), f"{name}: {c}")
 
+    def test_pictures_are_the_same(self):
+        """Снимки — те же файлы в том же порядке на всех языках, у каждого — своя подпись на языке README."""
+        pics = {lang: re.findall(r'<img src="docs/screenshots/([^"]+)" alt="([^"]*)"', t) for lang, t in self.text.items()}
+        for lang in LANGS:
+            self.assertEqual([a for a, _ in pics[lang]], [a for a, _ in pics["en"]], lang)
+            self.assertEqual(self.text[lang].count("docs/screenshots/"), len(pics[lang]), lang)
+        for same in zip(*pics.values()):
+            self.assertTrue(os.path.isfile(os.path.join(ROOT, "docs", "screenshots", same[0][0])), same[0][0])
+            self.assertEqual(len({alt for _, alt in same} - {""}), len(LANGS), same[0][0])
+
     def test_numbers_are_those_of_the_code(self):
         """README ×4 называет числа словами и цифрами: восемь неверных паролей, десять минут, восемь портов UDP после порта прокси,
         до 32 устройств. Сменились в коде — сменить и там."""
         from app import groups, socksinput
         self.assertEqual((socksinput.FAIL_MAX, socksinput.FAIL_WINDOW, socksinput.UDP_EXTRA, groups.DEVICES_MAX), (8, 600.0, 8, 32))
+
+
+class GifTest(unittest.TestCase):
+    """Показ установки (tools/screenshots/gif.py): каждая строка «вывода» — слова нынешнего install.sh. Сменились там — GIF переснять."""
+    VAR = re.compile(r"\$\{[^}]*\}|\$\([^)]*\)|\$\w+|%s|\{\w+\}")
+
+    def test_output_is_what_the_installer_says(self):
+        sys.path.insert(0, os.path.join(ROOT, "tools", "screenshots"))
+        self.addCleanup(sys.path.remove, os.path.join(ROOT, "tools", "screenshots"))
+        import gif
+        said = set()
+        for a, b in re.findall(r"\"((?:[^\"\\\n]|\\.)*)\"|'([^'\n]*)'", read("install.sh")):
+            words = self.VAR.split((a or b).replace("\\n", "").strip())
+            if len("".join(words)) > 3:
+                said.add(re.compile(".*".join(map(re.escape, words))))
+        lines = [re.sub(r"\[/?[bgc]?\]", "", text).strip() for text, _ in gif.INSTALL]
+        lines = [re.sub(r"^(?:[✓▸]|\d\)) ", "", x) for x in lines if x and "═" not in x and x != gif.PROMPT.strip()]
+        self.assertGreater(len(lines), 35)
+        self.assertEqual([x for x in lines if x != gif.osname and not any(w.fullmatch(x) or w.fullmatch("  " + x) for w in said)], [])
 
 
 if __name__ == "__main__":
