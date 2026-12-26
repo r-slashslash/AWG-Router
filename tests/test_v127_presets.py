@@ -7,6 +7,8 @@ import json
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 import urllib.error
 from unittest import mock
@@ -168,6 +170,71 @@ class IncludeTest(unittest.TestCase):
             got, errors = self.get()
         self.assertEqual((got, len(errors)), (["a.com", "s0.com"], 1))
         self.assertIn("too slow", errors[0])
+
+
+    def test_busy_site(self):
+        """Стенд этапа 5.1: на три файла подряд GitHub ответил «503», через секунды — уже отдал. Повтор — только занятому сайту."""
+        busy = urllib.error.HTTPError("u", 503, "Backend.max_conn reached", {}, None)
+        self.files = {"top": "include:one\na.com", "one": "b.com"}
+        for left, exc, want, n in ((2, busy, (["a.com", "b.com"], []), 3), (3, busy, (["a.com"], ["raw.example: one: HTTP Error 503: Backend.max_conn reached"]), 3),
+                                   (1, RuntimeError("timed out; via exit: HTTP 502"), (["a.com", "b.com"], []), 2),
+                                   (1, OSError("timed out"), (["a.com"], ["raw.example: one: timed out"]), 1)):
+            self.asked, fails = [], [exc] * left
+
+            def fetch(url, fails=fails, **kw):
+                self.asked.append(url)
+                if url.endswith("one") and fails:
+                    raise fails.pop()
+                return self.files[url.removeprefix(BASE)]
+            with mock.patch.object(lists, "_fetch", side_effect=fetch), mock.patch.object(lists.time, "sleep") as pause:
+                self.assertEqual((self.get(), self.asked.count(BASE + "one"), pause.call_count), (want, n, n - 1), (left, exc))
+        with mock.patch.object(lists, "_fetch", side_effect=busy) as f, mock.patch.object(lists.time, "sleep"), self.assertRaises(lists.ListError):
+            self.get()                      # и самому списку
+        self.assertEqual(f.call_count, 3)
+
+    def test_through_an_exit_at_once(self):
+        """GitHub на сервере закрыт (КНР, Иран): напрямую ждёт только первый файл, остальные — сразу через выход, где он открылся."""
+        self.files = {"top": "include:f1\ninclude:f2\ninclude:no", "f1": "a.com", "f2": "b.com"}
+        direct, alt = mock.Mock(side_effect=OSError("blocked")), mock.Mock()
+
+        def via(url, limit):
+            if (name := url.removeprefix(BASE)) not in self.files:
+                raise OSError("HTTP 404")
+            return self.files[name], True
+        alt.side_effect = via
+        mock.patch.stopall()
+        with mock.patch.object(lists, "_fetch_direct", direct), mock.patch.object(lists, "alt_fetch", alt), mock.patch.dict(lists._alt_sites, clear=True):
+            self.assertEqual(self.get(), (["a.com", "b.com"], []))
+            self.assertEqual((direct.call_count, alt.call_count), (1, 4))
+            alt.side_effect = OSError("down")                       # и выход не дошёл — снова напрямую
+            for n in (1, 2):
+                with self.assertRaisesRegex(RuntimeError, "blocked; via exit: down"):
+                    lists._fetch(BASE + "top")
+                self.assertEqual(direct.call_count, n)
+            alt.side_effect = via
+            lists._fetch(BASE + "top")
+            now = lists.time.monotonic()
+            with mock.patch.object(lists.time, "monotonic", return_value=now + lists.ALT_FOR + 1):
+                lists._fetch(BASE + "top")                          # и через 10 минут — тоже: сайт мог открыться
+            self.assertEqual(direct.call_count, 4)
+            with mock.patch.object(lists, "alt_fetch", None), self.assertRaisesRegex(OSError, "blocked"):
+                lists._fetch(BASE + "top")
+
+    def test_several_at_once(self):
+        """Файлы рядом качаются по четыре: через далёкий выход каждый — секунда-две, а их до 362."""
+        now, most, lock = [0], [0], threading.Lock()
+
+        def slow(url, **kw):
+            with lock:
+                now[0] += 1
+                most[0] = max(most[0], now[0])
+            time.sleep(0.02)
+            with lock:
+                now[0] -= 1
+            return "\n".join(f"include:f{i}" for i in range(20)) if url.endswith("top") else url.rsplit("/", 1)[-1] + ".com"
+        with mock.patch.object(lists, "_fetch", side_effect=slow):
+            self.assertEqual(self.get(), ([f"f{i}.com" for i in range(20)], []))
+        self.assertEqual(most[0], lists.INCLUDE_POOL)
 
 
 # ============================================================================================ какие правила и куда
