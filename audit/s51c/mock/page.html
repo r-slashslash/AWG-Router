@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>1.27.0, этап 5.1, часть 2 — готовые правила</title>
+<meta name="claude:search" content="Рабочий документ проекта AWG Router 1.27.0, этап 5.1, часть 2: макет кнопки «Готовые правила» для России, Китая и Ирана. Снимки демо-панели «сейчас» и «будет» на четырёх языках, решения Р46–Р52 с причинами и ценой, список слов для согласования.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Spectral:wght@500;600&display=swap&subset=cyrillic">
+<style>
+/* Тот же вид, что у страниц макетов 1.27.0: белый, чернила, ультрамарин; Spectral + Inter */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0d0e18);--ink:light-dark(#14110f,#e9e8f0);--mut:light-dark(#5d6470,#9aa0b4);--acc:light-dark(#1d2bd8,#8f99ff);--rule:light-dark(#e4e6ec,#262838);--soft:light-dark(#f1f3fb,#151726)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Spectral,Georgia,serif;font-weight:600;line-height:1.12;text-wrap:balance;margin:0}
+h2{font-size:clamp(27px,4vw,36px);margin-bottom:10px}h3{font-size:22px;margin:26px 0 6px}
+p{margin:0 0 10px}a{color:var(--acc)}b{font-weight:600}code{font-size:.92em;overflow-wrap:anywhere}
+.wrap{max-width:1180px;margin:0 auto;padding:0 max(4vw,16px)}.col{max-width:760px}
+section{padding-block:clamp(30px,4.5vw,58px);border-top:1px solid var(--rule)}
+img{display:block;max-width:100%;height:auto;border-radius:10px;border:1px solid var(--rule)}
+figure{margin:0}figcaption{font-size:14px;color:var(--mut);margin-top:8px;line-height:1.45}figcaption b{color:var(--ink)}
+.where{color:var(--mut);font-size:15px}
+.figs{display:grid;gap:26px 28px;margin:22px 0 6px;align-items:start}
+.two{grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr))}
+.four{grid-template-columns:repeat(auto-fit,minmax(min(100%,215px),1fr))}
+.scroll{overflow-x:auto}.scroll a{flex:none}html{scroll-padding-top:24px}
+ul{margin:0 0 10px;padding-inline-start:20px;max-width:760px}li{margin-bottom:8px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+
+<style>
+.top{padding-block:clamp(28px,4vw,54px) clamp(18px,2vw,28px)}
+.top .g{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:clamp(20px,4vw,56px);align-items:start}
+.top h1{font-size:clamp(32px,4.4vw,48px);line-height:1.05;margin-bottom:14px}
+.lead{font-size:17px;color:var(--mut)}
+.nav{display:flex;gap:18px;padding:12px 0 0;font-size:15px;white-space:nowrap}.nav a{text-decoration:none;padding:10px 0}
+@media(max-width:820px){.top .g{grid-template-columns:minmax(0,1fr)}}
+</style>
+<header class="wrap top"><div class="g">
+  <div>
+    <h1>Правила страны одной кнопкой</h1>
+    <p class="lead">Этап 5.1, часть 2. Экраны сняты на демо-панели с временным кодом. В ветке выпуска пока ничего не изменено.</p>
+    <p><b>Нужен один ответ: «да» или что поправить.</b> Называйте по номеру: Р46, Р47 и так далее. Внимательнее всего посмотрите Р49, Р51 и Р52: там сессия решила то, чего в вашем дополнении не было или было иначе.</p>
+    <p class="where">Клиенты, выходы и числа трафика на снимках выдуманы. Список сайтов проверки IP настоящий.</p>
+  </div>
+  <figure><img src="shots/rt1-ru-1280.png" width="1758" height="950" alt="Маршрутизация после нажатия «Применить для России»"><figcaption>«Маршрутизация» после «Применить для России». Правило «Кинопоиск» человек сделал сам, раньше.</figcaption></figure>
+</div>
+<nav class="nav scroll"><a href="#button">Кнопка и окно</a><a href="#rules">Что добавляется</a><a href="#dns">DNS на сервере</a><a href="#list">Список сайтов</a><a href="#langs">Языки и слова</a><a href="#no">Не делаем</a><a href="#check">Проверка</a></nav>
+</header>
+
+<section id="button"><div class="wrap">
+  <div class="col"><h2>Кнопка и окно</h2>
+  <h3>Р46. Где стоит кнопка «Готовые правила»</h3>
+  <p>На «Маршрутизации» — всегда, рядом с «+ Добавить правило». В «Обзоре», в блоке «Общие правила», — пока нет ни одного правила. Появилось любое — кнопки там нет.</p></div>
+  <div class="figs two">
+    <figure><img src="shots/ov-base-1280.png" loading="lazy" width="882" height="249" alt="Обзор, сейчас"><figcaption><b>Сейчас.</b> «Обзор» без правил.</figcaption></figure>
+    <figure><img src="shots/ov-proto-1280.png" loading="lazy" width="882" height="306" alt="Обзор, будет"><figcaption><b>Будет.</b></figcaption></figure>
+    <figure><img src="shots/rt0-base-1280.png" loading="lazy" width="1758" height="465" alt="Маршрутизация, сейчас"><figcaption><b>Сейчас.</b> «Маршрутизация».</figcaption></figure>
+    <figure><img src="shots/rt0-proto-1280.png" loading="lazy" width="1758" height="465" alt="Маршрутизация, будет"><figcaption><b>Будет.</b></figcaption></figure>
+  </div>
+  <div class="col"><h3>Р47. Окно: три кнопки и одна строка</h3>
+  <p>Нажали на страну — правила сохранены, окно закрылось. Строка внизу говорит о последствии, о котором сам не догадаешься. Сайт-пример в ней свой для языка: в русском 2ip.ru, в китайском ip138.com, в английском и персидском whatismyip.com. Все три есть в списке. Первой стоит страна языка панели.</p>
+  <p><b>Цена:</b> предел подсказок поднимется с 51 до 52, как вы и просили.</p></div>
+  <div class="figs two">
+    <figure><img src="shots/win-ru-1280.png" loading="lazy" width="960" height="480" alt="Окно «Готовые правила»"><figcaption>Компьютер.</figcaption></figure>
+    <figure style="max-width:330px"><img src="shots/win-ru-375.png" loading="lazy" width="678" height="680" alt="Окно «Готовые правила» на телефоне"><figcaption>Телефон.</figcaption></figure>
+  </div>
+</div></section>
+
+<section id="rules"><div class="wrap">
+  <div class="col"><h2>Что добавляется</h2>
+  <h3>Р48. Три правила и их место</h3>
+  <ul>
+    <li><b>«Сайты проверки IP» — «Блокировать»</b>, самым первым. Иначе 2ip.ru открылся бы напрямую: это тоже сайт «.ru».</li>
+    <li><b>Зоны страны — «Напрямую»</b>, со своим DNS страны, в конец списка.</li>
+    <li><b>Адреса страны — «Напрямую»</b>, после зон.</li>
+  </ul>
+  <p>Ваши точные правила остаются выше правил страны. На верхнем снимке «Кинопоиск» по-прежнему идёт через Germany, хотя его сайт в зоне «.ru».</p>
+  <p>Правила действуют на клиентов всех протоколов. Дальше они обычные: их можно изменить, выключить и удалить. У клиента со своими правилами ничего не меняется: свои заменяют общие.</p>
+  <p>В строке написано просто «Сайты проверки IP», без слова «Домены» впереди, как у других списков. Имя показывается на языке панели, пока его не сменили.</p>
+  <p><b>Цена:</b> чтобы закрыть эти сайты, панель смотрит имя сайта у каждого нового соединения клиентов, даже если выходов нет вовсе. Сколько это стоит серверу с одним ядром, замерю до того, как код попадёт в ветку выпуска.</p></div>
+  <div class="figs two">
+    <figure><img src="shots/ov1-ru-1280.png" loading="lazy" width="882" height="441" alt="Обзор после нажатия"><figcaption>«Обзор» после нажатия: кнопки больше нет.</figcaption></figure>
+    <figure><img src="shots/fail-ru.png" loading="lazy" width="1758" height="755" alt="Список не скачался"><figcaption>Список не скачался ни разу: правило видно, но с ошибкой. Панель пробует снова сама. Если список уже был, остаётся прежний.</figcaption></figure>
+  </div>
+  <div class="col"><h3>Р49. Повторное нажатие</h3>
+  <p>Копий не появляется. Правила страны снова такие, как при первом нажатии: включены, ведут туда же, DNS страны на месте. Ваши имя, лимит и скорость остаются.</p>
+  <ul>
+    <li>Узнаются и правила от прежних кнопок (до 1.27.0), и сделанные руками с теми же списками. Список проверки IP узнаётся по ссылке: пригодится тем, кому вы советовали её в #98.</li>
+    <li>«Сайты проверки IP» — одно правило на все страны. Передвинули его — оно остаётся там.</li>
+    <li>Дописали в зоны свои сайты или добавили в правило ещё список — оно остаётся вашим, второго рядом не будет.</li>
+    <li><b>Правило «Россия» через выход станет «Напрямую».</b> Так было и в 1.26.0: кнопка говорит «применить», и результат сразу виден в списке.</li>
+    <li>Правило «Россия» через выход <b>только для клиентов одного протокола</b> кнопка не трогает: это отдельное решение, и оно остаётся выше.</li>
+  </ul></div>
+</div></section>
+
+<section id="dns"><div class="wrap">
+  <div class="col"><h2>DNS на сервере</h2>
+  <h3>Р50. Включается вместе с правилами</h3>
+  <p>Без него свой DNS страны не работает. Был выключен — включится, и об этом будет одна всплывающая строка: «DNS на сервере включён». На экране правил этого иначе не видно.</p>
+  <p>В 1.26.0 была опасность. DNS на сервере спрашивает серверы DNS с шифрованием, а некоторые серверы провайдеров его не умеют. Кнопка включала его молча, и у всех клиентов сайты могли перестать открываться. Теперь панель сначала проверяет и задаёт тот же вопрос, что уже есть на вкладке «Сервер». Нажали «Отмена» — не изменилось ничего.</p></div>
+  <div class="figs two">
+    <figure><img src="shots/dns-ru.png" loading="lazy" width="960" height="495" alt="Вопрос о сервере DNS, который не отвечает"><figcaption>Вопрос виден, только когда вписанный у вас сервер DNS не отвечает с шифрованием.</figcaption></figure>
+    <figure><img src="shots/toast-ru-1280.png" loading="lazy" width="1920" height="1350" alt="Всплывающие строки после нажатия"><figcaption>Обычный случай: три строки внизу исчезают сами. Первая и третья уже есть у любого сохранения правил.</figcaption></figure>
+  </div>
+</div></section>
+
+<style>
+.nums{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:18px 28px;margin:20px 0 8px}
+.nums div{border-top:2px solid var(--acc);padding-top:10px;font-size:15px;line-height:1.45}
+.nums b{display:block;font:600 34px/1.1 Spectral,Georgia,serif;margin-bottom:4px}
+</style>
+<section id="list"><div class="wrap">
+  <div class="col"><h2>Список сайтов проверки IP</h2>
+  <p>Просмотрен целиком на GitHub, в сегодняшнем виде.</p>
+  <h3>Р51. Панель читает список целиком</h3>
+  <p>Сейчас панель молча пропускает две вещи:</p>
+  <ul>
+    <li><b>Строки с пометкой</b>, например <code>ip.cn @cn</code>. Пометка будет отбрасываться, сайт — браться. Это исправление для всех списков по ссылке, не только для этого.</li>
+    <li><b>Строки «include:…»</b> — «возьми ещё и соседний файл». В вашем дополнении был один такой, <code>include:ipip</code>, и его вы предложили вписать рядом со ссылкой. Но в списке их уже <b>два</b>: добавился <code>include:test-ipv6</code>, 36 сайтов проверки IPv6.</li>
+  </ul>
+  <p>Поэтому вместо «вписать рядом» панель сама скачает соседние файлы. Появится третий — подхватится без нового выпуска. И ещё: если вписать сайты рядом со ссылкой, а ссылка не скачается, список выглядел бы непустым, и ошибки в строке правила не было бы видно.</p>
+  <p><b>Цена:</b> около 40 строк кода. Берутся только файлы из той же папки того же сайта и не больше 400: у самых больших списков в этом хранилище их около 360, кроме одного с тысячей. Он не скачается, и ошибка будет видна.</p></div>
+  <div class="nums">
+    <div><b>1600</b>сайтов панель берёт из списка сейчас</div>
+    <div><b>+52</b>строки с пометками</div>
+    <div><b>+38</b>из двух соседних файлов</div>
+    <div><b>−2</b>не блокируем, см. Р52</div>
+    <div><b>1688</b>сайтов будет в правиле</div>
+  </div>
+  <div class="col"><h3>Р52. Два сайта из списка останутся открытыми</h3>
+  <p>В списке почти всё — и правда проверка адреса. Но двумя сайтами пользуются обычные магазины и приложения:</p>
+  <ul>
+    <li><b>dadata.ru</b> — подсказки адреса доставки в российских интернет-магазинах. Их спрашивает прямо браузер покупателя. Закрыть — и при заказе не появятся улицы и города. Там, где адрес надо выбрать из подсказки, заказ может и не оформиться.</li>
+    <li><b>api.beacondb.net</b> — определяет место по Wi‑Fi у телефонов без сервисов Google и на Linux. Добавлен в список 16 декабря. Закрыть — карты и такси в помещении не найдут, где человек.</li>
+  </ul>
+  <p>Панель просто не берёт эти два сайта из этого списка. Нужны закрытыми — их можно вписать руками, и тогда они закроются.</p>
+  <p><b>Цена:</b> исключения записаны в коде, на экране их не видно. Список чужой и меняется: завтра в него могут добавить ещё что-то нужное, и тогда сайт придётся разрешать своим правилом выше.</p></div>
+</div></section>
+
+<style>
+table{border-collapse:collapse;margin-top:14px;font-size:15px;min-width:880px}td,th{text-align:start;vertical-align:top;padding:8px 18px 8px 0;border-bottom:1px solid var(--rule);font-weight:400}th{color:var(--mut)}
+</style>
+<section id="langs"><div class="wrap">
+  <div class="col"><h2>Языки и слова</h2>
+  <p>Новых строк семь. «Применить для…» и «DNS на сервере включён» — те же, что были в 1.26.0.</p></div>
+  <div class="scroll"><table>
+    <tr><th>Где</th><th>Русский</th><th>English</th><th>中文</th><th>فارسی</th></tr>
+    <tr><td>Кнопка и заголовок окна</td><td>Готовые правила</td><td>Ready-made rules</td><td>预设规则</td><td dir="rtl">قانون‌های آماده</td></tr>
+    <tr><td>Три кнопки</td><td>Применить для России / Китая / Ирана</td><td>Apply for Russia / China / Iran</td><td>应用于俄罗斯 / 中国 / 伊朗</td><td dir="rtl">اعمال برای روسیه / چین / ایران</td></tr>
+    <tr><td><b>Новая подсказка</b></td><td><b>2ip.ru и подобные сайты у клиентов не откроются.</b></td><td>whatismyip.com and similar sites won't open for clients.</td><td>客户端将无法打开 ip138.com 等类似网站。</td><td dir="rtl"><bdi>whatismyip.com</bdi> و سایت‌های مشابه برای کلاینت‌ها باز نمی‌شوند.</td></tr>
+    <tr><td>Имя списка</td><td>Сайты проверки IP</td><td>IP checkers</td><td>IP 查询网站</td><td dir="rtl">سایت‌های بررسی IP</td></tr>
+    <tr><td>Всплывающая строка</td><td>DNS на сервере включён</td><td>DNS on the server is on</td><td>服务器上的 DNS 已开启</td><td dir="rtl">DNS روی سرور روشن شد</td></tr>
+  </table></div>
+  <div class="figs four">
+    <figure><img src="shots/rt1-ru-375.png" loading="lazy" width="734" height="2026" alt="Телефон, русский, Россия"><figcaption>Русский, Россия.</figcaption></figure>
+    <figure><img src="shots/rt1-en-375.png" loading="lazy" width="734" height="1578" alt="Телефон, английский, Россия"><figcaption>English, Россия.</figcaption></figure>
+    <figure><img src="shots/rt1-zh-375.png" loading="lazy" width="734" height="1537" alt="Телефон, китайский, Китай"><figcaption>中文, Китай.</figcaption></figure>
+    <figure><img src="shots/rt1-fa-375.png" loading="lazy" width="734" height="1644" alt="Телефон, персидский, Иран"><figcaption>فارسی, Иран.</figcaption></figure>
+  </div>
+  <div class="figs four">
+    <figure><img src="shots/win-en-1280.png" loading="lazy" width="960" height="480" alt="Окно, английский"><figcaption>English.</figcaption></figure>
+    <figure><img src="shots/win-zh-1280.png" loading="lazy" width="960" height="480" alt="Окно, китайский"><figcaption>中文: первым Китай.</figcaption></figure>
+    <figure><img src="shots/win-fa-1280.png" loading="lazy" width="960" height="513" alt="Окно, персидский"><figcaption>فارسی: первым Иран.</figcaption></figure>
+  </div>
+</div></section>
+
+<style>#no{background:var(--soft)}</style>
+<section id="no"><div class="wrap">
+  <div class="col"><h2>Не делаем</h2></div>
+  <ul>
+    <li><b>Запасной DNS для «Напрямую».</b> Вы решили не возвращать.</li>
+    <li><b>Отметка «уже применено» у страны в окне.</b> Правила видны прямо под кнопкой, а нажать ещё раз безопасно.</li>
+    <li><b>Строка в окне «включится DNS на сервере».</b> Лишний текст до нажатия: о включении скажет строка после него.</li>
+    <li><b>Слова «для Chrome нужны новые конфиги» после включения.</b> Правила работают и со старыми. Эта строка есть на «Сервере», когда DNS включают там.</li>
+    <li><b>Знак «кроме этого сайта» в списках.</b> Им можно было бы убрать dadata.ru на виду у всех. Но это новое правило записи, которое пришлось бы объяснять подсказкой, а нужно оно пока для двух сайтов. Можно сделать отдельно, если попросят.</li>
+  </ul>
+</div></section>
+
+<section id="check"><div class="wrap">
+  <div class="col"><h2>Проверка</h2></div>
+  <ul>
+    <li>Окно, «Маршрутизация» и «Обзор» открыты на четырёх языках при ширине 1280 и 375 точек. Прокрутки вбок, ошибок и обрезанных кнопок нет.</li>
+    <li>Нажатия на демо-панели: Россия, Китай, снова Россия — после третьего правила те же. Переименованное, выключенное и дополненное правило узнаётся, лимит остаётся.</li>
+    <li>Список прочитан временным кодом из настоящих файлов, скачанных с GitHub.</li>
+    <li><b>Ещё не проверено, будет до ветки выпуска:</b> настоящий клиент на стенде (2ip.ru закрыт, обычный «.ru» напрямую, остальное через выход), «Проверить» у другой панели, подключённой сюда клиентом, обновление с 1.26.0 и возврат, нагрузка на одном ядре.</li>
+  </ul>
+</div></section>
+</body></html>
