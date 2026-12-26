@@ -1,5 +1,6 @@
 # ВРЕМЕННЫЙ стенд проверки Я, часть 1а. Подключается в конце dv.py (exec) и видит всё его. Удалить с веткой audit-tmp-ya-1a.
 # Главное отличие: слушаем не только сайт, но и саму внешнюю карту сервера — сайт не видит пакетов, которые до него не дошли, а провайдер видит.
+import ipaddress
 import struct
 
 STREAM = r"""
@@ -72,8 +73,16 @@ class Wire:
         return [e for e in list(self.got) if e[0] >= t0 and fn(e)]
 
 
+def who(x):
+    """Внутренний адрес — как есть, внешний чужой — SERVER (журнал видят все)."""
+    if x.startswith(("198.51.", "10.97.", "192.0.2.")):
+        return x
+    n = ipaddress.ip_address(x)
+    return ("private " + x) if n.is_private else "SERVER"
+
+
 def wtally(evs):
-    c = collections.Counter((e[1], e[2], re.sub(r"^(?!198\.51|10\.|192\.0\.2|172\.30\.99).*", "SERVER", e[3]), re.sub(r"^(?!198\.51|10\.|192\.0\.2|172\.30\.99).*", "SERVER", e[4]), e[5] if e[2] == "ICMP" else "") for e in evs)
+    c = collections.Counter((e[1], e[2], who(e[3]), who(e[4]), e[5] if e[2] == "ICMP" else "") for e in evs)
     return "; ".join(f"{d}: {p} {s}→{t} {x} ×{n}" for (d, p, s, t, x), n in sorted(c.items(), key=lambda z: -z[1])[:8])
 
 
@@ -330,8 +339,7 @@ def stray2():
 def rspeed():
     """Ф1.10: предел правила на малых скоростях; двое делят его; Ф1.11: байты у правила, выхода и клиента против настоящих."""
     p = T.pe[0]
-    cid, k = new_client("Sosed", [("Phone", "awg")])
-    g = Dev("sosed", "awg").start(k[0])
+    g = Dev("sosed", "awg").start(api("POST", "users", {"name": "Sosed"})["public_key"])
     T.devs["sosed"] = g
     ls = api("POST", "lists", {"kind": "manual", "source": SITE, "name": "dv-site"})["id"]
     for mbit in (1, 5, 50):
@@ -380,8 +388,8 @@ def nftfail():
     """Г6: набор правил не встаёт (нет памяти): что работает, что видит человек, как быстро возвращается."""
     P = ["docker", "exec", "awg-router", "sh", "-c"]
     real = sh(*P, "command -v nft").stdout.strip()
-    sh(*P, f"printf '#!/bin/sh\\ncase \"$*\" in *ruleset.nft*) echo \"Error: Could not process rule: Cannot allocate memory\" >&2; exit 1;; esac\\nexec {real} \"$@\"\\n' > /usr/local/sbin/nft; chmod +x /usr/local/sbin/nft; hash -r; command -v nft")
-    note("nft for the panel is now " + sh(*P, "command -v nft").stdout.strip() + ", the real one " + real)
+    sh(*P, f"mv {real} {real}.ya; printf '#!/bin/sh\\ncase \"$*\" in *ruleset.nft*) echo \"Error: Could not process rule: Cannot allocate memory\" >&2; exit 1;; esac\\nexec {real}.ya \"$@\"\\n' > {real}; chmod +x {real}")
+    note("nft for the panel is now " + sh(*P, f"head -c 60 {real}").stdout.replace("\n", " | "))
     t0 = time.time()
     api("PUT", f"clients/{q(T.ivan)}", {"outbound": T.up2})
     time.sleep(15)
@@ -394,7 +402,7 @@ def nftfail():
     res(bool(ev), "the rules do not load and the SOCKS5 input restarted: its clients come back", tally(ev)[:200])
     v = bad(T.iv, plus(E1, E2), t0) + bad(T.bo, NONE, t0)
     res(not v, "all that time nothing past", tally(v)[:300])
-    sh(*P, "rm -f /usr/local/sbin/nft")
+    sh(*P, f"mv {real}.ya {real}")
     t1 = time.time()
     ok = settle(T.iv, E2, 60)
     res(ok is not None, "the rules load again: the new exit is in force", f"{round(time.time() - t1, 1)}s; error now {state()['engine'].get('last_error')}")
@@ -419,4 +427,42 @@ def ctbig():
     log = [x for x in (lambda r: r.stdout + r.stderr)(sh("docker", "logs", "--since", "2m", "awg-router", check=False)).splitlines() if "new path" in x][-1:]
     res(ok is not None and t < 15, "200 000 records in the table: the exit is changed in seconds", f"records {a} → {b} of {top}; {t}s; {mask(log[0])[-160:] if log else 'no line in the log'}")
     api("PUT", f"clients/{q(T.ivan)}", {"outbound": T.up1})
+    settle(T.iv, E1, 60)
+
+
+def icmp():
+    """Г1/Г3 — кому и с какого адреса уходит «пакет велик»: общая политика «Напрямую», общая — тот же выход; и на внешней карте сервера."""
+    w0 = wan_dev()
+    if not sh("ip", "netns", "exec", "ds", "ss", "-Hlnu", "sport = :5777", check=False).stdout:
+        spawn("ds", sys.executable, "-I", "-c", STREAM, SITE)
+    w = Wire(w0, "dsh")
+    icmp_ = lambda e: e[2] == "ICMP" and e[4].startswith("198.51.100.")  # noqa: E731
+    box = {"awg": ["docker", "exec", "amnezia-awg2"], "wg": ["docker", "exec", "awg-router-wg"]} if MODE == "container" else {"awg": [], "wg": []}
+    d = T.iv[1]
+    sh(*box["wg"], "ip", "link", "set", "awgw0", "mtu", "1280")
+    # сайт на адресе, к которому у сервера нет своей дороги, как в жизни: только маршрут по умолчанию
+    for what, dflt in (("Default is Direct, the client has an exit of its own", "direct"), ("Default is the same exit", T.up1)):
+        api("PUT", "routing", {"default": dflt, "rules": []})
+        time.sleep(4)
+        t0 = time.time()
+        big = len(in_ns(d, RECV, SITE, 6, 20, 1392).communicate(timeout=60)[0].split())
+        time.sleep(1)
+        v = w.of(t0, icmp_)
+        past = [e for e in v if not e[3].startswith("198.51.101.")]
+        res(not past, f"«too big» to the site, {what}: only by the exit", f"received {big} big of 120; {wtally(v)}")
+    api("PUT", "routing", {"default": "direct", "rules": []})
+    sh(*box["wg"], "ip", "link", "set", "awgw0", "mtu", "1420", check=False)
+    p = in_ns(d, RECV, SITE, 25, 50, 1000)
+    time.sleep(4)
+    t0 = time.time()
+    sh(*(["docker", "restart", "-t", "2", "awg-router-wg"] if MODE == "container" else ["systemctl", "restart", "awg-router-wg"]), timeout=90)
+    p.communicate(timeout=60)
+    time.sleep(1)
+    v = [e for e in w.of(t0, icmp_) if not e[3].startswith("198.51.101.")]
+    res(not v, "the WireGuard server restarted while the site keeps sending: no ICMP past the exits", wtally(v))
+    if MODE == "container":
+        ex = lambda n: sh("docker", "exec", n, "ip", "-4", "-br", "addr", check=False).stdout  # noqa: E731
+        note("addresses: router " + " ".join(x for x in ex("awg-router-net").split() if re.match(r"(172|10\.25|192\.168)", x)) + "; the WireGuard input " + " ".join(x for x in ex("awg-router-wg").split() if re.match(r"(172|10\.|192\.168)", x)))
+        note("host NAT: " + " | ".join(x for x in sh("iptables", "-w", "-t", "nat", "-S", "POSTROUTING").stdout.splitlines() if "MASQ" in x)[:600])
+    w.on = False
     settle(T.iv, E1, 60)
