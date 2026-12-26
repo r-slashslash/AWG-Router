@@ -2,8 +2,19 @@
 "use strict";
 
 /* ================================================================ система */
+/** путь к файлу — перенос только после «/» */
+const pathHtml = (s) => esc(s).replace(/\//g, "/<wbr>");
+/** сервер протокола в «Подключении к серверам» (Р43): контейнер или служба, интерфейс, конфиг; состояние — только когда не работает */
+function srvLine(p) {
+  const st = (S.servers || {})[p] || "on", x = (S.servers_at || {})[p];
+  const at = !x ? esc(t("sy.not_found")) : [`<bdi>${esc(x.at)}</bdi>`, ...(x.iface ? [`<bdi>${esc(x.iface)}</bdi>`] : []),
+    ...(x.conf ? [`<bdi dir="ltr">${pathHtml(x.conf)}</bdi>`] : [])].join(" · ");
+  return `<div><span>${esc(PROTO_TITLE[p])}${st === "on" ? "" : ` · <span class="warn-text">${esc(t("srv.st_" + st))}</span>`}</span><b>${at}</b></div>`;
+}
 function viewSystem() {
   const tg = S.target;
+  // включён один AmneziaWG — карточка прежняя; иначе — по строке на каждый включённый сервер
+  const ons = S.protos_on || ["awg"], only = ons.length === 1 && ons[0] === "awg";
   const P = S.panel || {}, T = P.tls || {};
   const pub = P.access !== "ssh" && (T.mode === "letsencrypt" || T.mode === "selfsigned");
   const tlsLine = P.access === "ssh" ? t("sy.tls_ssh")
@@ -58,13 +69,14 @@ function viewSystem() {
   ${viewTelegram()}
   <div class="grid2 pair even">
     <section class="section">
-      <div class="section-head"><h2>${esc(t("sy.conn"))}</h2></div>
+      <div class="section-head"><h2>${esc(t(only ? "sy.conn" : "sy.conns"))}</h2></div>
       <div class="panel panel-pad">
+        ${only ? "" : ons.length ? `<div class="kv srv-list">${ons.map(srvLine).join("")}</div>` : `<p class="muted" style="margin:0 0 14px">${esc(t("srv.all_off"))}</p>`}
         <div class="kv">
-          <div><span>${esc(t("sy.container"))}</span><b><bdi>${esc(tg ? (tg.kind === "host" ? t("srv.kind_host") : tg.container) : t("sy.not_found"))}</bdi></b></div>
+          ${only ? `<div><span>${esc(t("sy.container"))}</span><b><bdi>${esc(tg ? (tg.kind === "host" ? t("srv.kind_host") : tg.container) : t("sy.not_found"))}</bdi></b></div>
           <div><span>${esc(t("sy.iface"))}</span><b>${esc(tg ? tg.iface : "—")}</b></div>
-          <div><span>${esc(t("sy.conf"))}</span><b><bdi>${esc(tg ? tg.conf : "—")}</bdi></b></div>
-          ${engineKv()}
+          <div><span>${esc(t("sy.conf"))}</span><b><bdi>${pathHtml(tg ? tg.conf : "—")}</bdi></b></div>` : ""}
+          ${only ? engineKv() : ons.includes("awg") ? engineKv(t("eng.title")) : ""}
           <div><span>${esc(t("sy.last_check"))}</span><b>${esc(fmtTime(S.engine.last_reconcile))}</b></div>
           <div><span>${esc(t("sy.applied"))}</span><b>${esc(fmtTime(S.engine.last_apply))}</b></div>
         </div>

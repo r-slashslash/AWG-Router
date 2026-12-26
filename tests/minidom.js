@@ -1,7 +1,7 @@
 /* Маленькая страница для тестов вкладок в node (tests/node_page.py): столько DOM, сколько берёт код панели. Разметка — разбором, как в
    браузере: поля, списки, окна (dialog), события. Верстки нет: видимость — только hidden. */
 "use strict";
-const VOID = new Set(["input", "img", "br", "meta", "link", "hr", "path", "circle"]);
+const VOID = new Set(["input", "img", "br", "wbr", "meta", "link", "hr", "path", "circle"]);
 const ENT = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" };
 const unesc = (s) => s.replace(/&(amp|lt|gt|quot|#39);/g, (_, e) => ENT[e]);
 const escT = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");

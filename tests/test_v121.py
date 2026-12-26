@@ -178,7 +178,7 @@ class InstallerPortsTest(unittest.TestCase):
         return r
 
     def ports(self) -> str:
-        return (func("port_busy") + func("udp_busy") + unsafe_block() + re.search(r"^AWG_AVOID=.*\n", install_sh(), re.M).group(0)
+        return (func("port_busy") + func("udp_busy") + func("tcp_busy") + func("conf_port") + unsafe_block() + re.search(r"^AWG_AVOID=.*\n", install_sh(), re.M).group(0)
                 + func("panel_port_problem") + func("awg_port_problem") + func("awg_random_problem")
                 + func("random_port"))
 
@@ -237,6 +237,7 @@ class InstallerPortsTest(unittest.TestCase):
             envget() {{ [ -f "$ENV_FILE" ] && grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- || true; }}
             """) + func("ssh_user") + func("ssh_port") + func("print_info") + "print_info"
         r = self.bash(body, **env)
+        self.printed = r.stdout
         m = re.search(r"ssh -N .*", r.stdout)
         return m.group(0).strip() if m else r.stdout + r.stderr
 
@@ -244,6 +245,17 @@ class InstallerPortsTest(unittest.TestCase):
         self.stub("logname", "echo root")
         self.stub("sshd", "echo 'port 2222'")
         self.assertEqual(self.info(SUDO_USER="ubuntu"), "ssh -N -L 2053:127.0.0.1:2053 -p 2222 ubuntu@203.0.113.5")
+
+    def test_a_port_only_root_can_open(self):
+        """Панель на 443 только через SSH: на своём компьютере порты ниже 1024 открывает root — там 8443, и адрес с ним."""
+        self.stub("logname", "echo root")
+        self.stub("sshd", "echo 'port 22'")
+        os.makedirs(os.path.join(self.tmp, "data"), exist_ok=True)
+        for port, local in (("443", "8443"), ("1024", "1024")):
+            with open(os.path.join(self.tmp, "data", "status.json"), "w") as f:
+                f.write('{"url": "http://127.0.0.1:%s/p/"}' % port)
+            self.assertEqual(self.info(saved=f"PANEL_PORT={port}\n"), f"ssh -N -L {local}:127.0.0.1:{port} root@203.0.113.5")
+            self.assertIn(f"http://127.0.0.1:{local}/p/\n", self.printed)
 
     def test_su_dash_takes_logname(self):
         self.stub("logname", "echo admin")

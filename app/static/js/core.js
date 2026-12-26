@@ -329,6 +329,7 @@ function outOptions(selected, { inherit = null, balance = false, exclude = null,
 /** имена протоколов (protos.TITLE панели): «Сервер», «Клиенты», «Выходы» */
 const PROTO_TITLE = { awg: "AmneziaWG", wg: "WireGuard", socks: "SOCKS5" };
 const PROTO_ALL = Object.keys(PROTO_TITLE);
+const PROTO_SHORT = { awg: "AWG", wg: "WG", socks: "SOCKS" };
 const protoNames = (ps) => ps.map((p) => PROTO_TITLE[p] || p).join(sep("list"));
 /* «По умолчанию» по протоколам (1.27.0, этап 3.1; владелец 2026-12-19): у каждого включённого — своя строка; включён один или
    ни одного — одна, без имени, как раньше */
@@ -364,15 +365,21 @@ const onlyTag = (r) => (r.protos ? `<span class="tag tag-proto">${esc(t("rl.only
 function protoPicks(id, ps, on, field = "") {
   return `<div class="picks" id="${id}"${field ? ` data-field="${field}"` : ""}>${ps.map((p) => `<label class="pick"><input type="checkbox" data-pp="${p}" ${on.includes(p) ? "checked" : ""}><span>${esc(PROTO_TITLE[p])}</span></label>`).join("")}</div>`;
 }
+/** кнопки «Все · 12 / AmneziaWG · 10 / …» над списком («Клиенты», «Выходы»); на телефоне — короткие имена: «AmneziaWG · 12» трёх
+    протоколов в строку не помещаются. count(p) — сколько строк у протокола, "" — всех */
+function protoSeg(id, attr, ps, cur, count) {
+  const pick = (p, name, short) => `<button type="button" ${attr}="${p}" aria-pressed="${p === cur}"><span class="pp-long">${esc(name)}</span><span class="pp-short">${esc(short)}</span> · ${esc(fmtNum(count(p)))}</button>`;
+  return `<div class="seg cl-protos" id="${id}">${pick("", t("cl.all"), t("cl.all"))}${ps.map((p) => pick(p, PROTO_TITLE[p], PROTO_SHORT[p])).join("")}</div>`;
+}
 const picked = (box) => $$("[data-pp]", box).filter((x) => x.checked).map((x) => x.dataset.pp);
 /** байт/с → Мбит/с для показа */
 function fmtMbps(bps) {
   const m = (bps || 0) * 8 / 1e6;
   return numFmt({ maximumSignificantDigits: m < 10 ? 2 : 3 }).format(m < 0.01 ? 0 : m);
 }
-/** части «↓ 12» «↑ 3» — каждая без переноса, числа слева направо (в fa тоже); единица — на языке интерфейса */
-const mbpsHtml = (parts) => parts.map((x) => `<bdi dir="ltr" class="nowrap">${esc(x)}</bdi>`).join(" ") +
-  ` <span class="nowrap">${esc(t("u.mbps"))}</span>`;
+/** части «↓ 12» «↑ 3» → «↓ 12 Мбит/с ↑ 3 Мбит/с» (#95: единица — у каждой); часть не переносится, числа слева направо (в fa тоже), стрелка —
+    первой, как у трафика */
+const mbpsHtml = (parts) => parts.map((x) => `<span class="nowrap spd">${esc(x[0])} <bdi dir="ltr">${esc(x.slice(2))}</bdi> ${esc(t("u.mbps"))}</span>`).join(" ");
 /** ограничение скорости (Мбит/с) «↓ 80 ↑ 20 Мбит/с» (HTML); пусто — ничего не задано */
 function rateHtml(down, up) {
   const parts = [];

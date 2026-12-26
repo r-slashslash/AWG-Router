@@ -341,7 +341,7 @@ class ListTest(unittest.TestCase):
           STATE.clients[1].live.handshake = S.now - 1; STATE.tag = "2"; await refresh(); out.push(rows()[0].slice(0, 4));
           await press("#client-soon"); out.push(rows().length);
           return out;''', ivan(limits=lim))
-        self.assertEqual(got, ["↓ 16 ↑ 16 Мбит/с", ["Анна", "Иван"], ["Иван", "Анна"], ["Иван", "Анна"], "Анна", 1])
+        self.assertEqual(got, ["↓ 16 Мбит/с ↑ 16 Мбит/с", ["Анна", "Иван"], ["Иван", "Анна"], ["Иван", "Анна"], "Анна", 1])
 
     def test_a_client_off_and_a_device_waiting(self):
         s = ivan()

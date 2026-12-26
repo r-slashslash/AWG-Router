@@ -804,6 +804,14 @@ class SshCommandTest(unittest.TestCase):
                           self.text(lang, SSH_USER="debian", SSH_PORT=2222), lang)
             self.assertIn(f"ssh -N -L {port}:127.0.0.1:{port} root@", self.text(lang, SSH_USER="root", SSH_PORT=0))
 
+    def test_a_port_only_root_can_open(self):
+        """Панель на 443: на своём компьютере — 8443 (порты ниже 1024 открывает только root), и адрес с ним."""
+        for lang in ("ru", "en", "zh", "fa"):
+            got = self.text(lang, PANEL_PORT=443, SSH_USER="root", SSH_PORT=0)
+            self.assertIn("ssh -N -L 8443:127.0.0.1:443 root@", got, lang)
+            self.assertIn("://127.0.0.1:8443/", got, lang)
+            self.assertNotIn("127.0.0.1:443/", got, lang)
+
     def test_env_checked(self):
         """Непохожее на имя пользователя или порт в .env — как без них: root и 22."""
         cases = [({"SSH_USER": "debian", "SSH_PORT": "2222"}, "debian 2222"),

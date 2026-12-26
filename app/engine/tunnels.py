@@ -37,6 +37,7 @@ CONNECTING_SECS = 30     # с после запуска выхода без от
 BEYOND_EVERY = 60
 BEYOND_FAILS = 3
 BEYOND_SEEN = os.path.join(config.DATA_DIR, "beyond-seen.json")
+DOWN_TOLD = os.path.join(config.DATA_DIR, "exits-down.json")     # выходы, о которых сказано «лёг»: только им говорится «снова работает»
 REV_SEEN = os.path.join(config.DATA_DIR, "rexit-seen.json")      # обратные выходы: откуда их сервер звонил в последний раз
 # Выход SOCKS5: проходит ли UDP (UDP ASSOCIATE прокси) — сразу после запуска и раз в UDP_EVERY. Без UDP у клиентов без
 # «DNS на сервере» не находились имена сайтов, а панель писала «работает» (Л3.14); выход при этом рабочий — TCP идёт
@@ -60,6 +61,11 @@ def tool_of(r) -> str:
     """Чем настраивать и спрашивать туннель выхода: WireGuard ядра — `wg`, модуль AmneziaWG и amneziawg-go — `awg` (`awg`
     интерфейсов WireGuard не видит, `wg` — интерфейсов AmneziaWG)."""
     return "wg" if getattr(r, "engine", None) == "wg" else "awg"
+
+
+def _worked(h: dict | None) -> bool:
+    """Выход работал до этой проверки: работает сейчас или работал до того, как туннель запустили заново (он ещё подключается)."""
+    return bool(h and (h.get("healthy") or h.get("worked")))
 
 
 class TunnelsMixin:
@@ -638,7 +644,7 @@ class TunnelsMixin:
         """Неудачный запуск выхода: следующая попытка — через растущую паузу (10 с … 5 мин),
         событие — только при первой неудаче или другой ошибке, чтобы не засорять журнал и Telegram."""
         prev = self._up_fail.get(uid) or {}
-        worked = (self.health.get(uid) or {}).get("healthy")
+        worked = _worked(self.health.get(uid))
         n, now = prev.get("n", 0) + 1, time.time()
         busy = getattr(err, "key", None) == "sys.exit_port_busy"
         since = prev.get("since", now) if busy and str(prev.get("err")) == str(err) else now
@@ -650,8 +656,7 @@ class TunnelsMixin:
             pause = UP_PAUSES[min(slow, len(UP_PAUSES)) - 1]
         f = {"n": n, "sig": sig, "err": err, "next": now + pause, "slow": slow, "since": since}
         self._up_fail[uid] = f
-        # healthy: False — чтобы «снова работает» пришло, когда он встанет: раньше после неудачного запуска о выходе, который до
-        # того работал, не приходило ни «перестал», ни «снова работает» (Ч2б2.17)
+        # о неудачном запуске сказано (_exit_said ниже) — встанет, придёт и «снова работает» (Ч2б2.17)
         self.health[uid] = {"state": "error", "error": err, "retry_at": f["next"], "healthy": False}
         if quiet:
             if worked:                  # «туннель упал» в журнале уже есть; что выход лёг — сказать и здесь
@@ -763,7 +768,7 @@ class TunnelsMixin:
             if not r and uid in getattr(self, "_waiting", ()):
                 # ждёт подъёма сервера (engine_pending), а не упал: как «подключается» — блок, а не резерв, иначе с
                 # резервом «Напрямую» после перезапуска контейнера сервера на модуле ядра клиенты шли бы мимо выхода
-                self.health[uid] = {"state": "connecting", "waiting": True}
+                self.health[uid] = {"state": "connecting", "waiting": True, **({"worked": True} if _worked(self.health.get(uid)) else {})}
                 continue
             if not r:
                 self.health.setdefault(uid, {"state": "down"})
@@ -798,7 +803,7 @@ class TunnelsMixin:
             # рукопожатие — только «программа на выходе жива»: трафик за туннелем проверяется отдельно
             no_traffic = alive and self._beyond(t, uid, r, now, _sha(u.get("config") or "")) >= BEYOND_FAILS
             healthy = alive and not no_traffic
-            prev = self.health.get(uid, {}).get("healthy")
+            worked = _worked(self.health.get(uid))
             if not alive and now - r.started >= RERESOLVE_AFTER and peer and not config.DRY_RUN:
                 self._reresolve(t, u, r, peer, now)
             connecting = not healthy and not hs and now - r.started < CONNECTING_SECS
@@ -810,36 +815,76 @@ class TunnelsMixin:
                 "rx": peer["rx"] if peer else 0, "tx": peer["tx"] if peer else 0,
                 "endpoint": peer["endpoint"] if peer else None, "spare": self.on_spare(u),
                 "since": r.started,
-                **({"error": Msg("ex.no_traffic")} if no_traffic else {}),
+                **({"error": Msg("ex.no_traffic")} if no_traffic else {}), **({"worked": True} if connecting and worked else {}),
             }
             if getattr(r, "rev", False) and alive and peer:
                 self._rev_learn(st, uid, peer.get("endpoint"))
             if getattr(r, "rev", False) and not no_traffic:
-                self._no_call(st, u, r, healthy, prev, age, now, limit)
-            elif prev is not None and prev != healthy:
-                self._exit_said(st, u, healthy, "ev.upstream_no_traffic" if no_traffic else "ev.upstream_failed")
+                self._no_call(st, u, r, healthy, age, now, limit)
+            else:
+                self._exit_turn(st, u, healthy, connecting, worked, "ev.upstream_no_traffic" if no_traffic else "ev.upstream_failed")
 
-    def _no_call(self, st: dict, u: dict, r: UpRT, healthy: bool, prev, age, now: float, limit: float) -> None:
+    def _exit_turn(self, st: dict | None, u: dict, healthy: bool, connecting: bool, worked: bool, key: str = "ev.upstream_failed") -> None:
+        """Проверка выхода закончилась: работает — «снова работает» (его говорит _exit_said, и только после сказанного «лёг»); работал и
+        перестал — «лёг». Пока подключается — ничего: туннель запущен заново (новый выход, правка конфига, выключили и включили,
+        перезапуск контейнера), и «не отвечает» через секунду сменилось бы на «снова работает»; не подключился — скажем тогда."""
+        if healthy or worked and not connecting:
+            self._exit_said(st or {}, u, healthy, key)
+
+    def _no_call(self, st: dict, u: dict, r: UpRT, healthy: bool, age, now: float, limit: float) -> None:
         """Обратный выход (PR #71): его сервер B не звонит дольше limit (как у любого выхода — «не отвечает»; и до первого звонка
         после добавления или запуска панели) — «выходной сервер не подключается», один раз на простой; позвонил — «снова работает»."""
         if healthy:
-            if prev is not None and prev != healthy:
-                self._exit_said(st, u, True)
+            self._exit_said(st, u, True)
             r.no_call_said = False
             return
         silent = age if age is not None else now - r.started
         if silent >= limit and not r.no_call_said:
             r.no_call_said = True
+            self._down_tell(u["id"], True)
             self.event("warn", Msg("ev.exit_no_call", name=u["name"], uid=u["id"]))
 
     def _exit_said(self, st: dict, u: dict, healthy: bool, key: str = "ev.upstream_failed", **p) -> None:
-        """Выход лёг или снова работает — событие и уведомление. Лёг — и куда ушли его клиенты: «на резервном выходе» приходило и
+        """Выход лёг или снова работает — событие и уведомление. «Снова работает» — только если о простое было сказано: у нового
+        выхода первое соединение — не «снова» (владелец 2026-12-26); сказано до перезапуска панели — помнится (DOWN_TOLD). Лёг — и куда ушли его клиенты: «на резервном выходе» приходило и
         тогда, когда резерв — «Блокировать» (так у нового выхода), и человек думал, что клиенты работают (Ч2б2.09)."""
         if healthy:
-            self.event("info", Msg("ev.upstream_ok", name=u["name"], uid=u["id"]))
+            if u["id"] in self._down_told():
+                self._down_tell(u["id"], False)
+                self.event("info", Msg("ev.upstream_ok", name=u["name"], uid=u["id"]))
             return
+        self._down_tell(u["id"], True)
         self.event("error" if key == "ev.upstream_error" else "warn",
-                   Msg(key, name=u["name"], uid=u["id"], then=self._exit_then(st, u), **p))
+                   Msg(key, name=u["name"], uid=u["id"], then=self._exit_then(st or self.store.snapshot(), u), **p))
+
+    def _down_told(self) -> set[str]:
+        """Выходы, о которых сказано «лёг», «не запускается» или «не подключается», а «снова работает» — ещё нет (id; data/exits-down.json)."""
+        told = self.__dict__.get("_down_ids")
+        if told is None:
+            try:
+                with open(DOWN_TOLD) as f:
+                    told = {str(k) for k in json.load(f)}
+                told &= {u["id"] for u in self.store.snapshot()["upstreams"]}      # удалённые — прочь
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                told = set()
+            self.__dict__["_down_ids"] = told
+        return told
+
+    def _down_tell(self, uid: str, down: bool) -> None:
+        told = self._down_told()
+        if (uid in told) == down:
+            return
+        if down:
+            told.add(uid)
+        else:
+            told.discard(uid)
+        try:
+            tmp = DOWN_TOLD + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(sorted(told), f)
+            os.replace(tmp, DOWN_TOLD)
+        except OSError as e:
+            log.info("exits-down: %s", e)                 # не записалось — помнится до перезапуска панели
 
     def _exit_then(self, st: dict, u: dict) -> Msg:
         """Куда сейчас идут клиенты лежащего выхода: через другой выход, напрямую, никуда. Считать от его резерва и после того, как
@@ -1078,7 +1123,7 @@ class TunnelsMixin:
         if res and not res["ok"] and now - r.started >= RERESOLVE_AFTER and r.socks_ip:
             # у прокси, заданного именем, сменился адрес
             self._reresolve(t, u, r, {"endpoint": awgconf.hostport(r.socks_ip, self.parsed(u).socks["port"])}, now)
-        prev = self.health.get(uid, {}).get("healthy")
+        worked = _worked(self.health.get(uid))
         mine = ((stats or {}).get("exits") or {}).get(uid) or {}        # байты данных с запуска программы: к клиентам и от них
         rx, tx = mine.get("down", 0), mine.get("up", 0)
         udp = self._socks_udp(t, uid, r, now) if healthy else None
@@ -1088,9 +1133,8 @@ class TunnelsMixin:
                             "latency_ms": res["ms"] if res else None,
                             "error": res["error"] if res and not res["ok"] else
                             (None if alive else self.sox_error or Msg("socks.tunnel_down")),
-                            "rx": rx, "tx": tx}
-        if prev is not None and prev != healthy:
-            self._exit_said(st or self.store.snapshot(), u, healthy)
+                            "rx": rx, "tx": tx, **({"worked": True} if state == "connecting" and worked else {})}
+        self._exit_turn(st, u, healthy, state == "connecting", worked)
 
     def _socks_udp(self, t: system.Target, uid: str, r: UpRT, now: float) -> bool | None:
         """Проходит ли UDP через выход SOCKS5 (None — ещё не знаем); проверка — в фоне, первая сразу, потом раз в UDP_EVERY,

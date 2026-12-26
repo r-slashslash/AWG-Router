@@ -68,14 +68,16 @@ function seesHtml(seen, cc, lc = false) {
   const c = cc ? " · " + esc(countryName(cc.toLowerCase())) : "";
   return `${th(lc ? "addr.sees_lc" : "addr.sees", { ip: `<bdi dir="ltr">${esc(seen)}</bdi>` })}${c}`;
 }
-/** состояние входящего адреса — строкой (окно входящего адреса и вкладка «Сервер») */
+/** состояние входящего адреса — строкой (окно входящего адреса); порт адреса не открыт — «Работает» не говорим: у порта своя красная строка.
+    Причины нет (панель перезапустилась) — просто «Не работает» */
 function inState(h) {
   const A = S.addrs || {};
   if (!/^[\d.]+$/.test(h)) return { cls: "muted", key: h.includes(":") ? "ra.in_v6" : "ra.in_domain" };
   const x = (A.in || []).find((o) => o.ip === h) || (A.out || []).find((o) => o.ip === h)
     || (h === (A.system || {}).ip || h === (A.system || {}).seen ? { state: "ok" } : null);
   if (!x || x.state === "checking") return { cls: "muted", key: "addr.checking" };
-  return x.state === "ok" || x.inside ? { cls: "ok-text", key: "ra.in_ok", dot: "ok" } : { cls: "bad-text", key: "ra.in_bad", dot: "bad", error: x.error };
+  if (x.state === "ok" || x.inside) return Object.keys(inRec(h).err || {}).length ? null : { cls: "ok-text", key: "ra.in_ok", dot: "ok" };
+  return { cls: "bad-text", key: x.error ? "ra.in_bad" : "ra.in_down", dot: "bad", error: x.error };
 }
 /** «Открытые соединения оборвутся» после сохранения, которое сменило путь */
 function reconnectToast(r) { if (r && r.reconnect) toast(t("toast.reconnect")); }
@@ -124,10 +126,10 @@ function addrLine(x, out) {
   const err = esc(x.error ? tm(x.error) : "—");
   if (x.state === "ok" || (!out && x.inside)) {
     const s = out ? th("addr.st_works", { ip, sees: seesHtml(x.seen, x.cc, true) })
-      : th(x.ours ? "addr.st_added" : "addr.st_here", { ip }) + (x.inside ? ` · ${esc(t("addr.st_inside"))}` : "");
+      : th("addr.st_here", { ip }) + (x.inside ? ` · ${esc(t("addr.st_inside"))}` : "");
     return `<div class="small addr-st ok">✓ ${s}</div>`;
   }
-  if (!out && (x.state === "failed" || x.state === "bad")) return `<div class="small addr-st bad">✕ ${th("addr.st_in_bad", { ip, error: err })}</div>`;
+  if (!out && (x.state === "failed" || x.state === "bad")) return `<div class="small addr-st bad">✕ ${th(x.error ? "addr.st_in_bad" : "addr.st_in_down", { ip, error: err })}</div>`;
   if (x.state === "failed") return `<div class="small addr-st bad">✕ ${th("addr.st_failed", { ip, error: err })}</div>`;
   if (x.state === "bad") return `<div class="small addr-st bad">✕ ${th(x.removed ? "addr.st_bad" : "addr.st_bad_here", { ip, error: err })}</div>${
     privateIp(x.ip) ? `<div class="small addr-st muted">${esc(t("addr.out_inside_hint"))}</div>` : ""}`;
@@ -143,8 +145,10 @@ function addrStatusHtml(kind) {
     for (const h of (SRV && srvView().extra_hosts) || []) {
       if (inRec(h).relay) { lines.push(`<div class="small addr-st muted">• ${th("addr.st_relay", { ip: `<bdi dir="ltr">${esc(h)}</bdi>` })}</div>`); continue; }
       const x = (A.in || []).find((o) => o.ip === h) || (A.out || []).find((o) => o.ip === h);
-      if (x) { lines.push(addrLine(x, false)); continue; }
       const ip = `<bdi dir="ltr">${esc(h)}</bdi>`;
+      // адрес на месте, а его порт у этого протокола не открыт: через него не подключиться — о порте и строка
+      if (x && (x.state === "ok" || x.inside) && (inRec(h).err || {})[srvProto]) { lines.push(`<div class="small addr-st bad">✕ ${ip} — ${esc(portDown(h, srvProto))}</div>`); continue; }
+      if (x) { lines.push(addrLine(x, false)); continue; }
       const key = h.includes(":") ? "addr.st_v6" : /^[\d.]+$/.test(h) ? "addr.st_checking" : "addr.st_domain";
       lines.push(`<div class="small addr-st muted">${key === "addr.st_checking" ? "…" : "•"} ${th(key, { ip })}</div>`);
     }
@@ -331,7 +335,7 @@ function openAddrIn(h, main) {
       ${(R.err || {})[p] ? `<span class="small bad-text">${esc(portDown(h, p))}</span>` : ""}
       ${homeOf(p) && inOf(p).port ? `<span class="hint" data-relay-to ${R.relay ? "" : "hidden"}>${th("ra.relay_hint", { to: `<bdi dir="ltr" class="mono">${esc(hostPort(homeOf(p), inOf(p).port))}</bdi>` })}</span>` : ""}</label>`;
   const body = `<div class="addr-head"><b dir="ltr" class="mono">${esc(h)}</b>
-      <div class="small ${s.cls}" id="ra-state" ${R.relay ? "hidden" : ""}>${s.dot ? `<span class="dot ${s.dot}"></span>` : ""}${esc(t(s.key, { error: s.error ? tm(s.error) : "—" }))}</div></div>
+      ${s ? `<div class="small ${s.cls}" id="ra-state" ${R.relay ? "hidden" : ""}>${s.dot ? `<span class="dot ${s.dot}"></span>` : ""}${esc(t(s.key, { error: s.error ? tm(s.error) : "" }))}</div>` : ""}</div>
     ${extra.length && (R.relay || !here) ? `<div class="field"><label class="check"><input type="checkbox" data-field="relay" id="ra-relay" ${R.relay ? "checked" : ""}><span>${esc(t("ra.relay"))}</span></label></div>` : ""}
     ${vpn.length ? `<div class="${vpn.length > 1 ? "row2" : ""}">${vpn.map(port).join("")}</div>` : ""}
     <label class="field"><span>${esc(t("ra.find"))}</span><input type="search" id="ra-q" placeholder="${esc(t("ra.find_ph"))}"></label>
@@ -340,7 +344,7 @@ function openAddrIn(h, main) {
   if ($("#ra-relay")) $("#ra-relay").onchange = () => {
     const away = $("#ra-relay").checked;
     $$("[data-relay-to]").forEach((x) => { x.hidden = !away; });
-    $("#ra-state").hidden = away;
+    if ($("#ra-state")) $("#ra-state").hidden = away;
   };
   $$("[data-port]").forEach((x) => { x.oninput = () => { x.value = x.value.replace(/\D/g, ""); }; });
   $("#ra-q").oninput = (ev) => {

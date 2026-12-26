@@ -564,6 +564,45 @@ def add_list(st, lid, kind, text, name):
     st.mutate(lambda s: s["lists"].append(lst))
 
 
+TLS_SRV = r"""
+import socket, ssl, sys
+c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+c.load_cert_chain(sys.argv[2])
+s = socket.create_server((sys.argv[1], 443))
+while True:
+    try:
+        k, a = s.accept()
+        k.settimeout(5)
+        with c.wrap_socket(k, server_side=True) as t:
+            t.recv(4096)
+            b = f"PANEL from {a[0]}".encode()
+            t.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(b) + b)
+    except OSError:
+        pass
+"""
+
+
+def panel_443(wip, aip):
+    """Порт панели 443 (этап 5.1): клиент с правилами по доменам открывает её через VPN. Его TCP 443 идёт в посредник, а посредник подключается
+    к адресу этого же сервера; ответ «от» адреса сервера, а не клиента, — значит, шёл через посредник."""
+    d = tempfile.mkdtemp()
+    pem = os.path.join(d, "p.pem")
+    sh("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=panel.test", "-keyout", pem, "-out", pem + ".crt")
+    with open(pem, "a") as f:
+        f.write(open(pem + ".crt").read())
+    p = subprocess.Popen([sys.executable, "-c", TLS_SRV, HOST_SITE, pem])
+    try:
+        time.sleep(1)
+        for who, ns, ip in (("WireGuard", WC_NS, wip), ("AmneziaWG", AC_NS, aip)):
+            for how, args in (("по адресу", [f"https://{HOST_SITE}/"]), ("по имени", ["--resolve", f"panel.test:443:{HOST_SITE}", "https://panel.test/"])):
+                got = nx(ns, "curl", "-sk", "--max-time", "10", *args, check=False).stdout.strip()
+                check(f"{who}: порт 443 этого сервера через VPN, {how} — через посредник", got == f"PANEL from {HOST_SITE}", (got, ip))
+    finally:
+        p.kill()
+        p.wait()
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def run(procs, exit_conf):
     st = Store(os.path.join(DATA, "state.json"))
 
@@ -659,6 +698,7 @@ def run(procs, exit_conf):
         check(f"{who}: DoT (853) при «DNS на сервере» закрыт", failed(got), got)
     lk = m.leaks()
     check("мимо выхода и в «Блокировать» — 0 пакетов", lk == (0, 0), lk)
+    panel_443(wip, aip)
 
     # тест видит дорогу: без правил панели «Блокировать» и выход были бы мимо
     sh("nft", "delete", "table", "ip", config.NFT_TABLE, check=False)

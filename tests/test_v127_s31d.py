@@ -695,7 +695,7 @@ class TabsTest(unittest.TestCase):
     def test_card_shows_the_width(self):
         html = self.line({"width_down": 300, "width_up": 50}, {}, {}, code="return viewExits();")
         self.assertEqual(html.count("Ширина канала"), 1)
-        self.assertRegex(html, r"Ширина канала</span><b><bdi[^>]*>↓ 300</bdi> <bdi[^>]*>↑ 50</bdi>")
+        self.assertRegex(html, r"Ширина канала</span><b><span[^>]*>↓ <bdi[^>]*>300</bdi> Мбит/с</span> <span[^>]*>↑ <bdi[^>]*>50</bdi> Мбит/с</span>")
 
 
 if __name__ == "__main__":

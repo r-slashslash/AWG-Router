@@ -146,7 +146,7 @@ TEXTS = {
         "ps_dns_off": "выключен", "ps_dns_err": "не работает",
         "ps_dns_upfail": "серверы DNS не отвечают",
         "ps_uptime": "Время работы сервера", "ps_ram": "RAM", "ps_cores": "Ядра CPU",
-        "ps_load": "Нагрузка CPU (1, 5, 15 мин)", "ps_online": "Клиентов онлайн",
+        "ps_load": "Нагрузка CPU", "ps_online": "Клиентов онлайн",
         "ps_month": "Трафик за месяц", "ps_ok": "Работает", "ps_bad": "Сервер AmneziaWG недоступен",
         "ps_bad_wg": "Сервер WireGuard не работает",
         "ps_bad_socks": "Сервер SOCKS5 не работает",
@@ -157,7 +157,7 @@ TEXTS = {
         "cmd_panel": "Ссылка на панель", "b_panel": "🖥 Панель", "b_open": "🖥 Открыть панель",
         "pn_text": "🖥 <b>Панель AWG Router</b>\n{url}",
         "pn_ssh": "🖥 Панель открывается только через SSH-туннель. Запустите на своём компьютере\n"
-                  "<code>ssh -N -L {port}:127.0.0.1:{port}{sport} {user}@{host}</code>\nи откройте {url}",
+                  "<code>ssh -N -L {lport}:127.0.0.1:{port}{sport} {user}@{host}</code>\nи откройте {url}",
         "b_delete": "🗑 Удалить", "b_delete_go": "🗑 Да, удалить",
         "del_ask_all": "Удалить клиента <b>{name}</b> и все его устройства навсегда?",
         "del_ask": "Удалить клиента <b>{name}</b> навсегда?",
@@ -180,7 +180,7 @@ TEXTS = {
         "st_dns_upfail": "   ⚠️ серверы DNS не отвечают",
         "st_dns_err": "⚠️ DNS на сервере: не работает",
         "st_ram": "🧠 RAM: {used} из {total}", "st_cores": "🖥️ Ядер CPU: {n}",
-        "st_load": "📈 Нагрузка CPU (1, 5, 15 мин): {load}", "st_online": "🟢 Клиентов онлайн: {online} из {total}",
+        "st_load": "📈 Нагрузка CPU: {load}", "st_online": "🟢 Клиентов онлайн: {online} из {total}",
         "st_traffic": "📶 Трафик за месяц: {size}", "st_ok": "✅ Статус: работает",
         "st_bad": "⚠️ Статус: сервер AmneziaWG недоступен", "up_dh": "{d} дн. {h} ч",
         "up_hm": "{h} ч {m} мин", "ex_direct": "Напрямую", "eo_default": "⭐ По умолчанию",
@@ -302,7 +302,7 @@ TEXTS = {
         "px_rev": "reverse", "px_called": "reverse · last call: {ago} ago", "ago_s": "{n} s",
         "ps_v4_fail": "not detected", "ps_v6_none": "none on the server", "ps_dns": "DNS on the server",
         "ps_dns_off": "off", "ps_dns_err": "not working", "ps_dns_upfail": "DNS servers don't answer", "ps_uptime": "Server uptime", "ps_ram": "RAM",
-        "ps_cores": "CPU cores", "ps_load": "CPU load (1, 5, 15 min)",
+        "ps_cores": "CPU cores", "ps_load": "CPU load",
         "ps_online": "Clients online", "ps_month": "Traffic this month", "ps_ok": "Running",
         "ps_bad": "AmneziaWG server unavailable",
         "ps_bad_wg": "WireGuard server isn't running",
@@ -313,7 +313,7 @@ TEXTS = {
         "cmd_panel": "Link to the panel", "b_panel": "🖥 Panel", "b_open": "🖥 Open the panel",
         "pn_text": "🖥 <b>AWG Router panel</b>\n{url}",
         "pn_ssh": "🖥 The panel opens only through an SSH tunnel. Run on your computer\n"
-                  "<code>ssh -N -L {port}:127.0.0.1:{port}{sport} {user}@{host}</code>\nand open {url}",
+                  "<code>ssh -N -L {lport}:127.0.0.1:{port}{sport} {user}@{host}</code>\nand open {url}",
         "b_delete": "🗑 Delete", "b_delete_go": "🗑 Yes, delete",
         "del_ask_all": "Delete client <b>{name}</b> and all its devices for good?",
         "del_ask": "Delete client <b>{name}</b> for good?",
@@ -336,7 +336,7 @@ TEXTS = {
         "st_dns_upfail": "   ⚠️ DNS servers don't answer",
         "st_dns_err": "⚠️ DNS on the server: not working",
         "st_ram": "🧠 RAM: {used} of {total}", "st_cores": "🖥️ CPU cores: {n}",
-        "st_load": "📈 CPU load (1, 5, 15 min): {load}", "st_online": "🟢 Clients online: {online} of {total}",
+        "st_load": "📈 CPU load: {load}", "st_online": "🟢 Clients online: {online} of {total}",
         "st_traffic": "📶 Traffic this month: {size}", "st_ok": "✅ Status: running",
         "st_bad": "⚠️ Status: AmneziaWG server unavailable", "up_dh": "{d} d {h} h",
         "up_hm": "{h} h {m} min", "ex_direct": "Direct", "eo_default": "⭐ Default",
@@ -457,7 +457,7 @@ TEXTS = {
         "px_rev": "反向", "px_called": "反向 · 上次呼叫：{ago}前", "ago_s": "{n} 秒",
         "ps_v6_none": "服务器上没有", "ps_dns": "服务器上的 DNS", "ps_dns_off": "已关闭", "ps_dns_err": "未运行",
         "ps_dns_upfail": "DNS 服务器无响应", "ps_uptime": "服务器运行时间", "ps_ram": "内存",
-        "ps_cores": "核心数", "ps_load": "处理器负载（1、5、15 分钟）",
+        "ps_cores": "核心数", "ps_load": "处理器负载",
         "ps_online": "在线客户端", "ps_month": "本月流量", "ps_ok": "运行中", "ps_bad": "AmneziaWG 服务器不可用",
         "ps_bad_wg": "WireGuard 服务器未运行",
         "ps_bad_socks": "SOCKS5 服务器未运行",
@@ -468,7 +468,7 @@ TEXTS = {
         "cmd_panel": "面板链接", "b_panel": "🖥 面板", "b_open": "🖥 打开面板",
         "pn_text": "🖥 <b>AWG Router 面板</b>\n{url}",
         "pn_ssh": "🖥 面板只能通过 SSH 隧道打开。请在您的电脑上运行\n"
-                  "<code>ssh -N -L {port}:127.0.0.1:{port}{sport} {user}@{host}</code>\n然后打开 {url}",
+                  "<code>ssh -N -L {lport}:127.0.0.1:{port}{sport} {user}@{host}</code>\n然后打开 {url}",
         "b_delete": "🗑 删除", "b_delete_go": "🗑 是的，删除",
         "del_ask_all": "永久删除客户端 <b>{name}</b> 及其所有设备？",
         "del_ask": "永久删除客户端 <b>{name}</b>？",
@@ -491,7 +491,7 @@ TEXTS = {
         "st_dns_upfail": "   ⚠️ DNS 服务器无响应",
         "st_dns_err": "⚠️ 服务器上的 DNS：未运行",
         "st_ram": "🧠 内存：{used} / {total}", "st_cores": "🖥️ 处理器核心数：{n}",
-        "st_load": "📈 处理器负载（1、5、15 分钟）：{load}", "st_online": "🟢 在线客户端：{online} / {total}",
+        "st_load": "📈 处理器负载：{load}", "st_online": "🟢 在线客户端：{online} / {total}",
         "st_traffic": "📶 本月流量：{size}", "st_ok": "✅ 状态：运行中",
         "st_bad": "⚠️ 状态：AmneziaWG 服务器不可用", "up_dh": "{d} 天 {h} 小时",
         "up_hm": "{h} 小时 {m} 分钟", "ex_direct": "直连", "eo_default": "⭐ 默认",
@@ -613,7 +613,7 @@ TEXTS = {
         "px_rev": "معکوس", "px_called": "معکوس · آخرین تماس: {ago} پیش", "ago_s": "{n} ثانیه",
         "ps_v4_fail": "تشخیص داده نشد", "ps_v6_none": "روی سرور نیست", "ps_dns": "DNS روی سرور",
         "ps_dns_off": "خاموش", "ps_dns_err": "کار نمی‌کند", "ps_dns_upfail": "سرورهای DNS پاسخ نمی‌دهند", "ps_uptime": "مدت کارکرد سرور", "ps_ram": "RAM",
-        "ps_cores": "هسته‌های CPU", "ps_load": "بار پردازنده (۱، ۵، ۱۵ دقیقه)",
+        "ps_cores": "هسته‌های CPU", "ps_load": "بار پردازنده",
         "ps_online": "کلاینت‌های آنلاین", "ps_month": "ترافیک این ماه", "ps_ok": "در حال کار",
         "ps_bad": "سرور AmneziaWG در دسترس نیست",
         "ps_bad_wg": "سرور WireGuard کار نمی‌کند",
@@ -624,7 +624,7 @@ TEXTS = {
         "cmd_panel": "پیوند پنل", "b_panel": "🖥 پنل", "b_open": "🖥 باز کردن پنل",
         "pn_text": "🖥 <b>پنل AWG Router</b>\n{url}",
         "pn_ssh": "🖥 پنل فقط از طریق تونل SSH باز می‌شود. روی رایانهٔ خود اجرا کنید\n"
-                  "<code>ssh -N -L {port}:127.0.0.1:{port}{sport} {user}@{host}</code>\nو {url} را باز کنید",
+                  "<code>ssh -N -L {lport}:127.0.0.1:{port}{sport} {user}@{host}</code>\nو {url} را باز کنید",
         "b_delete": "🗑 حذف", "b_delete_go": "🗑 بله، حذف کن",
         "del_ask_all": "کلاینت <b>{name}</b> و همهٔ دستگاه‌هایش برای همیشه حذف شود؟",
         "del_ask": "کلاینت <b>{name}</b> برای همیشه حذف شود؟",
@@ -647,7 +647,7 @@ TEXTS = {
         "st_dns_upfail": "   ⚠️ سرورهای DNS پاسخ نمی‌دهند",
         "st_dns_err": "⚠️ DNS روی سرور: کار نمی‌کند",
         "st_ram": "🧠 RAM: {used} از {total}", "st_cores": "🖥️ هسته‌های CPU: {n}",
-        "st_load": "📈 بار پردازنده (۱، ۵، ۱۵ دقیقه): {load}", "st_online": "🟢 کلاینت‌های آنلاین: {online} از {total}",
+        "st_load": "📈 بار پردازنده: {load}", "st_online": "🟢 کلاینت‌های آنلاین: {online} از {total}",
         "st_traffic": "📶 ترافیک این ماه: {size}", "st_ok": "✅ وضعیت: در حال کار",
         "st_bad": "⚠️ وضعیت: سرور AmneziaWG در دسترس نیست", "up_dh": "{d} روز {h} ساعت",
         "up_hm": "{h} ساعت {m} دقیقه", "ex_direct": "مستقیم", "eo_default": "⭐ پیش‌فرض",
@@ -1940,7 +1940,9 @@ class Bot:
         L = c["lang"]
         p = self.ops.panel()
         if p.get("ssh"):
-            self._show(c, tr(L, "pn_ssh", url=p["url"], port=p["port"], host=p.get("host") or "SERVER_IP",
+            # порт ниже 1024 (443) на своём компьютере и в Termux открывает только root: там — другой, 8443
+            lport = p["port"] if p["port"] >= 1024 else p["port"] + 8000
+            self._show(c, tr(L, "pn_ssh", url=p["url"].replace(f":{p['port']}/", f":{lport}/", 1), port=p["port"], lport=lport, host=p.get("host") or "SERVER_IP",
                           user=p.get("user") or "root", sport=f' -p {p["sport"]}' if p.get("sport") else ""),
                        kb(self._back(c)), msg)
             return

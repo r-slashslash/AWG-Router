@@ -887,10 +887,11 @@ class InstallerTest(unittest.TestCase):
         return p.stdout
 
     def test_ports_with_leading_zeros(self):
-        """Н55. «0080», «053» не проходят мимо проверок «не 80/443», «не 53», «занят»."""
+        """Н55. «0080», «053» не проходят мимо проверок «не 80», «не 53», «занят»."""
         src = install_sh()
         defs = "\n".join(ln for ln in src.split("\n") if ln.startswith(("UNSAFE_PORTS=", "unsafe_port()", "port_busy()")))
         script = defs + "\n" + sh_funcs("panel_port_problem", "awg_port_problem") + """
+conf_port() { :; }; tcp_busy() { return 1; }
 ss() { :; }
 for p in 0080 0443 053 080 0 8080; do echo "$p:$(panel_port_problem $p '')|$(awg_port_problem $p)"; done"""
         out = dict(ln.split(":", 1) for ln in self.bash(script).strip().split("\n"))

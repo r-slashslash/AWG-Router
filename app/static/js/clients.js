@@ -45,7 +45,6 @@ function clientRowClick(e) {
 }
 const openClients = new Set();                  // клиенты, чьи устройства показаны строками
 let clientProto = "";                           // кнопки над таблицей: протокол, чьи клиенты показаны; "" — все
-const PROTO_SHORT = { awg: "AWG", wg: "WG", socks: "SOCKS" };
 /** протоколы, что есть у клиентов: кнопки над таблицей и пометки у имени — когда их два и больше (владелец 2026-12-23) */
 const clientProtos = () => PROTO_ALL.filter((p) => S.clients.some((c) => (c.proto || "awg") === p));
 /** «сервер выключен» у клиента или устройства, чьи серверы выключены все */
@@ -73,10 +72,7 @@ function viewClients() {
   const nSoon = people().filter(endingSoon).length;
   if (!nSoon) clientSoon = false;
   const soon = nSoon ? `<div class="soon-bar"><button type="button" class="btn sm" id="client-soon" aria-pressed="${clientSoon}">⏳ ${esc(t("cl.soon", { n: nSoon }))}</button></div>` : "";
-  // на телефоне — короткие имена: «AmneziaWG · 12» трёх протоколов в строку не помещаются
-  const pick = (p, name, short, n) => `<button type="button" data-pick-proto="${p}" aria-pressed="${p === clientProto}"><span class="pp-long">${esc(name)}</span><span class="pp-short">${esc(short)}</span> · ${esc(fmtNum(n))}</button>`;
-  const filter = many ? `<div class="seg cl-protos" id="cl-protos">${pick("", t("cl.all"), t("cl.all"), people().length)}${protos.map((p) =>
-    pick(p, PROTO_TITLE[p], PROTO_SHORT[p], people().filter((c) => c.ps.includes(p)).length)).join("")}</div>` : "";
+  const filter = many ? protoSeg("cl-protos", "data-pick-proto", protos, clientProto, (p) => people().filter((c) => !p || c.ps.includes(p)).length) : "";
   const shell = `
   <section class="section">${head}${soon}${filter}
     <div class="panel"><table class="table responsive">
@@ -103,7 +99,7 @@ function clientRows(c, many) {
   const rows = [[c.id, `<tr class="click ${c.enabled ? "" : "row-off"}${c.group ? " cl-group" : ""}" ${endingSoon(c) ? 'data-soon="1"' : ""} data-pk="${esc(c.id)}" data-ps="${c.ps.join(" ")}" data-q="${esc(find)}">
       <td>${c.group ? `<button type="button" class="dev-exp" data-exp aria-expanded="${open}" aria-label="${esc(t("dv.title"))}">${chev}</button>` : ""}<span class="client-name"><bdi>${esc(c.name || t("cl.unnamed"))}</bdi></span>${tags}</td>
       <td data-m="${c.group ? "hide" : "sub"}" class="nowrap">${c.group ? "" : `<bdi>${esc(c.ip || "—")}</bdi>`}</td>
-      <td data-m="sub">${activityHtml(c)}</td>
+      <td data-m="sub" class="cl-act">${activityHtml(c)}</td>
       <td data-m="month" class="nowrap muted"><span class="m-label">${esc(t("ex.month"))}: </span>${trafficCell(c)}</td>
       <td data-m="right">${exits.length > 1 ? exits.map((x) => `<div class="cl-exit">${x}</div>`).join("") : exits[0]}</td>
     </tr>`]];
@@ -111,7 +107,7 @@ function clientRows(c, many) {
     rows.push([d.public_key, `<tr class="click dev-row ${d.enabled || d.wait ? "" : "row-off"}" data-pk="${esc(d.public_key)}" data-dev="${esc(c.id)}">
       <td><span class="client-name"><bdi>${esc(d.device || d.ip)}</bdi></span>${many ? protoTag(d.proto || "awg") : ""}${d.enabled || d.wait ? "" : `<span class="tag tag-off">${esc(t("cl.disabled_tag"))}</span>`}${srvOffTag([d])}${d.cps ? `<span class="tag" title="${esc(t("cl.cps"))}">${esc(cpsTag(d.cps))}</span>` : ""}</td>
       <td data-m="sub" class="nowrap"><bdi>${esc(d.ip || "—")}</bdi></td>
-      <td data-m="sub">${activityHtml({ ...d, devs: [d] })}</td>
+      <td data-m="sub" class="cl-act">${activityHtml({ ...d, devs: [d] })}</td>
       <td data-m="month" class="nowrap muted"><span class="m-label">${esc(t("ex.month"))}: </span>${esc(fmtBytes(monthBytes(d)))}</td>
       <td data-m="right">${exits.length > 1 ? exitCell(d, p) : ""}</td>
     </tr>`]);
@@ -125,7 +121,8 @@ function exitCell(d, p) {
   return effChip(d.effective, wanted, d.proto) + (note ? `<div class="small muted" style="margin-top:3px">${note}</div>` : "");
 }
 /** «в сети» (у клиента из устройств — сколько), когда был, и место под скорость сейчас — его заполняет fillSpeeds: строка не
-    меняется на каждом опросе */
+    меняется на каждом опросе. Место — у каждого, кто в сети, и всегда одного размера (.cl-speed): скорость появилась — таблица не
+    дёрнулась (#95). Кто не в сети — без него */
 function activityHtml(c) {
   if (!c.enabled || c.devs.every((d) => protoOff(d.proto))) return `<span class="muted">—</span>`;
   const on = c.devs.filter(isOnline), last = lastSeen(c);
@@ -177,7 +174,8 @@ function trafficCell(c) {
   const used = L.period === "total" ? totalBytes(c) : monthBytes(c);
   if (!L.quota) return esc(fmtBytes(monthBytes(c)));
   const pct = Math.min(100, Math.round(used / L.quota * 100));
-  return `${esc(t("share.of", { used: fmtBytes(used), limit: fmtBytes(L.quota) }))}
+  const one = (n) => fmtBytes(n).replace(/ /g, "\u00a0");       // «20 ГБ» — вместе, когда строка переносится (планшет)
+  return `${esc(t("share.of", { used: one(used), limit: one(L.quota) }))}
     <div class="meter ${pct >= 90 ? "hot" : ""}" title="${esc(t(L.period === "total" ? "cl.quota_total" : "cl.quota_month"))}"><span style="width:${pct}%"></span></div>`;
 }
 /* трафик по выходам: месячные итоги, квоты выходов */
@@ -188,7 +186,7 @@ function arrowsText(x, period = "month") {
 }
 function arrows(x, period = "month") {
   x = x || {};
-  return `↓ ${esc(fmtBytes(x[period + "_tx"]))} ↑ ${esc(fmtBytes(x[period + "_rx"]))}`;
+  return `<span class="nowrap">↓ ${esc(fmtBytes(x[period + "_tx"]))}</span> <span class="nowrap">↑ ${esc(fmtBytes(x[period + "_rx"]))}</span>`;
 }
 function quotaSwitched(u) { return !!(u.enabled && u.over_quota && u.quota_action !== "notify"); }
 // варианты «Когда лимит исчерпан»: уведомить, блокировать, напрямую, другие выходы (не сам)

@@ -159,7 +159,7 @@ narrow checks of their fixes (37 and 7), are worked into the items below. Most i
   an outgoing address that stops working doesn't take it down. The exit window says so.
 - **The panel tells the truth about internal addresses** (#70). An outgoing address that didn't work was called "removed
   from the system" even when the panel had never added it. An internal incoming address was checked through the internet
-  and called "not on the server", though clients of that network connected to it; now it is "present on the server". An
+  and called "not on the server", though clients of that network connected to it; now it "works". An
   address moved from incoming to outgoing is checked from the start.
 - **The server answers from the address that was called.** On the host without the AmneziaWG kernel module, `amneziawg-go`
   answers from the server's main address whatever address the packet came to, so a client behind a router (almost any phone or
@@ -601,6 +601,18 @@ narrow checks of their fixes (37 and 7), are worked into the items below. Most i
 - **A new exit no longer replaces "If all exits are unavailable".** With load balancing on, the window of a new AmneziaWG exit
   ticked **All other traffic through this exit too** by itself; **Add** left the balancing as it was, but put the new exit in
   the place of **Direct** there, without a word.
+- **The panel can be on port 443.** The installer takes it — in the question, in `AWGR_PORT` and on `awg-router
+  reconfigure` — when nothing else on the server listens on it. Port 80 stays reserved for Let's Encrypt.
+- **"Working again" is said only about an exit that was said to be down.** A new exit, one switched off and on or edited, and
+  exits after a restart of the panel used to be announced with "is working again" in the journal and in Telegram. An exit
+  reported down before a restart is still reported when it comes back.
+- **The client list no longer jumps** (#95, TrlaL). When a client's speed appeared or went away, its row grew and shrank and
+  the columns moved, so a click could land on another client. The place for the speed is now always there while the client is
+  online. "Mbit/s" stands at both speeds — in the list, on **Exits** and on **Overview**.
+- **Exits by kind.** With exits of two kinds or more, **Exits** has buttons **All / AmneziaWG / WireGuard / SOCKS5**.
+- **System shows every server that is on**, not only AmneziaWG: its container or service, interface and config file.
+- An additional incoming address "works" or "doesn't work" (instead of "present on the server"), and it isn't green while its
+  port couldn't be opened. In Persian words and numbers on an exit's card no longer break in the middle.
 - **What you typed on System is no longer lost.** Leaving the tab, closing the page, **Send a backup now**, a changed
   password or the language used to drop it without a word; now the panel asks to save or discard it, as on **Server**.
 - **When the disk is full, a client is either added, removed or switched off completely, or not at all.** Before, the
