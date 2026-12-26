@@ -699,6 +699,91 @@ def nathost():
     sh("ufw", "--force", "disable", check=False)
 
 
+# ------------------------------------------------------------------------------------------------ доследование: занятый адрес входа, g_dns, ufw
+def views(ds, t0):
+    return {d.tag: tally(seen.of({d.tag}, t0))[:260] or "nothing" for d in ds}
+
+
+def thiefx():
+    """Чужой контейнер занял адрес входа AmneziaWG в связи и ушёл: что говорит панель, когда и чем вернулось."""
+    if not CONT:
+        return note("container mode only")
+    kind, base = link_()
+    if kind == "veth":
+        return note("no Docker network")
+    kicks()
+    img = sh("docker", "inspect", "-f", "{{.Config.Image}}", RT).stdout.strip()
+    for what, thief in (("taken out of the link", False), ("its address taken for 35 s", True)):
+        t0 = time.time()
+        sh("docker", "network", "disconnect", "-f", "awgr-link", IN_AWG)
+        if thief:
+            r = sh("docker", "run", "-d", "--name", "ya-thief", "--network", "awgr-link", "--ip", str(base + 3), "--entrypoint", "sleep", img, "600", check=False)
+            note(f"thief rc {r.returncode} {(r.stderr or '')[-160:]}")
+            for _ in range(5):
+                time.sleep(7)
+                note(f"{what} +{time.time() - t0:.0f}s: head {head()}; {views(T.iv, time.time() - 3)}")
+            sh("docker", "rm", "-f", "ya-thief", check=False)
+        t1 = time.time()
+        got = None
+        while time.time() - t1 < 200 and got is None:
+            got = settle(T.iv, E1, 15)
+            if got is None:
+                ips = sh("docker", "inspect", "-f", "{{json .NetworkSettings.Networks}}", IN_AWG).stdout
+                m = {k: v.get("IPAddress") for k, v in json.loads(ips).items()}
+                note(f"{what}, free for {time.time() - t1:.0f}s: networks {m}; addresses {inns(IN_AWG, 'sh', '-c', 'ip -o -4 addr | cut -c1-60').stdout.split(chr(10))}; table 7000 {inns(IN_AWG, 'ip', 'route', 'show', 'table', '7000').stdout.strip()}; neigh {inns(IN_AWG, 'ip', 'neigh').stdout.strip()[:200]}; head {head()}; {views(T.iv, time.time() - 3)}")
+        res(got is not None, f"{what}: back after the address is free", f"{time.time() - t1:.0f}s; events {evs_of(t0)[:6]}")
+        print(sh("sh", "-c", f"docker logs --since {int(time.time() - t0) + 1}s awg-router 2>&1 | grep -v 'GET\\|POST' | tail -25").stdout, flush=True)
+        res(not past_all(t0), f"{what}: nothing past", span(past_all(t0)))
+        settle(T.iv, E1, 60)
+    # DNS стража стёрт: что с именами у клиента
+    for c, d in ((IN_AWG, T.iv[0]), (IN_WG, T.iv[1])):
+        t0 = time.time()
+        inns(c, "nft", "flush", "chain", "ip", "awgr_guard", "g_dns")
+        time.sleep(60)
+        note(f"g_dns flushed in {c}: a minute later {views([d], time.time() - 5)}; head {head()}; events {evc(t0)}")
+        a = settle([d], E1, 5)
+        res(a is not None, f"g_dns flushed in {c}: the panel puts it back within a minute", str(a))
+        sh("docker", "restart", "-t", "1", c, check=False)
+        settle(T.iv, E1, 90)
+    kicks(False)
+
+
+def ufwx():
+    """ufw включают на сервере, где его не было (порты разрешены): с правилами панели на месте; потом — после чужого iptables -F."""
+    if CONT:
+        return note("host mode only")
+    s_ = api("GET", "server")
+    ports = [x for x in (s_.get("port"), (s_.get("wg") or {}).get("port"), (s_.get("socks") or {}).get("port"), env("PANEL_PORT")) if x]
+    stand = lambda: [accept(f"dch{d.n}") for d in T.devs.values()] + [accept("dsh"), accept("deh")]  # noqa: E731
+    for x in (22, *ports):
+        sh("ufw", "allow", str(x), check=False)
+
+    def step(what, *cmds, lim=60):
+        t0 = time.time()
+        rc = [sh(*c, check=False, timeout=90).returncode for c in cmds]
+        stand()
+        a, b = settle(T.iv, E1, lim), settle(T.pe, D, 20)
+        inp = [x for x in sh("iptables", "-w", "-S", "INPUT", check=False).stdout.splitlines() if "ufw" not in x]
+        res(a is not None and b is not None and not past_all(t0), what, f"rc {rc}; exit {a}, Direct {b}; {span(past_all(t0))}; INPUT {inp}; head {head()}; events {evc(t0)}")
+        if a is None or b is None:
+            note(f"{what}: {views(T.iv + T.pe, time.time() - 5)}")
+        return a is not None and b is not None
+    step("ufw enabled, nothing flushed before", ["ufw", "--force", "enable"])
+    step("ufw reload", ["ufw", "reload"])
+    step("ufw disabled, enabled", ["ufw", "disable"], ["ufw", "--force", "enable"])
+    step("ufw disabled", ["ufw", "disable"])
+    step("iptables -F, no ufw", ["iptables", "-w", "-F"], lim=90)
+    if not step("… and ufw enabled a minute later", ["ufw", "--force", "enable"], lim=90):
+        time.sleep(60)
+        note(f"two minutes later: {views(T.iv + T.pe, time.time() - 5)}; head {head()}")
+        t0 = time.time()
+        sh("docker", "restart", "awg-router", check=False)
+        a, b = settle(T.iv, E1, 90), settle(T.pe, D, 20)
+        note(f"the panel restarted: exit {a}, Direct {b}; {time.time() - t0:.0f}s")
+    sh("ufw", "--force", "disable", check=False)
+
+
+
 # ------------------------------------------------------------------------------------------------ Ф1.25: IPv6
 V6 = "import socket,sys\ns=socket.socket(10,2)\nfor i in range(20): s.sendto(b'v6',('fd66:9::2',9))\nt=socket.socket(10,1); t.settimeout(1)\ntry: t.connect(('fd66:9::2',80)); print('open')\nexcept OSError as e: print(type(e).__name__, e.errno)"
 
@@ -715,7 +800,7 @@ def v6():
         sh("ip6tables", "-w", "-I", c, "-j", "ACCEPT", check=False)
     got = []
     s = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(3))
-    s.bind(("dsh", 0x86DD)), s.settimeout(0.3)
+    s.bind(("dsh", 3)), s.settimeout(0.3)      # все протоколы: исходящее видно только так
     on = [True]
 
     def run():
@@ -724,7 +809,7 @@ def v6():
                 p, a = s.recvfrom(2000)
             except OSError:
                 continue
-            if p[8:10] == b"\xfd\x66" and p[24:28] == b"\xfd\x66\x00\x09" and p[8:12] != b"\xfd\x66\x00\x09":
+            if len(p) >= 40 and p[0] >> 4 == 6 and p[8:10] == b"\xfd\x66" and p[24:28] == b"\xfd\x66\x00\x09" and p[8:12] != b"\xfd\x66\x00\x09":
                 got.append((time.time(), socket.inet_ntop(10, p[8:24])))
     threading.Thread(target=run, daemon=True).start()
 

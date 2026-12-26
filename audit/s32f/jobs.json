@@ -261,5 +261,17 @@
   "mode": "host",
   "inst": "new",
   "dv": "basic,midf"
+ },
+ {
+  "id": "y10c",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,thiefx"
+ },
+ {
+  "id": "y10h",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,ufwx,v6"
  }
 ]
