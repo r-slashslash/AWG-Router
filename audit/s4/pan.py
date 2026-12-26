@@ -357,10 +357,16 @@ def main():
         c.up()
         time.sleep(3)
         z = c.hs()
+        look = lambda w: print("RESULT LOOK", kind, w, "| remembered:", sh("docker", "exec", "awg-router", "cat", "/data/rexit-seen.json", check=False).stdout.strip(),
+                               "| the tunnel's peer:", sh("sh", "-c", "for x in awg wg; do docker exec awg-router sh -c \"nsenter -t $(docker inspect -f '{{.State.Pid}}' awg-router-net) -n $x show all endpoints\"; done 2>/dev/null | cut -f1,3 | grep awgr", check=False).stdout.split(), flush=True)
+        look("before the restart")
         sh("docker", "restart", "-t", "10", "awg-router", timeout=90)
         sh("conntrack", "-F", check=False)
         t0 = time.time()
         res(c.up(60, z + 1), True, f"a reverse exit of {kind}: the panel restarted, no records — it knocks from the address its server calls", f"in {time.time() - t0:.0f} s")
+        look("after")
+        if c.hs() < z + 1:
+            print("RESULT LOOK", kind, "waits on:", c.up(200, z + 1), f"in {time.time() - t0:.0f} s", flush=True)
         c.down()
         try:
             api("PUT", "addr-in", {"host": A2, "main": False, "clients": [ka, kw], "ports": {"awg": port, "wg": 8443}, "relay": False})
