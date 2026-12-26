@@ -560,3 +560,31 @@ def exq():
     res(ok is not None and ok2 is not None and set(rows([x for x in z if t1 + 2 < x[0] < t2], 0)) == {"E2"} and set(rows(z, t2 + 10)) == {"E1"},
         "an exit's limit is used up and raised again: the open call follows", f"{ok}s, {ok2}s; while used up {rows([x for x in z if t1 + 2 < x[0] < t2], 0)}, after the raise {rows(z, t2 + 10)}; longest silence {round(max((b[0] - a[0] for a, b in zip([x for x in z if x[1] != '-'], [x for x in z if x[1] != '-'][1:])), default=0), 1)}s")
     api("PUT", "routing", {"default": "direct", "rules": []})
+
+
+def retr():
+    """Учёт в режиме хоста больше скачанного: повторы TCP или счётчик? Счётчики ядра на каждом шаге дороги."""
+    p = T.pe[0]
+    ns = ["docker", "exec", "awg-router-net"] if MODE == "container" else []
+    inn = ["docker", "exec", "amnezia-awg2"] if MODE == "container" else []
+    rd = lambda pre, dev, k: int(sh(*pre, "cat", f"/sys/class/net/{dev}/statistics/{k}").stdout)  # noqa: E731
+    ret = lambda: int(re.search(r"^Tcp: .*\nTcp: (.*)$", nx("ds", "cat", "/proc/net/snmp").stdout, re.M)[1].split()[11])  # noqa: E731
+    segs = lambda: int(re.search(r"^Tcp: .*\nTcp: (.*)$", nx("ds", "cat", "/proc/net/snmp").stdout, re.M)[1].split()[10])  # noqa: E731
+    awgr = "awgr" + str(next(u["num"] for u in state()["upstreams"] if u["id"] == T.e1.uid))
+
+    def look():
+        c = sh(*ns, "nft", "list", "table", "ip", "awgr_racct", check=False).stdout if MODE == "host" else sh("docker", "exec", "awg-router-net", "nft", "list", "table", "ip", "awgr_racct", check=False).stdout
+        r = sum(int(x) for x in re.findall(r"counter packets \d+ bytes (\d+)", c.split("set down")[1].split("}")[0] if "set down" in c else ""))
+        return {"exit rx": rd(ns, awgr, "rx_bytes"), "client tx": rd(inn, "awg0", "tx_bytes"), "client tx pkts": rd(inn, "awg0", "tx_packets"), "client drop": rd(inn, "awg0", "tx_dropped"), "exit drop": rd(ns, awgr, "rx_dropped"),
+                "dev rx": int(nx(p.ns, "cat", f"/sys/class/net/{p.dev}/statistics/rx_bytes").stdout), "site segs": segs(), "site retr": ret(), "rule": r}
+    note("offloads: " + " ".join(x.strip() for x in sh(*inn, "sh", "-c", "ethtool -k awg0 2>/dev/null | grep -E 'generic-(seg|rec)|tcp-seg|tx-udp' ", check=False).stdout.splitlines()) + f"; txqueuelen {sh(*inn, 'cat', '/sys/class/net/awg0/tx_queue_len').stdout.strip()}, mtu {sh(*inn, 'cat', '/sys/class/net/awg0/mtu').stdout.strip()}")
+    for way, rules in (("by E1", [{"lists": [T.lip], "outbound": T.up1, "enabled": True}]), ("Direct", [{"lists": [T.lip], "outbound": "direct", "enabled": True}])):
+        api("PUT", "routing", {"default": "direct", "rules": rules})
+        settle([p], W_("D", r=["E1"] if way == "by E1" else ["D"]), 30)
+        time.sleep(3)
+        for rate in ("1M", "4M", "1000M"):
+            a = look()
+            size = int(subprocess.run(["ip", "netns", "exec", p.ns, "curl", "-s", "-o", "/dev/null", "-m", "10", "--limit-rate", rate, "-w", "%{size_download}", f"http://{RIP}/down"], capture_output=True, text=True).stdout or 0)
+            b = look()
+            note(f"{way}, {rate}B/s: got {size / 1e6:.1f} MB; " + ", ".join(f"{k} +{(b[k] - a[k]) / 1e6:.1f}M" if "x" in k and "pkts" not in k or k == "rule" else f"{k} +{b[k] - a[k]}" for k in a) + f"; rule/got {(b['rule'] - a['rule']) / max(1, size):.3f}")
+    api("PUT", "routing", {"default": "direct", "rules": []})
