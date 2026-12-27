@@ -98,3 +98,66 @@ if "codes" in want:
             say(cc, len(lists.fetch_list({"kind": "country", "source": cc})), "networks")
         except Exception as e:  # noqa: BLE001
             say(cc, "error:", str(e)[:200])
+if "busy" in want:
+    say("== the same 211 files of category-ads-all: the direct request (urllib) and the one through an exit (tgreq.py, no mark), four at a time, in turn")
+    from concurrent.futures import ThreadPoolExecutor
+    base = "https://raw.githubusercontent.com/v2fly/domain-list-community/master/data/"
+    todo, seen = ["category-ads-all"], []
+    while todo:
+        n = todo.pop()
+        if n in seen:
+            continue
+        seen.append(n)
+        for _ in range(8):
+            try:
+                todo += [x for x, _, _ in domains.includes(lists._fetch_direct(base + n)[0])]
+                break
+            except Exception:  # noqa: BLE001
+                time.sleep(2)
+    say(f"files: {len(seen)}")
+
+    def direct(n):
+        try:
+            return 200 if lists._fetch_direct(base + n) else 0
+        except urllib.error.HTTPError as e:
+            h = f"{e.code} {e.reason} cache={e.headers.get('X-Cache')} retry={e.headers.get('Retry-After')} body={e.read(80)!r}"
+            e.close()
+            return h
+        except Exception as e:  # noqa: BLE001
+            return type(e).__name__
+
+    def exit_(n):
+        p = subprocess.run([sys.executable, os.path.join(ROOT, "app", "tgreq.py"), "0"], input=json.dumps({"url": base + n, "method": "GET", "timeout": 30, "limit": 1 << 24}).encode() + b"\n", capture_output=True, timeout=120)
+        r = json.loads(p.stdout)
+        return r.get("status") if r.get("status") == 200 else f"{r.get('status')} {r.get('err')} body={str(r.get('body'))[:80]!r}"
+    import urllib.error
+    for k in range(3):
+        for label, fn in (("direct", direct), ("tgreq", exit_)):
+            t = time.monotonic()
+            with ThreadPoolExecutor(4) as pool:
+                got = collections.Counter(pool.map(fn, seen))
+            say(f"round {k + 1} {label}: {time.monotonic() - t:.1f} s {dict(got)}")
+            time.sleep(5)
+    say("== with the panel's own code, retries and all")
+    for k in range(3):
+        t = time.monotonic()
+        n, e = lists.fetch_domains({"source": base + "category-ads-all"})
+        say(f"direct: {len(n)} sites, errors {len(e)} {e[:2]}, {time.monotonic() - t:.1f} s")
+        real_d, real_a = lists._fetch_direct, lists.alt_fetch
+
+        def gone(*a, **kw):
+            raise OSError("closed")
+
+        def alt(u, limit):
+            for _ in range(2):          # two exits, one after another
+                p = subprocess.run([sys.executable, os.path.join(ROOT, "app", "tgreq.py"), "0"], input=json.dumps({"url": u, "method": "GET", "timeout": 30, "limit": limit}).encode() + b"\n", capture_output=True, timeout=120)
+                r = json.loads(p.stdout)
+                if r.get("status") == 200:
+                    return r["body"], bool(r.get("framed"))
+            raise OSError(f"HTTP {r.get('status')}")
+        lists._fetch_direct, lists.alt_fetch = gone, alt
+        t = time.monotonic()
+        n, e = lists.fetch_domains({"source": base + "category-ads-all"})
+        lists._fetch_direct, lists.alt_fetch = real_d, real_a
+        lists._alt_sites.clear()
+        say(f"as through an exit: {len(n)} sites, errors {len(e)} {e[:2]}, {time.monotonic() - t:.1f} s")
