@@ -62,7 +62,7 @@ if "dlc" in want:
     official, name = {}, None
     for line in text.splitlines():
         if m := re.match(r"\s*- name: (\S+)", line):
-            name = m.group(1).lower()
+            name = m.group(1).strip('"').lower()
             official[name] = set()
         elif name and (m := re.match(r'\s*- "?(domain|full|regexp|keyword):(.*?)"?$', line)):
             official[name].add((m.group(1), re.sub(r":@.*$", "", m.group(2))))
