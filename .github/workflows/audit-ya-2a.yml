@@ -1,0 +1,47 @@
+# ВРЕМЕННЫЙ стенд проверки Я, часть 2а: HTTP/3 по имени сайта (audit/ya2a). Слово в сообщении коммита: «h3:who,merge;». Удалить с веткой.
+name: audit-ya-2a
+on:
+  push:
+    branches: [audit-tmp-ya-2a]
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      m: ${{ steps.p.outputs.m }}
+    steps:
+      - id: p
+        env:
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          python3 - >>"$GITHUB_OUTPUT" <<'PY'
+          import json, os, re
+          m = re.search(r"h3:([a-z0-9,+@]+);", os.environ["MSG"])
+          rows = []
+          for x in (m.group(1).split(",") if m else []):
+              s, _, o = x.partition("@"); rows.append({"s": s.replace("+", " "), "os": f"ubuntu-{o or '24'}.04"})
+          print("m=" + json.dumps(rows))
+          PY
+  h3:
+    needs: plan
+    if: needs.plan.outputs.m != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        x: ${{ fromJSON(needs.plan.outputs.m) }}
+    runs-on: ${{ matrix.x.os }}
+    timeout-minutes: 60
+    name: h3 ${{ matrix.x.s }} ${{ matrix.x.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.13"
+      - run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq nftables ethtool >/dev/null
+          pip install -q "hypercorn[h3]" aioquic playwright
+          sudo modprobe sch_netem || sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null; sudo modprobe sch_netem || true
+          case "${{ matrix.x.s }}" in *real*) sudo env PATH="$PATH" HOME=/root "$(which python3)" -m playwright install --with-deps firefox >/dev/null 2>&1;; esac
+          google-chrome --version
+      - run: sudo env PATH="$PATH" HOME=/root "$(which python3)" audit/ya2a/lab.py ${{ matrix.x.s }} 2>&1
