@@ -289,13 +289,20 @@ def loop(b, sn):
         for n, x in (("first", here), ("second", far)):
             st = x.state(); out.append(n + " " + x.pg.inner_text("header")[:130].replace("\n", " ") + " | " + "; ".join(f"{u['name']}: {(u.get('health') or {}).get('healthy')} {json.dumps({k: v for k, v in (u.get('health') or {}).items() if k not in ('healthy', 'since', 'last')}, ensure_ascii=False)[:120]}" for u in st["upstreams"]))
         note("minute by minute", " || ".join(out)); return code
-    for _ in range(14): row(); time.sleep(16)
-    note("the exits tab of the first panel", (here.press("Выходы"), here.pg.wait_for_timeout(1500), here.pg.inner_text("#main")[:700])[2]); here.shot("loop"); note("the exits tab of the second panel", (far.press("Exits"), far.pg.wait_for_timeout(1500), far.pg.inner_text("#main")[:700])[2]); far.shot("loop")
-    print(far.api("PUT", "routing/default", {"default": "direct"})); rt = far.state()["routing"]; note("the routing of the second server", json.dumps(rt)[:600]); far.press("Routing", own=False); far.pg.wait_for_timeout(1200); note("its Routing tab", far.pg.inner_text("#main")[:700]); far.press("Direct", own=False); far.pg.wait_for_timeout(2500); t0 = time.time()
-    for _ in range(12):
-        if row() == "200": break
-        time.sleep(5)
-    res(visit(sn, "https://example.com/")[0] == "200", "the second server's default is Direct again — the phone is back", f"{round(time.time() - t0)} s"); down(p, "awg")
+    def default(x, d, rules=None):
+        rt = x.state()["routing"]; r = x.api("PUT", "routing", {"default": d, "rules": rt["rules"] if rules is None else rules}); time.sleep(4); return r["code"]
+    def till(secs):
+        t = time.time()
+        while time.time() - t < secs:
+            if row() == "200": return round(time.time() - t)
+            time.sleep(4)
+    back = far.state()["routing"]["default"]; [(row(), time.sleep(10)) for _ in range(2)]
+    say("the second server's default → Direct", default(far, "direct")); g = till(120); res(g is not None, "the second server's default is Direct again — the phone is back", f"{g} s")
+    # без правил страны у первого: проверке «за выходом» никто не отвечает напрямую — заметит ли панель
+    say("the first server without rules", default(here, here.state()["routing"]["default"], [])); g = till(60); say("the phone without rules", g); say("the loop again", default(far, back))
+    for _ in range(11): row(); time.sleep(12)
+    for n, x in (("first", here), ("second", far)): note(f"events of the {n} panel", x.pg.evaluate("() => fetch('api/events').then((r) => r.text()).catch(() => '')")[-700:])
+    say("Direct once more", default(far, "direct")); g = till(200); res(g is not None, "and back once more", f"{g} s"); down(p, "awg")
 
 def cmds(b, sn):
     """Таблица команд README, SECURITY, форма issue, SSH-туннель."""
