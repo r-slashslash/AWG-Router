@@ -130,3 +130,29 @@ jobs:
           path: ${{ runner.temp }}/shots
           retention-days: 3
           if-no-files-found: ignore
+  owrt:
+    needs: images
+    if: contains(github.event.head_commit.message, 'ow:yes')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {ow: "25.12.7", mode: host}
+          - {ow: "24.10.8", mode: container}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    name: owrt ${{ matrix.ow }}
+    env:
+      ST: sudo env MODE=${{ matrix.mode }} LABEL=ow PANEL_REF=${{ needs.images.outputs.panel }} bash audit/s32f/st.sh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Install the panel
+        run: |
+          $ST install new
+          $ST logson
+      - name: Boot OpenWrt
+        run: sudo env OW=${{ matrix.ow }} bash audit/ow/vm.sh
+      - name: Stand
+        run: |
+          python3 -m venv /tmp/sel && /tmp/sel/bin/pip install -q selenium
+          sudo env MODE=${{ matrix.mode }} SELPY=/tmp/sel/bin/python CHROMEWEBDRIVER=$CHROMEWEBDRIVER python3 audit/ow/ow.py ${{ matrix.ow }}
