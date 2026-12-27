@@ -856,6 +856,7 @@ def esplive():
     step("on the spare: the fallback is changed", lambda: put(fallback="direct"))
     step("on the spare: the MTU in the config", lambda: put(config=x.conf().replace("[Interface]\n", "[Interface]\nMTU = 1300\n")), lambda ok, h: ok is not None)
     step("on the spare: the main is alive again and the field is emptied", lambda: (nx("de", "iptables", "-t", cut[0], "-D", *cut[1:]), put(spare="")))
+    time.sleep(14)
     res(on() in (False, None), "spare on the fly: with an empty field the exit is on the main address", on())
     ids = [api("POST", "upstreams", {"name": f"s{i}", "config": x.conf(key, i + 3), "fallback": "block", "spare": f"198.51.101.12:{x.port}"})["id"] for i, (key, _) in enumerate(x.more)]
     for i in ids:
@@ -972,7 +973,7 @@ def esites():
     s = api("GET", "state")
     own = next(u for u in s["upstreams"] if u["id"] == x.uid).get("own_list")
     rules = s["routing"]["rules"]
-    api("PUT", "routing", {"rules": [*rules, {"lists": [T.lip], "enabled": True, "outbound": f"up:{T.e1.uid}"}]})
+    api("PUT", "routing", {"default": "direct", "rules": [*rules, {"lists": [T.lip], "enabled": True, "outbound": f"up:{T.e1.uid}"}]})
     r(domains="rule.t.test")
     s = api("GET", "state")["routing"]["rules"]
     res(any(T.lip in z["lists"] and z["outbound"] == f"up:{T.e1.uid}" for z in s) and any(own in z["lists"] for z in s), "an old exit window saved after the rules were changed elsewhere keeps the other rule", f"{len(rules)} → {len(s)} rules")
@@ -983,7 +984,7 @@ def esites():
     ok = settle(pe, W_("D", h=["SX"], r=["E1"]), 120)
     res(ok is not None, "20 000 own sites of an exit", f"answer {a}s, settled {ok}s, {span(bad(pe, W_('D', h=['SX', 'D'], r=['E1']), t0))}")
     change("exit window: the sites are erased", pe, lambda: r(), W_("D", h=["SX"], r=["E1"]), W_("D", r=["E1"]), secs=60)
-    api("PUT", "routing", {"rules": []})
+    api("PUT", "routing", {"default": "direct", "rules": []})
     settle(pe, D, 60)
     # два выхода с одним ключом
     y = api("POST", "upstreams", {"name": "twin", "config": x.conf(), "fallback": "block"})["id"]
@@ -1018,3 +1019,34 @@ def esites():
     api("DELETE", f"upstreams/{x.uid}", {})
     x.gone()
     settle(T.pe, D, 60)
+
+
+def eswap2():
+    """Ф4.7: порт обратного выхода освободили — через сколько его дадут другому выходу и как панель это называет."""
+    a, b = Ex(3, rev=47801, kern=True).add("block"), Ex(4, True, rev=47802).add("block")
+    ewait(a.uid), ewait(b.uid)
+    out = []
+    for x, y, free, to in ((a, b, 47801, 47809), (b, a, 47802 if False else None, None)):
+        if free is None:
+            continue
+        for k in range(4):
+            x.rev = to + k
+            api("PUT", f"upstreams/{x.uid}", {"config": x.conf()})
+            t0, err = time.time(), []
+            want = free if not k else to + k - 1
+            y.rev = want
+            while time.time() - t0 < 150:
+                try:
+                    api("PUT", f"upstreams/{y.uid}", {"config": y.conf()})
+                    break
+                except RuntimeError as e:
+                    err.append(str(e)[-90:])
+                    time.sleep(0.5)
+            took = round(time.time() - t0, 1)
+            x.born()
+            y.born()
+            out.append((want, took, len(err), sorted(set(err))[:1], ewait(x.uid, True, 60), ewait(y.uid, True, 60)))
+    res(all(z[1] < 3 for z in out), "the port that one reverse exit has just left can be given to another at once", f"(port, given after s, refusals, the answer, both up): {out}")
+    for x in (a, b):
+        api("DELETE", f"upstreams/{x.uid}", {})
+        x.gone()

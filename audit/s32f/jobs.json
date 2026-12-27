@@ -91,5 +91,7 @@
 {"id": "c4d3", "mode": "container", "inst": "new", "dv": "basic,elimit"},
 {"id": "h4d1", "mode": "host", "inst": "new", "dv": "basic,eswitch,eswap"},
 {"id": "h4d2", "mode": "host", "inst": "new", "dv": "basic,esplive,esites"},
-{"id": "h4d3", "mode": "host", "inst": "new", "dv": "basic,elimit"}
+{"id": "h4d3", "mode": "host", "inst": "new", "dv": "basic,elimit"},
+{"id": "c4e1", "mode": "container", "inst": "new", "dv": "basic,eswap2,esites,esplive"},
+{"id": "h4e1", "mode": "host", "inst": "new", "dv": "basic,eswap2,esites,esplive"}
 ]
