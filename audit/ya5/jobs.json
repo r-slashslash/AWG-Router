@@ -80,5 +80,19 @@
   "id": "ln-h",
   "mode": "host",
   "g": "line"
+ },
+ {
+  "id": "ou-c20",
+  "mode": "container",
+  "g": "out",
+  "os": "ubuntu-22.04",
+  "docker": "20.10"
+ },
+ {
+  "id": "cl-c20",
+  "mode": "container",
+  "g": "cloud",
+  "os": "ubuntu-22.04",
+  "docker": "20.10"
  }
 ]

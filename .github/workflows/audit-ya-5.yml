@@ -188,6 +188,23 @@ jobs:
       ST: sudo env MODE=${{ matrix.j.mode }} PANEL_REF=${{ needs.image.outputs.panel }} bash audit/s4/st.sh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Docker version
+        if: matrix.j.docker != ''
+        run: |
+          set -e
+          code=$(. /etc/os-release; echo "$VERSION_CODENAME")
+          sudo rm -f /etc/apt/sources.list.d/docker*.list /etc/apt/sources.list.d/*docker*.sources
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/dk.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/dk.gpg] https://download.docker.com/linux/ubuntu $code stable" | sudo tee /etc/apt/sources.list.d/dk.list
+          sudo apt-get update -qq
+          V=$(apt-cache madison docker-ce | awk '{print $3}' | grep "^5:${{ matrix.j.docker }}" | head -1)
+          echo "want $V"
+          sudo apt-get install -y -qq --allow-downgrades docker-ce="$V" docker-ce-cli="$V"
+          if [ "${{ matrix.j.nft }}" = 1 ]; then
+            echo '{"firewall-backend":"nftables"}' | sudo tee /etc/docker/daemon.json; sudo sysctl -w net.ipv4.ip_forward=1
+          fi
+          sudo systemctl restart docker
       - name: Machine
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq nftables conntrack ufw >/dev/null
