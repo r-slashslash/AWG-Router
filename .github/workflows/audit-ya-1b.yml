@@ -176,7 +176,7 @@ jobs:
         run: |
           set +e
           one() { sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." "$(which python)" "$@" >/tmp/one.log 2>&1; rc=$?
-            echo "RESULT nmut ${{ matrix.m }} :: $* :: rc=$rc :: $(grep -E '^ *FAIL' /tmp/one.log | head -4 | cut -c1-220 | tr '\n' '|') $(tail -n 1 /tmp/one.log | cut -c1-200)"; }
+            echo "RESULT nmut ${{ matrix.m }} :: $* :: rc=$rc :: $(grep -E '^ *(FAIL|BAD)' /tmp/one.log | head -6 | cut -c1-220 | tr '\n' '|') $(tail -n 1 /tmp/one.log | cut -c1-200)"; }
           if [ "${{ matrix.w }}" = rt ]; then one tests/router_e2e.py; one tests/router_e2e.py; elif [ "${{ matrix.w }}" = net ]; then one tests/router_e2e.py; one tests/container_e2e.py router; one tests/container_e2e.py; one tests/netns_e2e.py; else one tests/host_e2e.py; fi
 
   owrt:     # часть 4: сервер панели сам звонит настоящему роутеру OpenWrt в QEMU (слово «ow:yes»)
