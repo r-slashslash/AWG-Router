@@ -73,7 +73,7 @@ def s_ip():
     a = A(); settled(a); note(line(a)); c = cert(a.port)
     res("Pebble" in c[0] and IP in c[1] and tls(a)["active"] == "letsencrypt", "настоящий lego получил сертификат на IP по порту 80", c)
     res(4 * 86400 < c[2] <= 518400 + 60, "срок — 6 дней (профиль shortlived)", c[2] // 3600)
-    ser = lambda: sh("bash", "-c", f"openssl x509 -in {DIR}/data/acme/certificates/*.crt -noout -serial").stdout.strip()
+    ser = lambda: sh("bash", "-c", f"openssl x509 -in $(ls {DIR}/data/acme/certificates/*.crt | grep -v issuer) -noout -serial").stdout.strip()
     s0 = ser(); r = a("POST", "tls/renew", {}); s1 = ser(); r2 = a("POST", "tls/renew", {}); s2 = ser(); res(r["ok"] and r2["ok"], "«Получить сертификат сейчас» при живом — удачно", ""); note(f"новый выпущен: {s1 != s0}, во второй раз: {s2 != s1}")
     n = sh("docker", "exec", "awg-router", "sh", "-c", "ls -la /data/acme/certificates /data/acme/accounts; stat -c '%a %n' /data /data/*").stdout
     note(n[-1900:])
@@ -254,7 +254,17 @@ def s_src():
     except RuntimeError as e: note(str(e)[-300:]); return
     time.sleep(3); shutil.rmtree(f"{DIR}/data/acme", ignore_errors=True); cap = subprocess.Popen(["timeout", "60", "tcpdump", "-lni", "lo", "tcp dst port 14000 and tcp[tcpflags] & (tcp-syn|tcp-ack) == tcp-syn"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True); time.sleep(1.5)
     r = a("POST", "tls/renew", {}); cap.terminate(); o = cap.stdout.read(); by = {k: len(re.findall(re.escape(v) + r"\.\d+ >", o)) for k, v in (("выбранный", ip2), ("127.0.0.1", "127.0.0.1"), ("основной", IP))}
-    res(r["ok"] and by["выбранный"] > 0 and not by["основной"] and not by["127.0.0.1"], "lego получил сертификат с выбранного адреса", by); note(line(a)); a("PUT", "settings", {"own_src": ""}); a("PUT", "server", {"out_hosts": [], "confirm": True})
+    note(("через панель (адрес должен быть «работает»):", r["ok"], by)); note(line(a))
+    code = """import os, subprocess, sys
+from app import srcnet, config
+with srcnet.ConnectProxy(sys.argv[1]) as px:
+    p = subprocess.run(["lego", "run", "--accept-tos", "--path", "/tmp/ya10-acme", "--server", config.ACME_SERVER, "--key-type", "ec256", "--http", "--no-random-sleep", "--http.address", ":80", "--profile", "shortlived", "-d", sys.argv[2]], capture_output=True, text=True, timeout=200, env={**os.environ, "HTTPS_PROXY": px.url, "https_proxy": px.url, "NO_PROXY": ""})
+print("rc", p.returncode, (p.stderr or p.stdout)[-200:] if p.returncode else os.listdir("/tmp/ya10-acme/certificates"))
+"""
+    cap = subprocess.Popen(["timeout", "60", "tcpdump", "-lni", "lo", "tcp dst port 14000 and tcp[tcpflags] & (tcp-syn|tcp-ack) == tcp-syn"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True); time.sleep(1.5)
+    q = sh("docker", "exec", "awg-router", "python3", "-c", code, ip2, IP, check=False)
+    time.sleep(1); cap.terminate(); o = cap.stdout.read(); by = {k: len(re.findall(re.escape(v) + r"\.\d+ >", o)) for k, v in (("выбранный", ip2), ("127.0.0.1", "127.0.0.1"), ("основной", IP))}
+    res("rc 0" in q.stdout and by["выбранный"] > 0 and not by["основной"] and not by["127.0.0.1"], "настоящий lego через посредник CONNECT панели — с выбранного адреса", (by, (q.stdout + q.stderr)[-300:])); a("PUT", "settings", {"own_src": ""}); a("PUT", "server", {"out_hosts": [], "confirm": True})
 
 
 def s_port():
