@@ -101,3 +101,45 @@ jobs:
             r=0; docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -e AWGR_TEST_H3=1 -v /tmp/m:/w:ro -w /w "$img" sh -c 'apk add -q --no-cache openssl >/dev/null && python3 -m unittest tests.test_doh_http' >/tmp/o 2>&1 || r=$?
             echo "RESULT h3brk $m: код $r; $(grep -E '^(FAIL|ERROR|Ran|OK|FAILED)' /tmp/o | tr '\n' ' ' | cut -c1-300)"
           done
+  ru:      # настоящие серверы DNS с тестового VPS в России: без установки, без прав root (слово «ru:yes»)
+    if: contains(github.event.head_commit.message, 'ru:yes')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 60
+    concurrency:
+      group: audit-sh3-vps
+      cancel-in-progress: false
+    env:
+      IMG: ghcr.io/r-slashslash/awg-router:audit-ya-2b
+      LOOK: |
+        snap() { { docker images --no-trunc -q | sort; docker ps -a --format '{{.ID}} {{.Names}} {{.State}}' | sort; docker network ls -q | sort; docker volume ls -q | sort; } >"$1.docker" 2>/dev/null; { ip -o -4 a; ip rule; ip -4 r; } | sed 's/valid_lft.*//' >"$1.net"; sudo iptables-save | grep -v '^[#:]' >"$1.ipt"; sudo nft list tables >"$1.nft"; ls -A /opt /root /etc 2>/dev/null >"$1.files"; systemctl list-unit-files --no-legend | awk '{print $1, $2}' >"$1.units"; }
+    steps:
+      - name: Own addresses are not printed
+        run: ip -o a | awk '{print $4}' | cut -d/ -f1 | grep -vE '^(127\.|::1)' | sort -u | sed 's/^/::add-mask::/'
+      - name: Code (archive, not git)
+        run: |
+          rm -rf ya-src ya-snap && mkdir ya-src ya-snap
+          for i in $(seq 1 12); do
+            curl -fsSL --max-time 120 -o ya.tgz "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" && tar -tzf ya.tgz >/dev/null && break
+            [ "$i" = 12 ] && exit 1; sleep 15
+          done
+          tar -xzf ya.tgz --strip-components=1 -C ya-src; rm -f ya.tgz
+      - name: The system before
+        run: eval "$LOOK"; cd ya-snap && snap before
+      - name: Long work of the same connections
+        run: cd ya-src && PYTHONDONTWRITEBYTECODE=1 timeout 1800 python3 -I audit/ya2b/ru2b.py . audit/ya2b/names.txt 2>&1 | cut -c1-1500
+      - name: Servers of the README and h3 in the panel image
+        if: always()
+        run: timeout 900 docker run --rm --network host -v "$PWD/ya-src:/src:ro" --entrypoint python3 "$IMG" -B /src/audit/ya2b/net2b.py /src readme 2>&1 | grep RESULT | cut -c1-900
+      - name: The system after
+        if: always()
+        run: |
+          eval "$LOOK"; docker image inspect "$IMG" >/dev/null 2>&1 && docker rmi "$IMG" >/dev/null 2>&1
+          cd ya-snap && snap after; for x in docker net ipt nft files units; do cmp -s before.$x after.$x && echo "RESULT ru samesys $x: PASS" || { echo "RESULT ru samesys $x: DIFF $(diff before.$x after.$x | wc -l)"; }; done
+          cd .. && rm -rf ya-src ya-snap
+  rubase:  # то же с машины GitHub — для сравнения
+    if: contains(github.event.head_commit.message, 'ru:yes')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - run: timeout 1800 python3 -I audit/ya2b/ru2b.py . audit/ya2b/names.txt 2>&1 | cut -c1-1500
