@@ -70,3 +70,34 @@ jobs:
           mkdir -p /tmp/code && git archive HEAD | tar -x -C /tmp/code && rm -rf /tmp/code/audit /tmp/code/.github/workflows/audit-ya-2b*.yml; cp audit/ya2b/mut2b.py /tmp/mut2b.py; chmod -R a+rX /tmp/code
           sed -i 's/def test_no_panel_no_names/def off_no_panel_no_names/' /tmp/code/tests/test_v127_ch2.py      # краснеет на этой машине и на целом коде
           sudo env PATH="$PATH" PREV=/tmp/prev setsid -w "$(which python3)" -I /tmp/mut2b.py /tmp/code 3 /tmp/mut.tsv --all --shard=${{ matrix.s }}/14 </dev/null 2>&1 | cut -c1-600
+  probe:      # одна проба исправления — одна машина (слово «probe:yes»): правило по сайту с ECH
+    if: contains(github.event.head_commit.message, 'probe:yes')
+    strategy:
+      fail-fast: false
+      matrix:
+        f: [none, httpsttl, edns]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    name: probe-${{ matrix.f }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq conntrack >/dev/null; pip install -q playwright
+          mkdir -p /tmp/fx; git archive HEAD app | tar -x -C /tmp/fx; [ ${{ matrix.f }} = none ] || python3 -I audit/ya2b/fix2b.py /tmp/fx ${{ matrix.f }}
+          sudo env PATH="$PATH" ECHWAIT=5,20,35,50,70 python3 audit/ya2b/net2b.py /tmp/fx echcut 2>&1 | grep -v "^$" | cut -c1-2500
+  h3brk:      # поломки HTTP/2 и HTTP/3 — в базовом образе панели, где есть OpenSSL с QUIC (как в net-tests.yml)
+    if: contains(github.event.head_commit.message, 'h3brk:yes')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - run: |
+          img=$(sed -n 's/^FROM \(python:[^ ]*\).*/\1/p' Dockerfile | sed -n 1p)
+          for m in none h3-verify h3-host h3-closed h2-goaway h2-window doh-status tls12 pool-eof; do
+            rm -rf /tmp/m; mkdir /tmp/m; git archive HEAD | tar -x -C /tmp/m; [ $m = none ] || python3 -I audit/ya2b/mut2b.py /tmp/m 1 /tmp/x.tsv --apply $m
+            docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -e AWGR_TEST_H3=1 -v /tmp/m:/w:ro -w /w "$img" sh -c 'apk add -q --no-cache openssl >/dev/null && python3 -m unittest tests.test_doh_http' >/tmp/o 2>&1; r=$?
+            echo "RESULT h3brk $m: код $r; $(grep -E '^(FAIL|ERROR|Ran|OK|FAILED)' /tmp/o | tr '\n' ' ' | cut -c1-300)"
+          done

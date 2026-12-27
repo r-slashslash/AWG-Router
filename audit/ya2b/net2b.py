@@ -130,7 +130,9 @@ async def main():
                     await pg.goto(f"https://{h}/cdn-cgi/trace?{time.time()}", timeout=25000); t = await pg.inner_text("body"); d = dict(x.split("=", 1) for x in t.split("\n") if "=" in x); out.append([tag, h, d.get("sni"), d.get("http")])
                 except Exception as e: out.append([tag, h, "ERR", str(e)[:80]])
                 await pg.close()
-        await look("сразу")
+        for k in range(J.get("first", 1)):
+            if k: os.system(J["cut"]); await asyncio.sleep(1)
+            await look("сразу" if not k else f"сразу, соединение {k + 1}")
         if J.get("then"):
             os.system(J["then"]); await asyncio.sleep(2); await look("правило добавлено, то же соединение")
             t0 = time.time()
@@ -176,7 +178,7 @@ def echcut():
     for n in ("crypto.cloudflare.com", "defo.ie"):
         r = sh("dig", "+short", "@8.8.8.8", n, "HTTPS"); r2 = sh("dig", "+noall", "+answer", "@8.8.8.8", n, "HTTPS"); print("RESULT   запись HTTPS", n, "срок, с:", re.findall(r"\s(\d+)\s+IN\s+HTTPS", r2.stdout), "ech есть:", "ech=" in r.stdout)
     try:
-        r = sh("ip", "netns", "exec", "cr", sys.executable, "-c", CH, json.dumps({"hosts": ["crypto.cloudflare.com"], "args": ["--disable-quic"], "then": f"cp {new} {path}; kill -HUP {p.pid}", "cut": "ss -K state established '( dport = :443 )' >/dev/null 2>&1", "wait": [5, 30, 60, 120, 200, 290, 320, 400]})); print("RESULT echcut:", r.stdout.strip() or r.stderr[-400:])
+        r = sh("ip", "netns", "exec", "cr", sys.executable, "-c", CH, json.dumps({"hosts": ["crypto.cloudflare.com"], "args": ["--disable-quic"], "then": f"cp {new} {path}; kill -HUP {p.pid}", "cut": "ss -K state established '( dport = :443 )' >/dev/null 2>&1", "wait": [int(x) for x in os.environ.get("ECHWAIT", "5,30,60,120,200,290,320,400").split(",")], "first": 3})); print("RESULT echcut:", r.stdout.strip() or r.stderr[-400:])
     finally: p.kill(); f.kill()
 def popular():
     """У скольких сайтов есть ключи ECH: 400 популярных имён из списков v2fly"""

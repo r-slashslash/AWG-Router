@@ -57,7 +57,7 @@ async def nameaddr(a, b):
     "Г4: адрес имени своего DNS правила ищут общие серверы; путь молчал один вопрос"
     open(TMP + "/l", "w").write("ru\n"); b.do = lambda n, m: a_(m, "5.5.5.5")
     a.do = lambda n, m: a_(m, B) if n == "dns.test." else a_(m)
-    dom = {"lists": {"l": TMP + "/l"}, "policies": {"p_global": [[["l"], {"mark": 0, "tcp": False}, ["tls://dns.test"]]]}, "clients": {}}
+    dom = {"lists": {"l": TMP + "/l"}, "policies": {"p_global": [[["l"], {"mark": 0x2001, "tcp": False}, ["tls://dns.test"], True]]}, "clients": {}}
     p = D.Proxy(cfg(dom=dom)); print("  контроль:", (await ask(p, "a.ru"))[1:])
     p = D.Proxy(cfg(dom=dom)); old, a.do = a.do, lambda n, m: None; x = (await ask(p, "a.ru"))[1:]; a.do = old; t0, out = time.monotonic(), []
     while time.monotonic() - t0 < 66:
@@ -79,6 +79,19 @@ async def onedead(a, b):
             for mark in (0, 0x2001):
                 a.do = lambda n, m: None if "dead" in n else a_(m); p = D.Proxy(cfg(ups, enc, default={"mark": mark, "tcp": False})); b.do = a.do
                 await ask(p, "ok.com"); r = (await ask(p, "dead.com"))[1:]; await asyncio.sleep(.5); print(f"  серверов {len(ups)}, {enc}, {'через выход' if mark else 'напрямую'}: имя без ответа {r}; панель говорит:", said(p))
+@sc
+async def refuse(a, b):
+    "сервер отказывает (REFUSED) всем именам и «. NS»: что получает устройство и что говорит панель; REFUSE_FRESH 300 с сжат до 4 с"
+    if hasattr(D, "REFUSE_FRESH"): D.REFUSE_FRESH = 4.0
+    no = lambda n, m: rep(m, rc=5)
+    for ups in ((A,), (A, B)):
+        for was in (False, True):
+            a.do = (lambda n, m: a_(m)) if was else no; b.do = lambda n, m: a_(m); p = D.Proxy(cfg(ups)); got = []
+            if was: await ask(p, "was.com"); a.do = no
+            t0 = time.monotonic(); tm = getattr(p, "_time_servers", None) or getattr(p, "times_once", None)
+            while time.monotonic() - t0 < 8: got.append((await ask(p, f"n{len(got)}.com"))[1]); await asyncio.sleep(.25)
+            (getattr(p, "_write_stats", None) or p.stats_loop)(); s = json.load(open(TMP + "/st"))
+            print(f"  серверов {len(ups)}, {'сначала отвечал' if was else 'отказывал сразу'}: коды {''.join(map(str, got))}; строки {s.get('times')}; за 10 минут [имён, без ответа] {s.get('recent')}; {said(p)}")
 @sc
 async def cookie(a, b):
     "Г6 (Е8, решено 2026-11-28 «не делать»): чужая метка COOKIE из кэша"
