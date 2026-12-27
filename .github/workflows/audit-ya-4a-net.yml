@@ -38,3 +38,35 @@ jobs:
           m=$(git log -1 --format=%B | grep -oE 'lab:[a-z0-9,]+;' | sed 's/lab://; s/;//')
           sudo modprobe wireguard || true
           docker run --rm --privileged -v "$PWD:/w" -v /lib/modules:/lib/modules:ro -w /w -e PYTHONDONTWRITEBYTECODE=1 --entrypoint python3 awgr-lab -u audit/ya4a/lab4a.py "$m" 2>&1 | cut -c1-900
+  nets:      # зелёные поломки — на сетевых тестах выпуска, группами (слово «nets:yes»); g0 — целый код
+    if: contains(github.event.head_commit.message, 'nets:yes')
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [net, host]
+        g:
+          - {id: g0, m: ""}
+          - {id: g1, m: "beyond-known health-limit hash-mtu fail-new-sig fail-forget"}
+          - {id: g2, m: "rev-endpoint away-del-leftover net-lost stop-other-target setconf-mode go-kill-nosock sock-del"}
+          - {id: g3, m: "api-del-strip cf-bomb cf-pubkey v6-route-start reresolve-v6 prefetch-pause sp-stale-target pb-tls pb-http200"}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    name: nets-${{ matrix.g.id }}-${{ matrix.on }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq nftables ufw >/dev/null
+          python -m pip install -q --target "$RUNNER_TEMP/py" pyroute2==0.9.7
+          sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall sch_netem 2>/dev/null || { sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null; sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall sch_netem; }
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null; id=$(docker create "e2e-$stage"); docker cp "$id:/out/." "$RUNNER_TEMP/bin/"; docker rm "$id" >/dev/null; done
+          M="${{ matrix.g.m }}"; [ -z "$M" ] || python3 -I audit/ya4a/mut4a.py "$PWD" 1 /tmp/x.tsv --apply $M
+          git diff --stat | tail -1
+          T="netns_e2e router_e2e wg_compat_e2e addrs_e2e awg_real_e2e shaping_e2e container_e2e"; [ ${{ matrix.on }} = net ] || T="host_e2e"
+          for t in $T; do
+            sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." "$(which python)" tests/$t.py >/tmp/$t.log 2>&1 && echo "RESULT nets ${{ matrix.g.id }} $t PASS" || { echo "RESULT nets ${{ matrix.g.id }} $t FAIL"; grep -vE "([0-9]{1,3}\.){3}[0-9]{1,3}" /tmp/$t.log | tail -12 | cut -c1-300; }
+          done
+          [ ${{ matrix.on }} = host ] || { sudo env PATH="$PATH" "$(which python)" -m unittest tests.test_v127_s31f tests.test_v127_s31j tests.test_v127_shch2.RealTest tests.test_v127_s32d.KernelTest >/tmp/u.log 2>&1 && echo "RESULT nets ${{ matrix.g.id }} unit-net PASS" || { echo "RESULT nets ${{ matrix.g.id }} unit-net FAIL"; grep -E "^(FAIL|ERROR)" /tmp/u.log | head; }; }
