@@ -14,14 +14,14 @@ def pebble(validity=518400):
     c = {"pebble": {"listenAddress": "127.0.0.1:14000", "managementListenAddress": "127.0.0.1:15000", "certificate": "/c/cert.pem", "privateKey": "/c/key.pem", "httpPort": 80, "tlsPort": 443, "ocspResponderURL": "",
                     "externalAccountBindingRequired": False, "retryAfter": {"authz": 1, "order": 1}, "profiles": {"default": {"description": "90 d", "validityPeriod": 7776000}, "shortlived": {"description": "6 d", "validityPeriod": validity}}}}
     json.dump(c, open(f"{W}/peb.json", "w"))
-    sh("docker", "run", "-d", "--name", "pebble", "--network", "host", "-e", "PEBBLE_VA_NOSLEEP=1", "-e", "PEBBLE_WFE_NONCEREJECT=0", "-v", f"{W}:/c:ro", PEB, "-config", "/c/peb.json", "-dnsserver", "127.0.0.1:53053")
+    sh("docker", "run", "-d", "--name", "pebble", "--network", "host", "-e", "PEBBLE_VA_NOSLEEP=1", "-e", "PEBBLE_WFE_NONCEREJECT=0", "-e", "PEBBLE_AUTHZREUSE=0", "-v", f"{W}:/c:ro", PEB, "-config", "/c/peb.json", "-dnsserver", "127.0.0.1:53053")
     if wait_port(14000, 60) is None:
         note(sh("docker", "logs", "pebble", check=False).stderr[-600:]); raise SystemExit("pebble")
 
 
 def prep():
     title("подготовка")
-    sh("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", f"{W}/ca.key", "-out", f"{W}/ca.pem", "-days", "9", "-subj", "/CN=ya10 root")
+    sh("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", f"{W}/ca.key", "-out", f"{W}/ca.pem", "-days", "9", "-subj", "/CN=ya10 root", "-addext", "keyUsage=critical,keyCertSign,cRLSign")
     for n, san in (("cf", "DNS:api.cloudflare.com"), ("peb", "IP:127.0.0.1,DNS:localhost")):
         sh("openssl", "req", "-newkey", "rsa:2048", "-nodes", "-keyout", f"{W}/{n}.key", "-out", f"{W}/{n}.csr", "-subj", f"/CN={n}")
         open(f"{W}/e", "w").write(f"subjectAltName={san}\n")
@@ -130,6 +130,16 @@ def s_deny():
     sh("docker", "start", "awg-router"); wait_port(P); a = A(); a("PUT", "settings", {"on_stop": "keep"}); settled(a)
 
 
+def s_two():
+    title("второй адрес — IPv6: два запуска lego подряд")
+    dev = re.search(r"dev (\S+)", sh("ip", "route", "get", "1.1.1.1").stdout)[1]; v6 = "2001:db8:10::7"; sh("sysctl", "-qw", f"net.ipv6.conf.{dev}.disable_ipv6=0", check=False); sh("ip", "-6", "addr", "add", v6 + "/64", "dev", dev, "nodad", check=False)
+    a = A(); a("PUT", "server", {"extra_hosts": [v6], "confirm": True}); a("PUT", "server", {"client_host": v6, "confirm": True}); time.sleep(3); fresh(); r = a("POST", "tls/renew", {}); c = cert(a.port); res(r["ok"] and v6 in [str(__import__("ipaddress").ip_address(x)) for x in c[1] if ":" in x or "." in x and x[0].isdigit()], "сертификат на оба адреса", c); note(line(a))
+    fresh(); rule = ["-p", "tcp", "-o", "lo", "--dport", "14000", "-j", "DROP"]; sh("iptables", "-I", "OUTPUT", *rule)
+    try: s = restart_time("два адреса, сертификата нет, Let's Encrypt молчит"); res(s is not None and s < 300, "панель открылась раньше, чем установщик откатывает обновление (300 с)", s)
+    finally: sh("iptables", "-D", "OUTPUT", *rule)
+    a = A(); a("PUT", "server", {"client_host": IP, "confirm": True}); a("PUT", "server", {"extra_hosts": [], "confirm": True})
+
+
 def nginx_host():
     sh("bash", "-c", "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nginx >/dev/null 2>&1; systemctl enable --now nginx; systemctl is-active nginx")
 
@@ -193,7 +203,28 @@ def s_apache():
     title("Apache на хосте")
     a = A(); sh("bash", "-c", "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apache2 >/dev/null 2>&1; systemctl enable --now apache2; systemctl restart apache2"); time.sleep(2)
     d = a("GET", "tls/web"); note({k: d.get(k) for k in ("kind", "process", "auto", "reason", "file")}); r = web(a, "add"); fresh(); a("POST", "tls/renew", {}); c = cert(a.port); res(r == "ok" and "Pebble" in c[0], "Apache: добавила и получила", (r, c[0])); note(line(a))
-    note("убрать: " + web(a, "remove")); res(not glob.glob("/etc/apache2/sites-*/awg-router-acme.conf") and not os.path.exists("/var/lib/awg-router"), "за собой убрано всё", glob.glob("/etc/apache2/sites-*/awg*")); sh("systemctl", "disable", "--now", "apache2")
+    note("убрать: " + web(a, "remove")); res(not glob.glob("/etc/apache2/sites-*/awg-router-acme.conf") and not os.path.exists("/var/lib/awg-router"), "за собой убрано всё", glob.glob("/etc/apache2/sites-*/awg*")); ap_ok("после «Убрать из веб-сервера»"); sh("bash", "-c", "rm -f /etc/apache2/sites-enabled/awg-router-acme.conf"); sh("systemctl", "disable", "--now", "apache2", check=False)
+
+
+def ap_ok(what):
+    """Жив ли Apache человека: проверка конфига, перезапуск (как после перезагрузки сервера), открывается ли его сайт."""
+    p = sh("apache2ctl", "configtest", check=False); note(f"{what}: ссылки {sh('ls', '-l', '/etc/apache2/sites-enabled/').stdout.splitlines()[1:]}"); note("configtest: " + (p.stderr + p.stdout).strip()[-300:])
+    r = sh("systemctl", "restart", "apache2", check=False); time.sleep(2); c = sh("curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "-H", "Host: site.test", "http://127.0.0.1/", check=False).stdout
+    res(p.returncode == 0 and r.returncode == 0 and c == "200", f"Apache человека после этого запускается и отдаёт сайт — {what}", f"configtest rc={p.returncode}, restart rc={r.returncode}, сайт {c}")
+
+
+def s_apbad():
+    title("Apache: добавить не вышло — всё ли как было")
+    a = A(); sh("bash", "-c", "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apache2 >/dev/null 2>&1; systemctl enable --now apache2; systemctl restart apache2"); time.sleep(2); ap_ok("до панели")
+    # проверочный файл не отдаётся: свой сайт человека перехватывает всё (a… раньше awg… по алфавиту)
+    open("/etc/apache2/sites-enabled/aaa.conf", "w").write(f"<VirtualHost *:80>\n ServerName {IP}\n Redirect 404 /\n</VirtualHost>\n"); sh("systemctl", "reload", "apache2"); note("«Добавить»: " + web(a, "add")); os.remove("/etc/apache2/sites-enabled/aaa.conf"); ap_ok("после неудачного «Добавить»")
+    sh("bash", "-c", "rm -f /etc/apache2/sites-enabled/awg-router-acme.conf; systemctl restart apache2"); r = web(a, "add"); note(f"«Добавить» обычное: {r}"); ap_ok("файл панели стоит")
+
+
+def s_unin():
+    title("удаление панели: что осталось в чужом веб-сервере")
+    note(tls(A())["web"]); p = subprocess.run("printf 'yes\\n1\\n1\\n' | timeout 600 script -qec 'awg-router uninstall' /dev/null >/root/un.log 2>&1; echo rc=$?; tail -c 700 /root/un.log | tr -d '\\r'", shell=True, capture_output=True, text=True); note(p.stdout[-900:])
+    note(f"панель: {os.path.exists(DIR)}; /var/lib/awg-router: {os.path.exists('/var/lib/awg-router')}"); ap_ok("после «awg-router uninstall»")
 
 
 def s_own():
@@ -226,7 +257,7 @@ def s_src():
 
 
 ALL = [k[2:] for k in list(globals()) if k.startswith("s_")]
-want = sys.argv[1].split(",") if sys.argv[1:] and sys.argv[1] != "all" else ALL
+ALL.remove("unin"); want = sys.argv[1].split(",") if sys.argv[1:] and sys.argv[1] != "all" else ALL
 prep()
 for n in want:
     try: globals()["s_" + n]()
