@@ -80,5 +80,7 @@
 {"id": "c4a7", "mode": "container", "inst": "new", "dv": "basic,erate"},
 {"id": "h4a7", "mode": "host", "inst": "new", "dv": "basic,erate"},
 {"id": "c4a8", "mode": "container", "inst": "new", "dv": "basic,eport,eedit"},
-{"id": "h4a8", "mode": "host", "inst": "new", "dv": "basic,eport,eedit"}
+{"id": "h4a8", "mode": "host", "inst": "new", "dv": "basic,eport,eedit"},
+{"id": "c4a9", "mode": "container", "inst": "new", "dv": "basic,espare2"},
+{"id": "h4a9", "mode": "host", "inst": "new", "dv": "basic,espare2"}
 ]

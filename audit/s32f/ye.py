@@ -660,3 +660,68 @@ def eport():
         note(f"port {port}: {euh(uid)}; the longest answers, s: {slow}; «Block» for another client took {ok}s; events {evc(t0)}; {round(time.time() - t1)}s")
         api("DELETE", f"upstreams/{uid}", {})
         x.gone()
+
+
+def espare2():
+    """Почему запасной не включился: обрыв в одну или в обе стороны × DNS за выходом есть или закрыт × сервер выхода на ядре или на amneziawg-go (и он же за DNAT)."""
+    iv = evpn(T.iv)
+    SXW = W_("SX")
+    dnsp = subprocess.Popen(["ip", "netns", "exec", "de", sys.executable, "-I", "-c", "import socket\ns=socket.socket(2,2);s.bind(('1.1.1.1',53))\nwhile 1:\n q,a=s.recvfrom(900);s.sendto(q[:2]+b'\\x81\\x80'+q[4:12]+q[12:],a)"])
+    procs.append(dnsp)
+    shut = ("INPUT", "-d", "1.1.1.1", "-p", "udp", "--dport", "53", "-j", "DROP")
+    out = {}
+    for name, kern, dnat in (("WireGuard, a kernel server", True, False), ("AmneziaWG, a kernel-like server behind DNAT", False, True), ("AmneziaWG, amneziawg-go with two addresses", False, False)):
+        x = Ex(7 + (not kern) + dnat, not kern, kern=kern)
+        nat = ("PREROUTING", "-d", "198.51.101.12", "-p", "udp", "--dport", str(x.port), "-j", "DNAT", "--to-destination", "198.51.101.2")
+        if dnat:
+            nx("de", "iptables", "-t", "nat", "-I", *nat)
+        x.add("direct", spare=f"198.51.101.12:{x.port}")
+        ewait(x.uid, True, 60)
+        eout(T.ivan, x.uid)
+        settle(iv, SXW, 90)
+        n = f"awgr{enum(x.uid)}"
+        tool = f"{W}/{x.tool}"
+        ep = lambda n=n, tool=tool: (sh(*ens(), tool, "show", n, "endpoints", check=False).stdout.split() or ["-"])[-1]  # noqa: E731
+        rx = lambda n=n, tool=tool: int((sh(*ens(), tool, "show", n, "transfer", check=False).stdout.split() or [0, 0, 0])[1])  # noqa: E731
+        for dns in (True, False):
+            for both in (True, False):
+                if not dns:
+                    edrop(True, *shut)
+                time.sleep(20)
+                # счёт известных ответов DNS у дороги — с начала: выход заново
+                api("PUT", f"upstreams/{x.uid}", {"enabled": False})
+                time.sleep(3)
+                api("PUT", f"upstreams/{x.uid}", {"enabled": True})
+                settle(iv, SXW, 60)
+                time.sleep(25)
+                rs = [("raw", "PREROUTING" if not dnat else "PREROUTING", "-d", "198.51.101.2", "-p", "udp", "--dport", str(x.port), "-j", "DROP")]
+                if both:
+                    rs.append(("mangle", "POSTROUTING", "-s", "198.51.101.2", "-p", "udp", "--sport", str(x.port), "-j", "DROP"))
+                t0 = time.time()
+                for r in rs:
+                    nx("de", "iptables", "-t", r[0], "-I", *r[1:])
+                rows, flips, last, r0 = [], 0, ep(), rx()
+                while time.time() - t0 < 100:
+                    time.sleep(1)
+                    e, r1 = ep(), rx()
+                    if e != last:
+                        flips += 1
+                        if len(rows) < 6:
+                            rows.append((round(time.time() - t0, 1), e.replace("198.51.101.", ".")))
+                        last = e
+                    if time.time() - t0 < 40:
+                        out.setdefault("rx", []).append(r1 - r0)
+                    r0 = r1
+                on = next((u.get("health") or {}).get("spare") for u in state()["upstreams"] if u["id"] == x.uid)
+                quiet_ = sum(1 for v in out.pop("rx", []) if v == 0)
+                note(f"{name}; DNS behind the exit {'answers' if dns else 'closed'}; cut {'both ways' if both else 'only to the server'}: on the spare {on}, endpoint moves {flips}: {rows}, seconds without a byte from the server (first 40) {quiet_}; holes {ehole(iv, t0, src='SX')}; roads {eroads(iv, t0)}; events {evc(t0)}")
+                for r in rs:
+                    nx("de", "iptables", "-t", r[0], "-D", *r[1:], check=False)
+                if not dns:
+                    edrop(False, *shut)
+        if dnat:
+            nx("de", "iptables", "-t", "nat", "-D", *nat, check=False)
+        api("DELETE", f"upstreams/{x.uid}", {"replace": f"up:{T.e1.uid}"})
+        settle(iv, E1, 60)
+        x.gone()
+    dnsp.kill()
