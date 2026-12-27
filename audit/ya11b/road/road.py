@@ -202,8 +202,9 @@ def first_traffic(sn, who="the phone"):
         if ts > t and p == 53 and s in NAMES: dns.setdefault((NAMES[s], d), 0); dns[(NAMES[s], d)] += 1
     note("plain DNS questions of the two servers in the last minute", dns)
 
-def other(b, sn):
-    """«Другие способы подключения»."""
+def other(b, sn): wgsocks(b, sn); reverse(b, sn)
+def wgsocks(b, sn):
+    """«Другие способы подключения»: WireGuard и SOCKS5."""
     here, far = CTX["here"], CTX["far"]; down(CTX["phone"], "awg")
     # --- WireGuard: вместе с первым клиентом
     here.step("Рядом с AmneziaWG в панели"); here.press("Клиенты"); here.press("Добавить клиента"); here.pg.fill("#n-name", "Роутер"); here.pg.select_option("#n-p0", "wg")
@@ -242,7 +243,9 @@ def other(b, sn):
     a = px(lg, pw, "5.45.100.3"); loc = ssh(HERE, f"curl -s -o /dev/null -m 15 -w '%{{http_code}}' -x 'socks5h://{lg}:{pw}@127.0.0.1:{port}' https://example.com/")
     res(a[0] != "200" and loc.strip().startswith("200"), "README: «Из локальной сети» alone — nobody from the internet, a program on the server itself gets in", f"internet {a}, the server itself {loc.strip()[:80]}")
     note("SOCKS5: container, folder, rights", ssh(HERE, "docker ps --format '{{.Names}} {{.Status}}' | grep socks; stat -c '%A %U %n' /opt/awg-router/awg-server/socks /opt/awg-router/data/state.json"))
-    # --- «Сервер сам подключается к клиенту»: другой AWG Router
+def reverse(b, sn):
+    """«Сервер сам подключается к клиенту»: другой AWG Router."""
+    here, far = CTX["here"], CTX["far"]; down(CTX["phone"], "awg")
     here.step("Для клиента AmneziaWG или WireGuard, который"); here.press("Клиенты"); here.press("Добавить клиента"); here.pg.fill("#n-name", "Другая панель"); here.press("Создать", own=False); here.pg.wait_for_selector("#c-dl", timeout=60000)
     here.word("Подключение"); here.tick("Сервер сам подключается к этому клиенту"); box = here.pg.locator("dialog[open] input[data-field=dial]").first; box.fill(f"{FAR}:51999"); here.shot("dial")
     for wd in ("Сохранить",):
@@ -255,6 +258,20 @@ def other(b, sn):
     far.step("For an AmneziaWG or WireGuard client that can't reach"); far.press("Exits"); far.press("Add exit"); far.pg.fill("#u-name", "Reverse"); far.pg.fill("#u-conf", conf); far.press("Add", own=False); t = time.time()
     while time.time() - t < 120 and "working" not in far.pg.inner_text("#main"): time.sleep(2)
     res("working" in far.pg.inner_text("#main"), "README: in another AWG Router the config goes into Exits → Add exit — the exit works, the server called by itself", f"{round(time.time() - t)} s {far.pg.inner_text('#main')[:300]!r}"); far.shot("reverse")
+
+def lookfar(title):
+    """Второй сервер: дорога ответов клиенту «cascade» (10.8.1.1), выход «Reverse»."""
+    note(title + " — the second server", ssh(FAR, r"""for ns in host awg-router-net amnezia-awg2; do echo "== $ns"; if [ $ns = host ]; then X=""; else X="docker exec $ns"; fi
+      $X ip -br a; $X ip rule; $X ip route show table all | grep -v 'table local' | grep -v fe80 | head -20; for d in 10.8.1.1 10.8.1.2 198.51.100.5 8.8.8.8; do echo "$d: $($X ip route get $d 2>&1 | head -1)"; done
+      for t in awg wg; do $X $t show all latest-handshakes 2>/dev/null | awk '{print $1, substr($2,1,6), $3}'; $X $t show all endpoints 2>/dev/null | awk '{print $1, substr($2,1,6), $3}'; $X $t show all allowed-ips 2>/dev/null | awk '{print $1, substr($2,1,6), $3, $4}'; $X $t show all transfer 2>/dev/null | awk '{print $1, substr($2,1,6), $3, $4}'; done; done; date +%s; docker logs --tail 12 awg-router 2>&1 | cut -c1-200"""))
+def check(b, sn):
+    """Интернет у телефона после того, что сделали до этого."""
+    p = tunnel("phone", "awg"); n = len(fails)
+    for i, (url, want) in enumerate((("https://example.com/", FAR), ("https://ya.ru/", HERE), ("https://github.com/", FAR))):
+        code, ip, w, err = visit(sn, url); res(code not in ("", "000") and set(w) == {want}, f"the phone after the phases before: {url} goes {NAMES[want]}", f"HTTP {code}, opened by {[NAMES.get(x, x) for x in w]} {err}")
+    if len(fails) > n: SN.append(sn); look("the phone has no internet"); lookfar("the phone has no internet")
+    st = CTX["here"].state(); note("what the first panel says about its exits", [(u["name"], {k: v for k, v in (u.get("health") or {}).items() if k in ("healthy", "ok", "why", "error", "since", "status")}) for u in st["upstreams"]]); note("its header", CTX["here"].pg.inner_text("header")[:160].replace("\n", " | "))
+    down(p, "awg")
 
 def cmds(b, sn):
     """Таблица команд README, SECURITY, форма issue, SSH-туннель."""
@@ -298,7 +315,7 @@ def hostmode(b, sn):
     note("reconfigure → host: the last screen", f"rc {rc} " + " | ".join(x.strip() for x in lines[-14:] if x.strip()))
     o = ssh(HERE, "ls -la /etc/amnezia/amneziawg/awg0.conf; systemctl is-active awg-quick@awg0 awg-router-wg; command -v awg awg-quick amneziawg-go; docker ps --format '{{.Names}}'; ip -br a | grep -E 'awg|wg'; grep -n PostUp /etc/amnezia/amneziawg/awg0.conf | cut -c1-120"); note("the host after the move", o)
     if "awg0.conf" not in o or "No such" in o: res(False, "README: awg-router reconfigure moves the server from its container to the host", o[:400]); return
-    SN.append(sn); p = tunnel("phone", "awg"); look("right after the move"); time.sleep(30); look("half a minute later"); code, ip, w, err = visit(sn, "https://example.com/"); res(code == "200" and set(w) == {FAR}, "README: the same keys, port and clients — the phone's old config works on the host", f"HTTP {code} {[NAMES.get(x, x) for x in w]} {err}")
+    SN.append(sn); p = tunnel("phone", "awg"); look("right after the move"); time.sleep(30); look("half a minute later"); lookfar("half a minute later"); code, ip, w, err = visit(sn, "https://example.com/"); res(code == "200" and set(w) == {FAR}, "README: the same keys, port and clients — the phone's old config works on the host", f"HTTP {code} {[NAMES.get(x, x) for x in w]} {err}")
     def back(what, cmd, secs=60):
         ssh(HERE, cmd); t = time.time(); n = None
         while time.time() - t < secs:
@@ -327,7 +344,7 @@ def remove(b, sn):
     o = ssh(FAR, "ls -d /opt/awg-router 2>&1; docker ps -a --format '{{.Names}}'; docker images --format '{{.Repository}}:{{.Tag}}'; docker network ls --format '{{.Name}}'; ls /etc/modules-load.d /etc/apt/sources.list.d /etc/sysctl.d; lsmod | grep amneziawg; dkms status 2>/dev/null; command -v awg-router docker; nft list tables; ip -br a; ls -d /etc/amnezia /var/lib/awg-router 2>&1")
     note("before", before); note("what is left", o); res("cannot access '/opt/awg-router'" in o and "awg" not in "".join(re.findall(r"(?m)^(?:awg-router\S*|amnezia-awg\S*)$", o)) and "/docker" in o, "README: Remove for both — the panel, its servers and folder are gone, Docker stays", "")
 
-PH = [("first", first), ("other", other), ("cmds", cmds), ("host", hostmode), ("back", back126), ("remove", remove)]
+PH = [("first", first), ("other", other), ("wgsocks", wgsocks), ("reverse", reverse), ("check", check), ("cmds", cmds), ("host", hostmode), ("back", back126), ("remove", remove)]
 def main():
     if "first" in sys.argv[-1] or "all" in sys.argv[-1]: pass
     want = set((sys.argv[1] if len(sys.argv) > 1 else "all").split(","))
@@ -335,7 +352,7 @@ def main():
     with sync_playwright() as p:
         b = p.chromium.launch(channel="chrome", args=["--no-sandbox"])
         for name, fn in PH:
-            if "all" not in want and name not in want: continue
+            if ("all" not in want and name not in want) or ("all" in want and name in ("wgsocks", "reverse")): continue
             say("=====", name)
             if name == "host" and CTX.get("phone"): down(CTX["phone"], "awg")
             try: fn(b, sn)
