@@ -142,6 +142,11 @@ def real():
             sh("nft", "-f", "-", ns="amz", input="table ip cnt {\n}\ndelete table ip cnt\ntable ip cnt {\nchain p {\ntype filter hook postrouting priority 200;\noifname \"eth0\" tcp dport 443 ct state new counter\noifname \"eth0\" udp dport 443 ct state new counter\noifname \"awgr2\" tcp dport 443 ct state new counter\noifname \"awgr2\" udp dport 443 ct state new counter\n}\n}\n")
             r = chrome({"real": sites, "browser": br}, timeout=600); c = [e["counter"]["packets"] for x in json.loads(sh("nft", "-j", "list", "table", "ip", "cnt", ns="amz").stdout)["nftables"] for e in x.get("rule", {}).get("expr", []) if "counter" in e]
             say(f"  {title}, {br}: напрямую TCP {c[0]} / UDP {c[1]}, через выход TCP {c[2]} / UDP {c[3]};", json.dumps(r.get("real", r), ensure_ascii=False)[:1500], stats() if kw.get("sniff", True) else "")
+def pool():
+    "Г7 вживую: Chrome берёт уже открытое соединение одного сайта для другого (общий сертификат и адрес) — чьё имя видел посредник, а чьё поехало"
+    rules(names=["youtube.com", "ytimg.com", "googlevideo.com", "instagram.com", "whatsapp.com"]); flushq()
+    r = chrome({"pool": ["www.google.com", "www.youtube.com", "www.gstatic.com", "maps.google.com", "www.youtube.com", "news.google.com", "www.facebook.com", "www.instagram.com", "www.threads.net", "www.instagram.com", "docs.google.com", "www.youtube.com"], "net": f"{T}/net.json"}, timeout=900)
+    say("  ", json.dumps(r, ensure_ascii=False)[:3500])
 def silent():
     "Г1/П19 вживую: открывает ли браузер соединения, которые молчат дольше 3 с, а потом называют сайт из правила"
     sites = ["www.google.com", "www.youtube.com", "www.facebook.com", "www.instagram.com", "www.bbc.com", "www.reddit.com", "www.amazon.com", "www.wikipedia.org", "www.microsoft.com", "discord.com", "www.nytimes.com", "www.booking.com", "vk.com", "www.ozon.ru", "habr.com"]
