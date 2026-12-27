@@ -78,5 +78,7 @@
 {"id": "c4a6", "mode": "container", "inst": "new", "one": 1, "dv": "basic,emany"},
 {"id": "h4a6", "mode": "host", "inst": "new", "dv": "basic,emany"},
 {"id": "c4a7", "mode": "container", "inst": "new", "dv": "basic,erate"},
-{"id": "h4a7", "mode": "host", "inst": "new", "dv": "basic,erate"}
+{"id": "h4a7", "mode": "host", "inst": "new", "dv": "basic,erate"},
+{"id": "c4a8", "mode": "container", "inst": "new", "dv": "basic,eport,eedit"},
+{"id": "h4a8", "mode": "host", "inst": "new", "dv": "basic,eport,eedit"}
 ]

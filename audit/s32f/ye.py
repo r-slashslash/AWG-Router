@@ -635,3 +635,28 @@ def vprobe():
     code = "import sys; sys.path.insert(0, sys.argv[1]); import probe\nfor h in probe.BEYOND:\n n = 0\n for _ in range(40):\n  try: probe.answer_ms(h, timeout=4); n += 1\n  except OSError: pass\n print(h, n)"
     each = sh(sys.executable, "-I", "-c", code, os.path.dirname(p), check=False, timeout=900).stdout.split("\n")
     note(f"from this server, 60 times each: { {' '.join(k): v for k, v in c.items()} }; TLS answers of 40: {[z.split()[-1] for z in each if z]} in the order 1.1.1.1, 8.8.8.8, 77.88.8.8, 223.5.5.5")
+
+
+def eport():
+    """Опечатка в порту сервера (99999, abc): `wg setconf` ждёт — сколько стоит проход и что в это время у людей (замок движка)."""
+    iv = evpn(T.iv)
+    for port in ("99999", "abc", "51829"):
+        x = Ex(9)
+        t0 = time.time()
+        uid = api("POST", "upstreams", {"name": f"port-{port}", "config": x.conf().replace(f":{x.port}\n", f":{port}\n"), "fallback": "block"})["id"]
+        slow = {"state": 0.0, "config": 0.0, "edit": 0.0}
+        while time.time() - t0 < 130:
+            for k, f in (("state", lambda: api("GET", "state", quiet=True)), ("config", lambda: api("GET", f"users/{q(T.iv[0].key)}/config", quiet=True)), ("edit", lambda: api("PUT", f"upstreams/{T.e2.uid}", {"name": "dv-e2"}, quiet=True))):
+                t = time.time()
+                f()
+                slow[k] = max(slow[k], round(time.time() - t, 1))
+            time.sleep(0.5)
+        # сколько ждёт человек, который в это время ставит клиенту «Блокировать»
+        t1 = time.time()
+        api("PUT", f"clients/{q(T.ivan)}", {"outbound": "block"})
+        ok = settle(iv, NONE, 150)
+        api("PUT", f"clients/{q(T.ivan)}", {"outbound": f"up:{T.e1.uid}"})
+        settle(iv, E1, 150)
+        note(f"port {port}: {euh(uid)}; the longest answers, s: {slow}; «Block» for another client took {ok}s; events {evc(t0)}; {round(time.time() - t1)}s")
+        api("DELETE", f"upstreams/{uid}", {})
+        x.gone()
