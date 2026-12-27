@@ -132,6 +132,23 @@ def tests(mods, d):
     return bad[0] if bad else (None if p.returncode == 0 else ("?", p.stderr[-200:]))
 
 
+def rest(d, skip=()):
+    """Остальные файлы тестов, каждый своим процессом, по шесть разом, до первого красного. → (файл, тест) или None; без skip — все красные."""
+    import concurrent.futures as cf, glob
+    mods = sorted("tests." + os.path.basename(p)[:-3] for p in glob.glob(d + "/tests/test_*.py")); near = {"tests." + m for m in NEAR}
+    def one(m):
+        try: p = subprocess.run([sys.executable, "-m", "unittest", "-f", m], cwd=d, capture_output=True, text=True, timeout=900)
+        except subprocess.TimeoutExpired: return m, "время вышло"
+        b = re.findall(r"^(?:FAIL|ERROR): (\S+)", p.stderr, re.M); return m, (b[0] if b else "?") if p.returncode else None
+    red = []
+    with cf.ThreadPoolExecutor(6) as ex:
+        for f in cf.as_completed([ex.submit(one, m) for m in mods if m not in near and m not in skip]):
+            if f.result()[1]:
+                red.append(f.result())
+                if skip is not None and skip != (): ex.shutdown(wait=True, cancel_futures=True); return red[0]
+    return red if skip == () else None
+
+
 if __name__ == "__main__":
     for i, f, a, b in M:
         n = open(f, encoding="utf-8").read().count(a)
@@ -142,11 +159,12 @@ if __name__ == "__main__":
     only = set(sys.argv[2].split(",")) if sys.argv[2:] else None        # только эти — сразу всеми тестами
     if only: M[:] = [m for m in M if m[0] in only]
     d = "/tmp/mut"; shutil.rmtree(d, ignore_errors=True); shutil.copytree(".", d, ignore=shutil.ignore_patterns(".git", "audit"))
-    if k == 0: print("контроль без поломки:", tests(None if only else NEAR, d), flush=True)
+    if only: bad = rest(d); print("контроль без поломки, красные сами:", bad, flush=True); bad = tuple(m for m, _ in bad) or ("-",)
+    elif k == 0: print("контроль без поломки:", tests(NEAR, d), flush=True)
     for i, f, a, b in M[k::n]:
         s = open(f, encoding="utf-8").read(); p = f"{d}/{f}"
         if s.count(a) != 1: continue
         open(p, "w", encoding="utf-8").write(s.replace(a, b)); t = time.time(); r, w = (None if only else tests(NEAR, d)), "ближние"
-        if r is None: r, w = tests(None, d), "все тесты"
+        if r is None: r, w = (rest(d, bad) if only else tests(None, d)), "остальные файлы"
         open(p, "w", encoding="utf-8").write(s)
         print(f"MUT\t{i}\t{f}\t{'красный' if r else 'ВЫЖИЛА'}\t{r[0] + ' (' + r[1] + ')' if r else ''}\t{w}\t{time.time() - t:.0f} с", flush=True)

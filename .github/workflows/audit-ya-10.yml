@@ -62,7 +62,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        k: [0, 1, 2, 3, 4, 5, 6, 7]
+        k: [0, 1, 2, 3]
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     name: mut ${{ matrix.k }}
@@ -73,4 +73,4 @@ jobs:
           python-version: "3.15"
       - run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq nftables >/dev/null
-          sudo env "PATH=$PATH" python3 audit/ya10/mut10.py ${{ matrix.k }}/8 $(cat audit/ya10/only.txt 2>/dev/null)
+          python3 audit/ya10/mut10.py ${{ matrix.k }}/4 $(cat audit/ya10/only.txt 2>/dev/null)
