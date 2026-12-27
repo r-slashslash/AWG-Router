@@ -89,7 +89,7 @@ jobs:
           mkdir -p /tmp/fx; git archive HEAD app | tar -x -C /tmp/fx; [ ${{ matrix.f }} = none ] || python3 -I audit/ya2b/fix2b.py /tmp/fx ${{ matrix.f }}
           sudo env PATH="$PATH" ECHWAIT=5,20,35,50,70 python3 audit/ya2b/net2b.py /tmp/fx echcut 2>&1 | grep -v "^$" | cut -c1-2500
   h3brk:      # поломки HTTP/2 и HTTP/3 — в базовом образе панели, где есть OpenSSL с QUIC (как в net-tests.yml)
-    if: contains(github.event.head_commit.message, 'h3brk:yes')
+    if: contains(github.event.head_commit.message, 'h3mut:yes')
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -98,6 +98,6 @@ jobs:
           img=$(sed -n 's/^FROM \(python:[^ ]*\).*/\1/p' Dockerfile | sed -n 1p)
           for m in none h3-verify h3-host h3-closed h2-goaway h2-window doh-status tls12 pool-eof; do
             rm -rf /tmp/m; mkdir /tmp/m; git archive HEAD | tar -x -C /tmp/m; [ $m = none ] || python3 -I audit/ya2b/mut2b.py /tmp/m 1 /tmp/x.tsv --apply $m
-            docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -e AWGR_TEST_H3=1 -v /tmp/m:/w:ro -w /w "$img" sh -c 'apk add -q --no-cache openssl >/dev/null && python3 -m unittest tests.test_doh_http' >/tmp/o 2>&1; r=$?
+            r=0; docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -e AWGR_TEST_H3=1 -v /tmp/m:/w:ro -w /w "$img" sh -c 'apk add -q --no-cache openssl >/dev/null && python3 -m unittest tests.test_doh_http' >/tmp/o 2>&1 || r=$?
             echo "RESULT h3brk $m: код $r; $(grep -E '^(FAIL|ERROR|Ran|OK|FAILED)' /tmp/o | tr '\n' ' ' | cut -c1-300)"
           done
