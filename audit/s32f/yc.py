@@ -243,3 +243,136 @@ def lockr():
     res(settle(T.iv, E1, 120) is not None and settle(T.bo, NONE, 30) is not None, "two restores at once", evc(t0))
     v = bad(T.iv, E1, t0) + bad(T.bo, NONE, t0)
     res(not v, "two restores at once: nothing past", span(v))
+
+
+def pure26():
+    """Копия, сделанная в 1.26.0, где 1.27.0 никогда не было (Я9.02): блоков других серверов в ней нет. SOCKS5 — «только из локальной сети»."""
+    b = json.load(open(f"{W}/copy-127.json"))
+    st = b["state"]
+    for k in ("socks", "wg", "awg_on", "client_to_client", "rule_protos"):
+        st["settings"].pop(k, None)
+    for k in ("groups", "devices", "dial", "lhost"):
+        st.pop(k, None)
+    st["upgraded"] = ["rule_names", "client_bot", "bot_switch"]
+    b.pop("server_wg", None)
+    b.pop("server_socks", None)
+    b["panel_version"] = "1.26.0"
+    now = api("GET", "backup")
+    api("PUT", "server", {"socks": {"on": True, "accept": {"internet": False, "local": True}}, "confirm": True}, quiet=True)
+    time.sleep(6)
+    s = api("GET", "server").get("socks") or {}
+    note(f"before: servers {state()['servers']}, accept {s.get('accept')}")
+    port = s.get("port")
+    t0 = time.time()
+    r = api("POST", "restore", {"backup": b, "server": False, "server_wg": False, "server_socks": False})
+    time.sleep(10)
+    got = state()["servers"]
+    listen = bool(re.search(rf"[:.]{port}\s", sh("ss", "-Hltn").stdout)) if port else None
+    s = api("GET", "server").get("socks") or {}
+    res(got.get("socks") == "on", "a true copy of 1.26.0 leaves the SOCKS5 server on", f"servers {got}, listens {listen}, accept {s.get('accept')}, answer {mask(str(r))[:200]}, events {[x[1] for x in evs_of(t0)]}")
+    api("PUT", "server", {"socks": {"on": True}, "confirm": True}, quiet=True)
+    time.sleep(8)
+    s = api("GET", "server").get("socks") or {}
+    res(not (s.get("accept") or {}).get("internet", True), "switched on again it still takes only the local network", f"accept {s.get('accept')}")
+    # выключенные здесь WireGuard и AmneziaWG
+    api("PUT", "server", {"wg": {"on": False}, "confirm": True}, quiet=True)
+    time.sleep(8)
+    api("POST", "restore", {"backup": b, "server": False, "server_wg": False, "server_socks": False})
+    time.sleep(10)
+    got = state()["servers"]
+    res(got.get("wg") == "off", "a true copy of 1.26.0 leaves the switched off WireGuard off", f"servers {got}")
+    api("POST", "restore", ALLB(now))
+    wait_on()
+    settle(T.iv, E1, 120)
+
+
+def lost():
+    """state.json пропал, прежняя версия рядом (Я9.11): куда ходят «Блокировать» и свой выход после запуска панели."""
+    d = f"{DIR}/data"
+    kicks()
+    sh("docker", "stop", "-t", "5", "awg-router")
+    shutil.copy2(f"{d}/state.json", f"{W}/state.keep")
+    os.unlink(f"{d}/state.json")
+    note(f"next to it: {sorted(x for x in os.listdir(d) if x.startswith('state'))}")
+    t0 = time.time()
+    sh("docker", "start", "awg-router")
+    api.op = None
+    up_again()
+    time.sleep(20)
+    vb, vi = bad(T.bo, NONE, t0), bad(T.iv, E1, t0)
+    st = state()
+    res(not vb and not vi, "state.json lost, its previous version next to it: Block and the own exit hold", f"Block: {span(vb)}; own exit: {span(vi)}; exits in the panel {len(st['upstreams'])}, events {[x[1] for x in evs_of(t0)][:6]}")
+    sh("docker", "stop", "-t", "5", "awg-router")
+    shutil.copy2(f"{W}/state.keep", f"{d}/state.json")
+    os.unlink(f"{W}/state.keep")
+    sh("docker", "start", "awg-router")
+    api.op = None
+    up_again()
+    res(settle(T.iv, E1, 120) is not None and settle(T.bo, NONE, 60) is not None, "the file is back: as before")
+    kicks(False)
+
+
+def killn():
+    """Панель убита посреди восстановления, а клиенты Zoe и Yan новее копии (Я9.03)."""
+    n = int(os.environ.get("N", "8"))
+    rows = []
+    for i in range(n):
+        b = api("GET", "backup")
+        newer()
+        s0 = os.stat(f"{DIR}/data/state.json").st_ino
+        a = Api()
+        a("GET", "state")
+        p = panel_pid()
+        t0 = time.time()
+        th = threading.Thread(target=lambda a=a, b=b: a("POST", "restore", ALLB(b), quiet=True), daemon=True)
+        th.start()
+        while os.stat(f"{DIR}/data/state.json").st_ino == s0 and time.time() - t0 < 20:
+            time.sleep(0.0005)
+        gap = [0, 0.005, 0.02, 0.05, 0.1, 0.2, 0.3, 0.45][i % 8]
+        time.sleep(gap)
+        if p:
+            os.kill(p, signal.SIGKILL)
+        api.op = None
+        time.sleep(1)
+        up_again()
+        time.sleep(12)
+        there = [c["name"] for c in state()["clients"] if c["name"].startswith(("Zoe", "Yan"))]
+        vz, vy = bad(T.zo, NONE, t0), bad(T.ya, E1, t0)
+        rows.append((gap, len(there), len(vz), len(vy), "ev.restore_cut" in [x[1] for x in evs_of(t0)]))
+        api("POST", "restore", ALLB(b), quiet=True)
+        settle(T.iv, E1, 120)
+        older()
+    res(not [r for r in rows if r[2] or r[3]], f"the panel killed ×{n} midway, newer clients hold", f"(after s, still on the server, Block past, exit past, said): {rows}")
+
+
+def bal26():
+    """1.26.0: у клиента своя балансировка и «Блокировать», у обоих выходов резерв «Напрямую»; выход упал (Я9.05). Контроль — 1.27.0."""
+    api("PUT", f"upstreams/{T.e2.uid}", {"fallback": "direct"})
+    time.sleep(3)
+    ve = T.ve
+    res(settle(ve, W_("E1", "E2"), 60) is not None, "Vera by her balancing")
+    def fall(what):
+        now = {e[3] for e in seen.of({d.tag for d in ve}, time.time() - 4)}
+        if len(now) != 1:
+            return res(False, f"{what}: one exit before the fall", now)
+        a = T.e1 if now == {"E1"} else T.e2
+        for d in ve:
+            d.kick()
+        t = time.time()
+        a.link(False)
+        time.sleep(45)
+        v = bad(ve, W_("E1", "E2"), t)
+        res(not v, f"{what}: {'E1' if a.n == 1 else 'E2'} down, the other one is up — never past", span(v))
+        a.link(True)
+        for d in ve:
+            d.kick(False)
+        settle(ve, W_("E1", "E2"), 120)
+    fall("1.27.0")
+    rc = update(os.environ["FROM_URL"], "bal-back")
+    res(rc == 0 and settle(ve[:1], W_("E1", "E2"), 120) is not None, "1.26.0: the phone of Vera by one of her exits", rc)
+    ve = ve[:1]
+    fall("1.26.0")
+    rc = update(os.environ["TO_URL"], "bal-forward")
+    wait_on()
+    res(rc == 0 and settle(T.ve, W_("E1", "E2"), 180) is not None, "forward again: both devices by the balancing", rc)
+    api("PUT", f"upstreams/{T.e2.uid}", {"fallback": "block"})
