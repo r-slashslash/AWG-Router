@@ -143,8 +143,8 @@ jobs:
           sed -i 's/def test_no_panel_no_names/def off_no_panel_no_names/' /tmp/code/tests/test_v127_ch2.py      # краснеет на этой машине и на целом коде; выжившие — в песочнице
           sudo env PATH="$PATH" PREV=/tmp/prev setsid -w "$(which python3)" -I /tmp/mut1b.py /tmp/code 2 /tmp/mut.tsv --all --shard=${{ matrix.s }}/12 КОНТРОЛЬ gate-remember sh-arping close-closed blames-slots rn-foreign sh-guard6 guard-v6 rs-v6 sh-c2c pass-falling nat-watch-every hold-key-restore rs-arping quic-key pass-v6-last labels-key g-input </dev/null 2>&1
 
-  nbrk:     # часть 1б: поломки, которых не поймал ни один юнит-тест, — против сетевых тестов (слово «netmut:yes»)
-    if: contains(github.event.head_commit.message, 'netmut:yes')
+  nbrk:     # часть 1б: поломки, которых не поймал ни один юнит-тест, — против сетевых тестов (слово «nettest:yes»)
+    if: contains(github.event.head_commit.message, 'nettest:yes')
     strategy:
       fail-fast: false
       matrix:
@@ -174,6 +174,7 @@ jobs:
           python3 -I audit/s32f/mut1b.py "$PWD" 1 /tmp/x.tsv --apply "${{ matrix.m }}"
       - name: Network tests
         run: |
+          set +e
           one() { sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." "$(which python)" "$@" >/tmp/one.log 2>&1; rc=$?
             echo "RESULT nmut ${{ matrix.m }} :: $* :: rc=$rc :: $(grep -E '^(FAIL|  FAIL|✗|.*FAIL)' /tmp/one.log | head -4 | cut -c1-220 | tr '\n' '|') $(tail -n 1 /tmp/one.log | cut -c1-200)"; }
           if [ "${{ matrix.w }}" = net ]; then one tests/router_e2e.py; one tests/container_e2e.py router; one tests/container_e2e.py; one tests/netns_e2e.py; else one tests/host_e2e.py; fi
