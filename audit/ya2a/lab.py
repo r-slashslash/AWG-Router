@@ -41,7 +41,7 @@ def net():
             sh("ip", "addr", "add", ip + "/32", "dev", "lo", ns=n)
             procs[lab + ip] = bg(n, PY, "-m", "hypercorn", "-b", f"{ip}:443", "--quic-bind", f"{ip}:443", "--certfile", f"{T}/c.pem", "--keyfile", f"{T}/k.pem", "app_who:app", env={"LABEL": lab, "PYTHONPATH": HERE}, log="site-" + lab)
     time.sleep(3)
-def rules(dom=2, default="direct", names=("a.test",), quic=True, sniff=True, drop=None, hold=None, start=True, block_q=False):
+def rules(dom=2, default="direct", names=("a.test",), quic=True, sniff=True, drop=None, hold=None, start=True, block_q=False, fam=()):
     """dom — выход правила: 2 | direct | block"""
     pol = {"rules": [], "default": default, "domain": [(["dl"], dom)] if sniff else []}
     ups = [{"num": 2, "snat": "10.66.0.2", "mtu": 1420}]
@@ -52,6 +52,9 @@ def rules(dom=2, default="direct", names=("a.test",), quic=True, sniff=True, dro
     cfg = {"listen": "10.8.1.1", "port": config.SNI_PROXY_PORT, "clients": "10.8.1.0/24", "stats": f"{T}/st.json", "beat": f"{T}/beat", "lists": {"dl": f"{T}/dl"}, "client_policy": cmap,
            "quic": {"queue": config.QUIC_QUEUE, "pass": config.QUIC_PASS_MARK, "block": config.MARK_BLOCK}, "drop": drop or [],
            "policies": {n: {"mark": m, "acct": {"rules": [], "default": "direct"}, "rules": [{"lists": l, "to": to, "qmark": qm} for l, _ in policies[n]["domain"]]} for n, m in marks.items()}}
+    if fam:                                                                     # проба исправления: этим именам — только TCP, путь прежний («Напрямую»)
+        open(f"{T}/fam", "w").write("\n".join(fam) + "\n"); cfg["lists"]["fam"] = f"{T}/fam"
+        for p_ in cfg["policies"].values(): p_["rules"].append({"lists": ["fam"], "to": {"mark": 0, "acct": "direct"}, "qmark": config.MARK_BLOCK})
     json.dump(cfg, open(f"{T}/sni.json", "w"))
     p = procs.get("sni")
     if marks and start:
@@ -164,6 +167,17 @@ def pool2():
                 time.sleep(.05)
             b, o = devrx(), p.communicate(); a = a or b
             say(f"  {br}, HTTP/3 {'есть' if h3 else 'нет'}, {title}: пока открыт YouTube — через выход {(b[1]-a[1])/1e6:.2f} МБ, мимо {(b[0]-a[0])/1e6:.2f} МБ;", (o[0].strip().split(chr(10))[-1] or o[1][-300:])[:300])
+YT = ["youtube.com", "youtu.be", "ytimg.com", "ggpht.com", "googlevideo.com", "youtube-nocookie.com", "youtubei.googleapis.com"]
+def pool3():
+    "Г7 наглядно: YouTube в «Блокировать», остальное «Напрямую»: открывается ли он в браузере, где уже открыт Google; и проба исправления"
+    GO = ["google.com", "gstatic.com", "googleapis.com", "googleusercontent.com", "doubleclick.net", "google-analytics.com", "googletagmanager.com", "gvt1.com", "gvt2.com", "ggpht.cn"]
+    for fam, tt in (((), "как сейчас"), (GO, "ПРОБА: соседям Google — только TCP")):
+        for br, h3 in (("chrome", True), ("chrome", False), ("firefox", True)):
+            if fam and (br, h3) != ("chrome", True): continue
+            for order in (["www.youtube.com"], ["www.google.com", "www.youtube.com"], ["www.google.com", "www.youtube.com", "www.google.com", "www.youtube.com"]):
+                rules(dom="block", names=YT, fam=fam); flushq(); open(f"{T}/mark", "w").close(); os.chmod(f"{T}/mark", 0o666)
+                r = sh(PY, JS, json.dumps({"spki": SPKI, "map": "", "order": order, "browser": br, "h3": h3, "mark": f"{T}/mark", "title": True}), ns="cli", check=False, timeout=200)
+                say(f"  {tt}; {br}, HTTP/3 {'есть' if h3 else 'нет'}: {(r.stdout.strip().split(chr(10))[-1] or r.stderr[-300:])[:420]}")
 def silent():
     "Г1/П19 вживую: открывает ли браузер соединения, которые молчат дольше 3 с, а потом называют сайт из правила"
     sites = ["www.google.com", "www.youtube.com", "www.facebook.com", "www.instagram.com", "www.bbc.com", "www.reddit.com", "www.amazon.com", "www.wikipedia.org", "www.microsoft.com", "discord.com", "www.nytimes.com", "www.booking.com", "vk.com", "www.ozon.ru", "habr.com"]

@@ -22,7 +22,7 @@ async def main():
             for s in J["order"]:
                 if "youtube" in s: open(J["mark"], "a").write("YT")
                 try:
-                    await pg.goto(f"https://{s}/", timeout=20000, wait_until="domcontentloaded"); res.append([s, await pg.evaluate("performance.getEntriesByType('navigation')[0].nextHopProtocol")]); await asyncio.sleep(4)
+                    await pg.goto(f"https://{s}/", timeout=20000, wait_until="domcontentloaded"); await asyncio.sleep(4); res.append([s, await pg.evaluate("performance.getEntriesByType('navigation')[0].nextHopProtocol")] + ([(await pg.title())[:30], await pg.evaluate("performance.getEntriesByType('resource').filter(e => e.name.includes('youtube') && e.transferSize > 0).length")] if J.get("title") else []))
                 except Exception as e: res.append([s, str(e)[:60]])
             print(json.dumps(res)); await b.close(); return
         if "pool" in J:
