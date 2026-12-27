@@ -61,6 +61,11 @@ def yout(p, t0):
 
 def yglob(outbound="direct", rules=None, **kw):
     """Глеб: своё «По умолчанию» и правило «сайт rule.t.test → E2»."""
+    if T.ldom not in {x["id"] for x in state()["lists"]}:          # ненужный список панель убирает сама
+        new = api("POST", "lists", {"kind": "domains", "source": "rule.t.test", "name": "dv-dom"})["id"]
+        for r in rules or []:
+            r["lists"] = [new if x == T.ldom else x for x in r["lists"]]
+        T.ldom = new
     return api("PUT", f"clients/{q(T.gleb)}", {"outbound": outbound, "rules_mode": "custom", "rules": rules if rules is not None else [{"lists": [T.ldom], "outbound": T.up2, "enabled": True}], **kw})
 
 

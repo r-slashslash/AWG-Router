@@ -42,6 +42,6 @@ jobs:
           sudo apt-get update -qq; sudo apt-get install -y -qq nftables ethtool >/dev/null
           pip install -q "hypercorn[h3]" aioquic playwright
           sudo modprobe sch_netem || sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null; sudo modprobe sch_netem || true
-          case "${{ matrix.x.s }}" in *real*) sudo env PATH="$PATH" HOME=/root "$(which python3)" -m playwright install --with-deps firefox >/dev/null 2>&1;; esac
+          case "${{ matrix.x.s }}" in *real*|*silent*) sudo env PATH="$PATH" HOME=/root "$(which python3)" -m playwright install --with-deps firefox >/dev/null 2>&1;; esac
           google-chrome --version
       - run: sudo env PATH="$PATH" HOME=/root "$(which python3)" audit/ya2a/lab.py ${{ matrix.x.s }} 2>&1

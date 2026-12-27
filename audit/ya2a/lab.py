@@ -142,6 +142,21 @@ def real():
             sh("nft", "-f", "-", ns="amz", input="table ip cnt {\n}\ndelete table ip cnt\ntable ip cnt {\nchain p {\ntype filter hook postrouting priority 200;\noifname \"eth0\" tcp dport 443 ct state new counter\noifname \"eth0\" udp dport 443 ct state new counter\noifname \"awgr2\" tcp dport 443 ct state new counter\noifname \"awgr2\" udp dport 443 ct state new counter\n}\n}\n")
             r = chrome({"real": sites, "browser": br}, timeout=600); c = [e["counter"]["packets"] for x in json.loads(sh("nft", "-j", "list", "table", "ip", "cnt", ns="amz").stdout)["nftables"] for e in x.get("rule", {}).get("expr", []) if "counter" in e]
             say(f"  {title}, {br}: напрямую TCP {c[0]} / UDP {c[1]}, через выход TCP {c[2]} / UDP {c[3]};", json.dumps(r.get("real", r), ensure_ascii=False)[:1500], stats() if kw.get("sniff", True) else "")
+def silent():
+    "Г1/П19 вживую: открывает ли браузер соединения, которые молчат дольше 3 с, а потом называют сайт из правила"
+    sites = ["www.google.com", "www.youtube.com", "www.facebook.com", "www.instagram.com", "www.bbc.com", "www.reddit.com", "www.amazon.com", "www.wikipedia.org", "www.microsoft.com", "discord.com", "www.nytimes.com", "www.booking.com", "vk.com", "www.ozon.ru", "habr.com"]
+    for br in os.environ.get("BR", "chrome,firefox").split(","):
+        for title, extra in (("задержка 40 мс", ()), ("задержка 150 мс, потери 2 %", ("loss", "2%"))):
+            rules(names=[".".join(x.split(".")[-2:]) for x in sites] + ["gstatic.com", "googleapis.com", "ytimg.com", "fbcdn.net", "cdninstagram.com", "redditstatic.com", "media-amazon.com", "wikimedia.org", "nyt.com", "bstatic.com", "bbci.co.uk"]); flushq()
+            sh("tc", "qdisc", "replace", "dev", "c0", "root", "netem", "delay", "150ms" if extra else "40ms", *extra, ns="cli"); s0 = stats()
+            p = subprocess.Popen(["ip", "netns", "exec", "amz", PY, os.path.join(HERE, "sniff.py"), "awg0", ROOT], stdout=subprocess.PIPE, text=True); time.sleep(1)
+            r = chrome({"dwell": sites, "browser": br}, timeout=1500); s1 = stats(); p.terminate(); v = json.loads(p.communicate()[0].strip().split("\n")[-1])
+            doms = set(open(f"{T}/dl").read().split()); from app.sniproxy import match
+            late = [x for x in v if x["sent"] and x["wait"] > 2.9]; past = [x for x in late if x["sni"] and match(x["sni"], doms)]; mute = [x for x in v if not x["sent"]]
+            say(f"  {br}, {title}: соединений {len(v)}, так и не заговорили {len(mute)}, заговорили позже 2,9 с: {len(late)}, из них к сайтам из правила (ушли мимо него): {len(past)}; посредник {({k: s1.get(k, 0) - (s0.get(k) or 0) for k in ('conns', 'no_name', 'partial', 'matched')})}", r.get("err", "")[-300:])
+            for x in past[:12]: say("      МИМО:", x["sni"], x["port"], "молчало", x["wait"], "с")
+            say("      прочие поздние:", [(x["sni"], x["wait"]) for x in late if x not in past][:8])
+            sh("tc", "qdisc", "del", "dev", "c0", "root", ns="cli", check=False)
 if __name__ == "__main__":
     net(); say("ядро", os.uname().release, "| nft", sh("nft", "--version").stdout.strip())
     for n in sys.argv[1:]:
