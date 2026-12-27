@@ -518,6 +518,8 @@ def erate():
     d = T.iv[1]                 # роутер, WireGuard
     for y in T.iv + T.bo + T.ve + T.gl + T.pe:
         y.halt()
+    if not os.path.exists(f"{W}/nt"):
+        sox()
     y = Ex(7, True)
     y.add("direct")
     r = Ex(3, rev=47801, kern=True).add("direct")
@@ -557,3 +559,79 @@ print(round(time.time() - t, 3))
     for z in T.iv + T.bo + T.ve + T.gl + T.pe:
         z.start()
     settle(evpn(T.iv), E1, 60)
+
+
+# ---------------------------------------------------------------- тестовый VPS: модуль ядра AmneziaWG, одно ядро, Россия
+def eeng():
+    e = (state() or {}).get("awg_engine") or {}
+    f = e.get("fallback") or {}
+    return {"server": e.get("server"), "exits": e.get("exits_now"), "wg": e.get("exits_wg"), "module": (e.get("module") or {}).get("version"), "fallback": f and {k: f.get(k) for k in ("iface", "conf")}}
+
+
+def vkern():
+    """Г3: один выход с конфигом, которого модуль не берёт. Г1: сервер AmneziaWG не поднимается, а его выход нужен клиенту WireGuard."""
+    iv = evpn(T.iv)
+    E2W = W_("E2")
+    note(f"engines {eeng()}")
+    change("the client goes to the AmneziaWG exit", iv, lambda: eout(T.ivan, T.e2.uid), E1, E2W, secs=60)
+    t0 = time.time()
+    x = Ex(9, True)
+    uid = api("POST", "upstreams", {"name": "bad-i1", "config": x.conf().replace("H4 = 44\n", "H4 = 44\nI1 = <b 0X0102>\n"), "fallback": "block"})["id"]
+    time.sleep(45)
+    note(f"an exit whose I1 the module refuses: {euh(uid)}; engines {eeng()}; holes of the clients of the other AmneziaWG exit {ehole(iv, t0, src='E2')}; {span(bad(iv, E2W, t0))}; events {evc(t0)}")
+    api("DELETE", f"upstreams/{uid}", {})
+    time.sleep(30)
+    note(f"it is removed: engines {eeng()} (the module again only after the server restarts)")
+    t0 = time.time()
+    if MODE == "host":
+        sh("systemctl", "restart", "awg-quick@awg0")
+    else:
+        sh("docker", "restart", "amnezia-awg2", timeout=90)
+    settle(iv, E2W, 120)
+    time.sleep(15)
+    note(f"the server restarted: engines {eeng()}, holes {ehole(iv, t0, src='E2')}")
+    x.gone()
+    # Г1: конфиг сервера испорчен руками — awg0 не поднимается, контейнер работает
+    path = "/etc/amnezia/amneziawg/awg0.conf" if MODE == "host" else f"{DIR}/awg-server/awg0.conf"
+    if not os.path.exists(path):
+        path = next((p for p in sh("find", f"{DIR}/awg-server", "-name", "awg0.conf", check=False).stdout.split()), "")
+    old = open(path).read()
+    rt = [d for d in iv if d.proto == "wg"]
+    try:
+        with open(path, "w") as f:
+            f.write(old.replace("[Interface]\n", "[Interface]\nJc = nonsense\n", 1))
+        sh("docker", "restart", "amnezia-awg2", timeout=90) if MODE != "host" else sh("systemctl", "restart", "awg-quick@awg0", check=False)
+        t0 = time.time()
+        sh("docker", "restart", "-t", "15", "awg-router", timeout=120)
+        rows, ok = [], None
+        while time.time() - t0 < 600 and ok is None:
+            time.sleep(5)
+            k = (euh(T.e2.uid), eeng().get("server"), eeng().get("exits"), (eeng().get("module") or "-"))
+            if not rows or rows[-1][1] != k:
+                rows.append((round(time.time() - t0), k))
+            if any(e[3] == "E2" for e in seen.of({d.tag for d in rt}, time.time() - 4)):
+                ok = round(time.time() - t0)
+        res(ok is not None and ok < 60, "the AmneziaWG server doesn't come up: a WireGuard client still gets to its AmneziaWG exit", f"in {ok}s; states {rows}; roads {eroads(rt, t0)}; events {evc(t0)}")
+    finally:
+        with open(path, "w") as f:
+            f.write(old)
+        sh("docker", "restart", "amnezia-awg2", timeout=90) if MODE != "host" else sh("systemctl", "restart", "awg-quick@awg0", check=False)
+    note(f"the config is right again: {settle(iv, E2W, 200)}s, engines {eeng()}")
+    change("back to the WireGuard exit", iv, lambda: eout(T.ivan, T.e1.uid), E2W, E1, secs=60)
+
+
+def vprobe():
+    """Г2, Г16, Я2б.20: probe.py с самого сервера в России — «Проверить» (два адреса) и «за туннелем» (четыре)."""
+    p = f"{HERE}/../../app/probe.py"
+    c = collections.Counter()
+    for _ in range(60):
+        for how in ([], ["--beyond"], ["--udp-only"]):
+            r = sh(sys.executable, "-I", p, "0", *how, check=False, timeout=60)
+            try:
+                v = json.loads(r.stdout)
+            except ValueError:
+                v = {}
+            c[(how or ["check"])[0], str(v.get("ok", v.get("udp"))), v.get("host") or v.get("err") or v.get("warn") or ""] += 1
+    code = "import sys; sys.path.insert(0, sys.argv[1]); import probe\nfor h in probe.BEYOND:\n n = 0\n for _ in range(40):\n  try: probe.answer_ms(h, timeout=4); n += 1\n  except OSError: pass\n print(h, n)"
+    each = sh(sys.executable, "-I", "-c", code, os.path.dirname(p), check=False, timeout=900).stdout.split("\n")
+    note(f"from this server, 60 times each: { {' '.join(k): v for k, v in c.items()} }; TLS answers of 40: {[z.split()[-1] for z in each if z]} in the order 1.1.1.1, 8.8.8.8, 77.88.8.8, 223.5.5.5")
