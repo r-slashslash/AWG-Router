@@ -45,7 +45,7 @@ def wide():
     note("16 addresses: all are back after", k)
     api("PUT", f"clients/{q(CA)}", {"outbound": "direct"})
     api("PUT", "server", {"out_hosts": [], "confirm": True})
-    k = wait(lambda: not zz() and not any(here(x) for x in al), 120, 1)
+    k = wait(lambda: not zz() and not any(here(x) for x in al) and not left()["rules"], 120, 1)
     l_ = left()
     res([k is not None, l_["nets"], l_["rules"], l_["tables"]], [True, [], [], []], "16 addresses are taken out of the list: nothing of them is left", f"{k}s")
     wa.stop()
