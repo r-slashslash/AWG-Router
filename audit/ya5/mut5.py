@@ -191,6 +191,12 @@ def run(d, names, t=900):
     m = re.search(r"^(?:FAIL|ERROR): (.*)$", p.stderr, re.M)
     return p.returncode, (m.group(1) if m else p.stderr.strip().split("\n")[-1])[:160]
 def main():
+    if sys.argv[1] == "apply":          # mut5.py apply <поломка> <папка кода>
+        _, _, name, code = sys.argv
+        for m in M:
+            if m[0] == name:
+                f = open(f"{code}/{m[1]}", encoding="utf-8").read(); assert f.count(m[2]) == 1; open(f"{code}/{m[1]}", "w", encoding="utf-8").write(f.replace(m[2], m[3])); print("applied", name); return
+        sys.exit("нет такой: " + name)
     code, out, part = sys.argv[1], sys.argv[2], sys.argv[3]; full = "--all" in sys.argv; only = [a for a in sys.argv[4:] if a[0] != "-"]
     k, n = map(int, part.split("/"))
     have = {os.path.basename(f)[:-3] for f in glob.glob(code + "/tests/test_*.py")}
