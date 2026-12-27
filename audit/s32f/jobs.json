@@ -402,5 +402,17 @@
   "mode": "host",
   "inst": "upd",
   "dv": "basic,dgap,dkill,drule,dswitch"
+ },
+ {
+  "id": "c2b5",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,dpriv,dname"
+ },
+ {
+  "id": "h2b5",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,dpriv,dname"
  }
 ]

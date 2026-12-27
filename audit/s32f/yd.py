@@ -149,32 +149,77 @@ def dkill():
 
 
 def dpriv():
-    """Г3: сервер DNS — на этом же сервере, на адресе моста Docker (как свой AdGuard Home): кто получает имена."""
-    ip = "172.17.0.1"
-    log = yserve(ip, "ypriv")
-    sh("iptables", "-w", "-I", "INPUT", "-d", ip, "-p", "udp", "--dport", "53", "-j", "ACCEPT")
+    """Г3: свой сервер DNS (AdGuard Home) на этом же сервере: на адресе моста Docker и в контейнере. У сервера выхода — свой docker0 с тем же адресом, как у людей."""
+    img = sh("docker", "inspect", "-f", "{{.Config.Image}}", "awg-router").stdout.strip()
+    nx("de", "ip", "addr", "add", "172.17.0.1/16", "dev", "lo", check=False)
+    bridge = "172.17.0.1"
+    logs = {bridge: yserve(bridge, "ypriv")}
+    open(f"{W}/yctr.py", "w").write(YSRV)
+    open(f"{W}/yctr.log", "w").close()
+    os.chmod(W, 0o755)
+    sh("docker", "run", "-d", "--name", "ydns", "-v", f"{W}:/w", "--entrypoint", "python3", img, "-I", "/w/yctr.py", "/w/yctr.log", "0.0.0.0")
+    ctr = sh("docker", "inspect", "-f", "{{.NetworkSettings.Networks.bridge.IPAddress}}", "ydns").stdout.strip()
+    logs[ctr] = f"{W}/yctr.log"
+    sh("iptables", "-w", "-I", "INPUT", "-d", bridge, "-p", "udp", "--dport", "53", "-j", "ACCEPT")
     try:
-        for ups, what in (([ip], "alone"), ([ip, DNS], "first, a public one second"), ([DNS, ip], "second, a public one first")):
-            r = ydns(ups, confirm=False)
-            time.sleep(8)
-            for _ in range(5):
-                yst()
-                time.sleep(1.5)
-            t0 = time.time()
-            time.sleep(12)
-            note(f"own DNS server at {ip} {what}: saving asked {json.dumps({k: v for k, v in r.items() if k.startswith('dns')}, ensure_ascii=False)}; names by device "
-                 f"{ {k: v[0] for k, v in yholes(yvpn(T.iv + T.gl + T.pe), t0).items()} }; the server heard {yheard(log, t0)}; the panel: {json.dumps(yst(), ensure_ascii=False)[:500]}")
+        for ip, where in ((bridge, "on the Docker bridge address"), (ctr, "in a container")):
+            for ups, what in (([ip], "alone"), ([ip, DNS], "first, a public one second")):
+                r = ydns(ups, enc="plain", confirm=False)
+                time.sleep(20)
+                for _ in range(6):
+                    yst()
+                    time.sleep(1.5)
+                t0 = time.time()
+                time.sleep(12)
+                note(f"own DNS server {where} {what}: saving asked {json.dumps({k: v for k, v in r.items() if k.startswith('dns_') and v}, ensure_ascii=False)}; names by device "
+                     f"{ {k: v[0] for k, v in yholes(yvpn(T.iv + T.gl + T.pe), t0).items()} }; the server heard {yheard(logs[ip], t0)}; the panel: {mask(json.dumps(yst(), ensure_ascii=False))[:700]}")
         api("PUT", f"clients/{q(T.boris)}", {"outbound": "block", "rules_mode": "custom", "rules": [{"lists": [T.lip], "outbound": "direct", "enabled": True}]})
-        ydns([ip])
+        ydns([ctr])
         time.sleep(6)
         t0 = time.time()
         time.sleep(8)
-        note(f"…and a client «Block» with one allowing rule: { {k: v[0] for k, v in yholes(T.bo, t0).items()} }")
+        note(f"…and a client «Block» with one allowing rule, the server in a container: { {k: v[0] for k, v in yholes(T.bo, t0).items()} }")
+        nets = [("172.17.0.0/16", "direct")]
+        lid = api("POST", "lists", {"kind": "manual", "source": "172.17.0.0/16", "name": "y-docker"})["id"]
+        api("PUT", f"clients/{q(T.ivan)}", {"outbound": T.up1, "rules_mode": "custom", "rules": [{"lists": [lid], "outbound": "direct", "enabled": True}]})
+        time.sleep(6)
+        t0 = time.time()
+        time.sleep(8)
+        note(f"…and a client with an exit and a rule by address «{nets[0][0]} — Direct»: { {k: v[0] for k, v in yholes(yvpn(T.iv), t0).items()} }")
     finally:
-        api("PUT", f"clients/{q(T.boris)}", {"outbound": "block", "rules_mode": "global", "rules": []})
+        api("PUT", f"clients/{q(T.boris)}", {"outbound": "block"})
+        api("PUT", f"clients/{q(T.ivan)}", {"outbound": T.up1})
         ydns()
-        sh("iptables", "-w", "-D", "INPUT", "-d", ip, "-p", "udp", "--dport", "53", "-j", "ACCEPT", check=False)
+        sh("iptables", "-w", "-D", "INPUT", "-d", bridge, "-p", "udp", "--dport", "53", "-j", "ACCEPT", check=False)
+        sh("docker", "rm", "-f", "ydns", check=False)
+        nx("de", "ip", "addr", "del", "172.17.0.1/16", "dev", "lo", check=False)
+        os.chmod(W, 0o700)
     settle(T.iv, E1, 60)
+
+
+def dname():
+    """Г12: свой DNS правила по имени, правило через выход: сохранение спрашивает 1.1.1.1 и 8.8.8.8 этим выходом, а не вписанные серверы DNS."""
+    d = T.gl[0]
+
+    def put(e):
+        return api("PUT", f"clients/{q(T.gleb)}", {"outbound": T.up1, "rules_mode": "custom", "rules": [{"lists": [T.ldom], "outbound": T.up2, "enabled": True, "dns": [e]}, T.rules[0]]})
+    cap = subprocess.Popen(["ip", "netns", "exec", "de", "timeout", "60", "tcpdump", "-nn", "-l", "-i", "any", "port", "53", "and", "(", "host", "1.1.1.1", "or", "host", "8.8.8.8", ")"], stdout=open(f"{W}/ycap", "w"), stderr=subprocess.DEVNULL) if shutil.which("tcpdump") else None
+    time.sleep(1)
+    for what, how in (("1.1.1.1 and 8.8.8.8 give no address through this exit, the panel's own DNS servers do", None),):
+        t = time.time()
+        try:
+            r = put("tls://dns2.t.test")
+            said = f"saved {json.dumps(r)[:120]}"
+        except RuntimeError as e:
+            said = str(e)[-160:]
+        note(f"a rule's own DNS by name, {what}: {said} in {time.time() - t:.1f}s; the same name asked by a device: {ygot(yask(d, 1, 1, 't.test'))[0]}")
+    if cap:
+        cap.terminate()
+        cap.wait()
+        x = open(f"{W}/ycap").read()
+        note(f"questions seen at the exit server in plain DNS while the rule was saved: {len(re.findall('A[?] dns2', x))}, to {sorted(set(re.findall(r'> ((?:1|8)[.](?:1|8)[.](?:1|8)[.](?:1|8))[.]53', x)))}")
+    api("PUT", f"clients/{q(T.gleb)}", {"outbound": T.up1, "rules_mode": "custom", "rules": T.rules})
+    settle(T.gl, GL, 60)
 
 
 def drule():
