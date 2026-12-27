@@ -1,6 +1,7 @@
 """Пробы исправлений части 2б: python3 -I fix2b.py <копия кода> [имена]  — правит копию. Не правка выпуска: показывает, что причина названа верно и что исправление помогает."""
 import sys
 P, E, A = "app/dnsproxy.py", "app/engine/dns.py", "app/dnsaddr.py"
+# hand — отвергнута: зависает не одно соединение, а все в эти секунды, третье ждёт дольше (7,3 с вместо 5,3); next — вместо неё
 F = [
  ("list", P, '            except OSError as e:\n                print(f"dnsproxy: list {lid}: {e}", flush=True)', '            except (OSError, ValueError) as e:\n                print(f"dnsproxy: list {lid}: {e}", flush=True)'),
  ("cname", P, "    ttls = [struct.unpack(\"!I\", msg[o:o + 4])[0] for o in offs[:an]] or [0]\n    return min(min(ttls), TTL_MAX), offs",
@@ -78,6 +79,9 @@ F = [
             pool = self.pools[key] = Pool(open_conn)
 """),
  ("hand", P, "POOL_IDLE = 50.0 ", "DIAL_NEXT = 1.0\nPOOL_IDLE = 50.0 "),
+ ("next", P, "                    await asyncio.wait_for(loop.sock_connect(s, (server_ip, port)), ENC_TIMEOUT)\n", "                    # молчит рукопожатие, а после этого сервера есть кого спросить — не ждать полный срок\n                    limit = HAND_WAIT if _HURRY.get() else ENC_TIMEOUT\n                    await asyncio.wait_for(loop.sock_connect(s, (server_ip, port)), limit)\n"),
+ ("next", P, "                    sock=s, ssl=self.ctx_doh if mode == \"doh\" else self.ctx, server_hostname=name), ENC_TIMEOUT)\n", "                    sock=s, ssl=self.ctx_doh if mode == \"doh\" else self.ctx, server_hostname=name), limit)\n"),
+ ("next", P, "POOL_IDLE = 50.0 ", "HAND_WAIT = 1.5\nPOOL_IDLE = 50.0 "),
  ("port", E, "            time.sleep(0.5)\n            if proc.poll() is not None:", "            end = time.monotonic() + 5\n            while proc.poll() is None and not os.path.exists(DNS_BEAT) and time.monotonic() < end:\n                time.sleep(0.05)\n            if proc.poll() is not None:"),
 ]
 if __name__ == "__main__":

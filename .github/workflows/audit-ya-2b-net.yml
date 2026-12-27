@@ -130,7 +130,7 @@ jobs:
           MSG: ${{ github.event.head_commit.message }}
         run: |
           cd ya-src; export PYTHONDONTWRITEBYTECODE=1
-          case "$MSG" in *handprobe*) mkdir ../ya-snap/fx && cp -r app ../ya-snap/fx/ && python3 -I audit/ya2b/fix2b.py ../ya-snap/fx hand; for k in 1 2; do for c in . ../ya-snap/fx; do echo "RESULT code: $c"; SHORT=1 GAP=18 timeout 900 python3 -I audit/ya2b/burst.py $c page 2>&1 | cut -c1-900; done; done;; *burst*) timeout 2400 python3 -I audit/ya2b/burst.py . raw page raw page 2>&1 | cut -c1-1500;; *) timeout 1800 python3 -I audit/ya2b/ru2b.py . audit/ya2b/names.txt 2>&1 | cut -c1-1500;; esac
+          case "$MSG" in *handprobe*) mkdir ../ya-snap/fx && cp -r app ../ya-snap/fx/ && python3 -I audit/ya2b/fix2b.py ../ya-snap/fx next; for k in 1 2; do for c in . ../ya-snap/fx; do echo "RESULT code: $c"; SHORT=1 GAP=18 timeout 900 python3 -I audit/ya2b/burst.py $c page 2>&1 | cut -c1-900; done; done;; *burst*) timeout 2400 python3 -I audit/ya2b/burst.py . raw page raw page 2>&1 | cut -c1-1500;; *) timeout 1800 python3 -I audit/ya2b/ru2b.py . audit/ya2b/names.txt 2>&1 | cut -c1-1500;; esac
       - name: Servers of the README and h3 in the panel image
         if: always() && !contains(github.event.head_commit.message, 'burst') && !contains(github.event.head_commit.message, 'handprobe')
         run: timeout 900 sudo docker run --rm --network host -v "$PWD/ya-src:/src:ro" --entrypoint python3 "$IMG" -B /src/audit/ya2b/net2b.py /src readme 2>&1 | grep RESULT | cut -c1-900
