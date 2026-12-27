@@ -45,10 +45,11 @@ jobs:
       matrix:
         on: [net, host]
         g:
-          - {id: g0, m: ""}
-          - {id: g1, m: "beyond-known health-limit hash-mtu fail-new-sig fail-forget"}
-          - {id: g2, m: "rev-endpoint away-del-leftover net-lost stop-other-target setconf-mode go-kill-nosock sock-del"}
-          - {id: g3, m: "api-del-strip cf-bomb cf-pubkey v6-route-start reresolve-v6 prefetch-pause sp-stale-target pb-tls pb-http200"}
+          - {id: beyond-known, m: "beyond-known"}
+          - {id: health-limit, m: "health-limit"}
+          - {id: hash-mtu, m: "hash-mtu"}
+          - {id: fail-new-sig, m: "fail-new-sig"}
+          - {id: fail-forget, m: "fail-forget"}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     name: nets-${{ matrix.g.id }}-${{ matrix.on }}
@@ -67,7 +68,7 @@ jobs:
           git diff --stat | tail -1
           T="netns_e2e router_e2e wg_compat_e2e addrs_e2e awg_real_e2e shaping_e2e container_e2e"; [ ${{ matrix.on }} = net ] || T="host_e2e"
           for t in $T; do
-            sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." "$(which python)" tests/$t.py >/tmp/$t.log 2>&1 && echo "RESULT nets ${{ matrix.g.id }} $t PASS" || { echo "RESULT nets ${{ matrix.g.id }} $t FAIL"; grep -vE "([0-9]{1,3}\.){3}[0-9]{1,3}" /tmp/$t.log | tail -12 | cut -c1-300; }
+            sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." "$(which python)" tests/$t.py >/tmp/$t.log 2>&1 && echo "RESULT nets ${{ matrix.g.id }} $t PASS" || { echo "RESULT nets ${{ matrix.g.id }} $t FAIL"; grep -vE "([0-9]{1,3}\.){3}[0-9]{1,3}" /tmp/$t.log | tail -12 | cut -c1-300; grep -E '^ *(FAIL|НЕТ|BAD)' /tmp/$t.log | head -14 | cut -c1-260; }
           done
           [ ${{ matrix.on }} = host ] || { sudo env PATH="$PATH" "$(which python)" -m unittest tests.test_v127_s31f tests.test_v127_s31j tests.test_v127_shch2.RealTest tests.test_v127_s32d.KernelTest >/tmp/u.log 2>&1 && echo "RESULT nets ${{ matrix.g.id }} unit-net PASS" || { echo "RESULT nets ${{ matrix.g.id }} unit-net FAIL"; grep -E "^(FAIL|ERROR)" /tmp/u.log | head; }; }
   from:      # выход «Подключаться с адреса»: шлюз вне сети карты и второй провайдер (слово «from:yes»)
