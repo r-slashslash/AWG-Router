@@ -195,7 +195,7 @@ def ipsvc():
     """Я0.05: a live cascade — a client, this server, an exit with the internet behind it — and the real IP-check services, before and after the button. Answers aren't printed: they hold an address."""
     nat()
     svc = ("api.ipify.org", "ifconfig.me", "ipinfo.io", "icanhazip.com", "checkip.amazonaws.com", "ip-api.com", "2ip.io", "api.myip.com", "httpbin.org")
-    lost = ("geoiptool.com", "www.geoiplookup.net")            # Я3.06: the panel drops them while reading the list
+    lost = ("geoiptool.com", "geoiplookup.io")            # Я3.06: the panel drops them while reading the list
     other = ("www.example.com", "github.com", "www.wikipedia.org")
     at = {}
     for n in svc + lost + other:
@@ -216,6 +216,8 @@ def ipsvc():
             r = nx(d.ns, "curl", "-sk", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "10", *way, u, check=False)
             out.append(r.stdout.strip() if r.returncode == 0 else f"closed({r.returncode})")
         return out
+    api("PUT", "server", {"client_dns": ["8.8.8.8"], "panel_dns": True, "panel_dns_enc": "plain", "confirm": True})      # the stand's own DNS doesn't know real names, and a SOCKS5 client's names are resolved here
+    time.sleep(12)
     was = {d.tag: {n: ask(d, n) for n in at} for d in T.iv}
     for t, v in was.items():
         note(f"before the button, {t}: {v}")
