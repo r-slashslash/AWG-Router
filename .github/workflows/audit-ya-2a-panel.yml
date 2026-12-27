@@ -121,14 +121,14 @@ jobs:
           python3 audit/s32f/nftgen.py "$PWD" /tmp/nf 60
           sudo bash audit/s32f/nfts.sh /tmp/nf "${{ needs.images.outputs.panel }}"
 
-  brk:      # часть 1б: поломки защит — юнит-тесты (слово «brk:yes»)
+  brk:      # часть 2а: поломки защит посредника и HTTP/3 — юнит-тесты целиком (слово «brk:yes»)
     if: contains(github.event.head_commit.message, 'brk:yes')
     strategy:
       fail-fast: false
       matrix:
-        s: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        s: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 240
     name: brk-${{ matrix.s }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -138,10 +138,9 @@ jobs:
       - run: |
           sudo apt-get update -qq; sudo apt-get install -y -qq nftables >/dev/null
           git fetch -q --depth 1 origin tag v1.26.0; mkdir -p /tmp/prev && git archive v1.26.0 | tar -x -C /tmp/prev; chmod -R a+rX /tmp/prev
-          mkdir -p /tmp/code && git archive HEAD | tar -x -C /tmp/code && rm -rf /tmp/code/audit /tmp/code/.github/workflows/audit-ya-2a.yml; cp audit/s32f/mut1b.py /tmp/mut1b.py; chmod -R a+rX /tmp/code
-          [ "${{ matrix.s }}" != 0 ] || (cd /tmp/code && sudo env PATH="$PATH" "$(which python3)" -m unittest tests.test_v127_ch2.KernelPathTest 2>&1 | tail -n 40) || true
-          sed -i 's/def test_no_panel_no_names/def off_no_panel_no_names/' /tmp/code/tests/test_v127_ch2.py      # краснеет на этой машине и на целом коде; выжившие — в песочнице
-          sudo env PATH="$PATH" PREV=/tmp/prev setsid -w "$(which python3)" -I /tmp/mut1b.py /tmp/code 2 /tmp/mut.tsv --all --shard=${{ matrix.s }}/12 КОНТРОЛЬ gate-remember sh-arping close-closed blames-slots rn-foreign sh-guard6 guard-v6 rs-v6 sh-c2c pass-falling nat-watch-every hold-key-restore rs-arping quic-key pass-v6-last labels-key g-input </dev/null 2>&1
+          mkdir -p /tmp/code && git archive HEAD | tar -x -C /tmp/code && rm -rf /tmp/code/audit /tmp/code/.github/workflows/audit-ya-2a*.yml; cp audit/ya2a/mut2a.py /tmp/mut2a.py; chmod -R a+rX /tmp/code
+          sed -i 's/def test_no_panel_no_names/def off_no_panel_no_names/' /tmp/code/tests/test_v127_ch2.py      # краснеет на этой машине и на целом коде
+          sudo env PATH="$PATH" PREV=/tmp/prev setsid -w "$(which python3)" -I /tmp/mut2a.py /tmp/code 3 /tmp/mut.tsv --all --shard=${{ matrix.s }}/10 КОНТРОЛЬ tls-records tls-fragmented-closed tls-empty-record sni-lower host-case host-big-head http-ge self-loop own-block net-policy connect-timeout tune-keepalive listener-linger stop-all hand-max hand-dead-active join-cancel-cut drop-gen drop-qdone drop-exits relist relist-qdone relist-new-list hup-lost early-hup bad-reload-keeps q-timeout-block q-notinitial-block q-bad-block q-busy q-error-block q-no-policy q-remember q-remember-ttl q-remember-max q-other-remember q-qmark-block quic-0rtt quic-other-version quic-v2 quic-parts-max quic-hello-max quic-overlap quic-not-hello quic-keys-max quic-second-packet nfq-failopen nfq-fragment nfq-ihl nfq-full-send e-qmark-noquic e-qmark-default-block e-watch-hung e-nostart-block e-noaddr-block e-pause-nostart e-lived e-stop-retry e-beat-unlink e-event-once e-lim-key e-qlab-key e-drops-keep e-names e-mtime e-stats-pid e-input-del e-input-follow e-conf-0600 r-quic-ready r-useless-ip r-useless-keep g-quic-clear g-quic-live g-sniff-forward g-sniff-new g-sniff-dnat g-webblock-quic g-mss-out g-pin g-guard-policy g-slots </dev/null 2>&1
 
   nbrk:     # часть 1б: поломки, которых не поймал ни один юнит-тест, — против сетевых тестов (слово «nettest:yes»)
     if: contains(github.event.head_commit.message, 'nettest:yes')

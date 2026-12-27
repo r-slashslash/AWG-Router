@@ -118,7 +118,7 @@ M = [
  ("g-guard-policy", G, "f\"\\t\\tmeta mark {config.SNIFF_OUT_BASE:#x}-{config.QUIC_PASS_MARK - 1:#x} drop\\n\"", "\"\""),
  ("g-slots", G, "    busy = set(slots.values())", "    busy = set()"),
 ]
-FIRST = "s31g v121 v121c v121e v121i v125_p31 v126_l v125_z v124_rules v127_sh3 v127_dnsaddr v126_u v126_t v122 v1122 v119 v125 rules v127_shch2 v127_s32f v121b v121f".split()
+FIRST = "s31g v126_l2 v120b v125_fix v112 v127_s31b v127_wg v121 v121c v121e v121i v125_p31 v126_l v125_z v124_rules v127_sh3 v127_dnsaddr v126_u v126_t v122 v1122 v119 v125 rules v127_shch2 v127_s32f v121b v121f".split()
 files = []
 for t in FIRST:
     for f in (f"tests/test_v127_{t}.py", f"tests/test_{t}.py"):
