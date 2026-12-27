@@ -410,3 +410,48 @@ def bal26():
     wait_on()
     res(rc == 0 and settle(T.ve, W_("E1", "E2"), 180) is not None, "forward again: both devices by the balancing", rc)
     api("PUT", f"upstreams/{T.e2.uid}", {"fallback": "block"})
+
+
+def ct(ip):
+    """Записи conntrack «звонка» этого устройства (UDP 5353) в сети сервера: куда подменён адрес."""
+    pre = [] if not CONT else ["nsenter", "-t", str(pid_of(IN_AWG) or 0), "-n"]
+    out = []
+    for ln in sh(*pre, "cat", "/proc/net/nf_conntrack", check=False).stdout.splitlines():
+        if f"src={ip} " in ln and "dport=5353" in ln and "udp" in ln:
+            d = re.findall(r"(src|dst|sport|dport)=(\S+)", ln)
+            back = dict(d[4:8]).get("dst", "?")
+            out.append(f"sport {dict(d[:4]).get('sport')} to {dict(d[:4]).get('dst')} snat {back} {'UNREPLIED' if 'UNREPLIED' in ln else ''} mark {re.findall(r'mark=(\\d+)', ln)}")
+    return out[:6]
+
+
+def watch(what, secs=60):
+    """Ivan (свой выход E1) и Vera (балансировка): через сколько ходит каждый вид, что с «звонком»."""
+    a = settle(T.iv[:2], E1, secs)
+    b = settle(T.ve, W_("E1", "E2"), 20 if a is None else secs)
+    now = time.time()
+    ips = {d.tag: re.search(r"^Address *= *([0-9.]+)", d.conf, re.M).group(1) for d in (T.iv[0], T.iv[1], T.ve[0])}
+    note(f"{what}: Ivan {tally(seen.of({d.tag for d in T.iv[:2]}, now - 5))[:330]}; Vera {tally(seen.of({d.tag for d in T.ve}, now - 5))[:330]}; health {[(u['name'], (u.get('health') or {}).get('state')) for u in state()['upstreams']]}")
+    for t, i in ips.items():
+        note(f"{what}: conntrack of {t}: {ct(i)}")
+    res(a is not None, f"{what}: Ivan's phone and router on E1, every kind, the call too", f"{a}s")
+    res(b is not None, f"{what}: Vera's devices on one of her exits, every kind, the call too", f"{b}s")
+
+
+def udpback():
+    """Звонок (одно долгое UDP) у клиента со своим выходом и у балансировки: выход упал и вернулся; потом возврат на 1.26.0 и вперёд."""
+    sh("sysctl", "-qw", "net.netfilter.nf_conntrack_acct=1", check=False)
+    api("PUT", f"upstreams/{T.e2.uid}", {"fallback": "direct"})
+    time.sleep(3)
+    watch("1.27.0, before")
+    for i in range(2):
+        T.e1.link(False)
+        time.sleep(230)
+        note(f"1.27.0, E1 is down, {i + 1}: Ivan {tally(seen.of({d.tag for d in T.iv[:2]}, time.time() - 5))[:300]}")
+        T.e1.link(True)
+        time.sleep(15)
+        watch(f"1.27.0, E1 is back, {i + 1}", 90)
+    rc = update(os.environ["FROM_URL"], "udp-back")
+    watch("1.26.0 after the rollback", 60)
+    rc = update(os.environ["TO_URL"], "udp-forward")
+    wait_on()
+    watch("1.27.0 again", 90)
