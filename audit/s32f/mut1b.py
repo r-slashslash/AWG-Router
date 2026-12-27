@@ -200,6 +200,14 @@ def one(m):
             try: r = subprocess.run([sys.executable, "-m", "unittest", "-f", t.replace("/", ".")[:-3]], cwd=c, capture_output=True, text=True, timeout=600, env=env)
             except subprocess.TimeoutExpired: return name, f, "красный (не кончился)", t
             if r.returncode:
+                w = [x for x in r.stderr.splitlines() if x.startswith(("FAIL:", "ERROR:"))]
+                sure = True
+                for where, want in ((c, True), (CODE, False)):       # не случайность ли: ещё раз на сломанном и на целом коде
+                    try: rr = subprocess.run([sys.executable, "-m", "unittest", "-f", t.replace("/", ".")[:-3]], cwd=where, capture_output=True, text=True, timeout=600, env=env)
+                    except subprocess.TimeoutExpired: sure = False; break
+                    if bool(rr.returncode) != want: sure = False; break
+                if not sure:
+                    print(f"note mut {name}: {t} red not because of it: {w[:1]}", flush=True); continue
                 KILL[t] += 1
                 w = [x for x in r.stderr.splitlines() if x.startswith(("FAIL:", "ERROR:"))]
                 return name, f, "красный", f"{t}: {w[0] if w else r.stderr[-150:]}".replace("\n", " ")
