@@ -539,6 +539,99 @@ const p=await c.newPage(); const t=Date.now(); try{await p.goto('http://page.exa
 console.log(out.join(' '));})();""" % (SITE2, SITE))
             r = subprocess.run(["nsenter", f"--net=/proc/{self.cli.p.pid}/ns/net", "node", script, prof], capture_output=True, text=True, timeout=400)
             print(f"  {title}: страница целиком, с, пять раз: {(r.stdout + r.stderr[-300:]).strip()}", flush=True)
+    def ttlfake(self):
+        "Программа обхода на устройстве клиента: подделка для TCP с TTL 1 — чьё приветствие получит сайт"
+        real, fake = tls("s0.example"), tls("s9.example")
+        def ask(ttl):
+            r = subprocess.run(["nsenter", f"--net=/proc/{self.cli.p.pid}/ns/net", sys.executable, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "ttlfake.py"), SITE, fake.hex(), real.hex(), str(ttl)], capture_output=True, text=True, timeout=30)
+            return (r.stdout + r.stderr[-200:]).strip()
+        for title, on in (("правил по сайтам нет", False), ("есть правило по другому сайту (посредник)", True)):
+            st = self.st(default="direct", rule={"enabled": on}); self.ready(st)
+            for ttl in (0, 1): print(f"  {title}; {'подделка с TTL 1' if ttl else 'без подделки'}:", [ask(ttl) for _ in range(3)])
+    def otherport(self):
+        "Г6: сайт из правила на другом порту: https://сайт:8443"
+        st = self.st(default="direct"); self.ready(st)
+        for port in (443, 8443, 2053, 8080):
+            def srv(port=port):
+                s = socket.create_server((SITE, port)); self.stack.callback(s.close)
+                def loop():
+                    with contextlib.suppress(OSError):
+                        while True:
+                            c, _ = s.accept(); d = c.recv(65536); c.sendall(b"DIRECT " + d); c.close()
+                threading.Thread(target=loop, daemon=True).start()
+            if port != 443: self.net.run(srv)
+            print(f"  {NAME}:{port} →", self.one(HELLO, port=port))
+    def early(self):
+        "Г18: SIGHUP посреднику через 0…1000 мс после запуска, процессор занят: доживает ли он и с какими списками"
+        import collections
+        st = self.st(default="direct"); self.ready(st); cfg = sni.SNI_CONF if hasattr(sni, "SNI_CONF") else None
+        argv = [x for x in open(f"/proc/{self.e.sni.proc.pid}/cmdline").read().split("\0") if x]; print("  запуск:", argv[-3:])
+        busy = [subprocess.Popen([sys.executable, "-c", "while 1: pass"]) for _ in range(6)]
+        self.e._stop_sni(); res = collections.defaultdict(list)
+        try:
+            for ms in (0, 5, 10, 20, 40, 80, 120, 200, 300, 500, 800):
+                for _ in range(6):
+                    p = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(ms / 1000); p.send_signal(signal.SIGHUP); time.sleep(1.5)
+                    res[ms].append("жив" if p.poll() is None else f"умер {p.returncode}"); p.kill(); p.wait()
+        finally: [b.kill() for b in busy]
+        for ms, v in res.items(): print(f"  SIGHUP через {ms} мс:", dict(collections.Counter(v)))
+    def exitskill(self):
+        "Г13: программу выходов SOCKS5 убивают, пока ей отдают соединения: потерянные, зависшие, счётчик открытых"
+        import collections
+        import resource; h = resource.getrlimit(resource.RLIMIT_NOFILE)[1]; resource.setrlimit(resource.RLIMIT_NOFILE, (h, h))
+        st = self.st(default="up:u1"); self.ready(st); stop = [False]; res = collections.Counter(); slow = []
+        def load():
+            while not stop[0]:
+                t = time.monotonic(); r = self.one(HELLO, wait=8).split()[0]; res[r] += 1; dt = time.monotonic() - t; time.sleep(.2)     # чаще — упор в 4096 соединений одного клиента: тестовый прокси держит закрытое 10 с
+                if dt > 3: slow.append((r, round(dt, 1)))
+        ths = [threading.Thread(target=load) for _ in range(24)]; [t.start() for t in ths]
+        for k in range(int(os.environ.get("KILLS", 12))):
+            time.sleep(1.0); p = getattr(self.e.sox, "proc", None); p and p.kill(); p and p.wait(); time.sleep(.3)
+            self.e._sox_retry = 0.0
+            with contextlib.suppress(Exception): self.ready(st)
+        time.sleep(3); mid = dict(res); time.sleep(3); stop[0] = True; [t.join() for t in ths]
+        for _ in range(int(os.environ.get("WATCH", 5))):
+            time.sleep(8); st_ = self.e.sni_stats() or {}; print("    через 8 с: активных у посредника", st_.get("active"), "| у программы выходов", {k: v for k, v in self.e.sox_ask({"op": "stats"}).items() if k in ("taken", "links", "active", "count")}, flush=True)
+        print("  ответы:", dict(res), "| дольше 3 с:", len(slow), slow[:6]); print("  последние 3 с без убийств:", {k: res[k] - mid.get(k, 0) for k in res}); print("  счётчики после:", {k: v for k, v in (self.e.sni_stats() or {}).items() if k in ("conns", "active", "errors")}, "дескрипторов", len(os.listdir(f"/proc/{self.e.sni.proc.pid}/fd")))
+    def halfgone(self):
+        "Клиент закрыл соединение, а сайт свою сторону нет: сколько оно живёт на сервере — у программы выходов SOCKS5 и у посредника"
+        def srv():
+            s = socket.create_server((SITE2, 443)); self.stack.callback(s.close); self.kept = []
+            def run(c):
+                with contextlib.suppress(OSError):
+                    while d := c.recv(65536): c.sendall(b"DIRECT " + d)
+            def loop():
+                with contextlib.suppress(OSError):
+                    while True: c, _ = s.accept(); self.kept.append(c); threading.Thread(target=run, args=(c,), daemon=True).start()
+            threading.Thread(target=loop, daemon=True).start()
+        with contextlib.suppress(OSError): self.net.run(srv)
+        def look(p):
+            n = len(os.listdir(f"/proc/{p}/fd")); st = [l.split()[3] for l in open(f"/proc/{p}/net/tcp").read().split("\n")[1:] if l.strip() and l.split()[1].endswith(":01BB") or "0A08" in l[:40]]
+            return f"дескрипторов {n}, полузакрытых (CLOSE_WAIT) у ядра {st.count('08')}"
+        T = [int(x) for x in os.environ.get("AT", "5,100,200,320").split(",")]
+        for title, dflt, ip in (("через SOCKS5", "up:u1", SITE), ("«Напрямую» (ведёт посредник)", "direct", SITE2)):
+            st = self.st(default=dflt); self.ready(st); base = (look(self.e.sox.proc.pid), look(self.e.sni.proc.pid))
+            got = [self.one(OTHER, ip=ip) for _ in range(10)]; t0 = time.monotonic(); print(f"  {title}: {got[0]} ×{len(got)}; до них: программа выходов — {base[0]}; посредник — {base[1]}", flush=True)
+            for t in T:
+                time.sleep(max(0, t - (time.monotonic() - t0))); print(f"    через {t} с после закрытия: программа выходов — {look(self.e.sox.proc.pid)}; посредник — {look(self.e.sni.proc.pid)}", flush=True)
+    def fds(self):
+        "У посредника кончились дескрипторы (предел 64), потом соединения закрыли; и переполнен диск, где его счётчики"
+        import resource
+        st = self.st(default="direct"); self.ready(st); p = self.e.sni.proc.pid; resource.prlimit(p, resource.RLIMIT_NOFILE, (64, 64)); held = []
+        for i in range(24):
+            try: s = self.dial(SITE, 443, timeout=2); held.append((s, self.go(s, OTHER, 2).split()[0]))
+            except OSError as e: held.append((None, type(e).__name__))
+        import collections; print("  24 соединения разом, предел 64:", dict(collections.Counter(x[1] for x in held)), "| жив:", self.e.sni.proc.poll() is None)
+        t = time.monotonic(); c0 = sum(map(int, open(f"/proc/{p}/stat").read().split()[13:15])); time.sleep(3); print("  процессор за 3 с покоя:", sum(map(int, open(f"/proc/{p}/stat").read().split()[13:15])) - c0, "тиков")
+        print("  новый сайт из правила:", self.one(HELLO, wait=4), "| чужой:", self.one(OTHER, wait=4)); [x[0].close() for x in held if x[0]]
+        for _ in range(4): time.sleep(1); print("  закрыл все:", self.one(HELLO, wait=4), self.one(OTHER, wait=4))
+        print("  журнал:", open(os.path.join(common.LOG_DIR, "sniproxy.log")).read()[-300:].replace("\n", " / "))
+        self.e._stop_sni(); self.e._sni_retry = 0.0; self.ready(st); d = common.RUN_DIR
+        with contextlib.suppress(OSError):                                       # запуск: TMPDIR — маленький tmpfs (size=4m)
+            f = open(d + "/fill", "wb", 0)
+            while True: f.write(b"x" * 4096)
+        time.sleep(20); print("  диск полон 20 с, свободно", os.statvfs(d).f_bavail, "| жив", self.e.sni.proc.poll() is None, "| завис по мнению панели:", self.e._sni_hung(), "| сайт из правила", self.one(HELLO), "| чужой", self.one(OTHER))
+        os.unlink(d + "/fill"); time.sleep(17); print("  место есть: счётчики", {k: v for k, v in (self.e.sni_stats() or {}).items() if k in ("conns", "active")})
 
 if __name__ == "__main__":
     for name in sys.argv[2:]:

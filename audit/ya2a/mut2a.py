@@ -55,7 +55,7 @@ M = [
  ("relist", P, "        self.relist(old)", "        pass"),
  ("relist-qdone", P, "        self.qdone = {}                     #", "        pass                     #"),
  ("relist-new-list", P, "tuple({**b, **{k: v for k, v in a.items() if k in b}} for a, b in zip(old, new))", "tuple(a for a, b in zip(old, new))"),
- ("hup-lost", P, "        while self.hup_pending:\n            self.hup_pending = False", "        if self.hup_pending:\n            self.hup_pending = False"),
+ ("hup-lost", P, "        while self.hup_pending:\n            self.hup_pending = False", "        for _ in (1,):\n            self.hup_pending = False"),
  ("early-hup", P, "        if EARLY_HUP:\n", "        if False:\n"),
  ("bad-reload-keeps", P, '                log(f"reload: {e}")             # прежние настройки остаются\n                continue', '                raise'),
  # --- QUIC
