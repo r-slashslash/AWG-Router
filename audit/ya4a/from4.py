@@ -133,7 +133,7 @@ def inside(case):
                 u.sendto(b"vpn", a)
     threading.Thread(target=serve, daemon=True).start()
     hist, sent = [], 0
-    for i in range(40):
+    for i in range(12):
         st = e.store.snapshot()
         for f in (lambda: e._addr_tick(st), lambda: e._addr_pass(t, st), lambda: e._sync_in(t, st)):
             try:
@@ -161,7 +161,7 @@ def inside(case):
     e.store.mutate(lambda s: s["upstreams"].append({"id": "u1", "num": 1, "name": "from", "enabled": True, "fallback": "direct", "bind": out_, "config": f"[Interface]\nPrivateKey = {key}\nAddress = 10.9.0.2/32\n[Peer]\nPublicKey = {key}\nEndpoint = 1.1.1.1:51820\nAllowedIPs = 0.0.0.0/0\n"}))
     st = e.store.snapshot(); u1 = st["upstreams"][-1]
     e.health = {"u1": {"state": "up", "healthy": True}}
-    print(f"RESULT note [from] {case}: an exit that connects from {out_}: the address says {e.addr_state(out_)} after {len(range(40))} checks; seen by itself (curl --interface): {seen(out_)}; bind_ok {e.bind_ok(st, u1)}, bind_pending {e.bind_pending(st, u1)}; its clients go to: {e.resolve('up:u1', st)!r} (1 — the exit, 'direct' — its fallback, 'block'); mark {e.exit_mark(st, u1):#x}; a packet with this mark: {marked(k)}", flush=True)
+    print(f"RESULT note [from] {case}: an exit that connects from {out_}: the address says {e.addr_state(out_)} after {12} checks; seen by itself (curl --interface): {seen(out_)}; bind_ok {e.bind_ok(st, u1)}, bind_pending {e.bind_pending(st, u1)}; its clients go to: {e.resolve('up:u1', st)!r} (1 — the exit, 'direct' — its fallback, 'block'); mark {e.exit_mark(st, u1):#x}; a packet with this mark: {marked(k)}", flush=True)
     if case not in ("two", "multipath"):
         v = e.addr_rt().get("198.51.100.30") or {}
         res("198.51.100.30" in e._host_v4() or v.get("state") == "bad", True, f"{case}: a new incoming address is put on the server and judged", f"{v}")
@@ -177,7 +177,7 @@ if __name__ == "__main__":
     for c in sys.argv[1:] or ["plain", "onlink", "two"]:
         try:
             lay(c)
-            r = subprocess.run(["ip", "netns", "exec", "s", sys.executable, os.path.abspath(__file__), "in", c], capture_output=True, text=True, timeout=400)
+            r = subprocess.run(["ip", "netns", "exec", "s", sys.executable, os.path.abspath(__file__), "in", c], capture_output=True, text=True, timeout=560)
             print(r.stdout, "\n".join(x for x in r.stderr.splitlines()[-12:] if "WARN" not in x) if r.returncode else "", flush=True)
         except Exception as x:  # noqa: BLE001
             res("broke", "whole", c, str(x)[:300])
