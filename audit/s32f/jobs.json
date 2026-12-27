@@ -346,5 +346,17 @@
   "mode": "host",
   "inst": "new",
   "dv": "basic,medswitch,medblink,medacct,medpanel,medswap"
+ },
+ {
+  "id": "c2a3",
+  "mode": "container",
+  "inst": "upd",
+  "dv": "basic,medpanel,medswap,medkill"
+ },
+ {
+  "id": "h2a3",
+  "mode": "host",
+  "inst": "upd",
+  "dv": "basic,medpanel,medswap,medkill"
  }
 ]

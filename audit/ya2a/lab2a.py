@@ -20,7 +20,7 @@ def tls(name):
 def way(b):
     return b.split(b" ")[0].decode() if b else "пусто"
 
-LAST = threading.local()
+LAST = threading.local(); ASK = []; DUMP = os.environ.get("DUMP", "/tmp/dump2a.txt")
 
 class Lab(Base):
     def runTest(self): pass
@@ -241,6 +241,12 @@ await c.close();})();""" % (SITE, json.dumps(gaps), NAME))
                 t = time.monotonic(); w = self.one(tls(n) if r.random() < .5 else b"GET / HTTP/1.1\r\nHost: " + n.encode() + b"\r\n\r\n", ip=ip, wait=4).split()[0]
                 b = list(phase); ok = {lab[want(c, l, n, ip)] for _, c, l in plog[next(i for i, x in enumerate(plog) if x is a[0]):max(i for i, x in enumerate(plog) if x is b[-1]) + 1]}       # SYN повторяется секунды: и промежуточные правки
                 if w in ("DIRECT", "PROXY", "TWO"):
+                    if w not in ok: ASK.append((round(time.time(), 3), n, ip, w, sorted(ok), "TWO просили:", list(self.two.asked)[-6:], "PROXY просили:", list(self.proxy.asked)[-6:]))
+                    if w not in ok and not os.path.exists(DUMP):
+                        with open(DUMP, "w") as fd:
+                            fd.write(f"{time.time():.3f} k={kk[0]} {n} {ip} {w} {sorted(ok)}\n== sni.json\n{open(sni.SNI_CONF).read()}\n== log\n{open(os.path.join(common.LOG_DIR, 'sniproxy.log')).read()[-900:]}\n== nft\n")
+                            fd.write(self.e.target.ns(["nft", "list", "table", "ip", "awgr"], check=False).stdout + "\n== conntrack\n" + (open("/proc/net/nf_conntrack").read() if os.path.exists("/proc/net/nf_conntrack") else "нет"))
+                            fd.write("\n== ip rule\n" + str(self.e._ip_rules(self.e.target)))
                     if w not in ok: seen.append(("ЧУЖОЙ ПУТЬ", n, ip, w, sorted(ok), f"k={kk[0]} фаз до/после {len(a)}/{len(b)} +{time.monotonic()-kk[1]:.2f} с от начала правки, шло {time.monotonic()-t:.2f} с", getattr(LAST, 'raw', None)))
                 elif len(a) == len(b) == 1 and a[0] is b[0] and ok != {"-"}: seen.append(("не открылось в покое", n, ip, w, sorted(ok)))
                 cnt[w] = cnt.get(w, 0) + 1; time.sleep(.02)
@@ -285,6 +291,7 @@ await c.close();})();""" % (SITE, json.dumps(gaps), NAME))
                 if a == b and not alive: wrong["закрыто зря"] += 1; det.append(("закрыто зря", n, ip, a, b, w, k, why)); zz.setdefault(k, (old, ofl, cur, fl))
                 s.close()
         stop[0] = True; time.sleep(4.5)
+        for x in ASK[:8]: print('    СПРОСИЛИ', x)
         print(f"  правок {N}, соединений под нагрузкой {sum(cnt.values())} {cnt}; открытых: закрыто {closed}, живо {kept}; ошибок {wrong}")
         import collections
         print("  нарушения:", dict(collections.Counter(x[0] for x in seen))); [print("   ", x) for x in seen[:8]]

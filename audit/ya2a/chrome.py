@@ -1,7 +1,7 @@
 import asyncio, json, os, sys, tempfile, time
 from playwright.async_api import async_playwright
 J = json.loads(sys.argv[1])
-ARGS = ["--no-sandbox", "--no-proxy-server", "--enable-quic", f"--ignore-certificate-errors-spki-list={J['spki']}"] + ([] if J.get("real") or J.get("firsts") or J.get("dwell") or J.get("pool") or J.get("order") else [f"--host-resolver-rules={J['map']}"]) + ([] if J.get("h3", True) else ["--disable-quic"]) + (["--origin-to-force-quic-on=a.test:443,b.test:443,c.test:443,www.a.test:443"] if J.get("force") else [])
+ARGS = ["--no-sandbox", "--no-proxy-server", "--enable-quic", f"--ignore-certificate-errors-spki-list={J['spki']}"] + ([] if J.get("real") or J.get("firsts") or J.get("dwell") or J.get("pool") or J.get("order") or J.get("conns") else [f"--host-resolver-rules={J['map']}"]) + ([] if J.get("h3", True) else ["--disable-quic"]) + (["--origin-to-force-quic-on=a.test:443,b.test:443,c.test:443,www.a.test:443"] if J.get("force") else [])
 WHO = "async u => { const t = performance.now(); const r = await fetch(u, {cache: 'no-store'}); const j = await r.json(); j.ms = Math.round(performance.now() - t); return j; }"
 async def main():
     out = {}
@@ -16,6 +16,15 @@ async def main():
                 except Exception as e: seen.append("ERR " + str(e).split("\n")[0][:80])
                 res[s] = seen; await c.close()
             out["real"] = res; await b.close(); print(json.dumps(out, ensure_ascii=False)); return
+        if "conns" in J:
+            b = await p.chromium.launch(channel="chrome", headless=True, args=ARGS); c = await b.new_context(); pg = await c.new_page(); s = await c.new_cdp_session(pg); await s.send("Network.enable"); meta, resp, pages = {}, [], []
+            from urllib.parse import urlsplit
+            s.on("Network.responseReceived", lambda e: meta.__setitem__(e["requestId"], (urlsplit(e["response"]["url"]).hostname, e["response"].get("remoteIPAddress"), e["response"].get("protocol"))) if e["response"]["url"].startswith("https") and not e["response"].get("fromDiskCache") else None)
+            s.on("Network.loadingFinished", lambda e: resp.append([*meta[e["requestId"]], int(e.get("encodedDataLength", 0))]) if e["requestId"] in meta else None)
+            for u in J["conns"]:
+                try: await pg.goto(f"https://{u}", timeout=25000, wait_until="domcontentloaded"); await asyncio.sleep(5); pages.append((await pg.title())[:20])
+                except Exception as e: pages.append(str(e)[:40])
+            print(json.dumps({"resp": resp, "pages": pages}, ensure_ascii=False)); await b.close(); return
         if "order" in J:
             b = await (p.firefox.launch(headless=True, env={k: v for k, v in os.environ.items() if k != "XDG_RUNTIME_DIR"}) if J["browser"] == "firefox" else p.chromium.launch(channel="chrome", headless=True, args=ARGS)); c = await b.new_context(); res = []
             pg = await c.new_page()

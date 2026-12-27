@@ -178,6 +178,29 @@ def pool3():
                 rules(dom="block", names=YT, fam=fam); flushq(); open(f"{T}/mark", "w").close(); os.chmod(f"{T}/mark", 0o666)
                 r = sh(PY, JS, json.dumps({"spki": SPKI, "map": "", "order": order, "browser": br, "h3": h3, "mark": f"{T}/mark", "title": True}), ns="cli", check=False, timeout=200)
                 say(f"  {tt}; {br}, HTTP/3 {'есть' if h3 else 'нет'}: {(r.stdout.strip().split(chr(10))[-1] or r.stderr[-300:])[:420]}")
+def pool4():
+    "Г7 по каждому ответу: в каком соединении (адрес) пришёл ответ сайта из правила и куда ядро вело это соединение"
+    import re
+    from app.sniproxy import match
+    for br, h3, order in (("chrome", True, ["www.youtube.com", "www.youtube.com/feed/trending", "www.youtube.com/@Google"]), ("chrome", True, ["www.google.com", "www.youtube.com", "www.youtube.com/@Google", "www.youtube.com/feed/trending"]),
+                          ("chrome", False, ["www.google.com", "www.youtube.com", "www.youtube.com/@Google"]), ("chrome", True, ["www.facebook.com", "www.instagram.com", "www.instagram.com/instagram/"])):
+        doms = YT if "youtube" in order[-1] else ["instagram.com", "cdninstagram.com"]
+        rules(names=doms); sh("conntrack", "-F", ns="amz", check=False)
+        r = sh(PY, JS, json.dumps({"spki": SPKI, "map": "", "conns": order, "browser": br, "h3": h3}), ns="cli", check=False, timeout=300)
+        ct = {}
+        for l in sh("cat", "/proc/net/nf_conntrack", ns="amz", check=False).stdout.split("\n"):
+            m = re.search(r"(tcp|udp) .*?src=(\S+) dst=(\S+) sport=\d+ dport=443 .*?mark=(\d+)", l)
+            if m: ct.setdefault((m[1], m[3]), set()).add((m[2], hex(int(m[4]))))
+        try: v = json.loads(r.stdout.strip().split("\n")[-1])
+        except (ValueError, IndexError): say("  ", r.stderr[-400:]); continue
+        way = lambda proto, ip: "+".join(sorted({"ВЫХОД" if int(mk, 16) & 0xFFFF == 0x2002 else "мимо" for src, mk in ct.get(("udp" if proto == "h3" else "tcp", ip), ()) if proto == "h3" or not src.startswith("10.8.")})) or "?"
+        rows = collections.Counter(); kb = collections.Counter(); own = {}
+        for h, ip, proto, n in v["resp"]:
+            k = (h, proto, ip, way(proto, ip)); rows[k] += 1; kb[k] += n
+        bad = {k: (rows[k], kb[k] // 1024) for k in rows if match(k[0], set(doms)) and "ВЫХОД" not in k[3]}
+        good = sum(rows[k] for k in rows if match(k[0], set(doms)) and k[3] == "ВЫХОД"); gkb = sum(kb[k] for k in rows if match(k[0], set(doms)) and k[3] == "ВЫХОД") // 1024
+        say(f"  {br}, HTTP/3 {'есть' if h3 else 'нет'}, {' → '.join(order)}: ответов сайтов из правила через выход {good} ({gkb} КБ), НЕ через выход {sum(x[0] for x in bad.values())} ({sum(x[1] for x in bad.values())} КБ); страницы {v.get('pages')}")
+        for k, x in sorted(bad.items(), key=lambda z: -z[1][0])[:10]: say("      ", *k, f"ответов {x[0]}, {x[1]} КБ; тем же адресом пришли:", sorted({q[0] for q in rows if q[2] == k[2]})[:6])
 def silent():
     "Г1/П19 вживую: открывает ли браузер соединения, которые молчат дольше 3 с, а потом называют сайт из правила"
     sites = ["www.google.com", "www.youtube.com", "www.facebook.com", "www.instagram.com", "www.bbc.com", "www.reddit.com", "www.amazon.com", "www.wikipedia.org", "www.microsoft.com", "discord.com", "www.nytimes.com", "www.booking.com", "vk.com", "www.ozon.ru", "habr.com"]
