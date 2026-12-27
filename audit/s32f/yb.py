@@ -537,6 +537,7 @@ def applike():
     sh("docker", "stop", "-t", "2", IN_AWG)
     sh("docker", "rename", IN_AWG, "ya-own-aside")
     sh("docker", "network", "disconnect", "-f", "awgr-link", "ya-own-aside", check=False)
+    sh("docker", "update", "--restart", "no", "ya-own-aside")        # иначе перезапуск Docker поднимет и его, и порт займёт он
 
     def run():
         sh("docker", "run", "-d", "--name", IN_AWG, "--restart", "always", "--privileged", "--sysctl", "net.ipv4.conf.all.rp_filter=2", "-p", f"{port}:{port}/udp", "-v", f"{mine}:/opt/amnezia/awg",
@@ -570,7 +571,7 @@ def applike():
             os.kill(p, signal.SIGKILL)
     acts = [("docker restart — past the panel", lambda: sh("docker", "restart", "-t", "1", IN_AWG), 6), ("docker stop, then docker start — past the panel", lambda: (sh("docker", "stop", "-t", "1", IN_AWG), time.sleep(12), sh("docker", "start", IN_AWG)), 3),
             ("removed and made again (what the app does when it reinstalls)", lambda: (sh("docker", "rm", "-f", IN_AWG), run()), 3), ("killed: the panel starts it itself", kill_in, 4),
-            ("restarted by the button", button, 4), ("Docker restarted", lambda: (sh("systemctl", "restart", "docker", timeout=180), docker_rules_back()), 1), ("the panel restarted", lambda: sh("docker", "restart", "awg-router", timeout=60), 1)]
+            ("restarted by the button", button, 4), ("Docker restarted", lambda: (sh("systemctl", "restart", "docker", timeout=180), docker_rules_back()), 3), ("the panel restarted", lambda: sh("docker", "restart", "awg-router", timeout=60), 3)]
     for what, act, n in acts:
         tot, spans, back = [], [], []
         for _ in range(n):
@@ -603,6 +604,7 @@ def applike():
     sh("docker", "stop", "-t", "15", "awg-router", timeout=60)
     sh("docker", "rm", "-f", IN_AWG)
     sh("docker", "rename", "ya-own-aside", IN_AWG)
+    sh("docker", "update", "--restart", "always", IN_AWG)
     sh("docker", "start", IN_AWG)
     sh("docker", "start", "awg-router")
     res(settle(T.iv, E1, 120) is not None, "the panel's own container is back in its place", f"{head()}; phones {len(phones)}")

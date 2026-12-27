@@ -304,5 +304,11 @@
   "mode": "host",
   "inst": "new",
   "dv": "basic,hookx"
+ },
+ {
+  "id": "y15c",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,applike"
  }
 ]
