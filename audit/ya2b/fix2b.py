@@ -55,6 +55,29 @@ F = [
     async def once(self, fn):
 '''),
  ("stale", P, "POOL_IDLE = 50.0 ", "STALE_AFTER, STALE_WAIT = 3.0, 1.0\nPOOL_IDLE = 50.0 "),
+ ("hand", P, "            async def open_conn():\n                loop = asyncio.get_running_loop()\n", "            async def dial():\n                loop = asyncio.get_running_loop()\n"),
+ ("hand", P, "            pool = self.pools[key] = Pool(open_conn)\n", """            async def open_conn():
+                # рукопожатие молчит (по дороге режут часть новых соединений) — рядом ещё одно, до трёх; берём первое готовое
+                tasks, n, err = {asyncio.ensure_future(dial())}, 1, None
+                try:
+                    while tasks:
+                        done, _ = await asyncio.wait(tasks, timeout=DIAL_NEXT if n < 3 else None, return_when=asyncio.FIRST_COMPLETED)
+                        for t in done:
+                            tasks.discard(t)
+                            if not t.exception():
+                                return t.result()
+                            err = t.exception()
+                        if not done:
+                            tasks.add(asyncio.ensure_future(dial()))
+                            n += 1
+                    raise err
+                finally:
+                    for t in tasks:
+                        t.add_done_callback(lambda t: t.cancelled() or t.exception() or t.result().close())
+                        t.cancel()
+            pool = self.pools[key] = Pool(open_conn)
+"""),
+ ("hand", P, "POOL_IDLE = 50.0 ", "DIAL_NEXT = 1.0\nPOOL_IDLE = 50.0 "),
  ("port", E, "            time.sleep(0.5)\n            if proc.poll() is not None:", "            end = time.monotonic() + 5\n            while proc.poll() is None and not os.path.exists(DNS_BEAT) and time.monotonic() < end:\n                time.sleep(0.05)\n            if proc.poll() is not None:"),
 ]
 if __name__ == "__main__":
