@@ -227,3 +227,20 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq nftables nodejs >/dev/null
           only=$(sed -n 's/.*just:\([a-z0-9,-]*\);.*/\1/p' <<<"${{ github.event.head_commit.message }}" | tr , ' ')
           sudo python3 audit/ya5/mut5.py "$PWD" /tmp/m.tsv ${{ matrix.k }}/8 --all $only
+
+  warp:    # VPN на самом сервере — «vpn:yes»
+    if: contains(github.event.head_commit.message, 'vpn:yes')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Stand
+        run: |
+          set -e
+          sudo apt-get update -qq && sudo apt-get install -y -qq nftables conntrack >/dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage"); docker cp "$id:/out/." "$RUNNER_TEMP/bin/"; docker rm "$id" >/dev/null
+          done
+          sudo python3 audit/ya5/warp.py "$RUNNER_TEMP/bin" go,kernel
