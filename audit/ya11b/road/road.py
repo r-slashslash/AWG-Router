@@ -288,6 +288,7 @@ P"""
 def look(title):
     """Что с именами и дорогой клиента: сам сервер, клиент, правила."""
     note(title + " — on the server", ssh(HERE, "ss -Hlunp | grep -w 53; ip route show table local | grep '10.8.1'; ip route get 10.8.1.0; ip rule; nft list ruleset 2>/dev/null | grep -n -E 'dport 53|10.8.1' | head -30; " + DIG))
+    note(title + " — tunnels and exits", ssh(HERE, "for x in awg wg; do $x show all latest-handshakes 2>/dev/null | awk '{print $1, $2 ~ /=/ ? substr($2,1,6) : \"-\", $3}'; $x show all endpoints 2>/dev/null | awk '{print $1, substr($2,1,6), $3}'; done; date +%s; ip -br a; ip route show table all | grep -v 'table local' | grep -E 'awg|10\\.8|51820|100[0-9]' | head -20; docker logs --tail 25 awg-router 2>&1 | cut -c1-220"))
     r = cl("bash", "-c", DIG); note(title + " — from the phone", r.stdout + r.stderr); r = cl("bash", "-c", "ip -4 addr show dev phone0; ip route get 10.8.1.0; ping -c2 -W2 10.8.1.0 | tail -3; ping -c2 -W2 1.1.1.1 | tail -3; cat /etc/resolv.conf"); note(title + " — the phone's network", r.stdout + r.stderr)
     for u in ("https://1.1.1.1/", "https://77.88.8.8/"): note(title + " — by address", (u, visit(SN[0], u, ("-k",))))
 SN = []
