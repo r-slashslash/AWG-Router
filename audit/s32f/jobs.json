@@ -1,0 +1,29 @@
+[
+ {
+  "id": "c24",
+  "mode": "container",
+  "inst": "upd",
+  "dv": "basic"
+ },
+ {
+  "id": "h24",
+  "mode": "host",
+  "inst": "upd",
+  "dv": "basic"
+ },
+ {
+  "id": "c22d20",
+  "mode": "container",
+  "inst": "upd",
+  "os": "ubuntu-22.04",
+  "docker": "20.10",
+  "dv": "basic"
+ },
+ {
+  "id": "one",
+  "mode": "container",
+  "inst": "upd",
+  "one": 1,
+  "dv": "basic"
+ }
+]
