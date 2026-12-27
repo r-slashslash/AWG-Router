@@ -94,5 +94,15 @@
   "g": "cloud",
   "os": "ubuntu-22.04",
   "docker": "20.10"
+ },
+ {
+  "id": "wi-c",
+  "mode": "container",
+  "g": "wide,nopool"
+ },
+ {
+  "id": "wi-h",
+  "mode": "host",
+  "g": "wide"
  }
 ]
