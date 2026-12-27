@@ -35,6 +35,41 @@ jobs:
           for l in values values-ru values-zh-rCN values-fa; do
             echo "== $l"; curl -fsSL -m 60 "https://raw.githubusercontent.com/aosp-mirror/platform_packages_apps_settings/master/res/$l/strings.xml" | grep -E 'name="(select_private_dns_configuration_title|private_dns_mode_[a-z]+)"' || echo none
           done
+  pages:
+    if: contains(github.event.head_commit.message, 'pages:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.13"
+      - name: README's commands that check a published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          t=$(mktemp -d); cp README*.md "$t/"; cd "$t"; gh release download v1.26.0 -R r-slashslash/AWG-Router -p 'awg-router.tar.gz*'
+          grep -ohE '`gh attestation verify [^`]*`' README.md README.ru.md README.zh.md README.fa.md | tr -d '`' | sort | uniq -c
+          grep -oE '`gh attestation verify [^`]*`' README.md | tr -d '`' | while read -r c; do
+            c=$(printf '%s' "$c" | sed 's/<version>/1.26.0/g'); rc=0; bash -c "$c" </dev/null >out 2>&1 || rc=$?; echo "$ $c → rc $rc $(tail -3 out | cut -c1-200)"
+          done
+          cp awg-router.tar.gz broken.tar.gz; echo x >>broken.tar.gz; rc=0; gh attestation verify broken.tar.gz -R r-slashslash/AWG-Router >out 2>&1 || rc=$?; echo "a changed archive → rc $rc $(tail -1 out | cut -c1-200)"
+      - name: Community pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/$GITHUB_REPOSITORY --jq '{has_discussions,has_issues,has_wiki,homepage,description,topics,license:.license.spdx_id}'
+          for u in security/policy security/advisories/new discussions discussions/new/choose issues/new/choose attestations releases/latest; do echo "$u $(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "https://github.com/$GITHUB_REPOSITORY/$u")"; done
+          gh api repos/$GITHUB_REPOSITORY/private-vulnerability-reporting || true
+      - name: The documents on github.com
+        run: |
+          pip install -q playwright; mkdir -p "$RUNNER_TEMP/pages"; python3 audit/ya11b/pages.py "$RUNNER_TEMP/pages"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        if: always()
+        with:
+          name: pages
+          path: ${{ runner.temp }}/pages
+          retention-days: 3
   images:
     if: contains(github.event.head_commit.message, 'road:') || contains(github.event.head_commit.message, 'ow:yes')
     runs-on: ubuntu-24.04
