@@ -1,0 +1,24 @@
+# TEMPORARY stand of the 1.27.0 audit, part 3: ready-made rules and other people's lists. The word in the commit message picks the job:
+# "real:control,v2fly;" or "real:all;". Goes away with the branch audit-tmp-ya-3.
+name: audit-ya-3
+on:
+  push:
+    branches: [audit-tmp-ya-3]
+permissions:
+  contents: read
+jobs:
+  real:
+    if: contains(github.event.head_commit.message, 'real:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - env:
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          w=$(printf '%s' "$MSG" | grep -o 'real:[a-z0-9,]*;' | head -1 | cut -d: -f2 | tr -d ';' | tr ',' ' ')
+          [ "$w" != all ] || w=""
+          python3 audit/ya3/real.py $w
