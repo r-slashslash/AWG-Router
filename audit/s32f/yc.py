@@ -352,6 +352,32 @@ def killn():
     res(not [r for r in rows if r[2] or r[3]], f"the panel killed ×{n} midway, newer clients hold", f"(after s, still on the server, Block past, exit past, said): {rows}")
 
 
+def after(ve, what):
+    """Возврат на 1.26.0 без «стука»: через сколько телефон с выходом снова ходит, откуда приходил до этого."""
+    t = time.time()
+    rc = update(os.environ["FROM_URL"], "bal-back")
+    t1 = time.time()
+    ok = settle(ve[:1], W_("E1", "E2"), 120)
+    for i in range(0 if ok is not None else 6):
+        now = time.time()
+        note(f"{what} +{round(now - t1)}s: Vera {tally(seen.of({ve[0].tag}, now - 5))[:160]}; Ivan {tally(seen.of({T.iv[0].tag}, now - 5))[:160]}; Petya {tally(seen.of({T.pe[0].tag}, now - 5))[:120]}; "
+             f"health {[(u['name'], (u.get('health') or {}).get('state')) for u in state()['upstreams']]}")
+        time.sleep(10)
+    v = bad(ve[:1], W_("E1", "E2"), t)
+    res(rc == 0 and ok is not None and not v, f"1.26.0, {what}: the phone of Vera by one of her exits, never past", f"rc {rc}, settled {ok}s, {span(v)}")
+
+
+def bal26b():
+    """То же без падения выхода перед возвратом."""
+    api("PUT", f"upstreams/{T.e2.uid}", {"fallback": "direct"})
+    time.sleep(3)
+    settle(T.ve, W_("E1", "E2"), 60)
+    after(T.ve, "nothing before")
+    rc = update(os.environ["TO_URL"], "balb-forward")
+    wait_on()
+    res(rc == 0 and settle(T.ve, W_("E1", "E2"), 180) is not None, "forward again", rc)
+
+
 def bal26():
     """1.26.0: у клиента своя балансировка и «Блокировать», у обоих выходов резерв «Напрямую»; выход упал (Я9.05). Контроль — 1.27.0."""
     api("PUT", f"upstreams/{T.e2.uid}", {"fallback": "direct"})
@@ -377,8 +403,7 @@ def bal26():
             d.kick(False)
         settle(ve, W_("E1", "E2"), 120)
     fall("1.27.0")
-    rc = update(os.environ["FROM_URL"], "bal-back")
-    res(rc == 0 and settle(ve[:1], W_("E1", "E2"), 120) is not None, "1.26.0: the phone of Vera by one of her exits", rc)
+    after(ve, "after the fall")
     ve = ve[:1]
     fall("1.26.0")
     rc = update(os.environ["TO_URL"], "bal-forward")
