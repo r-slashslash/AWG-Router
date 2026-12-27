@@ -143,8 +143,8 @@ jobs:
           sed -i 's/def test_no_panel_no_names/def off_no_panel_no_names/' /tmp/code/tests/test_v127_ch2.py      # краснеет на этой машине и на целом коде; выжившие — в песочнице
           sudo env PATH="$PATH" PREV=/tmp/prev setsid -w "$(which python3)" -I /tmp/mut1b.py /tmp/code 2 /tmp/mut.tsv --all --shard=${{ matrix.s }}/12 КОНТРОЛЬ gate-remember sh-arping close-closed blames-slots rn-foreign sh-guard6 guard-v6 rs-v6 sh-c2c pass-falling nat-watch-every hold-key-restore rs-arping quic-key pass-v6-last labels-key g-input </dev/null 2>&1
 
-  nbrk:     # часть 1б: поломки, которых не поймал ни один юнит-тест, — против сетевых тестов (слово «nbrk:yes»)
-    if: contains(github.event.head_commit.message, 'nbrk:yes')
+  nbrk:     # часть 1б: поломки, которых не поймал ни один юнит-тест, — против сетевых тестов (слово «netmut:yes»)
+    if: contains(github.event.head_commit.message, 'netmut:yes')
     strategy:
       fail-fast: false
       matrix:
