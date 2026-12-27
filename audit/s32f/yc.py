@@ -292,6 +292,8 @@ def lost():
     kicks()
     sh("docker", "stop", "-t", "5", "awg-router")
     shutil.copy2(f"{d}/state.json", f"{W}/state.keep")
+    shutil.copytree(f"{d}/texts", f"{W}/texts.keep", dirs_exist_ok=True)
+    was = sorted(os.listdir(f"{d}/texts"))
     os.unlink(f"{d}/state.json")
     note(f"next to it: {sorted(x for x in os.listdir(d) if x.startswith('state'))}")
     t0 = time.time()
@@ -303,7 +305,9 @@ def lost():
     st = state()
     res(not vb and not vi, "state.json lost, its previous version next to it: Block and the own exit hold", f"Block: {span(vb)}; own exit: {span(vi)}; exits in the panel {len(st['upstreams'])}, events {[x[1] for x in evs_of(t0)][:6]}")
     sh("docker", "stop", "-t", "5", "awg-router")
+    note(f"texts of the lists: were {len(was)}, now {len(os.listdir(f'{d}/texts')) if os.path.isdir(f'{d}/texts') else 0}; .bak now: exits {len(json.load(open(f'{d}/state.json.bak'))['upstreams']) if os.path.exists(f'{d}/state.json.bak') else None}")
     shutil.copy2(f"{W}/state.keep", f"{d}/state.json")
+    shutil.copytree(f"{W}/texts.keep", f"{d}/texts", dirs_exist_ok=True)
     os.unlink(f"{W}/state.keep")
     sh("docker", "start", "awg-router")
     api.op = None
@@ -339,7 +343,10 @@ def killn():
         there = [c["name"] for c in state()["clients"] if c["name"].startswith(("Zoe", "Yan"))]
         vz, vy = bad(T.zo, NONE, t0), bad(T.ya, E1, t0)
         rows.append((gap, len(there), len(vz), len(vy), "ev.restore_cut" in [x[1] for x in evs_of(t0)]))
-        api("POST", "restore", ALLB(b), quiet=True)
+        try:
+            api("POST", "restore", ALLB(b))
+        except RuntimeError as e:
+            note(f"the copy again: {mask(str(e))[:200]}")
         settle(T.iv, E1, 120)
         older()
     res(not [r for r in rows if r[2] or r[3]], f"the panel killed ×{n} midway, newer clients hold", f"(after s, still on the server, Block past, exit past, said): {rows}")
@@ -360,8 +367,10 @@ def bal26():
             d.kick()
         t = time.time()
         a.link(False)
-        time.sleep(45)
+        time.sleep(300)
         v = bad(ve, W_("E1", "E2"), t)
+        st = state()
+        note(f"{what}: health {[(u['name'], (u.get('health') or {}).get('state'), u.get('fallback')) for u in st['upstreams']]}; the last seconds {tally(seen.of({d.tag for d in ve}, time.time() - 5))[:200]}; policy {[c.get('policy') for c in st['clients'] if c['public_key'] == ve[0].key]}")
         res(not v, f"{what}: {'E1' if a.n == 1 else 'E2'} down, the other one is up — never past", span(v))
         a.link(True)
         for d in ve:
