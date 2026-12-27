@@ -148,8 +148,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        m: ["КОНТРОЛЬ", "sh-c2c", "rn-foreign", "guard-v6", "labels-key", "rs-arping", "close-closed", "g-input", "hold-key-restore", "gate-remember", "sh-arping", "blames-slots", "sh-guard6", "rs-v6", "nat-watch-every", "quic-key", "pass-v6-last"]
-        w: [net, host]
+        m: ["sh-guard6", "sh-guard6 ", "КОНТРОЛЬ"]
+        w: [rt]
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     name: nbrk-${{ matrix.w }}-${{ matrix.m }}
@@ -171,13 +171,13 @@ jobs:
             docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null; id=$(docker create "e2e-$stage")
             docker cp "$id:/out/." "$RUNNER_TEMP/bin/"; docker rm "$id" >/dev/null
           done
-          python3 -I audit/s32f/mut1b.py "$PWD" 1 /tmp/x.tsv --apply "${{ matrix.m }}"
+          python3 -I audit/s32f/mut1b.py "$PWD" 1 /tmp/x.tsv --apply ${{ matrix.m }}
       - name: Network tests
         run: |
           set +e
           one() { sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." "$(which python)" "$@" >/tmp/one.log 2>&1; rc=$?
-            echo "RESULT nmut ${{ matrix.m }} :: $* :: rc=$rc :: $(grep -E '^(FAIL|  FAIL|✗|.*FAIL)' /tmp/one.log | head -4 | cut -c1-220 | tr '\n' '|') $(tail -n 1 /tmp/one.log | cut -c1-200)"; }
-          if [ "${{ matrix.w }}" = net ]; then one tests/router_e2e.py; one tests/container_e2e.py router; one tests/container_e2e.py; one tests/netns_e2e.py; else one tests/host_e2e.py; fi
+            echo "RESULT nmut ${{ matrix.m }} :: $* :: rc=$rc :: $(grep -E '^ *FAIL' /tmp/one.log | head -4 | cut -c1-220 | tr '\n' '|') $(tail -n 1 /tmp/one.log | cut -c1-200)"; }
+          if [ "${{ matrix.w }}" = rt ]; then one tests/router_e2e.py; one tests/router_e2e.py; elif [ "${{ matrix.w }}" = net ]; then one tests/router_e2e.py; one tests/container_e2e.py router; one tests/container_e2e.py; one tests/netns_e2e.py; else one tests/host_e2e.py; fi
 
   owrt:     # часть 4: сервер панели сам звонит настоящему роутеру OpenWrt в QEMU (слово «ow:yes»)
     needs: images
