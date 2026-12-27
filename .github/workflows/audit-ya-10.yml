@@ -1,0 +1,59 @@
+# ВРЕМЕННЫЙ стенд проверки Я, часть 10 (audit/ya10): сертификат панели, чужой веб-сервер, бот на настоящей панели. Задания — словами в
+# сообщении коммита: «acme:<режим>=<сценарии>;…», «tg:<режимы>;», «mut:yes;». Удалить с веткой audit-tmp-ya-10.
+name: audit-ya-10
+on:
+  push:
+    branches: [audit-tmp-ya-10]
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      acme: ${{ steps.p.outputs.acme }}
+      tg: ${{ steps.p.outputs.tg }}
+    steps:
+      - id: p
+        env:
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          python3 - >>"$GITHUB_OUTPUT" <<'PY'
+          import json, os, re
+          m = os.environ["MSG"]
+          full = {"c": "container", "h": "host"}
+          acme = [{"mode": full[x], "what": w, "id": f"{x}-{i}"} for i, (x, w) in enumerate(re.findall(r"acme:([ch])=([a-z,]+);", m))]
+          tg = [{"mode": full[x]} for g in re.findall(r"tg:([ch,]+);", m) for x in g.split(",")]
+          print("acme=" + json.dumps(acme)); print("tg=" + json.dumps(tg))
+          PY
+  acme:
+    needs: plan
+    if: needs.plan.outputs.acme != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        j: ${{ fromJSON(needs.plan.outputs.acme) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    name: acme ${{ matrix.j.id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Install the panel (public, HTTPS)
+        run: sudo env MODE=${{ matrix.j.mode }} ACCESS=public bash audit/ya10/inst.sh
+      - name: Stand
+        run: sudo env MODE=${{ matrix.j.mode }} python3 -u audit/ya10/acme.py ${{ matrix.j.what }}
+  tg:
+    needs: plan
+    if: needs.plan.outputs.tg != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        j: ${{ fromJSON(needs.plan.outputs.tg) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    name: tg ${{ matrix.j.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Install the panel (SSH only)
+        run: sudo env MODE=${{ matrix.j.mode }} ACCESS=ssh bash audit/ya10/inst.sh
+      - name: Stand
+        run: sudo env MODE=${{ matrix.j.mode }} python3 -u audit/ya10/tg.py
