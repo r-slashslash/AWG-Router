@@ -91,3 +91,10 @@ if "dlc" in want:
             say(f"  {n}: official {len(w)}, panel {len(g)}; not taken {sorted(w - g)[:5]}, extra {sorted(g - w)[:5]} {err[:1]}")
         miss[n] = sum(k in ("regexp", "keyword") for k, _ in official[n])
     say(f"compared in {time.time() - t:.0f} s; different: {len(diff)}; with regexp or keyword: {sum(v > 0 for v in miss.values())}")
+if "codes" in want:
+    say("== country codes people type")
+    for cc in ("uk", "gb", "en", "eu", "zz", "ap", "su", "xk", "tr"):
+        try:
+            say(cc, len(lists.fetch_list({"kind": "country", "source": cc})), "networks")
+        except Exception as e:  # noqa: BLE001
+            say(cc, "error:", str(e)[:200])

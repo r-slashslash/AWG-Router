@@ -134,3 +134,24 @@ jobs:
         run: |
           sudo tail -n 30 /root/dv/site.err 2>/dev/null
           for c in awg-router awg-router-net amnezia-awg2 awg-router-wg awg-router-socks; do echo "== $c"; sudo docker inspect -f "{{.State.Status}} {{.RestartCount}}" $c || true; done
+
+  brk:      # breakages no nearby test caught, against every unit test file (the word "brk:yes")
+    if: contains(github.event.head_commit.message, 'brk:yes')
+    strategy:
+      fail-fast: false
+      matrix:
+        s: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    name: brk-${{ matrix.s }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq nftables >/dev/null
+          git fetch -q --depth 1 origin tag v1.26.0; mkdir -p /tmp/prev && git archive v1.26.0 | tar -x -C /tmp/prev; chmod -R a+rX /tmp/prev
+          mkdir -p /tmp/code && git archive HEAD | tar -x -C /tmp/code && rm -rf /tmp/code/audit /tmp/code/.github/workflows/audit-ya-3.yml; cp audit/ya3/mut3.py /tmp/mut3.py
+          export AWGR_PREV_SRC=/tmp/prev
+          python3 /tmp/mut3.py /tmp/code /tmp/mut.tsv ${{ matrix.s }}/12 --all wide-min-asn country-empty-ok asn-one-fails-ok cut-short status alt-size max-domains skipped-v6 atomic-tmp-left due-period due-domains-path event-failed busy-twice country-source-change list-in-use sample-limit text-max-domains cc-format via-200 via-https-only wide-min-ripe country-first-only asn-no-ripe url-empty-ok deadline alt-too-large alt-http-only refresh-any-error merge-nets atomic keyword-line due-no-file due-manual trigger-after loop-alive country-exists list-file-left edit-says-drop hours-min text-max-manual via-limit via-cert </dev/null 2>&1
