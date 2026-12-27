@@ -761,10 +761,8 @@ def thiefx():
     kicks(False)
 
 
-def ufwx():
+def ufw_step():
     """ufw включают на сервере, где его не было (порты разрешены): с правилами панели на месте; потом — после чужого iptables -F."""
-    if CONT:
-        return note("host mode only")
     s_ = api("GET", "server")
     ports = [x for x in (s_.get("port"), (s_.get("wg") or {}).get("port"), (s_.get("socks") or {}).get("port"), env("PANEL_PORT")) if x]
     stand = lambda: [accept(f"dch{d.n}") for d in T.devs.values()] + [accept("dsh"), accept("deh")]  # noqa: E731
@@ -773,6 +771,9 @@ def ufwx():
 
     def step(what, *cmds, lim=60):
         t0 = time.time()
+        sh("systemctl", "stop", "ya-ufw.timer", check=False)
+        sh("systemd-run", "--unit", "ya-ufw", "--on-active=240", "ufw", "--force", "disable", check=False)      # машина GitHub не должна потерять связь
+        note(f"{what} …")
         rc = [sh(*c, check=False, timeout=90).returncode for c in cmds]
         stand()
         a, b = settle(T.iv, E1, lim), settle(T.pe, D, 20)
@@ -781,20 +782,31 @@ def ufwx():
         if a is None or b is None:
             note(f"{what}: {views(T.iv + T.pe, time.time() - 5)}")
         return a is not None and b is not None
-    step("ufw enabled, nothing flushed before", ["ufw", "--force", "enable"])
-    step("ufw reload", ["ufw", "reload"])
-    step("ufw disabled, enabled", ["ufw", "disable"], ["ufw", "--force", "enable"])
-    step("ufw disabled", ["ufw", "disable"])
+    return step
+
+
+def ufwa():
+    """ufw включён на работающем сервере, ничего до этого не стирали."""
+    if CONT:
+        return note("host mode only")
+    step = ufw_step()
+    step("ufw enabled, nothing flushed before", ["ufw", "--force", "enable"], lim=40)
+    step("ufw reload", ["ufw", "reload"], lim=40)
+    step("ufw disabled", ["ufw", "disable"], lim=40)
+
+
+def ufwb():
+    """Чужой iptables -F, а ufw включают после."""
+    if CONT:
+        return note("host mode only")
+    step = ufw_step()
     step("iptables -F, no ufw", ["iptables", "-w", "-F"], lim=90)
-    if not step("… and ufw enabled a minute later", ["ufw", "--force", "enable"], lim=90):
-        time.sleep(60)
-        note(f"two minutes later: {views(T.iv + T.pe, time.time() - 5)}; head {head()}")
+    if not step("… and ufw enabled a minute later", ["ufw", "--force", "enable"], lim=70):
         t0 = time.time()
         sh("docker", "restart", "awg-router", check=False)
-        a, b = settle(T.iv, E1, 90), settle(T.pe, D, 20)
+        a, b = settle(T.iv, E1, 60), settle(T.pe, D, 20)
         note(f"the panel restarted: exit {a}, Direct {b}; {time.time() - t0:.0f}s")
     sh("ufw", "--force", "disable", check=False)
-
 
 
 # ------------------------------------------------------------------------------------------------ чужое под именами панели; чужие строки PostUp

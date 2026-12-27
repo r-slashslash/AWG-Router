@@ -310,5 +310,17 @@
   "mode": "container",
   "inst": "new",
   "dv": "basic,applike"
+ },
+ {
+  "id": "y16h",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,v6,ufwa"
+ },
+ {
+  "id": "y17h",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,ufwb"
  }
 ]
