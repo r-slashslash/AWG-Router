@@ -54,7 +54,7 @@ jobs:
           done
 
   image:
-    if: contains(github.event.head_commit.message, 'pan:')
+    if: contains(github.event.head_commit.message, 'pan:') || contains(github.event.head_commit.message, 'pa:')
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -63,6 +63,7 @@ jobs:
     outputs:
       panel: ${{ steps.b.outputs.panel }}
       jobs: ${{ steps.p.outputs.jobs }}
+      pa: ${{ steps.p.outputs.pa }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: Which jobs
@@ -76,8 +77,15 @@ jobs:
                   {"id": "c20", "mode": "container", "os": "ubuntu-22.04", "docker": "20.10"}, {"id": "h29", "mode": "host", "docker": "29."},
                   {"id": "c29", "mode": "container", "docker": "29."}, {"id": "c29n", "mode": "container", "docker": "29.", "nft": 1},
                   {"id": "c29x", "mode": "container", "docker": "29.", "nft": 1, "noufw": 1}]
-          want = re.search(r"pan:([a-z0-9,]+);", os.environ["MSG"]).group(1).split(",")
+          def said(w):
+              m = re.search(w + r":([a-z0-9,-]+);", os.environ["MSG"])
+              return m.group(1).split(",") if m else []
+          want = said(r"\bpan")
           print("jobs=" + json.dumps([j for j in jobs if "all" in want or j["id"] in want]))
+          pa = json.load(open("audit/ya5/jobs.json"))
+          want = said(r"\bpa")
+          assert not [x for x in want if x not in {j["id"] for j in pa}], want
+          print("pa=" + json.dumps([j for j in pa if j["id"] in want]))
           PY
           cat "$GITHUB_OUTPUT"
       - name: Build and push the image (amd64)
@@ -95,6 +103,7 @@ jobs:
 
   pan:
     needs: image
+    if: needs.image.outputs.jobs != '[]'
     strategy:
       fail-fast: false
       matrix:
@@ -164,3 +173,29 @@ jobs:
           for i in 1 2 3 4; do
             for v in old new; do echo "$v $(sudo python3 audit/s4/net.py "$RUNNER_TEMP/$v" go speed 2>&1 | grep speed)"; done
           done
+
+  pa:      # сценарии части 5: «pa:<id>,<id>;» — audit/ya5/jobs.json
+    needs: image
+    if: needs.image.outputs.pa != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        j: ${{ fromJSON(needs.image.outputs.pa) }}
+    runs-on: ${{ matrix.j.os || 'ubuntu-24.04' }}
+    timeout-minutes: 90
+    name: pa ${{ matrix.j.id }}
+    env:
+      ST: sudo env MODE=${{ matrix.j.mode }} PANEL_REF=${{ needs.image.outputs.panel }} bash audit/s4/st.sh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Machine
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq nftables conntrack ufw >/dev/null
+          sudo ufw allow 22/tcp >/dev/null; sudo ufw --force enable
+          docker version --format 'docker {{.Server.Version}}'; uname -r
+      - name: Install
+        run: |
+          $ST install ${{ matrix.j.inst || 'new' }}
+          $ST logson
+      - name: Stand
+        run: sudo env MODE=${{ matrix.j.mode }} N=${{ matrix.j.n || 40 }} SEED=${{ matrix.j.seed || 5 }} python3 audit/ya5/pa.py ${{ matrix.j.g }}

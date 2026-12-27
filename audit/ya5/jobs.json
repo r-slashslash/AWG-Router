@@ -1,0 +1,64 @@
+[
+ {
+  "id": "cl-c",
+  "mode": "container",
+  "g": "cloud,cloud2"
+ },
+ {
+  "id": "fw-c",
+  "mode": "container",
+  "g": "fwd"
+ },
+ {
+  "id": "ou-c",
+  "mode": "container",
+  "g": "out"
+ },
+ {
+  "id": "le-c",
+  "mode": "container",
+  "g": "leave"
+ },
+ {
+  "id": "ba-c",
+  "mode": "container",
+  "g": "back26",
+  "inst": "upd"
+ },
+ {
+  "id": "li-c",
+  "mode": "container",
+  "g": "live"
+ },
+ {
+  "id": "cl-h",
+  "mode": "host",
+  "g": "cloud,cloud2"
+ },
+ {
+  "id": "fw-h",
+  "mode": "host",
+  "g": "fwd"
+ },
+ {
+  "id": "ou-h",
+  "mode": "host",
+  "g": "out"
+ },
+ {
+  "id": "le-h",
+  "mode": "host",
+  "g": "leave"
+ },
+ {
+  "id": "ba-h",
+  "mode": "host",
+  "g": "back26",
+  "inst": "upd"
+ },
+ {
+  "id": "li-h",
+  "mode": "host",
+  "g": "live"
+ }
+]
