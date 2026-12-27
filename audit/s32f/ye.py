@@ -576,7 +576,7 @@ def vkern():
     change("the client goes to the AmneziaWG exit", iv, lambda: eout(T.ivan, T.e2.uid), E1, E2W, secs=60)
     t0 = time.time()
     x = Ex(9, True)
-    uid = api("POST", "upstreams", {"name": "bad-i1", "config": x.conf().replace("H4 = 44\n", "H4 = 44\nI1 = <b 0X0102>\n"), "fallback": "block"})["id"]
+    uid = api("POST", "upstreams", {"name": "bad-i1", "config": x.conf().replace("H4 = 44\n", "H4 = 44\nI1 = <r 16><d>\n"), "fallback": "block"})["id"]
     time.sleep(45)
     note(f"an exit whose I1 the module refuses: {euh(uid)}; engines {eeng()}; holes of the clients of the other AmneziaWG exit {ehole(iv, t0, src='E2')}; {span(bad(iv, E2W, t0))}; events {evc(t0)}")
     api("DELETE", f"upstreams/{uid}", {})
@@ -609,7 +609,7 @@ def vkern():
             k = (euh(T.e2.uid), eeng().get("server"), eeng().get("exits"), (eeng().get("module") or "-"))
             if not rows or rows[-1][1] != k:
                 rows.append((round(time.time() - t0), k))
-            if any(e[3] == "E2" for e in seen.of({d.tag for d in rt}, time.time() - 4)):
+            if time.time() - t0 > 30 and any(e[3] == "E2" for e in seen.of({d.tag for d in rt}, time.time() - 4)):
                 ok = round(time.time() - t0)
         res(ok is not None and ok < 60, "the AmneziaWG server doesn't come up: a WireGuard client still gets to its AmneziaWG exit", f"in {ok}s; states {rows}; roads {eroads(rt, t0)}; events {evc(t0)}")
     finally:

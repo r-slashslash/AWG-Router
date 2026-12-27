@@ -90,6 +90,10 @@ jobs:
           sudo ip link add ya0 type dummy; ! sudo ip link add link ya0 name ya1 type macvlan; sudo ip link del ya0
       - name: Machine
         run: docker version --format 'docker {{.Server.Version}}'; uname -r; nproc; python3 -V
+      - name: Kernel module
+        if: matrix.j.mod == 1
+        run: |
+          sudo env AWGR_YES=y bash install.sh --install-kernel 2>&1 | tail -4; sudo modprobe amneziawg; modinfo amneziawg | grep -E '^(version|srcversion)'
       - name: Install
         run: |
           $ST install ${{ matrix.j.inst }}
