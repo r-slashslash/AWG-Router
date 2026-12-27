@@ -126,9 +126,13 @@ jobs:
       - name: The system before
         run: set +e; eval "$LOOK"; cd ya-snap && snap before; true
       - name: Long work of the same connections
-        run: cd ya-src && PYTHONDONTWRITEBYTECODE=1 timeout 1800 python3 -I audit/ya2b/ru2b.py . audit/ya2b/names.txt 2>&1 | cut -c1-1500
+        env:
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          cd ya-src; export PYTHONDONTWRITEBYTECODE=1
+          case "$MSG" in *burst*) timeout 2400 python3 -I audit/ya2b/burst.py . raw page raw page 2>&1 | cut -c1-1500;; *) timeout 1800 python3 -I audit/ya2b/ru2b.py . audit/ya2b/names.txt 2>&1 | cut -c1-1500;; esac
       - name: Servers of the README and h3 in the panel image
-        if: always()
+        if: always() && !contains(github.event.head_commit.message, 'burst')
         run: timeout 900 sudo docker run --rm --network host -v "$PWD/ya-src:/src:ro" --entrypoint python3 "$IMG" -B /src/audit/ya2b/net2b.py /src readme 2>&1 | grep RESULT | cut -c1-900
       - name: The system after
         if: always()
@@ -142,4 +146,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-      - run: timeout 1800 python3 -I audit/ya2b/ru2b.py . audit/ya2b/names.txt 2>&1 | cut -c1-1500
+      - env:
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          case "$MSG" in *burst*) timeout 2400 python3 -I audit/ya2b/burst.py . raw page 2>&1 | cut -c1-1500;; *) timeout 1800 python3 -I audit/ya2b/ru2b.py . audit/ya2b/names.txt 2>&1 | cut -c1-1500;; esac
