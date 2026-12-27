@@ -122,7 +122,7 @@ from playwright.async_api import async_playwright
 J = json.loads(sys.argv[1])
 async def main():
     async with async_playwright() as p:
-        c = await p.chromium.launch_persistent_context(tempfile.mkdtemp(), channel="chrome", headless=True, args=["--no-sandbox", "--no-proxy-server"]); await asyncio.sleep(3); out = []
+        c = await p.chromium.launch_persistent_context(tempfile.mkdtemp(), channel="chrome", headless=True, args=["--no-sandbox", "--no-proxy-server", *J.get("args", [])]); await asyncio.sleep(3); out = []
         async def look(tag):
             for h in J["hosts"]:
                 pg = await c.new_page()
@@ -133,7 +133,11 @@ async def main():
         await look("сразу")
         if J.get("then"):
             os.system(J["then"]); await asyncio.sleep(2); await look("правило добавлено, то же соединение")
-            await asyncio.sleep(J["wait"]); await look(f"через {J['wait']} с")
+            t0 = time.time()
+            for w in J["wait"] if isinstance(J["wait"], list) else [J["wait"]]:
+                await asyncio.sleep(max(0, t0 + w - time.time()))
+                if J.get("cut"): os.system(J["cut"]); await asyncio.sleep(1)
+                await look(f"через {w} с" + (", соединения оборваны" if J.get("cut") else ""))
         print(json.dumps(out, ensure_ascii=False)); await c.close()
 asyncio.run(main())
 """
@@ -163,6 +167,51 @@ def firefox():
         pref = {k: v for k, v in re.findall(r'user_pref\("((?:doh-rollout|network\.trr)[^"]*)", ([^)]*)\)', open(prof + "/prefs.js").read() if os.path.exists(prof + "/prefs.js") else "")}
         print(f"RESULT firefox, {what}: сигнал спрошен {st.get('canary') if canary else heard(log, 'application-dns')}; настройки {pref}; спрошено имён {sum(heard(log).values())}, служебные {dict(heard(log, 'trr|doh|dns.*mozilla|cloudflare-dns|application'))}; соединения с 104.16/172.64 {sum(v for k, v in conns.items() if k.startswith(('104.16.', '172.64.', '162.159.')))}")
         p.kill(); f.kill(); time.sleep(1)
+def echcut():
+    """Правило по сайту добавлено, когда браузер запись HTTPS уже взял; соединения оборваны (как это делает панель) — когда сайт пойдёт по правилу"""
+    lab(); log, f = fwd(); os.makedirs("/etc/netns/cr", exist_ok=True); open("/etc/netns/cr/resolv.conf", "w").write("nameserver 10.8.1.1\n")
+    lst = TMP + "/l"; open(lst, "w").write("crypto.cloudflare.com\ndefo.ie\n"); dom = {"lists": {"l": lst}, "policies": {"p_global": [[["l"], {"mark": 0, "tcp": False}]]}, "clients": {}}
+    base = dict(listen="10.8.1.1", port=53, upstreams=["10.8.9.9"], encrypt="plain"); path = cfg(**base); p = subprocess.Popen(["ip", "netns", "exec", "cr", sys.executable, CODE + "/app/dnsproxy.py", path]); time.sleep(1.5)
+    new = TMP + "/new.json"; cfg(new, **base, dom=dom)
+    for n in ("crypto.cloudflare.com", "defo.ie"):
+        r = sh("dig", "+short", "@8.8.8.8", n, "HTTPS"); r2 = sh("dig", "+noall", "+answer", "@8.8.8.8", n, "HTTPS"); print("RESULT   запись HTTPS", n, "срок, с:", re.findall(r"\s(\d+)\s+IN\s+HTTPS", r2.stdout), "ech есть:", "ech=" in r.stdout)
+    try:
+        r = sh("ip", "netns", "exec", "cr", sys.executable, "-c", CH, json.dumps({"hosts": ["crypto.cloudflare.com"], "args": ["--disable-quic"], "then": f"cp {new} {path}; kill -HUP {p.pid}", "cut": "ss -K state established '( dport = :443 )' >/dev/null 2>&1", "wait": [5, 30, 60, 120, 200, 290, 320, 400]})); print("RESULT echcut:", r.stdout.strip() or r.stderr[-400:])
+    finally: p.kill(); f.kill()
+def popular():
+    """У скольких сайтов есть ключи ECH: 400 популярных имён из списков v2fly"""
+    ns = names(3000); n = ech_ = 0; ex = []
+    async def go():
+        nonlocal n, ech_
+        p = D.Proxy(cfg(upstreams=["8.8.8.8", "1.1.1.1"], encrypt="doh")); sem = asyncio.Semaphore(12)
+        async def one(x):
+            nonlocal n, ech_
+            async with sem: r = await p.resolve(q(x, 65), D.parse_query(q(x, 65)), "10.8.1.2")
+            if r[3] & 15 == 0: n += 1; i = b"\x00\x05" in r[12 + len(q(x)) - 12:] and struct.unpack("!H", r[6:8])[0] and b"cloudflare-ech.com" in r; ech_ += bool(i); ex.append(x) if i and len(ex) < 12 else None
+        await asyncio.gather(*(one(x) for x in ns[:1500]))
+    asyncio.run(go()); print(f"RESULT popular: имён с ответом {n}, с ключами ECH {ech_} ({100 * ech_ / max(n, 1):.0f} %), например {ex}")
+async def readme():
+    """Ф2.6, Ф2.7: каждый сервер из README цифрами и записи h3:// — тем же кодом, в образе панели (OpenSSL с QUIC)"""
+    print("RESULT OpenSSL с QUIC:", D.dohttp.h3_supported())
+    ns = names(200) if os.path.isdir(TMP + "/dlc") else [f"{x}" for x in "google.com wikipedia.org github.com debian.org ya.ru vk.com habr.com baidu.com qq.com bbc.co.uk mozilla.org python.org kernel.org ubuntu.com gnu.org reddit.com nginx.org docker.com pypi.org openstreetmap.org".split()]
+    DIG = "1.1.1.1 1.0.0.1 8.8.8.8 8.8.4.4 9.9.9.9 149.112.112.112 77.88.8.8 77.88.8.1 94.140.14.14 208.67.222.222 1.12.12.12 223.5.5.5 223.6.6.6 185.222.222.222 178.22.122.100 185.51.200.2".split()
+    H3 = ["h3://1.1.1.1/dns-query", "h3://8.8.8.8/dns-query", "h3://dns.google/dns-query#8.8.8.8", "h3://cloudflare-dns.com/dns-query#1.1.1.1", "h3://dns.alidns.com/dns-query#223.5.5.5", "h3://dns.adguard-dns.com/dns-query#94.140.14.14", "h3://dns.quad9.net/dns-query#9.9.9.9", "h3://common.dot.dns.yandex.net/dns-query#77.88.8.8"]
+    async def go(p, n):
+        t = time.monotonic(); r = await p.resolve(q(n), D.parse_query(q(n)), "10.8.1.2"); return r[3] & 15, time.monotonic() - t
+    for s in DIG:
+        row = []
+        for enc in ("doh", "dot", "plain"):
+            p = D.Proxy(cfg(upstreams=[s], encrypt=enc)); v = [await go(p, n) for n in ns[:8]] + await asyncio.gather(*(go(p, n) for n in ns[8:20])); ok = sum(x[0] in (0, 3) for x in v); w = sorted(x[1] for x in v)
+            row.append(f"{enc} {ok}/20 {w[10] * 1000:.0f} мс" + ("" if ok == 20 else f" ({p.last_error})"))
+        print(f"RESULT readme {s}: " + " | ".join(row))
+    lst = TMP + "/all"; open(lst, "w").write("\n".join({n.rsplit(".", 1)[-1] for n in ns}) + "\n")
+    for e in H3:
+        p = D.Proxy(cfg(upstreams=["192.0.2.1"], encrypt="plain", dom={"lists": {"l": lst}, "policies": {"p_global": [[["l"], {"mark": 0, "tcp": False}, [e]]]}, "clients": {}})); v = [await go(p, n) for n in ns[:8]] + await asyncio.gather(*(go(p, n) for n in ns[8:20])); w = sorted(x[1] for x in v); ok = sum(x[0] in (0, 3) for x in v)
+        print(f"RESULT readme {e}: {ok}/20 {w[10] * 1000:.0f} мс" + ("" if ok == 20 else f" ({p.last_error})"))
+    for e in ("h3://192.0.2.7/dns-query", "tls://192.0.2.7", "https://192.0.2.7/dns-query"):      # мёртвая первая, живая вторая
+        p = D.Proxy(cfg(upstreams=["192.0.2.1"], encrypt="plain", dom={"lists": {"l": lst}, "policies": {"p_global": [[["l"], {"mark": 0, "tcp": False}, [e, "https://dns.google/dns-query#8.8.8.8"]]]}, "clients": {}})); v = []
+        for n in ns[:12]: v.append(await go(p, n)); await asyncio.sleep(.5)
+        print(f"RESULT readme первая запись {e.split('/')[0]} молчит, вторая отвечает: ждали, с {[round(x[1], 1) for x in v]}, коды {sorted({x[0] for x in v})}")
 for w in sys.argv[2:]:
     f = globals()[w]; print("=====", w, "—", f.__doc__)
     try: r = f(); asyncio.run(r) if asyncio.iscoroutine(r) else None

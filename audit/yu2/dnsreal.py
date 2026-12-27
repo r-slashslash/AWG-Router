@@ -124,7 +124,7 @@ def control(full):
 
 
 async def main():
-    ips = dnsaddr.lookup(dnsaddr.names(ONE), timeout=10)
+    ips = {n: v[0] if isinstance(v, list) else v for n, v in dnsaddr.lookup(dnsaddr.names(ONE), timeout=10).items()}
     import socket
     many = {}
     for n in dnsaddr.names(ONE):
