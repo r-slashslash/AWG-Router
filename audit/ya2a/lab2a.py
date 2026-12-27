@@ -495,6 +495,27 @@ await c.close();})();""" % (SITE, json.dumps(gaps), NAME))
                 got = [self.one(OTHER, SITE, 80, wait=3).split()[0] for _ in range(4)]; time.sleep(11 if rng else 0)
                 late = self.one(OTHER, SITE, 80, wait=3).split()[0]
                 print(f"  {title}; «По умолчанию» {a} → {b}{', сайт рвёт сбросом' if r else ''}: было {before}, стало {got} (надо {lab[b]}), через 11 с {late}", flush=True)
+    def rejrate(self):
+        "«Блокировать»: отказ приходит сразу или соединение висит (предел ICMP у ядра)"
+        for title, dom in (("правил по сайтам нет", False), ("есть правило по сайту (посредник)", True)):
+            st = self.st(default="block", rule={"enabled": dom}); self.ready(st); out = {}
+            for port in (443, 5228):
+                v = []
+                for k in range(20):
+                    t = time.monotonic()
+                    try: s = self.dial(SITE, port, timeout=6); r = self.go(s, OTHER, 6).split()[0]; s.close()
+                    except OSError as e: r = type(e).__name__
+                    v.append((round(time.monotonic() - t, 2), r))
+                out[port] = v
+            for p, v in out.items(): print(f"  {title}, порт {p}: сразу (до 0,2 с) {sum(x[0] < .2 for x in v)} из 20, худшее {max(v)}; виды {sorted({x[1] for x in v})}")
+            t = time.monotonic(); res = []
+            def one():
+                a = time.monotonic()
+                try: self.dial(SITE, 5228, timeout=8).close(); res.append(("открылось", 0))
+                except OSError as e: res.append((type(e).__name__, round(time.monotonic() - a, 1)))
+            ths = [threading.Thread(target=one) for _ in range(12)]; [x.start() for x in ths]; [x.join() for x in ths]
+            print("    двенадцать разом (как браузер), порт 5228:", sorted(res, key=lambda x: x[1]))
+        print("  пределы ядра:", {k: open("/proc/sys/net/ipv4/" + k).read().strip() for k in ("icmp_ratelimit", "icmp_ratemask", "icmp_msgs_per_sec")})
 
 if __name__ == "__main__":
     for name in sys.argv[2:]:
