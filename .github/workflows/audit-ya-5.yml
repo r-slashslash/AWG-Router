@@ -243,7 +243,7 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq nftables nodejs >/dev/null
           only=$(sed -n 's/.*just:\([a-z0-9,-]*\);.*/\1/p' <<<"${{ github.event.head_commit.message }}" | tr , ' ')
-          sudo python3 audit/ya5/mut5.py "$PWD" /tmp/m.tsv ${{ matrix.k }}/8 --all $only
+          sudo python3 audit/ya5/mut5.py "$PWD" /tmp/m.tsv ${{ matrix.k }}/8 --all ${only:+--rest} $only
 
   warp:    # VPN на самом сервере — «vpn:yes»
     if: contains(github.event.head_commit.message, 'vpn:yes')

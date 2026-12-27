@@ -198,7 +198,7 @@ def main():
     bad = [m[0] for m in M if open(f"{code}/{m[1]}", encoding="utf-8").read().count(m[2]) != 1]
     if bad: print("НЕ ОДНО МЕСТО:", bad, flush=True)
     if part == "0/0": print(len(M), "поломок"); return
-    todo = [("КОНТРОЛЬ", A, None, None)] * (k == 0 and not only) + [m for i, m in enumerate(M) if i % n == k and m[0] not in bad and (not only or m[0] in only)]
+    todo = [("КОНТРОЛЬ", A, None, None)] * (k == 0 and not only) + [m for i, m in enumerate([m for m in M if not only or m[0] in only]) if i % n == k and m[0] not in bad]
     for name, f, a, b in todo:
         d = tempfile.mkdtemp(); shutil.copytree(code, d + "/c", ignore=shutil.ignore_patterns(".git", "__pycache__", "audit")); c = d + "/c"
         t2 = f"{c}/tests/test_v127_ch2.py"; s = open(t2, encoding="utf-8").read()      # краснеет от root на машине GitHub и на целом коде
