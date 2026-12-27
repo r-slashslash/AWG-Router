@@ -81,6 +81,9 @@ socketserver.TCPServer.allow_reuse_address = True
 for a in (("127.0.0.1", 53053), ("127.0.0.1", 53)):
     threading.Thread(target=socketserver.ThreadingUDPServer(a, U).serve_forever, daemon=True).start()
     threading.Thread(target=socketserver.ThreadingTCPServer(a, Tc).serve_forever, daemon=True).start()
-srv = http.server.ThreadingHTTPServer(("127.0.0.2", 443), CF)
+try: srv = http.server.ThreadingHTTPServer(("127.0.0.2", 443), CF)
+except OSError as e:
+    import subprocess
+    print("443 занят:", e, subprocess.run(["ss", "-Hltnp", "sport = :443"], capture_output=True, text=True).stdout, flush=True); threading.Event().wait()
 cx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); cx.load_cert_chain(f"{W}/cf.pem", f"{W}/cf.key"); srv.socket = cx.wrap_socket(srv.socket, server_side=True)
 srv.serve_forever()
