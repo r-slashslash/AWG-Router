@@ -14,7 +14,7 @@ def oks():
 
 def wide():
     prov()
-    al = [A3, A4, A5, *WIDE]
+    al = [A4, A5, *WIDE, A3]
     last = al[-1]
     t0 = time.time()
     api("PUT", "server", {"out_hosts": al, "confirm": True})
