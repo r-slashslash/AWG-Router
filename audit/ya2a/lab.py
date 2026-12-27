@@ -14,7 +14,8 @@ procs = {}
 def net():
     for n in ("cli", "amz", "inet", "ex"): sh("ip", "netns", "add", n); sh("ip", "link", "set", "lo", "up", ns=n)
     for a, na, b, nb, ia, ib in (("c0", "cli", "awg0", "amz", "10.8.1.2/24", "10.8.1.1/24"), ("eth0", "amz", "i0", "inet", "172.20.0.1/24", "172.20.0.2/24"), ("awgr2", "amz", "x0", "ex", "10.66.0.2/24", "10.66.0.1/24")):
-        sh("ip", "link", "add", a, "netns", na, "type", "veth", "peer", "name", b, "netns", nb)
+        sh("ip", "link", "add", "t_a", "type", "veth", "peer", "name", "t_b")               # старый ip (22.04) не умеет завести сразу в двух сетях
+        sh("ip", "link", "set", "t_a", "netns", na, "name", a); sh("ip", "link", "set", "t_b", "netns", nb, "name", b)
         for d, n, i in ((a, na, ia), (b, nb, ib)):
             sh("ip", "addr", "add", i, "dev", d, ns=n); sh("ip", "link", "set", d, "up", ns=n)
             for k in ("tx", "gso", "tso", "gro"): sh("ethtool", "-K", d, k, "off", ns=n, check=False)
@@ -26,7 +27,7 @@ def net():
     sh("nft", "-f", "-", ns="amz", input="table ip srv {\nchain p {\ntype nat hook postrouting priority 100;\noifname \"eth0\" ip saddr 10.8.1.0/24 masquerade\n}\n}\n")
     # настоящий интернет — у обоих концов: через машину GitHub
     for n, d, k in (("inet", "h1", 1), ("ex", "h2", 2)):
-        sh("ip", "link", "add", d, "type", "veth", "peer", "name", "up0", "netns", n); sh("ip", "addr", "add", f"10.77.{k}.1/24", "dev", d); sh("ip", "link", "set", d, "up")
+        sh("ip", "link", "add", d, "type", "veth", "peer", "name", "t_b"); sh("ip", "link", "set", "t_b", "netns", n, "name", "up0"); sh("ip", "addr", "add", f"10.77.{k}.1/24", "dev", d); sh("ip", "link", "set", d, "up")
         sh("ip", "addr", "add", f"10.77.{k}.2/24", "dev", "up0", ns=n); sh("ip", "link", "set", "up0", "up", ns=n); sh("ip", "route", "add", "default", "via", f"10.77.{k}.1", ns=n)
         sh("nft", "-f", "-", ns=n, input="table ip m {\nchain p {\ntype nat hook postrouting priority 100;\noifname \"up0\" masquerade\n}\n}\n")
         sh("iptables", "-I", "FORWARD", "-i", d, "-j", "ACCEPT"); sh("iptables", "-I", "FORWARD", "-o", d, "-j", "ACCEPT"); sh("iptables", "-t", "nat", "-A", "POSTROUTING", "-s", f"10.77.{k}.0/24", "-j", "MASQUERADE")
@@ -82,40 +83,47 @@ def who():
         if title.startswith("КОНТРОЛЬ"):
             t = sh("nft", "list", "table", "ip", config.NFT_TABLE, ns="amz").stdout
             sh("nft", "flush", "chain", "ip", config.NFT_TABLE, "c_quic", ns="amz"); sh("nft", "insert", "rule", "ip", config.NFT_TABLE, "p_global", "udp", "dport", "443", "accept", ns="amz")
-        r = chrome({"visits": [["a.test", 4], ["b.test", 4]]})
+        r = chrome({"visits": [["a.test", 3], ["b.test", 3]], "force": title != "a.test → выход без HTTP/3"})
         say(f"  {title}: a.test {tally(r.get('a.test', []))}; b.test {tally(r.get('b.test', []))}", r.get("err", ""), stats() if kw.get("sniff", True) else "")
 def merge():
     "Г7: одна страница, два имени на одном сертификате и адресе: a.test из правила открыта со страницы b.test"
     for v3 in (True, False):
-        rules(quic=v3); flushq(); r = chrome({"cross": True, "h3": v3}, bip=S1); say(f"  HTTP/3 {'есть' if v3 else 'нет'}: ", json.dumps(r, ensure_ascii=False)[:900])
+        rules(quic=v3); flushq(); r = chrome({"cross": True, "h3": v3, "force": v3}, bip=S1); say(f"  HTTP/3 {'есть' if v3 else 'нет'}: ", json.dumps(r, ensure_ascii=False)[:900])
+REAL = ("cloudflare-quic.com", "www.google.com")
+def probe(n, title):
+    r = chrome({"firsts": REAL, "n": n}, timeout=1500); flushq()
+    for h, v in (r.get("firsts") or {}).items():
+        c = collections.Counter(x[0] for x in v); ms = sorted(x[1] for x in v if x[0] != "ERR"); say(f"  {title}, {h}: {dict(c)}; медиана {ms[len(ms)//2] if ms else '-'} мс, 90 % — до {ms[int(len(ms)*.9)] if ms else '-'} мс")
+    if "err" in r: say("   ", r["err"][-600:])
 def loss():
-    "Потери у клиента: сколько посещений осталось на HTTP/3 при QUIC_HOLD 0,1 и 1 с"
-    n = int(os.environ.get("N", 40))
-    for hold in (0.1, 1.0):
-        rules(hold=hold)
-        for p in (0, 2, 5, 10):
-            sh("tc", "qdisc", "replace", "dev", "c0", "root", "netem", "delay", "40ms", *(["loss", f"{p}%"] if p else []), ns="cli"); flushq()
-            r = chrome({"fresh": n, "host": "a.test"}, timeout=900); v = r.get("fresh", [])
-            ms = sorted(x["ms"] for x in v if "ms" in x)
-            say(f"  ждать {hold} с, потери {p} %: {tally(v)}; медиана {ms[len(ms)//2] if ms else '-'} мс, худшие {ms[-3:]}", r.get("err", ""), {k: x for k, x in stats().items() if k.startswith("quic")})
+    "Первый заход на настоящий сайт с потерями у клиента: остался ли на HTTP/3 — без правила, с правилом, и если ждать ClientHello не 0,1 с, а 1 с"
+    n = int(os.environ.get("N", 25))
+    for title, kw in (("без правила", {"sniff": False}), ("правило, ждать 0,1 с", {"hold": 0.1}), ("правило, ждать 1 с", {"hold": 1.0})):
+        rules(names=[".".join(x.split(".")[-2:]) for x in REAL], **kw)
+        for p in (0, 3, 8):
+            sh("tc", "qdisc", "replace", "dev", "c0", "root", "netem", "delay", "40ms", *(["loss", f"{p}%"] if p else []), ns="cli"); s0 = stats()
+            probe(n, f"{title}, потери {p} %"); s1 = stats(); say("    посредник:", {k: s1[k] - (s0.get(k) or 0) for k in s1 if k.startswith("quic_")})
         sh("tc", "qdisc", "del", "dev", "c0", "root", ns="cli", check=False)
 def slow():
-    "Г8: медленная отдача клиента"
-    rules()
-    for rate in ("1mbit", "256kbit", "128kbit"):
-        sh("tc", "qdisc", "replace", "dev", "c0", "root", "netem", "delay", "40ms", "rate", rate, ns="cli"); flushq()
-        r = chrome({"fresh": 8, "host": "a.test"}); say(f"  отдача {rate}: {tally(r.get('fresh', []))}", r.get("err", ""), {k: x for k, x in stats().items() if k.startswith("quic")})
-    sh("tc", "qdisc", "del", "dev", "c0", "root", ns="cli", check=False)
+    "Г8: медленная отдача клиента — первый заход на настоящий сайт"
+    for title, kw in (("без правила", {"sniff": False}), ("правило", {})):
+        rules(names=[".".join(x.split(".")[-2:]) for x in REAL], **kw)
+        for rate in ("2mbit", "256kbit", "128kbit"):
+            sh("tc", "qdisc", "replace", "dev", "c0", "root", "netem", "delay", "40ms", "rate", rate, ns="cli"); s0 = stats(); probe(10, f"{title}, отдача {rate}"); s1 = stats(); say("    посредник:", {k: s1[k] - (s0.get(k) or 0) for k in s1 if k.startswith("quic_")})
+        sh("tc", "qdisc", "del", "dev", "c0", "root", ns="cli", check=False)
 def path():
     "Смена выхода правила при идущей загрузке HTTP/3 (как панель: настройки посреднику, правила, ctflush); посредник убит; список сменился"
     def dl(tag, act):
         rules(); flushq(); time.sleep(.3)
         p = subprocess.Popen(["ip", "netns", "exec", "cli", PY, os.path.join(HERE, "h3dl.py"), "a.test", S1, "9"], stdout=subprocess.PIPE, text=True); time.sleep(3); t = time.time(); act(); out = p.communicate(timeout=40)[0].strip().split("\n")
         say(f"  {tag}: (смена на {t % 1000:.1f})"); [say("     ", x) for x in out[-9:]]
-    def new():
-        rules(dom="direct", names=("a.test",)); flushq()
-    dl("контроль, ничего", lambda: None); dl("правило: выход → «Напрямую»", new); dl("то же, но без ctflush (контроль: старый путь виден)", lambda: rules(dom="direct"))
-    dl("посредник убит", lambda: (sh("pkill", "-9", "-f", "[a]pp/sniproxy.py", check=False), time.sleep(1))); r = chrome({"visits": [["a.test", 3], ["b.test", 3]]}); say("   новые, пока посредника нет:", {k: tally(v) for k, v in r.items() if k != "err"}, r.get("err", "")[:200]); procs["sni"].wait(); sni()
+    way = lambda out: {"drules": [[["dl"], out]], "rules": [], "default": "direct"}
+    def new():                                                                  # «drop» — как Engine._sni_drops
+        rules(dom="direct", names=("a.test",), drop=[{"gen": 1, "clients": {"10.8.1.2": {"old": way("up:u2"), "new": way("direct")}}, "exits": []}]); flushq()
+    def relist():                                                               # сайт убрали из списка: посредник видит сам (relist), решения ядра убирает панель
+        rules(names=("z.test",)); flushq()
+    dl("контроль, ничего", lambda: None); dl("правило: выход → «Напрямую»", new); dl("сайт убрали из списка правила", relist); dl("то же, но без ctflush (контроль: старый путь виден)", lambda: rules(dom="direct"))
+    dl("посредник убит", lambda: (sh("pkill", "-9", "-f", "[a]pp/sniproxy.py", check=False), time.sleep(1))); r = chrome({"visits": [["a.test", 3], ["b.test", 3]], "force": True}); say("   новые, пока посредника нет:", {k: tally(v) for k, v in r.items() if k != "err"}, r.get("err", "")[:200]); procs["sni"].wait(); sni()
 def flood():
     "Г15: один клиент шлёт первые пакеты QUIC потоком — что у другого (тот же посредник)"
     rules(); sh("ip", "addr", "add", "10.8.1.3/24", "dev", "c0", ns="cli")
@@ -129,7 +137,7 @@ def real():
     sites = ["www.google.com", "www.youtube.com", "www.cloudflare.com", "cloudflare-quic.com", "www.facebook.com", "www.instagram.com", "www.microsoft.com", "discord.com", "www.wikipedia.org", "quic.nginx.org", "www.litespeedtech.com", "fonts.googleapis.com"]
     rows = {}
     for title, kw in (("без правила", {"sniff": False}), ("правило на все", {"names": [".".join(s.split(".")[-2:]) for s in sites]}), ("правило на чужой сайт", {"names": ["nothing.test"]})):
-        for br in ("chrome", "firefox"):
+        for br in os.environ.get("BR", "chrome,firefox").split(","):
             rules(**kw); flushq()
             sh("nft", "-f", "-", ns="amz", input="table ip cnt {\n}\ndelete table ip cnt\ntable ip cnt {\nchain p {\ntype filter hook postrouting priority 200;\noifname \"eth0\" tcp dport 443 ct state new counter\noifname \"eth0\" udp dport 443 ct state new counter\noifname \"awgr2\" tcp dport 443 ct state new counter\noifname \"awgr2\" udp dport 443 ct state new counter\n}\n}\n")
             r = chrome({"real": sites, "browser": br}, timeout=600); c = [e["counter"]["packets"] for x in json.loads(sh("nft", "-j", "list", "table", "ip", "cnt", ns="amz").stdout)["nftables"] for e in x.get("rule", {}).get("expr", []) if "counter" in e]
