@@ -92,13 +92,13 @@ def leave():
     say("what is there:", left())
     stops()
     if MODE == "container":
-        rc = cmd("to-host", "awg-router", "reconfigure", env_={"AWGR_MODE": "host", "AWGR_MOVE": "yes"})
+        rc = cmd("to-host", "awg-router", "reconfigure", env_={"AWGR_MODE": "host", "AWGR_MOVE": "yes", "AWGR_ACCESS": "ssh", "AWGR_ENGINE": "go"})
         globals()["MODE"] = "host"
         time.sleep(25)
         check("container → host")
         l1 = left()
         res([rc, l1["nets"]], [0, []], "container → host: the outgoing address's Docker network is gone", mask(json.dumps(l1)))
-        rc = cmd("to-container", "awg-router", "reconfigure", env_={"AWGR_MODE": "container"})
+        rc = cmd("to-container", "awg-router", "reconfigure", env_={"AWGR_MODE": "container", "AWGR_ACCESS": "ssh"})
         globals()["MODE"] = "container"
         time.sleep(25)
         check("host → container")
