@@ -201,6 +201,15 @@ def pool4():
         good = sum(rows[k] for k in rows if match(k[0], set(doms)) and k[3] == "ВЫХОД"); gkb = sum(kb[k] for k in rows if match(k[0], set(doms)) and k[3] == "ВЫХОД") // 1024
         say(f"  {br}, HTTP/3 {'есть' if h3 else 'нет'}, {' → '.join(order)}: ответов сайтов из правила через выход {good} ({gkb} КБ), НЕ через выход {sum(x[0] for x in bad.values())} ({sum(x[1] for x in bad.values())} КБ); страницы {v.get('pages')}")
         for k, x in sorted(bad.items(), key=lambda z: -z[1][0])[:10]: say("      ", *k, f"ответов {x[0]}, {x[1]} КБ; тем же адресом пришли:", sorted({q[0] for q in rows if q[2] == k[2]})[:6])
+def pool5():
+    "Проба исправления Г7: соседям Google — только TCP: сколько мегабайт YouTube приходит мимо выхода"
+    GO = ["google.com", "gstatic.com", "googleapis.com", "googleusercontent.com", "doubleclick.net", "google-analytics.com", "googletagmanager.com"]
+    for fam, tt in (((), "как сейчас"), (GO, "соседям Google — только TCP"), ((), "как сейчас"), (GO, "соседям Google — только TCP")):
+        rules(names=YT, fam=fam); flushq(); open(f"{T}/mark", "w").close(); os.chmod(f"{T}/mark", 0o666); a = devrx()
+        r = sh(PY, JS, json.dumps({"spki": SPKI, "map": "", "conns": ["www.youtube.com", "www.youtube.com/feed/trending", "www.youtube.com/@Google"], "browser": "chrome", "h3": True}), ns="cli", check=False, timeout=300); b = devrx()
+        v = json.loads(r.stdout.strip().split("\n")[-1]); goog = {ip for h, ip, p, n in v["resp"] if h in ("www.google.com", "www.gstatic.com")}
+        mixed = [(h, n) for h, ip, p, n in v["resp"] if h == "www.youtube.com" and ip in goog]; pr = collections.Counter(p for h, ip, p, n in v["resp"] if h == "www.youtube.com")
+        say(f"  {tt}: через выход {(b[1]-a[1])/1e6:.2f} МБ, мимо {(b[0]-a[0])/1e6:.2f} МБ; ответов www.youtube.com из соединения с Google: {len(mixed)} ({sum(n for _, n in mixed)//1024} КБ); протоколы www.youtube.com {dict(pr)}")
 def silent():
     "Г1/П19 вживую: открывает ли браузер соединения, которые молчат дольше 3 с, а потом называют сайт из правила"
     sites = ["www.google.com", "www.youtube.com", "www.facebook.com", "www.instagram.com", "www.bbc.com", "www.reddit.com", "www.amazon.com", "www.wikipedia.org", "www.microsoft.com", "discord.com", "www.nytimes.com", "www.booking.com", "vk.com", "www.ozon.ru", "habr.com"]
