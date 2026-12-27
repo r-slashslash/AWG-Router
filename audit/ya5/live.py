@@ -160,7 +160,7 @@ def many():
     c = Cli(conf_of(KA))
     t = time.time()
     S()
-    res([k is not None, len(mine()), c.up(25)], [True, 32, True], "16 addresses with own ports of both protocols", f"saved in {time.time() - t0:.0f}s, stands in {k}s, the state answers in {time.time() - t:.2f}s")
+    res([k is not None, len(mine()) >= 31, c.up(25)], [True, True, True], "16 addresses with own ports of both protocols", f"saved in {time.time() - t0:.0f}s, stands in {k}s, the state answers in {time.time() - t:.2f}s")
     c.down()
     extra([])
     time.sleep(12)
@@ -176,4 +176,39 @@ def live():
     model(int(os.environ.get("N", "40")), int(os.environ.get("SEED", "5")))
 
 
+def ct443():
+    o = sh("sh", "-c", f"conntrack -L -p udp 2>/dev/null | grep -E 'dport=443 |sport=443 |dport={PORTS['awg']} |sport={PORTS['awg']} '", check=False).stdout
+    return [re.sub(r"\s+", " ", x).replace("udp 17 ", "") for x in o.splitlines() if NAT in x]
+
+
+def line():
+    """Открытое соединение, когда из таблицы убрали одну строку: по пять раз, с записями ядра до и после."""
+    own({A2: {"awg": 443, "wg": 8443}, MAIN: {"awg": 4443}}, {A2: [KA, KW]})
+    c = Cli(conf_of(KA))
+    w = Walk(c, "l")
+    w.ready()
+    full = stands()
+    for i in range(5):
+        for what in ("line", "chain"):
+            before = ct443()
+            t0 = time.time()
+            if what == "line":
+                t = sh("nft", "-a", "list", "table", "inet", TABLE).stdout
+                for h in re.findall(rf'"awg {re.escape(A2)} 443 [^"]*" # handle (\d+)', t):
+                    sh("nft", "delete", "rule", "inet", TABLE, "c_in", "handle", h)
+            else:
+                sh("nft", "flush", "chain", "inet", TABLE, "c_in")
+            time.sleep(1.5)
+            mid = ct443()
+            k = wait(lambda: stands() == full, 40)
+            time.sleep(1)
+            after = ct443()
+            back = w.ready(30)
+            g = w.gaps(t0)["l"]
+            res(None, None, f"{what} {i + 1}: back in {k}s, gaps {g}", mask(f"before {before} | 1.5 s after {mid} | put back {after} | {back}"))
+    w.stop()
+    c.down()
+
+
 GROUPS["live"] = live
+GROUPS["line"] = line

@@ -70,5 +70,15 @@
   "id": "na-h",
   "mode": "host",
   "g": "nat"
+ },
+ {
+  "id": "ln-c",
+  "mode": "container",
+  "g": "line"
+ },
+ {
+  "id": "ln-h",
+  "mode": "host",
+  "g": "line"
  }
 ]
