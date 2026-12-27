@@ -747,3 +747,274 @@ def eport2():
         time.sleep(35)
     note(f"«Block» put on a client 1.5 s after an exit with port 99999 was added: (answer, settled, the last packet that still went through), s: {got}")
     res(all(z[2] < 5 for z in got), "«Block» acts at once while another exit has a typo in its port", f"{got}")
+
+
+# ---------------------------------------------------------------- остаток плана 4а
+def eswitch():
+    """Ф4.3: выключатель сервера AmneziaWG при живых выходах; маршрутизатор перезапущен дважды с промежутком 45 с."""
+    rt = [d for d in T.iv if d.proto == "wg"]
+    E2W = W_("E2")
+    for name, uid, w in (("WireGuard", T.e1.uid, E1), ("AmneziaWG", T.e2.uid, E2W)):
+        eout(T.ivan, uid)
+        settle(rt, w, 60)
+        for on in (False, True):
+            t0 = time.time()
+            setp("awg", on)
+            ok = settle(rt, w, 120)
+            time.sleep(15)
+            v = bad(rt, w, t0)
+            res(ok is not None and not v, f"the AmneziaWG server is switched {'on' if on else 'off'}, a WireGuard client on its {name} exit: nobody past", f"settled {ok}s, holes {ehole(rt, t0)}, {span(v)}, events {evc(t0)}")
+    eout(T.ivan, T.e1.uid)
+    settle(evpn(T.iv), E1, 90)
+    if MODE != "host":
+        t0 = time.time()
+        sh("docker", "restart", "awg-router-net", timeout=120)
+        time.sleep(max(0, 45 - (time.time() - t0)))
+        t1 = time.time()
+        sh("docker", "restart", "awg-router-net", timeout=120)
+        ok = settle(evpn(T.iv), E1, 200)
+        v = bad(evpn(T.iv), E1, t0)
+        res(ok is not None and not v, "the router restarted twice, 45 s apart: nobody past", f"back in {ok}s after the second; holes after the first {ehole(evpn(T.iv), t0, t1)}, after the second {ehole(evpn(T.iv), t1)}; {span(v)}; events {evc(t0)}")
+
+
+def eswap():
+    """Ф4.7: два обратных выхода меняются портами; правило файрвола стёрто; десять обратных сразу."""
+    iv = evpn(T.iv)
+    SXW = W_("SX")
+    a, b = Ex(3, rev=47801, kern=True).add("block"), Ex(4, True, rev=47802).add("block")
+    ewait(a.uid), ewait(b.uid)
+    eout(T.ivan, a.uid)
+    settle(iv, SXW, 90)
+    got = []
+    for x, p in ((a, 47802), (a, 47809), (b, 47801), (a, 47802)):
+        x.rev = p
+        try:
+            api("PUT", f"upstreams/{x.uid}", {"config": x.conf()})
+            got.append((x.n, p, "saved"))
+            x.born()
+        except Exception as e:  # noqa: BLE001
+            got.append((x.n, p, str(e)[:120]))
+    t0 = time.time()
+    u1, u2 = ewait(a.uid, True, 90), ewait(b.uid, True, 90)
+    ok = settle(iv, SXW, 90)
+    rules = [mask(z) for z in sh("iptables", "-S", "INPUT").stdout.split("\n") if "awgr-rexit" in z]
+    res(ok is not None and u1 is not None and u2 is not None, "two reverse exits swap their ports through a third one", f"{got}; up in {u1}s and {u2}s, the client in {ok}s; rules {rules}")
+    # правило стёрли (ufw reload, iptables -F): за сколько вернётся и рвётся ли живой туннель
+    for z in sh("iptables", "-S", "INPUT").stdout.split("\n"):
+        if "awgr-rexit" in z:
+            sh("iptables", "-D", *z.split()[1:], check=False)
+    t0, back = time.time(), None
+    while time.time() - t0 < 150 and back is None:
+        time.sleep(1)
+        if "awgr-rexit" in sh("iptables", "-S", "INPUT").stdout:
+            back = round(time.time() - t0)
+    res(back is not None, "the INPUT rule of the reverse ports erased by hand is put back", f"in {back}s; holes {ehole(iv, t0)}")
+    more = [Ex(20 + i, bool(i % 2), rev=47820 + i, kern=not i % 2) for i in range(8)]
+    t0 = time.time()
+    for x in more:
+        x.add("block")
+    ups = [ewait(x.uid, True, 90) for x in more]
+    t1 = time.time()
+    sh("docker", "restart", "-t", "15", "awg-router", timeout=120)
+    ok = settle(iv, SXW, 200)
+    again = [ewait(x.uid, True, 120) for x in (a, b, *more)]
+    res(all(z is not None for z in ups + again) and ok is not None, "ten reverse exits at once", f"all up {round(t1 - t0, 1)}s after the first was added; the panel restarted: the client back in {ok}s, all of them in {round(time.time() - t1, 1)}s; {span(bad(iv, SXW, t1))}; events {evc(t0)}")
+    eout(T.ivan, T.e1.uid)
+    settle(iv, E1, 60)
+    for x in (a, b, *more):
+        api("DELETE", f"upstreams/{x.uid}", {})
+        x.gone()
+
+
+def esplive():
+    """Ф4.9: поле «Запасной адрес» меняют на ходу; выход правят, пока он на запасном; двадцать выходов с запасным: чего стоит присмотр."""
+    iv = evpn(T.iv)
+    SXW = W_("SX")
+    dnsp = subprocess.Popen(["ip", "netns", "exec", "de", sys.executable, "-I", "-c", "import socket\ns=socket.socket(2,2);s.bind(('1.1.1.1',53))\nwhile 1:\n q,a=s.recvfrom(900);s.sendto(q[:2]+b'\\x81\\x80'+q[4:12]+q[12:],a)"])
+    procs.append(dnsp)
+    n = 20
+    x = Ex(6, kern=True, peers=n)
+    x.add("block")
+    ewait(x.uid)
+    eout(T.ivan, x.uid)
+    settle(iv, SXW, 60)
+    on = lambda: next((u.get("health") or {}).get("spare") for u in state()["upstreams"] if u["id"] == x.uid)  # noqa: E731
+    put = lambda **kw: api("PUT", f"upstreams/{x.uid}", kw)  # noqa: E731
+    cut = ("raw", "PREROUTING", "-d", "198.51.101.2", "-p", "udp", "--dport", str(x.port), "-j", "DROP")
+
+    def step(what, act, good=lambda ok, h: ok is not None and h < 20, secs=60):
+        t0 = time.time()
+        act()
+        ok = settle(iv, SXW, secs)
+        time.sleep(6)
+        h = max(ehole(iv, t0, src="SX").values())
+        res(good(ok, h) and not bad(iv, SXW, t0), f"spare on the fly: {what}", f"settled {ok}s, hole {h}s, on the spare {on()}, {span(bad(iv, SXW, t0))}, events {evc(t0)}")
+    step("the field is filled in, the exit works", lambda: put(spare=f"198.51.101.12:{x.port}"))
+    step("the field is changed to a dead address", lambda: put(spare="198.51.101.77"))
+    step("the main one goes silent with a dead spare, then the right spare is written", lambda: (nx("de", "iptables", "-t", cut[0], "-I", *cut[1:]), time.sleep(8), put(spare=f"198.51.101.12:{x.port}")), lambda ok, h: ok is not None)
+    step("on the spare: the name is changed", lambda: put(name="renamed"))
+    step("on the spare: the fallback is changed", lambda: put(fallback="direct"))
+    step("on the spare: the MTU in the config", lambda: put(config=x.conf().replace("[Interface]\n", "[Interface]\nMTU = 1300\n")), lambda ok, h: ok is not None)
+    step("on the spare: the main is alive again and the field is emptied", lambda: (nx("de", "iptables", "-t", cut[0], "-D", *cut[1:]), put(spare="")))
+    res(on() in (False, None), "spare on the fly: with an empty field the exit is on the main address", on())
+    ids = [api("POST", "upstreams", {"name": f"s{i}", "config": x.conf(key, i + 3), "fallback": "block", "spare": f"198.51.101.12:{x.port}"})["id"] for i, (key, _) in enumerate(x.more)]
+    for i in ids:
+        ewait(i, True, 60)
+
+    def cost(secs):
+        c = lambda: int(open(sh("sh", "-c", "find /sys/fs/cgroup -path '*'$(docker inspect -f '{{.Id}}' awg-router)'*' -name cpu.stat | head -1").stdout.strip()).readline().split()[1])  # noqa: E731
+        r = lambda: sum(int(z.split()[1]) for z in sh(*ens(), "cat", "/proc/net/dev").stdout.split("\n") if z.strip().startswith("awgr"))  # noqa: E731
+        c0, r0 = c(), r()
+        time.sleep(secs)
+        return round((c() - c0) / 1e6 / secs * 100, 1), round((r() - r0) / secs)
+    eout(T.ivan, T.e1.uid)
+    settle(iv, E1, 60)
+    a = cost(60)
+    for i in ids:
+        api("PUT", f"upstreams/{i}", {"spare": ""})
+    time.sleep(20)
+    b = cost(60)
+    note(f"{len(ids)} idle exits with a spare address: the panel's processor {a[0]} % of a core, {a[1]} bytes/s come through the tunnels; without the field {b[0]} %, {b[1]} bytes/s")
+    t0 = time.time()
+    for i in ids:
+        api("DELETE", f"upstreams/{i}", {})
+    api("DELETE", f"upstreams/{x.uid}", {})
+    x.gone()
+    dnsp.kill()
+
+
+def elimit():
+    """Ф4.10: предел меняют под загрузкой; очередь стёрта руками; туннель перезапущен; предел у двадцати выходов; ширина рядом с пределом."""
+    d = T.iv[1]
+    for y in T.iv + T.bo + T.ve + T.gl + T.pe:
+        y.halt()
+    if not os.path.exists(f"{W}/nt"):
+        sox()
+    n = 20
+    x = Ex(6, kern=True, peers=n)
+    x.add("direct")
+    ewait(x.uid)
+    eout(T.ivan, x.uid)
+    time.sleep(8)
+    dev = f"awgr{enum(x.uid)}"
+    down = lambda secs="8": nt(d.ns, "down", SITE, "4", secs, "2", secs=60).get("mbps", -1)  # noqa: E731
+    put = lambda uid=x.uid, **kw: api("PUT", f"upstreams/{uid}", kw)  # noqa: E731
+    free = down()
+    near = lambda v, lim: 0.6 * lim <= v <= 1.15 * lim  # noqa: E731
+    put(rate_down=20)
+    time.sleep(3)
+    long = threading.Thread(target=lambda: T.__setattr__("lt", nt(d.ns, "down", SITE, "4", "40", "2", secs=90)))
+    long.start()
+    got = []
+    for lim in (5, 30, 10, None, 20):
+        put(rate_down=lim)
+        time.sleep(7)
+        a = int(next(z.split()[1] for z in sh(*ens(), "cat", "/proc/net/dev").stdout.split("\n") if z.strip().startswith(dev + ":")))
+        time.sleep(1)
+        b = int(next(z.split()[1] for z in sh(*ens(), "cat", "/proc/net/dev").stdout.split("\n") if z.strip().startswith(dev + ":")))
+        got.append((lim, round((b - a) * 8 / 1e6, 1)))
+    long.join()
+    note(f"without a limit {free} Mbit/s; the limit changed under a long download: {got} (the limit, Mbit/s in the tunnel a second later); the download as a whole {getattr(T, 'lt', {}).get('mbps')}")
+    put(rate_down=10)
+    time.sleep(3)
+    a = down()
+    q0 = sh(*ens(), "tc", "qdisc", "show", "dev", dev, check=False).stdout
+    sh(*ens(), "tc", "qdisc", "del", "dev", dev, "root", check=False)
+    sh(*ens(), "tc", "qdisc", "del", "dev", dev, "ingress", check=False)
+    b = down("5")
+    time.sleep(70)
+    c = down()
+    res(near(a, 10), "exit limit 10 Mbit/s", a)
+    note(f"its queue deleted by hand ({len(q0.splitlines())} lines): at once {b} Mbit/s, 70 s later {c}")
+    put(enabled=False)
+    time.sleep(2)
+    put(enabled=True)
+    time.sleep(8)
+    e = down()
+    res(near(e, 10), "exit limit after the exit was switched off and on", e)
+    sh("docker", "restart", "-t", "15", "awg-router", timeout=120)
+    time.sleep(12)
+    e = down()
+    res(near(e, 10), "exit limit after the panel restarted", e)
+    ids = [api("POST", "upstreams", {"name": f"l{i}", "config": x.conf(key, i + 3), "fallback": "block", "rate_down": 5 + i, "rate_up": 5 + i})["id"] for i, (key, _) in enumerate(x.more)]
+    for i in ids:
+        ewait(i, True, 60)
+    time.sleep(12)
+    out = []
+    for k in (0, 7, 18):
+        eout(T.ivan, ids[k])
+        time.sleep(5)
+        out.append((5 + k, down()))
+    res(all(near(v, lim) for lim, v in out), f"limits at {len(ids) + 1} exits, three of them measured", out)
+    eout(T.ivan, T.e1.uid)
+    for i in (*ids, x.uid):
+        api("DELETE", f"upstreams/{i}", {"replace": "direct"})
+    x.gone()
+    for z in T.iv + T.bo + T.ve + T.gl + T.pe:
+        z.start()
+    settle(evpn(T.iv), E1, 60)
+
+
+def esites():
+    """Ф4.12: сайты и «остальной трафик» из окна выхода; два окна; двадцать тысяч доменов; два выхода с одним ключом; удаление, пока другой ставит его резервом."""
+    pe = T.pe
+    DSX = W_("D", h=["SX"])
+    x = Ex(7, True)
+    x.add("block")
+    ewait(x.uid)
+    r = lambda **kw: api("PUT", f"upstreams/{x.uid}", {"routing": {"domains": "", "domain_lists": [], "net_lists": [], **kw}})  # noqa: E731
+    change("exit window: its own site goes through it, the rest Direct", pe, lambda: r(domains="rule.t.test"), D, DSX, secs=60)
+    change("exit window: «the rest of the traffic» for AmneziaWG only", pe, lambda: r(domains="rule.t.test", default=["awg"]), DSX, W_("SX"), secs=60)
+    s = api("GET", "state")["routing"]
+    note(f"what is stored: {json.dumps({k: s.get(k) for k in ('default', 'protos', 'rules')})[:500]}")
+    change("exit window: the box is off again", pe, lambda: r(domains="rule.t.test", default=[]), W_("SX"), DSX, secs=60)
+    # правило тем временем изменили на «Маршрутизации», а окно выхода открыто со старым
+    s = api("GET", "state")
+    own = next(u for u in s["upstreams"] if u["id"] == x.uid).get("own_list")
+    rules = s["routing"]["rules"]
+    api("PUT", "routing", {"rules": [*rules, {"lists": [T.lip], "enabled": True, "outbound": f"up:{T.e1.uid}"}]})
+    r(domains="rule.t.test")
+    s = api("GET", "state")["routing"]["rules"]
+    res(any(T.lip in z["lists"] and z["outbound"] == f"up:{T.e1.uid}" for z in s) and any(own in z["lists"] for z in s), "an old exit window saved after the rules were changed elsewhere keeps the other rule", f"{len(rules)} → {len(s)} rules")
+    big = "\n".join(f"s{i}.example-{i % 97}.test" for i in range(20000)) + "\nrule.t.test"
+    t0 = time.time()
+    r(domains=big)
+    a = round(time.time() - t0, 1)
+    ok = settle(pe, W_("D", h=["SX"], r=["E1"]), 120)
+    res(ok is not None, "20 000 own sites of an exit", f"answer {a}s, settled {ok}s, {span(bad(pe, W_('D', h=['SX', 'D'], r=['E1']), t0))}")
+    change("exit window: the sites are erased", pe, lambda: r(), W_("D", h=["SX"], r=["E1"]), W_("D", r=["E1"]), secs=60)
+    api("PUT", "routing", {"rules": []})
+    settle(pe, D, 60)
+    # два выхода с одним ключом
+    y = api("POST", "upstreams", {"name": "twin", "config": x.conf(), "fallback": "block"})["id"]
+    w = Watch(x.uid, y)
+    time.sleep(100)
+    st = w.end()
+    note(f"two exits with one key: states {[z[-6:] for z in st]}, changes {[len(z) for z in st]}")
+    api("DELETE", f"upstreams/{y}", {})
+    # удаляют выход, а другой в тот же миг ставит его резервом; и клиент ставит его выходом
+    left = []
+    for _ in range(25):
+        z = api("POST", "upstreams", {"name": "gone", "config": x.conf(), "fallback": "block", "enabled": False})["id"]
+        errs = []
+
+        def go(m, p, b, errs=errs):
+            try:
+                api(m, p, b, quiet=True)
+            except Exception as e:  # noqa: BLE001
+                errs.append(str(e)[:80])
+        th = [threading.Thread(target=go, args=a) for a in (("DELETE", f"upstreams/{z}", {}), ("PUT", f"upstreams/{x.uid}", {"fallback": f"up:{z}"}), ("PUT", f"clients/{q(T.boris)}", {"outbound": f"up:{z}"}))]
+        random.shuffle(th)
+        for t in th:
+            t.start()
+        for t in th:
+            t.join()
+        text = json.dumps(api("GET", "state"))
+        if z in text.replace(f'"forgotten": "{z}"', ""):
+            left.append([k for k in ("fallback", "outbound") if f'"{k}": "up:{z}"' in text])
+        api("PUT", f"clients/{q(T.boris)}", {"outbound": "block"})
+        api("PUT", f"upstreams/{x.uid}", {"fallback": "block"})
+    res(not left, "an exit deleted while another takes it as its fallback and a client as its exit, 25 times: nothing points to it", left[:4])
+    api("DELETE", f"upstreams/{x.uid}", {})
+    x.gone()
+    settle(T.pe, D, 60)
