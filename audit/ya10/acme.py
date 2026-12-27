@@ -148,9 +148,10 @@ def s_upd():
     img = lambda: sh("docker", "inspect", "-f", "{{.Image}}", "awg-router", check=False).stdout.strip()[7:19]
     def update(n):
         open(f"{DIR}/app/version.py", "a").write(f"# stand {n}\n"); i0 = img(); t = time.time()
-        r = sh("bash", "-c", f"AWGR_INSTALL={MODE} AWGR_ACCESS=public AWGR_ENGINE=go bash {DIR}/install.sh </dev/null >/root/upd{n}.log 2>&1; echo rc=$?", check=False).stdout.strip()
+        r = sh("bash", "-c", f"AWGR_INSTALL={MODE} AWGR_ACCESS=public AWGR_ENGINE=go bash {DIR}/install.sh </dev/null >/root/upd{n}.log 2>&1; echo rc=$?", check=False, timeout=1500).stdout.strip()
         o = [mask(x) for x in open(f"/root/upd{n}.log").read().splitlines() if re.search("did not start|previous one|Waiting for|temporary|certificate|Panel is|is ready|rror", x)]
         note(f"{r}, {time.time() - t:.0f} с; образ был {i0}, стал {img()}"); note([x[:200] for x in o][-8:]); return r, i0 != img()
+    note("права /opt: " + sh("bash", "-c", "stat -c '%a' /opt; getfacl -c /opt 2>/dev/null | tr '\\n' ' '; umask", check=False).stdout)
     r, new = update(1); res("rc=0" in r and new, "контроль: Let's Encrypt отвечает — обновилась")
     fresh(); rules = [["-p", "tcp", "-o", "lo", "--dport", d, "-j", "DROP"] for d in ("14000", "443")]; [sh("iptables", "-I", "OUTPUT", *q) for q in rules]
     try: r, new = update(2); res("rc=0" in r and new, "Let's Encrypt молчит — обновилась", r)
