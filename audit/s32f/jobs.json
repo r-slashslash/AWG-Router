@@ -322,5 +322,29 @@
   "mode": "host",
   "inst": "new",
   "dv": "basic,ufwb"
+ },
+ {
+  "id": "c2a1",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,medkill,medquic,medport"
+ },
+ {
+  "id": "c2a2",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,medswitch,medblink,medacct,medpanel,medswap"
+ },
+ {
+  "id": "h2a1",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,medkill,medquic,medport"
+ },
+ {
+  "id": "h2a2",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,medswitch,medblink,medacct,medpanel,medswap"
  }
 ]

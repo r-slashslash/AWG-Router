@@ -1566,6 +1566,7 @@ def main():
 exec(compile(open(f"{HERE}/yu.py", encoding="utf-8").read(), "yu.py", "exec"))      # сценарии проверки Ю
 exec(compile(open(f"{HERE}/ya.py", encoding="utf-8").read(), "ya.py", "exec"))      # сценарии проверки Я, часть 1а
 exec(compile(open(f"{HERE}/yb.py", encoding="utf-8").read(), "yb.py", "exec"))      # часть 1б
+exec(compile(open(f"{HERE}/yc.py", encoding="utf-8").read(), "yc.py", "exec"))      # часть 2а
 
 if __name__ == "__main__":
     sys.exit(main())
