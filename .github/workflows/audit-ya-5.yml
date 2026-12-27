@@ -146,7 +146,7 @@ jobs:
         run: $ST pan
 
   ab:      # amneziawg-go: прежняя версия и нынешняя на одной машине, по очереди («ab:yes»)
-    if: contains(github.event.head_commit.message, 'ab:yes')
+    if: contains(github.event.head_commit.message, 'oldgo:yes')
     strategy:
       fail-fast: false
       matrix:
@@ -210,3 +210,20 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq nftables conntrack >/dev/null
           sudo python3 audit/ya5/lab5.py
+
+  brk:     # поломки защит — «brk:yes»: сперва тесты области, потом все файлы до первого красного
+    if: contains(github.event.head_commit.message, 'brk:yes')
+    strategy:
+      fail-fast: false
+      matrix:
+        k: [0, 1, 2, 3, 4, 5, 6, 7]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    name: brk ${{ matrix.k }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Stand
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq nftables nodejs >/dev/null
+          only=$(sed -n 's/.*just:\([a-z0-9,-]*\);.*/\1/p' <<<"${{ github.event.head_commit.message }}" | tr , ' ')
+          sudo python3 audit/ya5/mut5.py "$PWD" /tmp/m.tsv ${{ matrix.k }}/8 --all $only
