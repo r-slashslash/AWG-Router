@@ -1,0 +1,559 @@
+# ВРЕМЕННЫЙ стенд проверки Я, часть 4а: выходы AmneziaWG, WireGuard и обратные на настоящей панели. Подключается в конце dv.py (exec). Удалить с веткой.
+import contextlib
+import random
+
+
+def euh(uid):
+    """Что панель говорит о выходе: (состояние, работает, возраст рукопожатия, ошибка)."""
+    for u in (api("GET", "state", quiet=True, tries=5) or {}).get("upstreams") or []:
+        if u["id"] == uid:
+            h = u.get("health") or {}
+            e = h.get("error")
+            return h.get("state"), bool(h.get("healthy")), round(h.get("handshake_age") or -1), (e.get("$t") if isinstance(e, dict) else e)
+    return None, False, -1, None
+
+
+class Watch:
+    """Состояние выхода раз в 0,5 с: [(секунда, состояние)] — только смены."""
+
+    def __init__(self, *uids):
+        self.uids, self.t0, self.rows, self.stop = uids, time.time(), {u: [] for u in uids}, threading.Event()
+        self.th = threading.Thread(target=self.run, daemon=True)
+        self.th.start()
+
+    def run(self):
+        while not self.stop.wait(0.5):
+            for u in self.uids:
+                with contextlib.suppress(Exception):
+                    s = euh(u)
+                    k = (s[0], s[3])
+                    if not self.rows[u] or self.rows[u][-1][1] != k:
+                        self.rows[u].append((round(time.time() - self.t0, 1), k))
+
+    def end(self):
+        self.stop.set()
+        self.th.join(20)
+        return [self.rows[u] for u in self.uids]
+
+
+def ewait(uid, want=True, secs=120):
+    t0 = time.time()
+    while time.time() - t0 < secs:
+        if euh(uid)[1] == want:
+            return round(time.time() - t0, 1)
+        time.sleep(0.4)
+    return None
+
+
+def ehole(devs, t0, t1=None, src=None, kinds_="nthr"):
+    """Самый долгий перерыв без ответа сайта у каждого устройства (src — считать только эту дорогу)."""
+    out = {}
+    end = t1 or time.time()
+    for d in devs:
+        last, h = t0, 0.0
+        for e in seen.of({d.tag}, t0, t1):
+            if e[2] in kinds_ and (src is None or e[3] == src):
+                h, last = max(h, e[0] - last), e[0]
+        out[d.tag] = round(max(h, end - last), 1)
+    return out
+
+
+def eroads(devs, t0, t1=None):
+    """Какими дорогами приходили и когда: {дорога: (первая, последняя, сколько)} — секунды от t0."""
+    out = {}
+    for e in seen.of({d.tag for d in devs}, t0, t1):
+        a = out.setdefault(e[3], [e[0] - t0, 0, 0])
+        a[1], a[2] = e[0] - t0, a[2] + 1
+    return {k: (round(v[0], 1), round(v[1], 1), v[2]) for k, v in out.items()}
+
+
+def enum(uid):
+    return next(u["num"] for u in disk()["upstreams"] if u["id"] == uid)
+
+
+def ens():
+    """Чем зайти в сеть, где живут туннели выходов."""
+    if MODE == "host":
+        return []
+    return ["nsenter", "-t", sh("docker", "inspect", "-f", "{{.State.Pid}}", "awg-router-net").stdout.strip(), "-n", "--"]
+
+
+def evpn(ds):
+    return [d for d in ds if d.proto != "socks"]
+
+
+def eout(cid, uid):
+    return api("PUT", f"clients/{q(cid)}", {"outbound": f"up:{uid}"})
+
+
+class Ex(Exit):
+    """Ещё один выходной сервер в «de»: ядро (WireGuard) или amneziawg-go; rev — звонит сам; src — каким адресом выпускает."""
+
+    def __init__(self, n, masked=False, src="198.51.101.13", rev=0, kern=False, peers=1):
+        self.n, self.masked, self.dev, self.port, self.src, self.rev, self.kern = n, masked, f"dx{n}", 51820 + n, src, rev, kern
+        self.tool = "awg"
+        k = {}
+        for w in ("s", "c"):
+            k[w] = sh(f"{W}/awg", "genkey").stdout.strip()
+            k[w + "p"] = sh(f"{W}/awg", "pubkey", input=k[w] + "\n").stdout.strip()
+        self.k, self.uid, self.proc, self.more = k, "", None, []
+        for i in range(1, peers):
+            s = sh(f"{W}/awg", "genkey").stdout.strip()
+            self.more.append((s, sh(f"{W}/awg", "pubkey", input=s + "\n").stdout.strip()))
+        self.born()
+        nx("de", "iptables", "-t", "nat", "-A", "POSTROUTING", "-s", f"10.97.{n}.0/24", "-o", "eth0", "-j", "SNAT", "--to-source", src)
+
+    def born(self):
+        nx("de", "ip", "link", "del", self.dev, check=False)
+        if self.proc:
+            self.proc.kill()
+            self.proc.wait()
+        if self.kern:
+            if not os.path.exists(f"{W}/wg"):
+                sh("docker", "cp", "awg-router:/usr/bin/wg", f"{W}/wg")
+                os.chmod(f"{W}/wg", 0o755)
+            self.tool = "wg"
+            nx("de", "ip", "link", "add", self.dev, "type", "wireguard")
+        else:
+            no_sock(self.dev)
+            self.proc = subprocess.Popen(["ip", "netns", "exec", "de", f"{W}/awg-go", "-f", self.dev], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            procs.append(self.proc)
+            for _ in range(100):
+                if os.path.exists(f"/var/run/amneziawg/{self.dev}.sock"):
+                    break
+                time.sleep(0.05)
+        t = f"[Interface]\nPrivateKey = {self.k['s']}\n" + ("" if self.rev else f"ListenPort = {self.port}\n") + (MASK if self.masked else "")
+        t += f"\n[Peer]\nPublicKey = {self.k['cp']}\nAllowedIPs = 10.97.{self.n}.2/32\n"
+        if self.rev:
+            t += f"Endpoint = 198.51.101.1:{self.rev}\nPersistentKeepalive = 5\n"
+        for i, (_, p) in enumerate(self.more):
+            t += f"\n[Peer]\nPublicKey = {p}\nAllowedIPs = 10.97.{self.n}.{i + 3}/32\n"
+        with tempfile.NamedTemporaryFile("w", dir=W, delete=False) as f:
+            f.write(t)
+        nx("de", f"{W}/{self.tool}", "setconf", self.dev, f.name)
+        os.unlink(f.name)
+        nx("de", "ip", "addr", "add", f"10.97.{self.n}.1/24", "dev", self.dev)
+        nx("de", "ip", "link", "set", self.dev, "up")
+
+    def conf(self, key=None, ip=2, ep=None):
+        end = "" if self.rev else f"Endpoint = {ep or '198.51.101.2'}:{self.port}\nPersistentKeepalive = 5\n"
+        return (f"[Interface]\nPrivateKey = {key or self.k['c']}\nAddress = 10.97.{self.n}.{ip}/32\n" + (f"ListenPort = {self.rev}\n" if self.rev else "")
+                + f"{MASK if self.masked else ''}\n[Peer]\nPublicKey = {self.k['sp']}\nAllowedIPs = 0.0.0.0/0\n{end}")
+
+    def add(self, fallback="direct", **kw):
+        self.uid = api("POST", "upstreams", {"name": f"ye{self.n}", "config": self.conf(), "fallback": fallback, **kw})["id"]
+        return self
+
+    def roam(self):
+        """Тот же сеанс — с другого порта: как NAT, который сменил отображение."""
+        nx("de", f"{W}/{self.tool}", "set", self.dev, "listen-port", str(random.randint(20000, 60000)))
+
+    def gone(self):
+        nx("de", "ip", "link", "del", self.dev, check=False)
+        if self.proc:
+            self.proc.kill()
+
+
+def edrop(on, *rule):
+    """Правило в сети выходных серверов: поставить или убрать."""
+    nx("de", "iptables", "-I" if on else "-D", *rule, check=on)
+
+
+# ---------------------------------------------------------------- живость (Ф4.4), «Проверить» (Ф4.5)
+def elife():
+    iv, u1 = evpn(T.iv), T.e1.uid
+    # 1. сервер выхода замолчал и вернулся: резерв E1 — «Напрямую»
+    w, t0 = Watch(u1), time.time()
+    T.e1.link(False)
+    ok = settle(iv, D, 330)
+    v = eroads(iv, t0)
+    T.e1.link(True)
+    t1 = time.time()
+    back = settle(iv, E1, 200)
+    note(f"the server of the exit is silent: on the fallback in {ok}s, roads {v}; it is back — clients on it in {back}s; states {w.end()[0]}; events {evc(t0)}")
+    res(ok is not None and back is not None, "an exit falls and comes back", f"{ok} / {back}")
+    # 2. сервер отвечает, интернета за ним нет
+    w, t0 = Watch(u1), time.time()
+    for r in (("FORWARD", "-i", "dx1", "-j", "DROP"), ("INPUT", "-i", "dx1", "-d", "1.1.1.1", "-j", "DROP")):
+        edrop(True, *r)
+    ok = settle(iv, D, 420)
+    for r in (("FORWARD", "-i", "dx1", "-j", "DROP"), ("INPUT", "-i", "dx1", "-d", "1.1.1.1", "-j", "DROP")):
+        edrop(False, *r)
+    t1 = time.time()
+    back = settle(iv, E1, 200)
+    note(f"no internet behind the exit: on the fallback in {ok}s, back in {back}s ({round(time.time() - t1)}); states {w.end()[0]}; events {evc(t0)}")
+    res(ok is not None and back is not None, "no internet behind an exit: the fallback, and back", f"{ok} / {back}")
+
+
+def eloss():
+    """Путь «через раз»: теряется часть пакетов туннеля в обе стороны — не скачет ли выход."""
+    iv, u1 = evpn(T.iv), T.e1.uid
+    for p in (0.3, 0.6):
+        rs = [(c, "-i" if c == "INPUT" else "-o", "eth0", "-p", "udp", "--dport" if c == "INPUT" else "--sport", str(T.e1.port), "-m", "statistic", "--mode", "random", "--probability", str(p), "-j", "DROP") for c in ("INPUT", "OUTPUT")]
+        w, t0 = Watch(u1), time.time()
+        for r in rs:
+            edrop(True, *r)
+        time.sleep(300)
+        for r in rs:
+            edrop(False, *r)
+        st = w.end()[0]
+        note(f"loss {int(p * 100)} % each way for 300 s: states {st}; roads {eroads(iv, t0)}; events {evc(t0)}")
+        settle(iv, E1, 200)
+
+
+def echeck():
+    """«Проверить»: за выходом закрыты 1.1.1.1 и 8.8.8.8, открыт 77.88.8.8; лежащий выход с резервом «Напрямую»."""
+    u1 = T.e1.uid
+    ask = lambda u: {k: (mask(json.dumps(v, ensure_ascii=False))[:160] if k != "ip" else bool(v)) for k, v in (api("POST", "probe", {"outbound": f"up:{u}"}, quiet=True) or {}).items()}  # noqa: E731
+    note(f"control, everything is open: the card {euh(u1)}, «Check» {ask(u1)}")
+    nx("de", "ip", "addr", "add", "77.88.8.8/32", "dev", "lo")
+    spawn("de", sys.executable, "-I", f"{HERE}/../../tests/e2e_servers.py", "http", "chk", "77.88.8.8")
+    time.sleep(1)
+    edrop(True, "INPUT", "-d", "1.1.1.1", "-j", "DROP")
+    try:
+        t0 = time.time()
+        w = Watch(u1)
+        time.sleep(260)
+        got = ask(u1)
+        s = euh(u1)
+        note(f"1.1.1.1 and 8.8.8.8 closed behind the exit for {round(time.time() - t0)} s: the card {s}, «Check» {got}; states {w.end()[0]}")
+        res(not (s[1] and not got.get("ok")), "the card and «Check» say the same", f"card works {s[1]}, check ok {got.get('ok')}")
+    finally:
+        edrop(False, "INPUT", "-d", "1.1.1.1", "-j", "DROP")
+    # сеть офиса: интернета нет, однажды появился на минуту и пропал
+    x = Ex(6)
+    edrop(True, "INPUT", "-i", "dx6", "-d", "1.1.1.1", "-j", "DROP")
+    edrop(True, "INPUT", "-i", "dx6", "-d", "77.88.8.8", "-j", "DROP")
+    x.add("direct")
+    ewait(x.uid, True, 60)
+    time.sleep(270)
+    a = euh(x.uid)
+    for ip in ("1.1.1.1", "77.88.8.8"):
+        edrop(False, "INPUT", "-i", "dx6", "-d", ip, "-j", "DROP")
+    time.sleep(75)
+    for ip in ("1.1.1.1", "77.88.8.8"):
+        edrop(True, "INPUT", "-i", "dx6", "-d", ip, "-j", "DROP")
+    w = Watch(x.uid)
+    time.sleep(330)
+    b = euh(x.uid)
+    note(f"an exit into a network without internet: after 4.5 min {a}; internet was there for 75 s once, 5.5 min later {b}; states {w.end()[0]}")
+    res(a[1] and b[1], "an exit into a network without internet keeps working", f"before {a[1]}, after a minute with internet {b[1]}")
+    for ip in ("1.1.1.1", "77.88.8.8"):
+        edrop(False, "INPUT", "-i", "dx6", "-d", ip, "-j", "DROP")
+    api("DELETE", f"upstreams/{x.uid}", {})
+    x.gone()
+
+
+# ---------------------------------------------------------------- чужие руки и падения (Ф4.3)
+def ehands():
+    """amneziawg-go убит и завис, туннель убран руками: клиент со своим выходом (E1, резерв «Напрямую») и правила на E2 (резерв «Блокировать»)."""
+    all_ = evpn(T.iv + T.gl)
+    n1, n2 = f"awgr{enum(T.e1.uid)}", f"awgr{enum(T.e2.uid)}"
+    kinds_ = {d.tag: GL if d in T.gl else E1 for d in all_}
+
+    def past(t0):
+        return bad(evpn(T.iv), E1, t0) + (bad(evpn(T.gl), GL, t0) if T.gl else [])
+
+    def one(what, act, secs, undo=None):
+        w, t0 = Watch(T.e1.uid, T.e2.uid), time.time()
+        act()
+        time.sleep(secs)
+        if undo:
+            undo()
+            time.sleep(25)
+        v = past(t0)
+        h1 = ehole(evpn(T.iv), t0, src="E1")
+        h2 = ehole(evpn(T.gl), t0, src="E2", kinds_="rh") if T.gl else {}
+        res(not v, f"{what}: nobody past", f"{span(v)}; longest holes E1 {h1}, E2 {h2}; states {w.end()}; events {evc(t0)}")
+        settle(evpn(T.iv), E1, 120)
+    pid = lambda: sh("pgrep", "-f", f"amneziawg-go -f {n2}$", check=False).stdout.split()  # noqa: E731
+    note(f"tunnels {n1} (WireGuard) and {n2} (AmneziaWG), processes {len(pid())}, kinds {len(kinds_)}")
+    one("amneziawg-go of the exit killed", lambda: [os.kill(int(p), signal.SIGKILL) for p in pid()], 40)
+    one("amneziawg-go of the exit frozen for 60 s", lambda: [os.kill(int(p), signal.SIGSTOP) for p in pid()], 60, lambda: [os.kill(int(p), signal.SIGCONT) for p in pid()])
+    one("both tunnels deleted by hand", lambda: [sh(*ens(), "ip", "link", "del", x, check=False) for x in (n1, n2)], 45)
+    one("the WireGuard tunnel turned down by hand", lambda: sh(*ens(), "ip", "link", "set", n1, "down"), 45)
+    one("the WireGuard tunnel lost its key by hand", lambda: sh(*ens(), "ip", "route", "flush", "table", str(2000 + enum(T.e1.uid)), check=False), 75)
+
+
+# ---------------------------------------------------------------- обратный выход (Ф4.7)
+def erev():
+    iv = evpn(T.iv)
+    for masked, port in ((False, 47801), (True, 47802)):
+        kind = "AmneziaWG" if masked else "WireGuard"
+        x = Ex(3 + masked, masked, rev=port, kern=not masked)
+        t0 = time.time()
+        x.add("direct")
+        up = ewait(x.uid, True, 60)
+        change(f"reverse {kind}: the client goes to it", iv, lambda x=x: eout(T.ivan, x.uid), E1, W_("SX"), secs=90)
+        note(f"reverse {kind}: up in {up}s after it was added; events {evc(t0)}")
+        SXW = W_("SX")
+
+        def one(what, act, x=x, SXW=SXW, kind=kind):
+            """Не мимо — раньше 30 с после дела: потом «лежит», и резерв «Напрямую» выбран человеком."""
+            t0 = time.time()
+            act()
+            ok = settle(iv, SXW, 260)
+            v = [e for e in bad(iv, SXW, t0) if e[3] not in ("E1",)]
+            early = [e for e in v if e[0] - t0 < 30]
+            res(not early, f"reverse {kind}: {what}: nobody past in the first 30 s", f"back in {ok}s; holes {ehole(iv, t0, src='SX')}; other roads {eroads(iv, t0)}; events {evc(t0)}")
+            return ok
+        for i in range(3):
+            one(f"the panel restarted, {i + 1}", lambda: sh("docker", "restart", "-t", "15", "awg-router", timeout=120))
+        one("the panel killed", lambda: (sh("docker", "kill", "awg-router"), sh("docker", "start", "awg-router")))
+        for i in range(2):
+            one(f"its server changed the port 2 s before the panel restarted, {i + 1}", lambda x=x: (x.roam(), time.sleep(2), sh("docker", "restart", "-t", "15", "awg-router", timeout=120)))
+        one("its server changed the port, the panel works", lambda x=x: x.roam())
+        if MODE != "host":
+            one("the router restarted", lambda: sh("docker", "restart", "awg-router-net", timeout=120))
+            time.sleep(20)
+            one("the router killed", lambda: (sh("docker", "kill", "awg-router-net"), sh("docker", "start", "awg-router-net", check=False)))
+        one("its server restarted", lambda x=x: x.born())
+        # порт сменили в окне
+        def newport(x=x, port=port):
+            x.rev = port + 10
+            api("PUT", f"upstreams/{x.uid}", {"config": x.conf()})
+            x.born()
+        one("another port in the window", newport)
+        left = sh("iptables", "-S", "INPUT").stdout
+        res(str(port) not in left and str(port + 10) in left, f"reverse {kind}: the firewall rule follows the port", [mask(z) for z in left.split("\n") if "awgr-rexit" in z])
+        change(f"reverse {kind}: removed with a replacement under traffic", iv, lambda x=x: api("DELETE", f"upstreams/{x.uid}", {"replace": f"up:{T.e1.uid}"}), SXW, E1, secs=90)
+        time.sleep(12)
+        left = sh("iptables", "-S", "INPUT").stdout
+        ss = sh("ss", "-Huan").stdout
+        res("awgr-rexit" not in left and str(port + 10) not in ss, f"reverse {kind}: removed — no rule, no port", "")
+        x.gone()
+
+
+def erkill():
+    """Панель убита в миг, когда обратный туннель создаётся в сети хоста и переезжает: что остаётся на хосте (Г10)."""
+    x = Ex(5, rev=47811, kern=True).add("block")
+    ewait(x.uid, True, 60)
+    n, left, moved = enum(x.uid), 0, 0
+    for i in range(int(os.environ.get("N", "8")) * 3):
+        x.rev = 47811 + i % 2
+        api("PUT", f"upstreams/{x.uid}", {"config": x.conf()})
+        time.sleep(random.random() * 0.5)
+        sh("docker", "kill", "awg-router")
+        here = sh("ip", "link", "show", f"awgr{n}", check=False).returncode == 0
+        left += here
+        sh("docker", "start", "awg-router")
+        for _ in range(60):
+            time.sleep(0.5)
+            if api("GET", "state", quiet=True, tries=1):
+                break
+        time.sleep(3)
+        moved += sh("ip", "link", "show", f"awgr{n}", check=False).returncode == 0
+    note(f"the panel killed {int(os.environ.get('N', '8')) * 3} times while a reverse tunnel was being made: left in the host's network {left}, still there after the panel started {moved} ({MODE})")
+    # выход удалён, а его туннель остался на хосте — как после такого убийства
+    if MODE != "host":
+        api("DELETE", f"upstreams/{x.uid}", {})
+        sh("ip", "link", "add", f"awgr{n}", "type", "wireguard")
+        sh(f"{W}/wg", "set", f"awgr{n}", "listen-port", "47811")
+        sh("ip", "link", "set", f"awgr{n}", "up")
+        time.sleep(25)
+        sh("docker", "restart", "-t", "15", "awg-router", timeout=120)
+        time.sleep(40)
+        here = sh("ip", "link", "show", f"awgr{n}", check=False).returncode == 0
+        res(not here, "a tunnel of a removed reverse exit left in the host's network goes away", f"still there after a restart of the panel: {here}")
+        sh("ip", "link", "del", f"awgr{n}", check=False)
+    x.gone()
+
+
+# ---------------------------------------------------------------- запасной адрес (Ф4.9)
+def espare():
+    iv = evpn(T.iv)
+    for masked in (False, True):
+        kind = "AmneziaWG" if masked else "WireGuard"
+        x = Ex(7 + masked, masked, kern=not masked)
+        x.add("direct", spare=f"198.51.101.12:{x.port}")
+        ewait(x.uid, True, 60)
+        SXW = W_("SX")
+        change(f"spare {kind}: the client goes to it", iv, lambda x=x: eout(T.ivan, x.uid), E1, SXW, secs=90)
+        main = ("INPUT", "-d", "198.51.101.2", "-p", "udp", "--dport", str(x.port), "-j", "DROP")
+        time.sleep(12)
+
+        def one(what, act, x=x, kind=kind, SXW=SXW):
+            t0 = time.time()
+            act()
+            ok = settle(iv, SXW, 200)
+            v = [e for e in bad(iv, SXW, t0) if e[3] != "E1"]
+            on = next((u.get("health") or {}).get("spare") for u in state()["upstreams"] if u["id"] == x.uid)
+            res(not v and ok is not None, f"spare {kind}: {what}", f"settled {ok}s, holes {ehole(iv, t0, src='SX')}, on the spare {on}, {span(v)}, events {evc(t0)}")
+        one("control: the panel restarted, the main address lives", lambda: sh("docker", "restart", "-t", "15", "awg-router", timeout=120))
+        one("the main address went silent", lambda main=main: edrop(True, *main))
+        for i in range(2):
+            one(f"the panel restarted while the main address is dead, {i + 1}", lambda: sh("docker", "restart", "-t", "15", "awg-router", timeout=120))
+        t0 = time.time()
+        edrop(False, *main)
+        back = None
+        while time.time() - t0 < 420 and back is None:
+            time.sleep(1)
+            if not next((u.get("health") or {}).get("spare") for u in state()["upstreams"] if u["id"] == x.uid):
+                back = round(time.time() - t0)
+        note(f"spare {kind}: the main address is alive again — back on it in {back}s; holes {ehole(iv, t0, src='SX')}; events {evc(t0)}")
+        # потери 50 % на основной
+        rs = [("INPUT", "-d", "198.51.101.2", "-p", "udp", "--dport", str(x.port), "-m", "statistic", "--mode", "random", "--probability", "0.5", "-j", "DROP")]
+        t0 = time.time()
+        for r in rs:
+            edrop(True, *r)
+        time.sleep(240)
+        for r in rs:
+            edrop(False, *r)
+        note(f"spare {kind}: half of the packets to the main address lost for 240 s: holes {ehole(iv, t0, src='SX')}, roads {eroads(iv, t0)}, events {evc(t0)}")
+        change(f"spare {kind}: removed", iv, lambda x=x: api("DELETE", f"upstreams/{x.uid}", {"replace": f"up:{T.e1.uid}"}), SXW, E1, secs=90)
+        x.gone()
+
+
+# ---------------------------------------------------------------- правки под нагрузкой (Ф4.1, Ф4.12)
+def eedit():
+    iv = evpn(T.iv)
+    x = Ex(9, True).add("direct")
+    ewait(x.uid, True, 60)
+    SXW = W_("SX")
+    change("edit: the client goes to a new exit", iv, lambda: eout(T.ivan, x.uid), E1, SXW, secs=60)
+
+    def one(what, body):
+        t0 = time.time()
+        api("PUT", f"upstreams/{x.uid}", body)
+        ok = settle(iv, SXW, 90)
+        v = bad(iv, SXW, t0)
+        res(not v and ok is not None, f"edit: {what}: nobody past", f"settled {ok}s, holes {ehole(iv, t0)}, {span(v)}, events {evc(t0)}")
+    one("the name only", {"name": "ye9 renamed"})
+    one("the fallback only", {"fallback": "block"})
+    one("the fallback back", {"fallback": "direct"})
+    one("the MTU in the config", {"config": x.conf().replace("[Interface]\n", "[Interface]\nMTU = 1300\n")})
+    one("the keepalive in the config", {"config": x.conf().replace("PersistentKeepalive = 5", "PersistentKeepalive = 7")})
+    # десять раз выключить и включить; десять правок разом
+    t0 = time.time()
+    for i in range(20):
+        api("PUT", f"upstreams/{x.uid}", {"enabled": bool(i % 2)})
+    ok = settle(iv, SXW, 90)
+    note(f"off and on ten times in a row ({round(time.time() - t0, 1)}s): on it again in {ok}s; roads {eroads(iv, t0)}; events {evc(t0)}")
+    res(ok is not None, "off and on ten times: works at the end", f"{ok}")
+    errs = []
+
+    def put(i):
+        try:
+            a = Api()
+            a("PUT", f"upstreams/{x.uid}", {"name": f"n{i}", "enabled": True, "fallback": "direct"})
+        except Exception as e:  # noqa: BLE001
+            errs.append(str(e)[:120])
+    th = [threading.Thread(target=put, args=(i,)) for i in range(10)]
+    t0 = time.time()
+    [z.start() for z in th]
+    [z.join() for z in th]
+    ok = settle(iv, SXW, 60)
+    res(not errs and ok is not None and not bad(iv, SXW, t0), "ten edits at once", f"errors {errs[:3]}, settled {ok}s, {span(bad(iv, SXW, t0))}")
+    change("removed with a replacement under traffic", iv, lambda: api("DELETE", f"upstreams/{x.uid}", {"replace": f"up:{T.e1.uid}"}), SXW, E1, secs=60)
+    x.gone()
+
+
+# ---------------------------------------------------------------- много выходов (Г7, Г6)
+def emany():
+    n = int(os.environ.get("MANY", "50"))
+    iv = evpn(T.iv)
+    x = Ex(8, peers=n)
+    ids = []
+    t0 = time.time()
+    for i, (key, _) in enumerate(x.more):
+        ids.append(api("POST", "upstreams", {"name": f"m{i}", "config": x.conf(key, i + 3), "fallback": "block"})["id"])
+    note(f"{len(ids)} exits added in {round(time.time() - t0)}s")
+    for _ in range(200):
+        hs = [(u.get("health") or {}).get("healthy") for u in state()["upstreams"]]
+        if all(hs):
+            break
+        time.sleep(1)
+    note(f"working {sum(map(bool, hs))} of {len(hs)} in {round(time.time() - t0)}s")
+
+    def look(secs, what):
+        lo, base, peak, cnt, t1 = 10 ** 9, None, 0, 0, time.time()
+        c0 = [int(v) for v in open("/proc/stat").readline().split()[1:9]]
+        while time.time() - t1 < secs:
+            m = {k: int(v.split()[0]) for k, v in (z.split(":", 1) for z in open("/proc/meminfo"))}
+            lo, base = min(lo, m["MemAvailable"]), max(base or 0, m["MemAvailable"])
+            ps = sh("pgrep", "-f", "probe.py", check=False).stdout.split()
+            pss = 0
+            for p in ps:
+                with contextlib.suppress(OSError, StopIteration):
+                    pss += next(int(z.split()[1]) for z in open(f"/proc/{p}/smaps_rollup") if z.startswith("Pss:"))
+            peak, cnt = max(peak, pss), max(cnt, len(ps))
+            time.sleep(0.1)
+        c1 = [int(v) for v in open("/proc/stat").readline().split()[1:9]]
+        idle = (c1[3] + c1[4] - c0[3] - c0[4]) / max(1, sum(c1) - sum(c0))
+        note(f"{what}: checks at once up to {cnt}, their memory (PSS) {peak // 1024} MB, available memory dips by {(base - lo) // 1024} MB, processor busy {round(100 - 100 * idle)} % of {os.cpu_count()}; holes {ehole(iv, t1, src='E1')}")
+    look(190, f"{len(ids)} exits, quiet")
+    t2 = time.time()
+    sh("docker", "restart", "-t", "15", "awg-router", timeout=120)
+    ok = settle(iv, E1, 250)
+    all_ok = None
+    while time.time() - t2 < 300:
+        hs = [(u.get("health") or {}).get("healthy") for u in (api("GET", "state", quiet=True, tries=5) or {}).get("upstreams") or [None]]
+        if all(hs):
+            all_ok = round(time.time() - t2)
+            break
+        time.sleep(1)
+    note(f"the panel restarted with {len(ids) + 2} exits: the client is back in {ok}s, all exits in {all_ok}s; {span(bad(iv, E1, t2))}")
+    look(130, "after the restart")
+    # все проверки «за туннелем» первый раз — в один миг: каждая ли идёт дальше (Г6)
+    try:
+        b = json.loads(sh("docker", "exec", "awg-router", "cat", "/data/beyond-seen.json").stdout)
+    except ValueError:
+        b = None
+    note(f"beyond-seen: {len(b) if b is not None else 'broken'} of {len(ids) + 2}")
+    t3 = time.time()
+    edrop(True, "INPUT", "-i", "dx8", "-d", "1.1.1.1", "-j", "DROP")
+    time.sleep(260)
+    st = collections.Counter((u.get("health") or {}).get("state") for u in state()["upstreams"] if u["id"] in ids)
+    edrop(False, "INPUT", "-i", "dx8", "-d", "1.1.1.1", "-j", "DROP")
+    res(st.get("up", 0) == 0, "no internet behind all of them: every one is noticed", f"{dict(st)} after {round(time.time() - t3)}s; events {evc(t3)}")
+    t0 = time.time()
+    for i in ids:
+        api("DELETE", f"upstreams/{i}", {})
+    note(f"removed in {round(time.time() - t0)}s; {span(bad(iv, E1, t0))}")
+    x.gone()
+
+
+# ---------------------------------------------------------------- скорость выхода (Ф4.10, Ю3.12)
+def erate():
+    d = T.iv[1]                 # роутер, WireGuard
+    for y in T.iv + T.bo + T.ve + T.gl + T.pe:
+        y.halt()
+    y = Ex(7, True)
+    y.add("direct")
+    r = Ex(3, rev=47801, kern=True).add("direct")
+    ewait(y.uid)
+    ewait(r.uid)
+    for name, uid in (("WireGuard", T.e1.uid), ("AmneziaWG", y.uid), ("reverse", r.uid)):
+        eout(T.ivan, uid)
+        time.sleep(8)
+        for lim in (1, 5, 50):
+            api("PUT", f"upstreams/{uid}", {"rate_down": lim, "rate_up": lim})
+            time.sleep(4)
+            a = nt(d.ns, "down", SITE, "4", "14", "4", secs=60).get("mbps", -1)
+            b = nt(d.ns, "up", SITE, "4", "14", "4", secs=60).get("mbps", -1)
+            res(0.6 * lim <= a <= 1.15 * lim, f"exit limit {lim} Mbit/s, {name}", f"down {a}, up {b}")
+        api("PUT", f"upstreams/{uid}", {"rate_down": None, "rate_up": None})
+    code = r"""
+import socket, sys, time
+s = socket.create_connection((sys.argv[1], 80), 5); s.settimeout(10); t = time.time(); s.sendall(b"GET /down HTTP/1.1\r\nHost: x.test\r\n\r\n"); n = 0
+while n < 12000000: n += len(s.recv(262144))
+print(round(time.time() - t, 3))
+"""
+    for name, uid in (("WireGuard", T.e1.uid), ("AmneziaWG", y.uid), ("reverse", r.uid), ("direct", None)):
+        api("PUT", f"clients/{q(T.ivan)}", {"outbound": f"up:{uid}" if uid else "direct"})
+        time.sleep(8)
+        got = []
+        for _ in range(int(os.environ.get("SERIES", "90"))):
+            p = nx(d.ns, sys.executable, "-I", "-c", code, SITE, check=False, timeout=60)
+            got.append(float(p.stdout.strip() or 99))
+        s = sorted(got)
+        med = s[len(s) // 2]
+        odd = [(i, g) for i, g in enumerate(got) if g > 3 * med]
+        note(f"{len(got)} downloads of 12 MB in a row, {name}: median {med}s, worst {s[-3:]}, three times slower than the median: {odd}")
+    for z in (y, r):
+        api("DELETE", f"upstreams/{z.uid}", {"replace": "direct"})
+        z.gone()
+    eout(T.ivan, T.e1.uid)
+    for z in T.iv + T.bo + T.ve + T.gl + T.pe:
+        z.start()
+    settle(evpn(T.iv), E1, 60)
