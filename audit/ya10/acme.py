@@ -141,6 +141,23 @@ def s_two():
     a = A(); a("PUT", "server", {"client_host": IP, "confirm": True}); a("PUT", "server", {"extra_hosts": [], "confirm": True})
 
 
+def s_upd():
+    title("обновление панели: два адреса, сертификата нет, Let's Encrypt молчит — не откатит ли его установщик")
+    dev = re.search(r"dev (\S+)", sh("ip", "route", "get", "1.1.1.1").stdout)[1]; v6 = "2001:db8:10::7"; sh("sysctl", "-qw", f"net.ipv6.conf.{dev}.disable_ipv6=0", check=False); sh("ip", "-6", "addr", "add", v6 + "/64", "dev", dev, "nodad", check=False)
+    a = A(); P = a.port; a("PUT", "server", {"extra_hosts": [v6], "confirm": True}); a("PUT", "server", {"client_host": v6, "confirm": True}); time.sleep(3)
+    img = lambda: sh("docker", "inspect", "-f", "{{.Image}}", "awg-router", check=False).stdout.strip()[7:19]
+    def update(n):
+        open(f"{DIR}/app/version.py", "a").write(f"# stand {n}\n"); i0 = img(); t = time.time()
+        r = sh("bash", "-c", f"AWGR_INSTALL={MODE} AWGR_ACCESS=public AWGR_ENGINE=go bash {DIR}/install.sh </dev/null >/root/upd{n}.log 2>&1; echo rc=$?", check=False).stdout.strip()
+        o = [mask(x) for x in open(f"/root/upd{n}.log").read().splitlines() if re.search("did not start|previous one|Waiting for|temporary|certificate|Panel is|is ready|rror", x)]
+        note(f"{r}, {time.time() - t:.0f} с; образ был {i0}, стал {img()}"); note([x[:200] for x in o][-8:]); return r, i0 != img()
+    r, new = update(1); res("rc=0" in r and new, "контроль: Let's Encrypt отвечает — обновилась")
+    fresh(); rules = [["-p", "tcp", "-o", "lo", "--dport", d, "-j", "DROP"] for d in ("14000", "443")]; [sh("iptables", "-I", "OUTPUT", *q) for q in rules]
+    try: r, new = update(2); res("rc=0" in r and new, "Let's Encrypt молчит — обновилась", r)
+    finally: [sh("iptables", "-D", "OUTPUT", *q) for q in rules]
+    note(sh("docker", "ps", "-a", "--format", "{{.Names}} {{.Status}}").stdout)
+
+
 def nginx_host():
     sh("bash", "-c", "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nginx >/dev/null 2>&1; systemctl enable --now nginx; systemctl is-active nginx")
 
@@ -282,7 +299,7 @@ def s_port():
 
 
 ALL = [k[2:] for k in list(globals()) if k.startswith("s_")]
-ALL.remove("unin"); want = sys.argv[1].split(",") if sys.argv[1:] and sys.argv[1] != "all" else ALL
+ALL.remove("unin"); ALL.remove("upd"); want = sys.argv[1].split(",") if sys.argv[1:] and sys.argv[1] != "all" else ALL
 prep()
 for n in want:
     try: globals()["s_" + n]()
