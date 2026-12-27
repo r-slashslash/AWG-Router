@@ -11,6 +11,21 @@ def sh(*c, check=True, ns=None, **kw):
 def bg(ns, *c, env=None, log="x"): return subprocess.Popen(["ip", "netns", "exec", ns, *map(str, c)], stdout=open(f"{T}/{log}.log", "a"), stderr=subprocess.STDOUT, env={**os.environ, **(env or {})})
 def say(*a): print(*a, flush=True)
 procs = {}
+PROBE = False
+PATCH = """
+import time
+from app import quic, nfqueue
+D = {}; real = s.Sniffer.on_packet
+def on_packet(self, pid, pkt, block, passm):
+    u = nfqueue.udp_of(pkt)
+    if u:
+        five, d = u[:4], u[4]; done = self.qdone.get(five); done = done and done[1] > time.monotonic(); init = quic.kind(d) == "initial"; cid = d[6:6 + d[5]] if init else b""
+        if done and init and D.get(five) != cid:                    # в том же потоке — первый пакет другого соединения: имя уже решено по чужому — отказ
+            self._quic_count("quic_decoy"); self.remember(five, block); self.queue.verdict(pid, True, block); return
+        if not done: D[five] = cid
+    real(self, pid, pkt, block, passm)
+s.Sniffer.on_packet = on_packet
+"""
 def net():
     for n in ("cli", "amz", "inet", "ex"): sh("ip", "netns", "add", n); sh("ip", "link", "set", "lo", "up", ns=n)
     for a, na, b, nb, ia, ib in (("c0", "cli", "awg0", "amz", "10.8.1.2/24", "10.8.1.1/24"), ("eth0", "amz", "i0", "inet", "172.20.0.1/24", "172.20.0.2/24"), ("awgr2", "amz", "x0", "ex", "10.66.0.2/24", "10.66.0.1/24")):
@@ -60,11 +75,14 @@ def rules(dom=2, default="direct", names=("a.test",), quic=True, sniff=True, dro
     if marks and start:
         if p and p.poll() is None and hold is None: sh("pkill", "-HUP", "-f", "[a]pp/sniproxy.py", check=False); time.sleep(.4)
         else: sni(hold)
-    r = sh("nft", "-f", "-", ns="amz", check=False, input=nftgen.generate("awg0", {}, ups, pol, {}, config.SNI_PROXY_PORT if marks else None, quic=quic and bool(marks))); assert not r.returncode, r.stderr
+    text = nftgen.generate("awg0", {}, ups, pol, {}, config.SNI_PROXY_PORT if marks else None, quic=quic and bool(marks))
+    if PROBE and "chain c_quic" in text:                                        # решение из записи соединения — только после ответа сайта; до него каждый пакет — посреднику
+        i = text.index("chain c_quic"); j = text.index("\t\tct mark {", i); text = text[:j] + "\t\tct state != new " + text[j + 2:]
+    r = sh("nft", "-f", "-", ns="amz", check=False, input=text); assert not r.returncode, r.stderr
 def sni(hold=None):
     p = procs.get("sni")
     if p and p.poll() is None: sh("pkill", "-f", "[a]pp/sniproxy.py", check=False); p.wait()
-    src = f"import sys; sys.path.insert(0, {ROOT!r}); from app import sniproxy as s; s.QUIC_HOLD = {hold or 0.1}; s.STATS_EVERY = 1; sys.argv = ['app/sniproxy.py', {T + '/sni.json'!r}]; s.main()"
+    src = f"import sys; sys.path.insert(0, {ROOT!r}); from app import sniproxy as s; s.QUIC_HOLD = {hold or 0.1}; s.STATS_EVERY = 1\n{PATCH if PROBE else ''}\nsys.argv = ['app/sniproxy.py', {T + '/sni.json'!r}]; s.main()"
     open(f"{T}/run.py", "w").write(src); procs["sni"] = bg("amz", PY, f"{T}/run.py", "app/sniproxy.py", log="sni"); time.sleep(1.2)
 def stats():
     time.sleep(2.2)
@@ -233,6 +251,10 @@ def fake():
             out = []
             for _ in range(5): flushq(); out.append(sh(PY, os.path.join(HERE, "h3fake.py"), "a.test", S1, k, ns="cli", check=False).stdout.strip()[:110])
             say(f"  {title}; {t}: {dict(collections.Counter(out))}")
+def fakefix():
+    "Проба исправления к «fake»: до ответа сайта каждый пакет — посреднику, первый пакет другого соединения в том же потоке — отказ"
+    global PROBE
+    PROBE = True; fake(); say("  посредник:", stats())
 if __name__ == "__main__":
     net(); say("ядро", os.uname().release, "| nft", sh("nft", "--version").stdout.strip())
     for n in sys.argv[1:]:
