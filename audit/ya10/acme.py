@@ -257,6 +257,20 @@ def s_src():
     res(r["ok"] and by["выбранный"] > 0 and not by["основной"] and not by["127.0.0.1"], "lego получил сертификат с выбранного адреса", by); note(line(a)); a("PUT", "settings", {"own_src": ""}); a("PUT", "server", {"out_hosts": [], "confirm": True})
 
 
+def s_port():
+    title("порт панели занят чужой программой")
+    a = A(); P = a.port; nft = lambda: [x for x in (sh("docker", "exec", "awg-router-net", "nft", "list", "tables", check=False) if MODE == "container" else sh("nft", "list", "tables")).stdout.split("\n") if "awgr" in x]
+    n0 = nft(); sh("docker", "stop", "awg-router"); thief = subprocess.Popen([sys.executable, "-m", "http.server", str(P)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(1); sh("docker", "start", "awg-router"); time.sleep(75)
+    i = sh("docker", "inspect", "-f", "{{.RestartCount}} {{.State.Status}} {{.State.ExitCode}}", "awg-router").stdout.strip(); note(f"75 с: перезапусков, состояние, код — {i}; правила до {n0}, теперь {nft()}; что в журнале: {[x[-200:] for x in logs('2m', 'in use|Errno|Traceback')][-3:]}")
+    note("awg-router info: " + sh("bash", "-c", "timeout 40 awg-router info 2>&1 | tail -6", check=False).stdout[-600:])
+    thief.kill(); s = wait_port(P, 120); note(f"порт освободили — панель открылась через {s} с"); res(s is not None and nft() == n0, "порт освободили — панель поднялась сама, правила те же", (n0, nft()))
+    title("адрес сервера не задан, наружу по HTTPS закрыто: сколько ждёт порт")
+    set_env(PUBLIC_HOST=""); st = json.load(open(f"{DIR}/data/state.json")); note({k: st["settings"].get(k) for k in ("public_host", "client_host")}); r = ["-p", "tcp", "--dport", "443", "-m", "owner", "--uid-owner", "0", "-j", "DROP"]; fresh(); sh("iptables", "-I", "OUTPUT", *r)
+    try: t = time.time(); up(); s = wait_port(P, 200); note(f"порт открылся через {s} с (вместе с docker compose up — {time.time() - t:.0f} с)"); a = A(); note(line(a)); note({k: a("GET", "state")["panel"].get(k) for k in ("url", "host", "port")})
+    finally: sh("iptables", "-D", "OUTPUT", *r)
+    set_env(PUBLIC_HOST=IP); up(); wait_port(P)
+
+
 ALL = [k[2:] for k in list(globals()) if k.startswith("s_")]
 ALL.remove("unin"); want = sys.argv[1].split(",") if sys.argv[1:] and sys.argv[1] != "all" else ALL
 prep()
