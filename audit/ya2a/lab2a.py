@@ -634,6 +634,12 @@ console.log(out.join(' '));})();""" % (SITE2, SITE))
         os.unlink(d + "/fill"); time.sleep(17); print("  место есть: счётчики", {k: v for k, v in (self.e.sni_stats() or {}).items() if k in ("conns", "active")})
 
 if __name__ == "__main__":
+    if os.environ.get("FIXPIN"):                                            # проба исправления Я2а.13 — в любом сценарии
+        real_gen = nftgen.generate
+        def gen(*a, **k):
+            t = real_gen(*a, **k); assert "c_pin" not in t or "0xe0ff ct state established ct mark" in t
+            return t.replace("0xe0ff ct state established ct mark", "0xe0ff tcp flags & (syn | ack) != syn ct state established ct mark")
+        nftgen.generate = gen
     for name in sys.argv[2:]:
         t = Lab(name); t.setUp()
         print(f"== {name}: {getattr(Lab, name).__doc__}", flush=True)

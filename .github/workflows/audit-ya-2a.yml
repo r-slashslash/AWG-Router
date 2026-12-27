@@ -71,9 +71,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        s: [21, 3, 101, 102]
+        s: [21, 3, 101, 102, 201, 202, 203, 204]
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 80
     name: soak ${{ matrix.s }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -83,7 +83,7 @@ jobs:
       - run: |
           sudo apt-get update -qq; sudo apt-get install -y -qq nftables >/dev/null; ulimit -n; nproc
           for k in 1 2 3 4; do (while :; do :; done) & done
-          for i in 1 2 3 4 5; do
-            sudo env PATH="$PATH" SEED=${{ matrix.s }} LOAD=4 N=40 HIST=1 timeout 560 unshare -n "$(which python3)" audit/ya2a/lab2a.py "$PWD" edits 2>&1 | grep -E 'правок|нарушен|ЧУЖОЙ|закрыт|\[[0-9]+\]|Error|правка' | cut -c1-700 || true
+          for i in 1 2; do
+            sudo env PATH="$PATH" SEED=${{ matrix.s }} LOAD=4 N=40 HIST=1 FIXPIN=${{ contains(github.event.head_commit.message, 'fixpin') && '1' || '' }} timeout 1500 unshare -n "$(which python3)" audit/ya2a/lab2a.py "$PWD" edits 2>&1 | grep -E 'правок|нарушен|ЧУЖОЙ|закрыт|\[[0-9]+\]|Error|правка' | cut -c1-700 || true
           done
           kill $(jobs -p) || true
