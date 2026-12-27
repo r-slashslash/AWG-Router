@@ -166,9 +166,11 @@ def base():
     net()
     far()
     r = api("POST", "users", {"name": "Ivan", "devices": [{"name": "Phone", "proto": "awg"}], "turn_on": ["awg"]})
-    CA, KA = r["client"], r["devices"][0]["public_key"]
+    KA = r["public_key"] if "public_key" in r else r["devices"][0]["public_key"]
+    CA = r.get("client") or KA
     r = api("POST", "users", {"name": "Olga", "devices": [{"name": "Router", "proto": "wg"}], "turn_on": ["wg"]})
-    CW, KW = r["client"], r["devices"][0]["public_key"]
+    KW = r["public_key"] if "public_key" in r else r["devices"][0]["public_key"]
+    CW = r.get("client") or KW
     for _ in range(60):
         s = S()
         if s["servers"].get("awg") == "on" and s["servers"].get("wg") == "on" and (s["addrs"]["system"] or {}).get("seen"):
