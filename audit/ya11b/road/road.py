@@ -15,7 +15,7 @@ os.makedirs(f"{W}/shots", exist_ok=True)
 def hide(s):
     for x in sorted(secrets, key=len, reverse=True): s = s.replace(x, "****")
     s = re.sub(r"(?<![0-9a-f])[0-9a-f]{12}/", "****/", s); s = re.sub(r"(Password: +)(?!changed)\S+", r"\1****", s)
-    s = re.sub(r"(PrivateKey|PresharedKey|PublicKey)( ?= ?)\S+", r"\1\2…", s)
+    s = re.sub(r"(PrivateKey|PresharedKey|PublicKey|HeaderProtectionKey)( ?= ?)\S+", r"\1\2…", s); s = re.sub(r"\b(user|pass|login|password)=[^&\"\s]+", r"\1=…", s)
     return re.sub(r"\b(?!127\.|10\.|1\.1\.|1\.0\.|8\.8\.|77\.88\.|198\.51\.|5\.45\.|172\.|192\.168\.|169\.254\.)\d{1,3}(?:\.\d{1,3}){3}\b", "<ip>", s)
 def say(*a): print(f"[{time.strftime('%H:%M:%S')}]", hide(" ".join(str(x) for x in a)), flush=True)
 def res(ok, what, detail=""):
@@ -25,7 +25,7 @@ def note(what, detail=""): print(f"NOTE {hide(what)} :: {hide(str(detail))[:1500
 def ssh(ip, cmd, timeout=300, check=False):
     r = subprocess.run(["ssh", *KEY, f"root@{ip}", cmd], capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
     if check and r.returncode: raise RuntimeError(f"{cmd[:80]}: rc={r.returncode} {(r.stderr or r.stdout)[-400:]}")
-    return r.stdout + (("\n" + r.stderr) if r.returncode else "")
+    return ANSI.sub("", r.stdout + (("\n" + r.stderr) if r.returncode else ""))
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 ASK = re.compile(r"(Enter a number \[\d+\]: |Panel port \[\d+\]: |Domain \(Enter[^\n]*\): |\[[Yy]/[Nn]\]:? ?|: ?)$")
 
@@ -277,13 +277,27 @@ def cmds(b, sn):
         r = subprocess.run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "-m", "10", u[1]], capture_output=True, text=True); o = subprocess.run(["curl", "-sk", "-o", "/dev/null", "-w", "%{http_code}", "-m", "6", f"https://{HERE}:{m[2]}/"], capture_output=True, text=True)
         res(r.stdout == "200" and o.stdout == "000", "README's ssh command opens the panel, from the internet it is closed", f"through the tunnel {r.stdout}, from outside {o.stdout}"); p.terminate()
 
+DIG = r"""python3 - <<'P'
+import socket,struct,time
+q=b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01"
+for a in ("10.8.1.0","10.8.1.1"):
+    s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(4); t=time.time()
+    try: s.sendto(q,(a,53)); d,f=s.recvfrom(900); print(a,"answer",len(d),"rcode",d[3]&15,"answers",d[7],"from",f[0],round(time.time()-t,2),"s")
+    except Exception as e: print(a,"no answer:",e)
+P"""
+def look(title):
+    """Что с именами и дорогой клиента: сам сервер, клиент, правила."""
+    note(title + " — on the server", ssh(HERE, "ss -Hlunp | grep -w 53; ip route show table local | grep '10.8.1'; ip route get 10.8.1.0; ip rule; nft list ruleset 2>/dev/null | grep -n -E 'dport 53|10.8.1' | head -30; " + DIG))
+    r = cl("bash", "-c", DIG); note(title + " — from the phone", r.stdout + r.stderr); r = cl("bash", "-c", "ip -4 addr show dev phone0; ip route get 10.8.1.0; ping -c2 -W2 10.8.1.0 | tail -3; ping -c2 -W2 1.1.1.1 | tail -3; cat /etc/resolv.conf"); note(title + " — the phone's network", r.stdout + r.stderr)
+    for u in ("https://1.1.1.1/", "https://77.88.8.8/"): note(title + " — by address", (u, visit(SN[0], u, ("-k",))))
+SN = []
 def hostmode(b, sn):
     """«AmneziaWG на хосте»: перенос командой reconfigure, пути, служба, сброс правил, остановка командой, SaveConfig."""
     lines, rc = console(HERE, "awg-router reconfigure", {"What should the panel manage": "#Move this server to the host", "How will you open the panel": "1"}, 1200)
     note("reconfigure → host: the last screen", f"rc {rc} " + " | ".join(x.strip() for x in lines[-14:] if x.strip()))
     o = ssh(HERE, "ls -la /etc/amnezia/amneziawg/awg0.conf; systemctl is-active awg-quick@awg0 awg-router-wg; command -v awg awg-quick amneziawg-go; docker ps --format '{{.Names}}'; ip -br a | grep -E 'awg|wg'; grep -n PostUp /etc/amnezia/amneziawg/awg0.conf | cut -c1-120"); note("the host after the move", o)
     if "awg0.conf" not in o or "No such" in o: res(False, "README: awg-router reconfigure moves the server from its container to the host", o[:400]); return
-    p = tunnel("phone", "awg"); code, ip, w, err = visit(sn, "https://example.com/"); res(code == "200" and set(w) == {FAR}, "README: the same keys, port and clients — the phone's old config works on the host", f"HTTP {code} {[NAMES.get(x, x) for x in w]} {err}")
+    SN.append(sn); p = tunnel("phone", "awg"); look("right after the move"); time.sleep(30); look("half a minute later"); code, ip, w, err = visit(sn, "https://example.com/"); res(code == "200" and set(w) == {FAR}, "README: the same keys, port and clients — the phone's old config works on the host", f"HTTP {code} {[NAMES.get(x, x) for x in w]} {err}")
     def back(what, cmd, secs=60):
         ssh(HERE, cmd); t = time.time(); n = None
         while time.time() - t < secs:
@@ -295,6 +309,7 @@ def hostmode(b, sn):
     back("README: systemctl stop awg-quick@awg0 — the panel starts it again within seconds", "systemctl stop awg-quick@awg0")
     ssh(HERE, "sed -i 's/^\\[Interface\\]/[Interface]\\nSaveConfig = true/' /etc/amnezia/amneziawg/awg0.conf"); u = login(b, HERE, "ru", {**CTX[HERE], "url": CTX[HERE]["url"]}) if True else None
     u.press("Клиенты"); u.press("Добавить клиента"); u.pg.fill("#n-name", "SaveConfig"); u.press("Создать", own=False); u.pg.wait_for_timeout(5000); res("SaveConfig" not in ssh(HERE, "grep -c '^SaveConfig' /etc/amnezia/amneziawg/awg0.conf; grep '^SaveConfig' /etc/amnezia/amneziawg/awg0.conf"), "README: a SaveConfig = true line is gone when the panel writes the config", "")
+    look("at the end"); note("the panel about itself", ssh(HERE, "tail -n 60 /opt/awg-router/data/awg-router.log | cut -c1-220; docker logs --tail 20 awg-router 2>&1 | cut -c1-200"))
     down(p, "awg")
 
 def back126(b, sn):
@@ -313,6 +328,7 @@ def remove(b, sn):
 
 PH = [("first", first), ("other", other), ("cmds", cmds), ("host", hostmode), ("back", back126), ("remove", remove)]
 def main():
+    if "first" in sys.argv[-1] or "all" in sys.argv[-1]: pass
     want = set((sys.argv[1] if len(sys.argv) > 1 else "all").split(","))
     install(); sn = Sniff()
     with sync_playwright() as p:
@@ -320,6 +336,7 @@ def main():
         for name, fn in PH:
             if "all" not in want and name not in want: continue
             say("=====", name)
+            if name == "host" and CTX.get("phone"): down(CTX["phone"], "awg")
             try: fn(b, sn)
             except Exception as e:  # noqa: BLE001
                 traceback.print_exc(limit=4, file=sys.stdout) if False else print(hide("".join(traceback.format_exception(e)))[-2500:], flush=True); res(False, f"phase {name} did not finish", str(e)[:400])
