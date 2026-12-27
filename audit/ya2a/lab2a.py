@@ -458,6 +458,43 @@ await c.close();})();""" % (SITE, json.dumps(gaps), NAME))
             st = mk(8.0)
             for _ in range(3): self.step(st); time.sleep(.3)
             speed(s, 1.5); b = speed(s); s2 = self.dial(SITE2, 80, timeout=4); s2.sendall(OTHER); speed(s2, 1.2); print(f"  {title}: до {a}, поставили 8 Мбит/с — начатая {b}, новая {speed(s2)}"); s.close(); s2.close()
+    def reuse(self):
+        "Порт соединения посредника занят записью прежнего (10 с после сброса со стороны сайта или программы выходов): новое соединение едет прежней дорогой"
+        fix = os.environ.get("FIX")
+        real = nftgen.generate
+        if fix:                                                         # проба исправления: SYN дорогу не наследует — выбирается заново
+            import app.engine.routes as R
+            def gen(*a, **k): return real(*a, **k).replace("0xe0ff ct state established ct mark", "0xe0ff tcp flags & (syn | ack) != syn ct state established ct mark")
+            nftgen.generate = gen
+        rst = [False]
+        def site(ip):
+            s = socket.create_server((ip, 80)); self.stack.callback(s.close)
+            def run(c):
+                with contextlib.suppress(OSError):
+                    d = c.recv(65536); c.sendall(b"DIRECT " + d); time.sleep(.05)
+                    if rst[0]: c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                    else: c.recv(100)
+                c.close()
+            def loop():
+                with contextlib.suppress(OSError):
+                    while True: threading.Thread(target=run, args=(s.accept()[0],), daemon=True).start()
+            threading.Thread(target=loop, daemon=True).start()
+        self.net.run(lambda: [site(a) for a in (SITE, SITE2)])
+        lab = {"direct": "DIRECT", "up:u1": "PROXY", "up:u2": "TWO"}
+        for title, rng in (("диапазон портов как у всех", None), ("четыре порта (совпадение наверняка)", "40000 40007")):
+            if rng: open("/proc/sys/net/ipv4/ip_local_port_range", "w").write(rng)
+            for a, b, r in (("up:u1", "direct", False), ("up:u1", "up:u2", False), ("direct", "up:u1", True), ("direct", "up:u1", False)):
+                rst[0] = r; st = self.st(default=a, to="up:u2"); st["routing"]["rules"].pop(); self.ready(st)
+                def wait_end():
+                    s = self.dial(SITE, 80, timeout=5); w = self.go(s, OTHER).split()[0]
+                    with contextlib.suppress(OSError):                      # сайт оборвал первым
+                        while s.recv(100): pass
+                    s.close(); return w
+                before = [wait_end() if r else self.one(OTHER, SITE, 80).split()[0] for _ in range(4)]
+                new = self.st(default=b, to="up:u2"); new["routing"]["rules"].pop(); self.e.note_change(st, new); self.step(new); time.sleep(.2)
+                got = [self.one(OTHER, SITE, 80, wait=3).split()[0] for _ in range(4)]; time.sleep(11 if rng else 0)
+                late = self.one(OTHER, SITE, 80, wait=3).split()[0]
+                print(f"  {title}; «По умолчанию» {a} → {b}{', сайт рвёт сбросом' if r else ''}: было {before}, стало {got} (надо {lab[b]}), через 11 с {late}", flush=True)
 
 if __name__ == "__main__":
     for name in sys.argv[2:]:

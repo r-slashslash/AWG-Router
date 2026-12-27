@@ -46,6 +46,24 @@ jobs:
           google-chrome --version
       - run: sudo env PATH="$PATH" HOME=/root "$(which python3)" audit/ya2a/lab.py ${{ matrix.x.s }} 2>&1
 
+  reuse:     # порт посредника совпал с записью прежнего соединения (слово «reuse:yes»)
+    if: contains(github.event.head_commit.message, 'reuse:yes')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    name: reuse ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.13"
+      - run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq nftables >/dev/null; uname -r; python3 audit/ya2a/ports.py
+          sudo env PATH="$PATH" unshare -n "$(which python3)" audit/ya2a/lab2a.py "$PWD" reuse 2>&1 | cut -c1-400
+          sudo env PATH="$PATH" FIX=1 unshare -n "$(which python3)" audit/ya2a/lab2a.py "$PWD" reuse 2>&1 | cut -c1-400
   soak:      # случайные правки правил под нагрузкой на настоящих движке, правилах и программах (слово «soak:<сколько>;»)
     if: contains(github.event.head_commit.message, 'soak:')
     strategy:

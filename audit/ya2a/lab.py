@@ -188,7 +188,7 @@ def pool4():
         rules(names=doms); sh("conntrack", "-F", ns="amz", check=False)
         r = sh(PY, JS, json.dumps({"spki": SPKI, "map": "", "conns": order, "browser": br, "h3": h3}), ns="cli", check=False, timeout=300)
         ct = {}
-        for l in sh("cat", "/proc/net/nf_conntrack", ns="amz", check=False).stdout.split("\n"):
+        for l in sh("conntrack", "-L", ns="amz", check=False).stdout.split("\n"):
             m = re.search(r"(tcp|udp) .*?src=(\S+) dst=(\S+) sport=\d+ dport=443 .*?mark=(\d+)", l)
             if m: ct.setdefault((m[1], m[3]), set()).add((m[2], hex(int(m[4]))))
         try: v = json.loads(r.stdout.strip().split("\n")[-1])
