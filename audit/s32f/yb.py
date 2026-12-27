@@ -557,8 +557,19 @@ def applike():
 
     def button():
         api("POST", "server/restart", {})
+
+    def kill_in():
+        p = pid_of(IN_AWG)
+        if not p:                       # os.kill(0) убил бы и саму машину GitHub
+            note(f"the container is not running: {sh('docker', 'ps', '-a', '--format', '{{.Names}} {{.Status}}').stdout.split(chr(10))[:7]}; head {head()}")
+            for _ in range(300):
+                p = p or pid_of(IN_AWG)
+                if not p:
+                    time.sleep(0.2)
+        if p:
+            os.kill(p, signal.SIGKILL)
     acts = [("docker restart — past the panel", lambda: sh("docker", "restart", "-t", "1", IN_AWG), 6), ("docker stop, then docker start — past the panel", lambda: (sh("docker", "stop", "-t", "1", IN_AWG), time.sleep(12), sh("docker", "start", IN_AWG)), 3),
-            ("removed and made again (what the app does when it reinstalls)", lambda: (sh("docker", "rm", "-f", IN_AWG), run()), 3), ("killed: the panel starts it itself", lambda: os.kill(pid_of(IN_AWG), signal.SIGKILL), 4),
+            ("removed and made again (what the app does when it reinstalls)", lambda: (sh("docker", "rm", "-f", IN_AWG), run()), 3), ("killed: the panel starts it itself", kill_in, 4),
             ("restarted by the button", button, 4), ("Docker restarted", lambda: (sh("systemctl", "restart", "docker", timeout=180), docker_rules_back()), 1), ("the panel restarted", lambda: sh("docker", "restart", "awg-router", timeout=60), 1)]
     for what, act, n in acts:
         tot, spans, back = [], [], []
@@ -575,7 +586,7 @@ def applike():
         res(not tot and None not in back, f"not the panel's container: {what} ×{n} — nothing past the exits and Block", f"{len(tot)} past {spans} {tally(tot)[:260]}; back in {back}; gate {gate()}; policy {sh('docker', 'inspect', '-f', '{{.HostConfig.RestartPolicy.Name}}', IN_AWG, check=False).stdout.strip()}")
     # панель убита сразу после того, как запустила вход
     t0 = time.time()
-    os.kill(pid_of(IN_AWG), signal.SIGKILL)
+    kill_in()
     for _ in range(200):
         if pid_of(IN_AWG):
             break

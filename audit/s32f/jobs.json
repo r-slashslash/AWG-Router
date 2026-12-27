@@ -273,5 +273,24 @@
   "mode": "host",
   "inst": "new",
   "dv": "basic,ufwx,v6"
+ },
+ {
+  "id": "y11c",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,applike"
+ },
+ {
+  "id": "y12c",
+  "mode": "container",
+  "inst": "new",
+  "docker": "29.",
+  "dv": "basic,applike"
+ },
+ {
+  "id": "y13c",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,v6,holdx"
  }
 ]
