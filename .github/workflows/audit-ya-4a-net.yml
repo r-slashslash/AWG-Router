@@ -25,7 +25,8 @@ jobs:
           git fetch -q --depth 1 origin tag v1.26.0; mkdir -p /tmp/prev && git archive v1.26.0 | tar -x -C /tmp/prev; chmod -R a+rX /tmp/prev
           mkdir -p /tmp/code && git archive HEAD | tar -x -C /tmp/code && rm -rf /tmp/code/audit /tmp/code/.github/workflows/audit-ya-4a*.yml; cp audit/ya4a/mut4a.py /tmp/mut4a.py; chmod -R a+rX /tmp/code
           sed -i 's/def test_no_panel_no_names/def off_no_panel_no_names/' /tmp/code/tests/test_v127_ch2.py      # краснеет на этой машине и на целом коде
-          sudo env PATH="$PATH" PREV=/tmp/prev setsid -w "$(which python3)" -I /tmp/mut4a.py /tmp/code 3 /tmp/mut.tsv --all --shard=${{ matrix.s }}/14 </dev/null 2>&1 | cut -c1-600
+          NAMES=$(git log -1 --format=%B | grep -oE 'names:[a-z0-9,-]+;' | sed 's/names://; s/;//; s/,/ /g')
+          sudo env PATH="$PATH" PREV=/tmp/prev setsid -w "$(which python3)" -I /tmp/mut4a.py /tmp/code 3 /tmp/mut.tsv --all --shard=${{ matrix.s }}/14 $NAMES </dev/null 2>&1 | cut -c1-600
   lab:
     if: contains(github.event.head_commit.message, 'lab:')
     runs-on: ubuntu-24.04

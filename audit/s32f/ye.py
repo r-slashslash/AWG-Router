@@ -725,3 +725,25 @@ def espare2():
         settle(iv, E1, 60)
         x.gone()
     dnsp.kill()
+
+
+def eport2():
+    """Пока `wg setconf` ждёт порт с опечаткой, проход стоит под замком: когда подействует «Блокировать», поставленное в эти секунды другому клиенту."""
+    iv, got = evpn(T.iv), []
+    for i in range(3):
+        x = Ex(9)
+        uid = api("POST", "upstreams", {"name": "port-typo", "config": x.conf().replace(f":{x.port}\n", ":99999\n"), "fallback": "block"})["id"]
+        time.sleep(1.5)
+        t0 = time.time()
+        api("PUT", f"clients/{q(T.ivan)}", {"outbound": "block"})
+        a = round(time.time() - t0, 1)
+        ok = settle(iv, NONE, 150)
+        last = max([e[0] - t0 for e in seen.of({d.tag for d in iv}, t0)] or [0])
+        got.append((a, ok, round(last, 1)))
+        api("DELETE", f"upstreams/{uid}", {})
+        x.gone()
+        api("PUT", f"clients/{q(T.ivan)}", {"outbound": f"up:{T.e1.uid}"})
+        settle(iv, E1, 150)
+        time.sleep(35)
+    note(f"«Block» put on a client 1.5 s after an exit with port 99999 was added: (answer, settled, the last packet that still went through), s: {got}")
+    res(all(z[2] < 5 for z in got), "«Block» acts at once while another exit has a typo in its port", f"{got}")

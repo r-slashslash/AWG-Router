@@ -169,6 +169,25 @@ M = [
  ("api-merge-protos", X, """if mine(r) and not r.get("protos") and""", "if mine(r) and"),
  ("ck-spare-rev", K, """if v in (None, "") or pc.kind != "awg" or not pc.endpoint:     # и у обратного""", """if v in (None, "") or pc.kind != "awg":     # и у обратного"""),
  ("ck-num", K, "            or any(x[\"num\"] == num for x in st[\"upstreams\"]):", "            :"),
+ # --- окно выхода (вторая порция)
+ ("js-auto-socks", J_, 'const auto = (p) => kind !== "socks5" && ', 'const auto = (p) => '),
+ ("js-auto-sites", J_, '!$("#u-doms").value.trim() && !defOf(p).balance.on', '!defOf(p).balance.on'),
+ ("js-auto-bal", J_, "!defOf(p).balance.on && defOf(p).default === \"direct\";", "defOf(p).default === \"direct\";"),
+ ("js-touch", J_, "    if (routeTouched || !u) {", "    if (true) {"),
+ ("js-conf-only", J_, "    if (!u || c !== conf.trim()) body.config = c;", "    body.config = c;"),
+ ("js-rev-spare", J_, '    $("#u-sparef").hidden = kind === "socks5" || reverse();', '    $("#u-sparef").hidden = kind === "socks5";'),
+ ("js-rev-bind", J_, '    $("#u-bindf").hidden = reverse();', '    $("#u-bindf").hidden = false;'),
+ ("js-bind-empty", J_, 'body.bind = $("#u-bindf").hidden ? "" : $("#u-bind").value;', 'body.bind = $("#u-bind").value;'),
+ ("js-dead-through", J_, "const dead = !u.enabled || !(u.health || {}).healthy || quotaSwitched(u);", "const dead = false;"),
+ ("js-new-kind", J_, '|| fresh) exitKind = "";', ') exitKind = "";'),
+ ("js-whole", J_, "const whole = (r) => r.outbound === out && !(r.balance && r.balance.length);", "const whole = (r) => r.outbound === out;"),
+ ("js-kind-lock", J_, "      b.disabled = !!u && b.dataset.v !== kind;", "      b.disabled = false;"),
+ ("pb-udp-dns", B, "    return {\"udp\": bool(got) or udp_ok(timeout)}", "    return {\"udp\": udp_ok(timeout)}"),
+ ("pb-http200", B, "    if b\" 200 \" not in head.split(b\"\\r\\n\", 1)[0]:", "    if False:"),
+ ("sock-del", T, "            os.remove(f\"{SOCK_DIR}/{r.iface}.sock\")", "            pass"),
+ ("stop-awg-only", T, "            if r.kind != \"socks5\" and tool_of(r) == \"awg\":", "            if r.kind != \"socks5\":"),
+ ("tool-of", T, "    return \"wg\" if getattr(r, \"engine\", None) == \"wg\" else \"awg\"", "    return \"awg\""),
+ ("then-order", T, "        self._down_tell(u[\"id\"], True)\n        self.event(\"error\"", "        self.event(\"error\""),
 ]
 FIRST = "s31i s31j s31k s31l s51 v115 v121b shch3 s31b s31d s42 s43 s31m rules backup s32i s31c v125 v1251 v121 v122 v126 v126_l v126_t kh router ch7b ch9 shch1 shch2 exit_traffic checks".split()
 files = []
@@ -187,7 +206,7 @@ def one(m):
         c = d + "/c"
         shutil.copytree(CODE, c, ignore=shutil.ignore_patterns(".git", "audit"), symlinks=True)
         open(f"{c}/{f}", "w", encoding="utf-8").write(src.replace(old, new))
-        r = subprocess.run([sys.executable, "-m", "py_compile", f"{c}/{f}"] if f.endswith(".py") else ["bash", "-n", f"{c}/{f}"], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, "-m", "py_compile", f"{c}/{f}"] if f.endswith(".py") else ["node", "--check", f"{c}/{f}"], capture_output=True, text=True)
         if r.returncode: return name, f, "ОШИБКА: не собирается", r.stderr[-200:].replace("\n", " ")
         for t in sorted(files, key=lambda t: (-KILL[t], files.index(t))):
             env = {**os.environ, "AWGR_PREV_SRC": os.environ.get("PREV", "/home/claude/v126")}
