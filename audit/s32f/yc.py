@@ -166,3 +166,26 @@ def evil():
     sh("docker", "start", "awg-router")
     time.sleep(15)
     note(f"the list taken out of state.json by hand: the page answers in {alive_()}s")
+
+
+SETS = (("category-games", "category-companies", "category-entertainment", "cn"), ("category-ads-all", "category-dev", "category-ecommerce", "geolocation-cn"))
+
+
+def busyx():
+    """Is GitHub's 503 a matter of the way? Big lists nobody has asked for yet: half directly, half through the exits; the other mode's machine — the other way round."""
+    nat()
+    raw = "https://raw.githubusercontent.com/v2fly/domain-list-community/master/data/"
+    a, b = SETS if CONT else SETS[::-1]
+    for way, names in (("directly", a), ("through an exit", b), ("directly after that, the same as through the exit", b)):
+        if way.startswith("through"):
+            gh_block(True)
+        elif "after" in way:
+            gh_block(False)
+            sh("docker", "restart", "awg-router", timeout=120)          # the panel remembers for ten minutes that the site opens through an exit
+            time.sleep(20)
+        for n in names:
+            lid, took = lists_("domains", raw + n, n[:30])
+            x = lst_(lid)
+            err = json.dumps(x.get("error"), ensure_ascii=False)
+            note(f"{way}: {n}: {took}s, {x.get('count')} sites, files that failed {err.count('.com: ') if x.get('error') else 0}: {mask(err)[:330]}")
+            api("DELETE", f"lists/{lid}", quiet=True)
