@@ -1,7 +1,7 @@
 import asyncio, json, os, sys, tempfile, time
 from playwright.async_api import async_playwright
 J = json.loads(sys.argv[1])
-ARGS = ["--no-sandbox", "--no-proxy-server", "--enable-quic", f"--ignore-certificate-errors-spki-list={J['spki']}"] + ([] if J.get("real") or J.get("firsts") or J.get("dwell") or J.get("pool") else [f"--host-resolver-rules={J['map']}"]) + ([] if J.get("h3", True) else ["--disable-quic"]) + (["--origin-to-force-quic-on=a.test:443,b.test:443,c.test:443,www.a.test:443"] if J.get("force") else [])
+ARGS = ["--no-sandbox", "--no-proxy-server", "--enable-quic", f"--ignore-certificate-errors-spki-list={J['spki']}"] + ([] if J.get("real") or J.get("firsts") or J.get("dwell") or J.get("pool") or J.get("order") else [f"--host-resolver-rules={J['map']}"]) + ([] if J.get("h3", True) else ["--disable-quic"]) + (["--origin-to-force-quic-on=a.test:443,b.test:443,c.test:443,www.a.test:443"] if J.get("force") else [])
 WHO = "async u => { const t = performance.now(); const r = await fetch(u, {cache: 'no-store'}); const j = await r.json(); j.ms = Math.round(performance.now() - t); return j; }"
 async def main():
     out = {}
@@ -16,6 +16,15 @@ async def main():
                 except Exception as e: seen.append("ERR " + str(e).split("\n")[0][:80])
                 res[s] = seen; await c.close()
             out["real"] = res; await b.close(); print(json.dumps(out, ensure_ascii=False)); return
+        if "order" in J:
+            b = await (p.firefox.launch(headless=True, env={k: v for k, v in os.environ.items() if k != "XDG_RUNTIME_DIR"}) if J["browser"] == "firefox" else p.chromium.launch(channel="chrome", headless=True, args=ARGS)); c = await b.new_context(); res = []
+            pg = await c.new_page()
+            for s in J["order"]:
+                if "youtube" in s: open(J["mark"], "a").write("YT")
+                try:
+                    await pg.goto(f"https://{s}/", timeout=20000, wait_until="domcontentloaded"); res.append([s, await pg.evaluate("performance.getEntriesByType('navigation')[0].nextHopProtocol")]); await asyncio.sleep(4)
+                except Exception as e: res.append([s, str(e)[:60]])
+            print(json.dumps(res)); await b.close(); return
         if "pool" in J:
             c = await p.chromium.launch_persistent_context(tempfile.mkdtemp(), channel="chrome", headless=True, args=ARGS + [f"--log-net-log={J['net']}", "--net-log-capture-mode=Everything"]); err = 0
             for s in J["pool"]:

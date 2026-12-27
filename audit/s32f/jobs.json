@@ -327,7 +327,7 @@
   "id": "c2a1",
   "mode": "container",
   "inst": "new",
-  "dv": "basic,medkill,medquic,medport"
+  "dv": "basic,medport"
  },
  {
   "id": "c2a2",
@@ -339,7 +339,7 @@
   "id": "h2a1",
   "mode": "host",
   "inst": "new",
-  "dv": "basic,medkill,medquic,medport"
+  "dv": "basic,medport"
  },
  {
   "id": "h2a2",

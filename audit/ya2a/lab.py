@@ -147,6 +147,23 @@ def pool():
     rules(names=["youtube.com", "ytimg.com", "googlevideo.com", "instagram.com", "whatsapp.com"]); flushq()
     r = chrome({"pool": ["www.google.com", "www.youtube.com", "www.gstatic.com", "maps.google.com", "www.youtube.com", "news.google.com", "www.facebook.com", "www.instagram.com", "www.threads.net", "www.instagram.com", "docs.google.com", "www.youtube.com"], "net": f"{T}/net.json"}, timeout=900)
     say("  ", json.dumps(r, ensure_ascii=False)[:3500])
+def devrx():
+    v = {l.split(":")[0].strip(): int(l.split(":")[1].split()[0]) for l in sh("cat", "/proc/net/dev", ns="amz").stdout.split("\n")[2:] if ":" in l}; return v["eth0"], v["awgr2"]
+def pool2():
+    "Г7: правило «youtube.com → выход»; YouTube открыт сразу или после Google — сколько мегабайт YouTube пришло мимо выхода (по карте сервера)"
+    ip = lambda h: sorted({a[4][0] for a in socket.getaddrinfo(h, 443, socket.AF_INET, socket.SOCK_STREAM)})
+    say("  адреса сейчас:", {h: ip(h) for h in ("www.google.com", "www.youtube.com", "i.ytimg.com", "www.gstatic.com", "accounts.google.com")})
+    for br, h3 in (("chrome", True), ("chrome", False), ("firefox", True)):
+        for title, first in (("YouTube сразу", []), ("сперва Google", ["www.google.com"]), ("сперва Gmail и Карты", ["mail.google.com", "maps.google.com"])):
+            rules(names=["youtube.com", "youtu.be", "ytimg.com", "ggpht.com", "googlevideo.com", "youtube-nocookie.com", "youtubei.googleapis.com"]); flushq()
+            open(f"{T}/mark", "w").close(); os.chmod(f"{T}/mark", 0o666)
+            p = subprocess.Popen(["ip", "netns", "exec", "cli", PY, JS, json.dumps({"spki": SPKI, "map": "", "order": first + ["www.youtube.com"], "browser": br, "h3": h3, "mark": f"{T}/mark"})], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            a = None
+            while p.poll() is None:
+                if a is None and "YT" in open(f"{T}/mark").read(): a = devrx()
+                time.sleep(.05)
+            b, o = devrx(), p.communicate(); a = a or b
+            say(f"  {br}, HTTP/3 {'есть' if h3 else 'нет'}, {title}: пока открыт YouTube — через выход {(b[1]-a[1])/1e6:.2f} МБ, мимо {(b[0]-a[0])/1e6:.2f} МБ;", (o[0].strip().split(chr(10))[-1] or o[1][-300:])[:300])
 def silent():
     "Г1/П19 вживую: открывает ли браузер соединения, которые молчат дольше 3 с, а потом называют сайт из правила"
     sites = ["www.google.com", "www.youtube.com", "www.facebook.com", "www.instagram.com", "www.bbc.com", "www.reddit.com", "www.amazon.com", "www.wikipedia.org", "www.microsoft.com", "discord.com", "www.nytimes.com", "www.booking.com", "vk.com", "www.ozon.ru", "habr.com"]
