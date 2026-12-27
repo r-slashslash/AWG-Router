@@ -80,5 +80,57 @@ def nopool():
     w.down()
 
 
+def rdef():
+    """Маршрут по умолчанию в сети маршрутизатора — подсетью, без адресов машины."""
+    pid = sh("docker", "inspect", "-f", "{{.State.Pid}}", "awg-router-net", check=False).stdout.strip()
+    if not pid or pid == "0":
+        return "down"
+    o = sh("nsenter", "-t", pid, "-n", "ip", "-4", "route", "show", "default", check=False).stdout.split()
+    if "via" not in o:
+        return "none"
+    gw = o[o.index("via") + 1]
+    for z in GW:
+        if gw == GW[z]:
+            return z
+    return "main " + gw
+
+
+def rr():
+    """Маршрутизатор перезапускают много раз: откуда при этом выходит клиент, у которого просто «Напрямую»."""
+    global GW
+    if "prov" not in sh("ip", "netns", "list").stdout:
+        prov()
+    for al in ([A4, A5, *WIDE, A3], [A3]):
+        api("PUT", "server", {"out_hosts": al, "confirm": True})
+        wait(lambda: oks() == len(al) and len(zz()) == len(al), 400, 1)
+        GW = {n: json.loads(sh("docker", "network", "inspect", n).stdout)[0]["IPAM"]["Config"][0].get("Gateway") for n in zz()}
+        api("PUT", f"clients/{q(CA)}", {"outbound": "direct@" + A3})
+        a, w = Cli(conf_of(KA)), Cli(conf_of(KW))
+        wa, ww = Walk(a, f"r{len(al)}"), Walk(w, f"rw{len(al)}")
+        time.sleep(5)
+        strays, seen = [], []
+        for i in range(12):
+            how = ["restart", "-t", "3"] if i % 2 == 0 else ["kill"]
+            t0 = time.time()
+            x = Watch(rdef)
+            sh("docker", *how, "awg-router-net", timeout=90)
+            if how[0] == "kill":
+                sh("docker", "start", "awg-router-net", timeout=90, check=False)
+            time.sleep(14)
+            ways = x.end(t0)
+            tw, ta = ww.tally(t0), wa.tally(t0)
+            st = {k: v for k, v in tw.items() if k.split(":")[1] not in ("sys", "-")}
+            sa = {k: v for k, v in ta.items() if k.split(":")[1] not in ("A3", "-")}
+            if st or sa:
+                strays.append((i, how[0], st, sa))
+            seen.append(ways[:7])
+        res(strays, [], f"{len(al)} outgoing addresses, the router restarted 12 times: «Direct» leaves only from the server's address, «Direct — address» only from its own", mask(f"wire {c5()} the default route of the router in the first runs {seen[:4]}"))
+        for z in (wa, ww):
+            z.stop()
+        a.down()
+        w.down()
+
+
+GROUPS["rr"] = rr
 GROUPS["wide"] = wide
 GROUPS["nopool"] = nopool

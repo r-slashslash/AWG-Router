@@ -104,5 +104,17 @@
   "id": "wi-h",
   "mode": "host",
   "g": "wide"
+ },
+ {
+  "id": "rr-c",
+  "mode": "container",
+  "g": "rr"
+ },
+ {
+  "id": "rr-c20",
+  "mode": "container",
+  "g": "rr",
+  "os": "ubuntu-22.04",
+  "docker": "20.10"
  }
 ]
