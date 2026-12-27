@@ -125,7 +125,7 @@ test_v125_fix test_v127 test_v127_ch7b test_v127_s32b test_v127_s32j test_v127_t
 
 
 def tests(mods, d):
-    p = subprocess.run([sys.executable, "-m", "unittest", "-f", *(["tests." + m for m in mods] if mods else ["discover", "tests"])], cwd=d, capture_output=True, text=True, timeout=2400, env={**os.environ, "DATA_DIR": ""} if False else None)
+    p = subprocess.run([sys.executable, "-m", "unittest", "-f", *(["tests." + m for m in mods] if mods else [])] if mods else [sys.executable, "-m", "unittest", "discover", "-f", "tests"], cwd=d, capture_output=True, text=True, timeout=3000)
     bad = re.findall(r"^(?:FAIL|ERROR): (\S+) \(([^)]*)\)", p.stderr, re.M)
     return bad[0] if bad else (None if p.returncode == 0 else ("?", p.stderr[-200:]))
 
@@ -137,12 +137,14 @@ if __name__ == "__main__":
     assert len({m[0] for m in M}) == len(M)
     if sys.argv[1] == "check": print(len(M), "поломок"); sys.exit()
     k, n = map(int, sys.argv[1].split("/"))
+    only = set(sys.argv[2].split(",")) if sys.argv[2:] else None        # только эти — сразу всеми тестами
+    if only: M[:] = [m for m in M if m[0] in only]
     d = "/tmp/mut"; shutil.rmtree(d, ignore_errors=True); shutil.copytree(".", d, ignore=shutil.ignore_patterns(".git", "audit"))
-    if k == 0: print("контроль без поломки:", tests(NEAR, d), flush=True)
+    if k == 0: print("контроль без поломки:", tests(None if only else NEAR, d), flush=True)
     for i, f, a, b in M[k::n]:
         s = open(f, encoding="utf-8").read(); p = f"{d}/{f}"
         if s.count(a) != 1: continue
-        open(p, "w", encoding="utf-8").write(s.replace(a, b)); t = time.time(); r, w = tests(NEAR, d), "ближние"
+        open(p, "w", encoding="utf-8").write(s.replace(a, b)); t = time.time(); r, w = (None if only else tests(NEAR, d)), "ближние"
         if r is None: r, w = tests(None, d), "все тесты"
         open(p, "w", encoding="utf-8").write(s)
         print(f"MUT\t{i}\t{f}\t{'красный' if r else 'ВЫЖИЛА'}\t{r[0] + ' (' + r[1] + ')' if r else ''}\t{w}\t{time.time() - t:.0f} с", flush=True)

@@ -11,7 +11,7 @@ PEB = "ghcr.io/letsencrypt/pebble:latest"
 
 def pebble(validity=518400):
     sh("docker", "rm", "-f", "pebble", check=False)
-    c = {"pebble": {"listenAddress": "127.0.0.1:14000", "managementListenAddress": "127.0.0.1:15000", "certificate": "/c/cert.pem", "privateKey": "/c/key.pem", "httpPort": 80, "tlsPort": 443, "ocspResponderURL": "",
+    c = {"pebble": {"listenAddress": "0.0.0.0:14000", "managementListenAddress": "127.0.0.1:15000", "certificate": "/c/cert.pem", "privateKey": "/c/key.pem", "httpPort": 80, "tlsPort": 443, "ocspResponderURL": "",
                     "externalAccountBindingRequired": False, "retryAfter": {"authz": 1, "order": 1}, "profiles": {"default": {"description": "90 d", "validityPeriod": 7776000}, "shortlived": {"description": "6 d", "validityPeriod": validity}}}}
     json.dump(c, open(f"{W}/peb.json", "w"))
     sh("docker", "run", "-d", "--name", "pebble", "--network", "host", "-e", "PEBBLE_VA_NOSLEEP=1", "-e", "PEBBLE_WFE_NONCEREJECT=0", "-e", "PEBBLE_AUTHZREUSE=0", "-v", f"{W}:/c:ro", PEB, "-config", "/c/peb.json", "-dnsserver", "127.0.0.1:53053")
@@ -22,7 +22,7 @@ def pebble(validity=518400):
 def prep():
     title("подготовка")
     sh("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", f"{W}/ca.key", "-out", f"{W}/ca.pem", "-days", "9", "-subj", "/CN=ya10 root", "-addext", "keyUsage=critical,keyCertSign,cRLSign")
-    for n, san in (("cf", "DNS:api.cloudflare.com"), ("peb", "IP:127.0.0.1,DNS:localhost")):
+    for n, san in (("cf", "DNS:api.cloudflare.com"), ("peb", f"IP:127.0.0.1,IP:{IP},DNS:localhost")):
         sh("openssl", "req", "-newkey", "rsa:2048", "-nodes", "-keyout", f"{W}/{n}.key", "-out", f"{W}/{n}.csr", "-subj", f"/CN={n}")
         open(f"{W}/e", "w").write(f"subjectAltName={san}\n")
         sh("openssl", "x509", "-req", "-in", f"{W}/{n}.csr", "-CA", f"{W}/ca.pem", "-CAkey", f"{W}/ca.key", "-CAcreateserial", "-days", "9", "-out", f"{W}/{n}.pem", "-extfile", f"{W}/e")
@@ -32,7 +32,7 @@ def prep():
     open("/etc/hosts", "a").write(f"\n{IP} panel.ya10.test web.ya10.test\n127.0.0.2 api.cloudflare.com\n")
     pebble()
     shutil.copy(f"{W}/ca.pem", f"{DIR}/data/ya10-ca.pem")
-    set_env(ACME_SERVER="https://127.0.0.1:14000/dir", LEGO_CA_CERTIFICATES="/data/ya10-ca.pem", PUBLIC_HOST=IP)
+    set_env(ACME_SERVER=f"https://{IP}:14000/dir", LEGO_CA_CERTIFICATES="/data/ya10-ca.pem", PUBLIC_HOST=IP)
     up()
     note(f"порт панели открылся через {wait_port(int(env()['PANEL_PORT']))} с")
 
@@ -89,9 +89,9 @@ def s_domain():
 
 def s_renew():
     title("продление: сертификат на 15 минут")
-    a = A(); pebble(900); fresh(); up(); wait_port(a.port); a = A(); settled(a); c = cert(a.port); note(c)
+    a = A(); pebble(900); shutil.rmtree(f"{DIR}/data/acme", ignore_errors=True); up(); wait_port(a.port); a = A(); settled(a); c = cert(a.port); note(c)
     time.sleep(500); t = time.time(); r = a("POST", "tls/renew", {}); c2 = cert(a.port); note(f"через 500 с «Получить сейчас»: {r['ok']}, {time.time() - t:.0f} с; было осталось {c[2]}, стало {c2[2]}")
-    res(c2[2] > 600, "lego продлил сам, когда пора", c2[2]); pebble(); fresh(); up(); wait_port(a.port)
+    res("Pebble" in c2[0] and c2[2] > 600 and c2[2] > c[2] - 400, "lego продлил сам, когда пора", c2[2]); pebble(); shutil.rmtree(f"{DIR}/data/acme", ignore_errors=True); up(); wait_port(a.port)
 
 
 def s_cf():
@@ -193,7 +193,7 @@ def s_ngdock():
 def s_noproxy():
     title("порт 80 у контейнера, а docker-proxy нет (Г13)")
     a = A(); p = "/etc/docker/daemon.json"; old = open(p).read() if os.path.exists(p) else None
-    json.dump({**(json.loads(old) if old else {}), "userland-proxy": False}, open(p, "w")); sh("systemctl", "restart", "docker"); time.sleep(15); sh("docker", "start", "pebble", "awg-router", check=False); wait_port(14000, 60); wait_port(a.port)
+    json.dump({**(json.loads(old) if old else {}), "userland-proxy": False}, open(p, "w")); sh("systemctl", "restart", "docker"); time.sleep(15); sh("docker", "start", "pebble", "awg-router", check=False); wait_port(14000, 60); wait_port(a.port); shutil.rmtree(f"{DIR}/data/acme", ignore_errors=True)
     sh("docker", "run", "-d", "--name", "web1", "-p", "80:80", "nginx:alpine"); time.sleep(3); note(f"ss: {sh('ss', '-Hltnp', 'sport = :80').stdout.strip()[:160] or 'порт 80 никто не слушает'}"); a = A()
     d = a("GET", "tls/web"); note({k: d.get(k) for k in ("kind", "auto", "process")}); fresh(); t = time.time(); r = a("POST", "tls/renew", {}); note(f"продление: ok={r['ok']} за {time.time() - t:.0f} с; {line(a)}")
     sh("docker", "rm", "-f", "web1"); open(p, "w").write(old) if old else os.remove(p); sh("systemctl", "restart", "docker"); time.sleep(15); sh("docker", "start", "pebble", "awg-router", check=False); wait_port(14000, 60); wait_port(a.port)
@@ -251,7 +251,7 @@ def s_src():
     a = A()
     try: a("PUT", "server", {"out_hosts": [ip2], "confirm": True}); time.sleep(12); a("PUT", "settings", {"own_src": ip2}); note("настройки приняты")
     except RuntimeError as e: note(str(e)[-300:]); return
-    time.sleep(3); fresh(); cap = subprocess.Popen(["timeout", "60", "tcpdump", "-lni", "lo", "tcp dst port 14000 and tcp[tcpflags] & tcp-syn != 0"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True); time.sleep(1.5)
+    time.sleep(3); shutil.rmtree(f"{DIR}/data/acme", ignore_errors=True); cap = subprocess.Popen(["timeout", "60", "tcpdump", "-lni", "lo", "tcp dst port 14000 and tcp[tcpflags] & (tcp-syn|tcp-ack) == tcp-syn"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True); time.sleep(1.5)
     r = a("POST", "tls/renew", {}); cap.terminate(); o = cap.stdout.read(); by = {k: len(re.findall(re.escape(v) + r"\.\d+ >", o)) for k, v in (("выбранный", ip2), ("127.0.0.1", "127.0.0.1"), ("основной", IP))}
     res(r["ok"] and by["выбранный"] > 0 and not by["основной"] and not by["127.0.0.1"], "lego получил сертификат с выбранного адреса", by); note(line(a)); a("PUT", "settings", {"own_src": ""}); a("PUT", "server", {"out_hosts": [], "confirm": True})
 

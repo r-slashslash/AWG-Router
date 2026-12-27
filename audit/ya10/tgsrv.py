@@ -58,7 +58,7 @@ class Tg:
                 except OSError: pass
         if sock is None: self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), H)
         else:               # готовый сокет (в другой сети) с TLS
-            self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H, bind_and_activate=False); self.srv.socket.close(); self.srv.socket = ctx.wrap_socket(sock, server_side=True, do_handshake_on_connect=False); self.srv.server_address = sock.getsockname()
+            self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H, bind_and_activate=False); self.srv.socket.close(); self.srv.server_address = sock.getsockname(); self.srv.socket = ctx.wrap_socket(sock, server_side=True, do_handshake_on_connect=False)
         self.srv.daemon_threads = True; self.peers = []
         self.port = self.srv.server_address[1]; threading.Thread(target=self.srv.serve_forever, daemon=True).start()
     @staticmethod
