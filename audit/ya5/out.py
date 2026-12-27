@@ -223,4 +223,35 @@ def onlink():
     c.down()
 
 
+def nat():
+    """Чужая подмена адреса на хосте встала раньше Docker (скрипт другого VPN: «MASQUERADE всему, что уходит в интернет»), nat хоста сбросили."""
+    prov()
+    api("PUT", "server", {"out_hosts": [A3], "confirm": True})
+    say("the address works:", wait(lambda: (addr_of_view(A3) or {}).get("state") == "ok", 90), "s")
+    api("PUT", f"clients/{q(CA)}", {"outbound": "direct@" + A3})
+    a, w = Cli(conf_of(KA)), Cli(conf_of(KW))
+    wa, ww = Walk(a, "a"), Walk(w, "w")
+    paths5(wa, ww, time.time() + 5, "control: «Direct — address» of one client, «Direct» of the other", back=40)
+    for what, on, off in (("a MASQUERADE of everything to the internet is put first in POSTROUTING", ["-I", "POSTROUTING", "1", "-o", WAN, "-j", "MASQUERADE"], ["-D", "POSTROUTING", "-o", WAN, "-j", "MASQUERADE"]),
+                          ("the host's POSTROUTING is flushed", ["-F", "POSTROUTING"], None)):
+        t0 = time.time()
+        sh("iptables", "-t", "nat", *on)
+        time.sleep(40)
+        early = wa.tally(t0)
+        took = wait(lambda: (addr_of_view(A3) or {}).get("state") == "failed", 420, 1) if off else None
+        time.sleep(12)
+        last = wa.tally(time.time() - 4)
+        full = wa.tally(t0)
+        leak = [t for t, _, v in wa.got(t0) if v == MAIN]
+        res({k: n for k, n in full.items() if k.endswith(":sys")}, {}, f"{what}: «Direct — address» never leaves from the system's address",
+            mask(f"first 40 s {early}; the panel noticed in {took}s ({addr_of_view(A3)}); past from +{leak[0] - t0:.1f}s to +{leak[-1] - t0:.1f}s" if leak else f"first 40 s {early}, state {addr_of_view(A3)}") + mask(f"; now {last}; events {evs(t0, 'ev.addr')}; wire {c5()}"))
+        if off:
+            sh("iptables", "-t", "nat", *off)
+            say("back:", wait(lambda: (addr_of_view(A3) or {}).get("state") == "ok", 150, 1), "s", wa.ready(30, A3))
+    for z in (wa, ww):
+        z.stop()
+    a.down(), w.down()
+
+
 GROUPS["out"] = out
+GROUPS["nat"] = nat

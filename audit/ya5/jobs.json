@@ -60,5 +60,15 @@
   "id": "li-h",
   "mode": "host",
   "g": "live"
+ },
+ {
+  "id": "na-c",
+  "mode": "container",
+  "g": "nat"
+ },
+ {
+  "id": "na-h",
+  "mode": "host",
+  "g": "nat"
  }
 ]
