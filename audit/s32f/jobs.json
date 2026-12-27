@@ -1,0 +1,14 @@
+[
+ {
+  "id": "c1",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,github,stopt3,evil"
+ },
+ {
+  "id": "h1",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,github,stopt3,evil"
+ }
+]

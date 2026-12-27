@@ -1,0 +1,164 @@
+# TEMPORARY stand of check Ya, part 3: other people's lists on a real panel. Runs at the end of dv.py (exec) and sees all of it. Goes with the branch audit-tmp-ya-3.
+GH_NETS = ("185.199.108.0/22", "140.82.112.0/20", "20.200.0.0/14")
+SELF = "198.51.100.1"
+
+
+def gh_block(on):
+    """The server itself can't reach GitHub (as in China): packets vanish. The exit's server can: its packets are forwarded, not ours."""
+    for n in GH_NETS:
+        for c in (["OUTPUT"], ["FORWARD", "-s", "172.16.0.0/12"]):
+            sh("iptables", "-w", "-I" if on else "-D", c[0], *c[1:], "-d", n, "-p", "tcp", "--dport", "443", "-j", "DROP", check=False)
+
+
+def nat(on=True):
+    sh("iptables", "-w", "-t", "nat", "-I" if on else "-D", "POSTROUTING", "-s", "198.51.101.0/24", "!", "-d", "198.51.100.0/23", "-j", "MASQUERADE", check=False)
+
+
+def lst_(lid):
+    return next((x for x in state()["lists"] if x["id"] == lid), {})
+
+
+def ready_(lids, secs=600):
+    t0 = time.time()
+    while time.time() - t0 < secs:
+        ls = [lst_(x) for x in lids]
+        if ls and not any(x.get("busy") for x in ls):
+            return round(time.time() - t0, 1)
+        time.sleep(0.5)
+    return None
+
+
+def about(l):
+    return f"{l.get('name') or l.get('id')}: {l.get('count')} entries, error {mask(json.dumps(l.get('error'), ensure_ascii=False))[:260]}"
+
+
+def lists_(kind, source, name):
+    lid = api("POST", "lists", {"kind": kind, "source": source, "name": name})["id"]
+    return lid, ready_([lid])
+
+
+def github():
+    nat()
+    gh_block(True)
+    raw = "https://raw.githubusercontent.com/v2fly/domain-list-community/master/data/"
+    code = "import urllib.request,sys;sys.stdout.write(str(len(urllib.request.urlopen(sys.argv[1],timeout=8).read())))"
+    a = sh("docker", "exec", "awg-router", "python3", "-c", code, raw + "netflix", check=False)
+    b = nx("de", sys.executable, "-c", code, raw + "netflix", check=False)
+    res(a.returncode != 0 and b.returncode == 0, "control: the panel can't reach GitHub directly, the exit's server can", f"panel rc {a.returncode}, exit {b.stdout or b.stderr[-200:]}")
+    t0 = time.time()
+    old = {x["id"] for x in state()["lists"]}
+    t = time.time()
+    for cc in ("ru", "ip"):
+        r = api("POST", "country-preset", {"cc": cc, "name": "IP checkers", "confirm": True})
+        note(f"pressed {cc}: {r}, answer {time.time() - t:.1f}s")
+    new = [x["id"] for x in state()["lists"] if x["id"] not in old]
+    took = ready_(new)
+    ls = [lst_(x) for x in new]
+    res(all(x.get("count") and not x.get("error") for x in ls), "GitHub is closed: the ready-made rules' lists came through an exit", f"{took}s; " + " | ".join(map(about, ls)))
+    for what, kind, src in (("a list of v2fly with 211 files next to it", "domains", raw + "category-ads-all"), ("an address list by ASN", "asn", "AS13238 AS47541"),
+                            ("a link of github.com itself (it answers 302)", "domains", "https://github.com/v2fly/domain-list-community/raw/master/data/netflix"),
+                            ("a file of a release (302 too)", "domains", "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/apple-cn.txt")):
+        lid, took = lists_(kind, src, what[:38])
+        x = lst_(lid)
+        res(bool(x.get("count")) and not x.get("error"), f"GitHub is closed: {what}", f"{took}s; {about(x)}")
+        api("DELETE", f"lists/{lid}", quiet=True)
+    T.e1.link(False)
+    T.e2.link(False)
+    time.sleep(45)
+    lid, took = lists_("domains", raw + "category-ru", "no exit works")
+    x = lst_(lid)
+    res(not x.get("count") and bool(x.get("error")), "no exit works either: the list says so", f"{took}s; {about(x)}")
+    T.e1.link(True)
+    T.e2.link(True)
+    settle(T.iv, E1, 90)
+    api("POST", f"lists/{lid}/refresh")
+    took = ready_([lid])
+    res(bool(lst_(lid).get("count")), "the exits are back: Refresh brings the list", f"{took}s; {about(lst_(lid))}")
+    api("DELETE", f"lists/{lid}", quiet=True)
+    gh_block(False)
+    quiet("all that time nothing past the exits (own exit)", T.iv, W_("E1", "D"), t0)
+    quiet("all that time nothing past Block", T.bo, NONE, t0)
+
+
+SRV_LISTS = r"""
+import http.server, sys, time
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        p = self.path
+        if p == "/silent": time.sleep(600)
+        d = {"/evil": "good.com\n" + "a.com" + " @a" * 100000 + " ,\n", "/top": "a.com\ninclude:silent\n", "/ok": "ok.com\n"}.get(p, "x.com\n").encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d)
+http.server.ThreadingHTTPServer((sys.argv[1], 8099), H).serve_forever()
+"""
+
+
+def lsrv():
+    p = subprocess.Popen([sys.executable, "-c", SRV_LISTS, SELF], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    procs.append(p)
+    time.sleep(1)
+    return p
+
+
+def alive_(secs=5):
+    try:
+        t = time.time()
+        with urllib.request.urlopen(f"http://127.0.0.1:{env('PANEL_PORT')}{env('PANEL_BASE_PATH')}/", timeout=secs) as f:
+            f.read()
+        return round(time.time() - t, 2)
+    except OSError as e:
+        return f"no answer in {secs}s ({type(e).__name__})"
+
+
+def stopt3():
+    """How long the panel stops: idle, and while a list with include waits for a silent site."""
+    lsrv()
+    for what, src in (("idle", None), ("a list whose site is silent", "silent"), ("a list with include, the file next to it is silent", "top")):
+        lid = None
+        if src:
+            lid = api("POST", "lists", {"kind": "domains", "source": f"http://{SELF}:8099/{src}", "name": "stop"})["id"]
+            time.sleep(3)
+        t = time.time()
+        sh("docker", "stop", "awg-router", timeout=120)
+        took = round(time.time() - t, 1)
+        code = sh("docker", "inspect", "-f", "{{.State.ExitCode}}", "awg-router").stdout.strip()
+        res(took < 8 and code == "0", f"docker stop of the panel: {what}", f"{took}s, exit code {code}")
+        sh("docker", "start", "awg-router")
+        time.sleep(12)
+        if lid:
+            api("DELETE", f"lists/{lid}", quiet=True)
+            time.sleep(1)
+
+
+def evil():
+    """One line of 300 KB in somebody's list: is the panel alive, do the exits' fallbacks work, does a restart help."""
+    lsrv()
+    note(f"before: the page answers in {alive_()}s")
+    t0 = time.time()
+    lid = api("POST", "lists", {"kind": "domains", "source": f"http://{SELF}:8099/evil", "name": "evil"})["id"]
+    time.sleep(3)
+    a = [alive_() for _ in range(3)]
+    res(all(isinstance(x, float) for x in a), "the panel answers while it reads the list", a)
+    T.e1.link(False)                    # Ivan's exit goes down: its fallback is «Direct»
+    ok = settle(T.iv, D, 120)
+    res(ok is not None, "the exit went down: its clients are on its fallback", f"{ok}s; last 5 s: {tally(seen.of({d.tag for d in T.iv}, time.time() - 5))[:200] or 'nothing arrives'}")
+    note(f"the container: {sh('docker', 'inspect', '-f', '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}} restarts {{.RestartCount}}', 'awg-router', check=False).stdout.strip()}")
+    t = time.time()
+    sh("docker", "restart", "awg-router", timeout=120)
+    note(f"docker restart awg-router took {time.time() - t:.1f}s")
+    time.sleep(20)
+    a = [alive_() for _ in range(3)]
+    res(all(isinstance(x, float) for x in a), "the panel answers after a restart", a)
+    ok = settle(T.iv, D, 60)
+    res(ok is not None, "after a restart the clients of the dead exit are on its fallback", f"{ok}s")
+    quiet("nothing past Block all that time", T.bo, NONE, t0)
+    T.e1.link(True)
+    # out of it by hand: the list out of state.json
+    sh("docker", "stop", "awg-router", timeout=120)
+    p = f"{DIR}/data/state.json"
+    s = json.load(open(p))
+    s["lists"] = [x for x in s["lists"] if x["id"] != lid]
+    json.dump(s, open(p, "w"))
+    sh("docker", "start", "awg-router")
+    time.sleep(15)
+    note(f"the list taken out of state.json by hand: the page answers in {alive_()}s")
