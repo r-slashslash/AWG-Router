@@ -3,13 +3,13 @@
   "id": "c1",
   "mode": "container",
   "inst": "new",
-  "dv": "busyx"
+  "dv": "ipsvc"
  },
  {
   "id": "h1",
   "mode": "host",
   "inst": "new",
-  "dv": "busyx"
+  "dv": "ipsvc"
  },
  {
   "id": "c2",

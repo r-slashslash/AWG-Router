@@ -189,3 +189,44 @@ def busyx():
             err = json.dumps(x.get("error"), ensure_ascii=False)
             note(f"{way}: {n}: {took}s, {x.get('count')} sites, files that failed {err.count('.com: ') if x.get('error') else 0}: {mask(err)[:330]}")
             api("DELETE", f"lists/{lid}", quiet=True)
+
+
+def ipsvc():
+    """Я0.05: a live cascade — a client, this server, an exit with the internet behind it — and the real IP-check services, before and after the button. Answers aren't printed: they hold an address."""
+    nat()
+    svc = ("api.ipify.org", "ifconfig.me", "ipinfo.io", "icanhazip.com", "checkip.amazonaws.com", "ip-api.com", "2ip.io", "api.myip.com", "httpbin.org")
+    lost = ("geoiptool.com", "www.geoiplookup.net")            # Я3.06: the panel drops them while reading the list
+    other = ("www.example.com", "github.com", "www.wikipedia.org")
+    at = {}
+    for n in svc + lost + other:
+        try:
+            at[n] = socket.gethostbyname(n)
+        except OSError as e:
+            note(f"{n}: no address here ({e})")
+    for d in T.iv:
+        if d.proto != "socks":
+            for a in at.values():
+                nx(d.ns, "ip", "route", "replace", f"{a}/32", "dev", d.dev)
+    c = api("GET", f"users/{q(T.iv[2].key)}/config", tries=5)
+
+    def ask(d, n):
+        way = ["--proxy", f"socks5h://{T.iv[2].host}:{c['port']}", "--proxy-user", f"{c['login']}:{c['password']}"] if d.proto == "socks" else ["--resolve", f"{n}:443:{at[n]}", "--resolve", f"{n}:80:{at[n]}"]
+        out = []
+        for u in (f"https://{n}/", f"http://{n}/"):
+            r = nx(d.ns, "curl", "-sk", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "10", *way, u, check=False)
+            out.append(r.stdout.strip() if r.returncode == 0 else f"closed({r.returncode})")
+        return out
+    was = {d.tag: {n: ask(d, n) for n in at} for d in T.iv}
+    for t, v in was.items():
+        note(f"before the button, {t}: {v}")
+    api("POST", "country-preset", {"cc": "ip", "name": "IP checkers", "confirm": True})
+    lid = next(x["id"] for x in state()["lists"] if x["name"] == "IP checkers")
+    note(f"the list: {ready_([lid])}s, {about(lst_(lid))}")
+    time.sleep(12)
+    for d in T.iv:
+        now = {n: ask(d, n) for n in at}
+        shut = lambda n, now=now: all(x.startswith("closed") for x in now[n])  # noqa: E731
+        good = [n for n in svc if n in at and not was[d.tag][n][0].startswith("closed")]
+        res(good and all(map(shut, good)), f"{d.tag}: the services that answered before don't open", {n: now[n] for n in good})
+        res(all(now[n][0] == was[d.tag][n][0] for n in other if n in at), f"{d.tag}: other sites open as before", {n: now[n] for n in other if n in at})
+        note(f"{d.tag}: IP-check sites the list has and the panel lost: { {n: now[n] for n in lost if n in at} }")
