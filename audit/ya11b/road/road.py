@@ -273,6 +273,30 @@ def check(b, sn):
     st = CTX["here"].state(); note("what the first panel says about its exits", [(u["name"], {k: v for k, v in (u.get("health") or {}).items() if k in ("healthy", "ok", "why", "error", "since", "status")}) for u in st["upstreams"]]); note("its header", CTX["here"].pg.inner_text("header")[:160].replace("\n", " | "))
     down(p, "awg")
 
+def mutual(b, sn):
+    """Обычный (не обратный) выход со второго сервера на первый: «Добавить выход» с тем, что окно отметило само."""
+    here, far = CTX["here"], CTX["far"]; down(CTX["phone"], "awg")
+    here.press("Клиенты"); here.press("Добавить клиента"); here.pg.fill("#n-name", "Второй сервер"); here.press("Создать", own=False); here.pg.wait_for_selector("#c-dl", timeout=60000)
+    with here.pg.expect_download() as d: here.pg.click("#c-dl")
+    d.value.save_as(f"{W}/mut.conf"); here.close(); far.press("Exits"); far.press("Add exit"); far.pg.fill("#u-name", "Home"); far.pg.fill("#u-conf", open(f"{W}/mut.conf").read()); far.pg.wait_for_timeout(800)
+    note("what the window ticked by itself", far.pg.evaluate("[...document.querySelectorAll('dialog[open] #u-rdef, dialog[open] #u-rdefs input')].map((x) => [(x.closest('label') || x).innerText || x.dataset.pp, x.checked])")); far.shot("mutual"); far.press("Add", own=False); time.sleep(8)
+def loop(b, sn):
+    """Два сервера — выходы друг друга: что видит человек минута за минутой, и чем это лечится."""
+    here, far = CTX["here"], CTX["far"]; p = tunnel("phone", "awg"); t0 = time.time()
+    note("defaults", [(n, x.state()["routing"].get("defaults") or x.state()["routing"].get("default")) for n, x in (("first", here), ("second", far))])
+    def row():
+        code, ip, w, err = visit(sn, "https://example.com/"); out = [f"{round(time.time() - t0)}s phone {code or '-'}"]
+        for n, x in (("first", here), ("second", far)):
+            st = x.state(); out.append(n + " " + x.pg.inner_text("header")[:130].replace("\n", " ") + " | " + "; ".join(f"{u['name']}: {(u.get('health') or {}).get('healthy')} {json.dumps({k: v for k, v in (u.get('health') or {}).items() if k not in ('healthy', 'since', 'last')}, ensure_ascii=False)[:120]}" for u in st["upstreams"]))
+        note("minute by minute", " || ".join(out)); return code
+    for _ in range(14): row(); time.sleep(16)
+    note("the exits tab of the first panel", (here.press("Выходы"), here.pg.wait_for_timeout(1500), here.pg.inner_text("#main")[:700])[2]); here.shot("loop"); note("the exits tab of the second panel", (far.press("Exits"), far.pg.wait_for_timeout(1500), far.pg.inner_text("#main")[:700])[2]); far.shot("loop")
+    print(far.api("PUT", "routing/default", {"default": "direct"})); rt = far.state()["routing"]; note("the routing of the second server", json.dumps(rt)[:600]); far.press("Routing", own=False); far.pg.wait_for_timeout(1200); note("its Routing tab", far.pg.inner_text("#main")[:700]); far.press("Direct", own=False); far.pg.wait_for_timeout(2500); t0 = time.time()
+    for _ in range(12):
+        if row() == "200": break
+        time.sleep(5)
+    res(visit(sn, "https://example.com/")[0] == "200", "the second server's default is Direct again — the phone is back", f"{round(time.time() - t0)} s"); down(p, "awg")
+
 def cmds(b, sn):
     """Таблица команд README, SECURITY, форма issue, SSH-туннель."""
     out = ssh(HERE, "awg-router info"); res("Link:" in out and CTX[HERE]["pw"] in out, "awg-router info: the link and password", " | ".join(out.split("\n"))[:600])
@@ -344,7 +368,7 @@ def remove(b, sn):
     o = ssh(FAR, "ls -d /opt/awg-router 2>&1; docker ps -a --format '{{.Names}}'; docker images --format '{{.Repository}}:{{.Tag}}'; docker network ls --format '{{.Name}}'; ls /etc/modules-load.d /etc/apt/sources.list.d /etc/sysctl.d; lsmod | grep amneziawg; dkms status 2>/dev/null; command -v awg-router docker; nft list tables; ip -br a; ls -d /etc/amnezia /var/lib/awg-router 2>&1")
     note("before", before); note("what is left", o); res("cannot access '/opt/awg-router'" in o and "awg" not in "".join(re.findall(r"(?m)^(?:awg-router\S*|amnezia-awg\S*)$", o)) and "/docker" in o, "README: Remove for both — the panel, its servers and folder are gone, Docker stays", "")
 
-PH = [("first", first), ("other", other), ("wgsocks", wgsocks), ("reverse", reverse), ("check", check), ("cmds", cmds), ("host", hostmode), ("back", back126), ("remove", remove)]
+PH = [("first", first), ("other", other), ("wgsocks", wgsocks), ("reverse", reverse), ("mutual", mutual), ("loop", loop), ("check", check), ("cmds", cmds), ("host", hostmode), ("back", back126), ("remove", remove)]
 def main():
     if "first" in sys.argv[-1] or "all" in sys.argv[-1]: pass
     want = set((sys.argv[1] if len(sys.argv) > 1 else "all").split(","))
@@ -352,7 +376,7 @@ def main():
     with sync_playwright() as p:
         b = p.chromium.launch(channel="chrome", args=["--no-sandbox"])
         for name, fn in PH:
-            if ("all" not in want and name not in want) or ("all" in want and name in ("wgsocks", "reverse")): continue
+            if ("all" not in want and name not in want) or ("all" in want and name in ("wgsocks", "reverse", "mutual", "loop", "check")): continue
             say("=====", name)
             if name == "host" and CTX.get("phone"): down(CTX["phone"], "awg")
             try: fn(b, sn)
