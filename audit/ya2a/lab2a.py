@@ -523,4 +523,4 @@ if __name__ == "__main__":
         print(f"== {name}: {getattr(Lab, name).__doc__}", flush=True)
         try: getattr(t, name)()
         finally: t.doCleanups()
-    os._exit(0)
+    sys.stdout.flush(); os._exit(0)
