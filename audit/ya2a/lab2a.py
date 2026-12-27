@@ -516,6 +516,29 @@ await c.close();})();""" % (SITE, json.dumps(gaps), NAME))
             ths = [threading.Thread(target=one) for _ in range(12)]; [x.start() for x in ths]; [x.join() for x in ths]
             print("    двенадцать разом (как браузер), порт 5228:", sorted(res, key=lambda x: x[1]))
         print("  пределы ядра:", {k: open("/proc/sys/net/ipv4/" + k).read().strip() for k in ("icmp_ratelimit", "icmp_ratemask", "icmp_msgs_per_sec")})
+    def rejpage(self):
+        "Страница в настоящем Chrome, где 12 закрытых счётчиков (правило по адресам «Блокировать»): за сколько грузится"
+        ads = int(os.environ.get("ADS", 12)); page = ("<html><head>" + "".join(f"<script src='http://ad{i}.example/x.js'></script>" for i in range(ads)) + "</head><body>ok</body></html>").encode()
+        def listen(ip, body):
+            s = socket.create_server((ip, 80), backlog=64); self.stack.callback(s.close)
+            def run(c):
+                with contextlib.suppress(OSError):
+                    while c.recv(65536): c.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+            def loop():
+                with contextlib.suppress(OSError):
+                    while True: threading.Thread(target=run, args=(s.accept()[0],), daemon=True).start()
+            threading.Thread(target=loop, daemon=True).start()
+        self.net.run(lambda: [listen(SITE, page), listen(SITE2, b"var x=1")])
+        for title, out in (("счётчики открыты", "direct"), ("счётчики закрыты правилом по адресам", "block")):
+            st = self.st(default="direct", rule={"enabled": False}); st["routing"]["rules"][1]["outbound"] = out; self.ready(st)
+            prof = tempfile.mkdtemp(); script = os.path.join(prof, "go.js")
+            open(script, "w").write("""
+const {chromium}=require('/opt/node22/lib/node_modules/playwright');
+(async()=>{const out=[];for(let i=0;i<5;i++){const c=await chromium.launchPersistentContext(process.argv[2]+'/u'+i,{executablePath:'/usr/bin/google-chrome',headless:true,args:['--no-sandbox','--host-resolver-rules=MAP ad* %s, MAP * %s','--disable-features=HttpsUpgrades,HttpsFirstBalancedMode,HttpsFirstModeV2']});
+const p=await c.newPage(); const t=Date.now(); try{await p.goto('http://page.example/',{timeout:60000});out.push(((Date.now()-t)/1000).toFixed(1));}catch(e){out.push('ERR '+e.message.split('\\n')[0]);} await c.close(); await new Promise(r=>setTimeout(r,8000));}
+console.log(out.join(' '));})();""" % (SITE2, SITE))
+            r = subprocess.run(["nsenter", f"--net=/proc/{self.cli.p.pid}/ns/net", "node", script, prof], capture_output=True, text=True, timeout=400)
+            print(f"  {title}: страница целиком, с, пять раз: {(r.stdout + r.stderr[-300:]).strip()}", flush=True)
 
 if __name__ == "__main__":
     for name in sys.argv[2:]:

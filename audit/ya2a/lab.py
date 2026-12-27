@@ -225,6 +225,14 @@ def silent():
             for x in past[:12]: say("      МИМО:", x["sni"], x["port"], "молчало", x["wait"], "с")
             say("      прочие поздние:", [(x["sni"], x["wait"]) for x in late if x not in past][:8])
             sh("tc", "qdisc", "del", "dev", "c0", "root", ns="cli", check=False)
+def fake():
+    "На устройстве клиента — программа обхода блокировок (nfqws, winws): перед первым пакетом HTTP/3 она шлёт поддельные с того же порта. Куда поедет сайт из правила"
+    for title, kw in (("a.test → выход", {}), ("a.test → блок", {"dom": "block"}), ("a.test → «Напрямую», остальное → выход", {"dom": "direct", "default": 2})):
+        rules(**kw)
+        for k, t in (("none", "без подделок"), ("zeros16", "подделка — 16 нулей"), ("zeros620", "подделка — 620 нулей"), ("hello", "подделка — первый пакет с именем b.test")):
+            out = []
+            for _ in range(5): flushq(); out.append(sh(PY, os.path.join(HERE, "h3fake.py"), "a.test", S1, k, ns="cli", check=False).stdout.strip()[:110])
+            say(f"  {title}; {t}: {dict(collections.Counter(out))}")
 if __name__ == "__main__":
     net(); say("ядро", os.uname().release, "| nft", sh("nft", "--version").stdout.strip())
     for n in sys.argv[1:]:
