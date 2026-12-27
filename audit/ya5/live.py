@@ -107,7 +107,7 @@ def touched():
         f()
         time.sleep(1)
         k = wait(lambda: stands() == full and "dport 443 drop" not in table(), 40)
-        n = Cli(conf_of(KA))
+        n = Cli(conf_of(KW))         # другой ключ: второй телефон с тем же ключом сам оборвал бы первого
         ok = n.up(25)
         n.down()
         res([k is not None, ok, w.ready(30) is not None], [True, True, True], f"{what}: put back, the clients are connected", f"back in {k}s, gaps {w.gaps(t0)}")
