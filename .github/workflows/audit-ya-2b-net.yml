@@ -1,0 +1,47 @@
+# ВРЕМЕННЫЙ стенд проверки Я, часть 2б: настоящий интернет (слово «net:<что>;» в сообщении коммита: cold, blink, resolved, ech, firefox; «real:yes;» — настоящие серверы DNS). Удалить с веткой audit-tmp-ya-2b.
+name: audit-ya-2b-net
+on:
+  push:
+    branches: [audit-tmp-ya-2b]
+permissions:
+  contents: read
+jobs:
+  plan:
+    if: contains(github.event.head_commit.message, 'net:')
+    runs-on: ubuntu-24.04
+    outputs:
+      w: ${{ steps.p.outputs.w }}
+    steps:
+      - id: p
+        env:
+          MSG: ${{ github.event.head_commit.message }}
+        run: python3 -c 'import json,os,re; print("w=" + json.dumps(re.search(r"net:([a-z,]+);", os.environ["MSG"])[1].split(",")))' >>"$GITHUB_OUTPUT"
+  net:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        w: ${{ fromJSON(needs.plan.outputs.w) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    name: net-${{ matrix.w }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq conntrack >/dev/null
+          [ "${{ matrix.w }}" = ech ] && pip install -q playwright
+          sudo env PATH="$PATH" python3 audit/ya2b/net2b.py "$PWD" ${{ matrix.w }} 2>&1 | grep -v "^$" | cut -c1-2500
+  real:
+    if: contains(github.event.head_commit.message, 'real:yes')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    name: real
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - run: python3 audit/yu2/dnsreal.py "$PWD" 2>&1 | cut -c1-900
