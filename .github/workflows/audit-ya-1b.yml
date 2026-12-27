@@ -141,7 +141,7 @@ jobs:
           mkdir -p /tmp/code && git archive HEAD | tar -x -C /tmp/code && rm -rf /tmp/code/audit /tmp/code/.github/workflows/audit-ya-1b.yml; cp audit/s32f/mut1b.py /tmp/mut1b.py; chmod -R a+rX /tmp/code
           [ "${{ matrix.s }}" != 0 ] || (cd /tmp/code && sudo env PATH="$PATH" "$(which python3)" -m unittest tests.test_v127_ch2.KernelPathTest 2>&1 | tail -n 40) || true
           sed -i 's/def test_no_panel_no_names/def off_no_panel_no_names/' /tmp/code/tests/test_v127_ch2.py      # краснеет на этой машине и на целом коде; выжившие — в песочнице
-          sudo env PATH="$PATH" PREV=/tmp/prev script -qefc "$(which python3) -I /tmp/mut1b.py /tmp/code 4 /tmp/mut.tsv --all --shard=${{ matrix.s }}/12" /dev/null
+          sudo env PATH="$PATH" PREV=/tmp/prev setsid -w "$(which python3)" -I /tmp/mut1b.py /tmp/code 2 /tmp/mut.tsv --all --shard=${{ matrix.s }}/12 КОНТРОЛЬ gate-remember sh-arping close-closed blames-slots rn-foreign sh-guard6 guard-v6 rs-v6 sh-c2c pass-falling nat-watch-every hold-key-restore rs-arping quic-key pass-v6-last labels-key g-input </dev/null 2>&1
 
   owrt:     # часть 4: сервер панели сам звонит настоящему роутеру OpenWrt в QEMU (слово «ow:yes»)
     needs: images

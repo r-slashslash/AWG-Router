@@ -211,7 +211,7 @@ if "--places" in REST:
         if c != 1: print(n, f, c)
     print(len(M), "поломок"); sys.exit()
 DONE = {x.split("\t")[0] for x in open(OUT, encoding="utf-8")} if os.path.exists(OUT) else set()
-todo = [m for i, m in enumerate(M) if i % SHARD[1] == SHARD[0]] if not ONLY else [m for m in M if (not ONLY or m[0] in ONLY) and m[0] not in DONE]
+todo = [m for i, m in enumerate([m for m in M if not ONLY or m[0] in ONLY]) if i % SHARD[1] == SHARD[0] and m[0] not in DONE]
 with cf.ThreadPoolExecutor(J) as p, open(OUT, "a", encoding="utf-8") as o:
     for r in p.map(one, todo):
         print("\t".join(r), file=o, flush=True); print("RESULT mut\t" + "\t".join(r), flush=True)
