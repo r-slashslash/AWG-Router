@@ -3,12 +3,24 @@
   "id": "c1",
   "mode": "container",
   "inst": "new",
-  "dv": "basic,github,stopt3,evil"
+  "dv": "basic,github"
  },
  {
   "id": "h1",
   "mode": "host",
   "inst": "new",
-  "dv": "basic,github,stopt3,evil"
+  "dv": "basic,github"
+ },
+ {
+  "id": "c2",
+  "mode": "container",
+  "inst": "new",
+  "dv": "stopt3,evil"
+ },
+ {
+  "id": "h2",
+  "mode": "host",
+  "inst": "new",
+  "dv": "stopt3,evil"
  }
 ]

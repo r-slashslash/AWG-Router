@@ -90,7 +90,7 @@ jobs:
       matrix:
         j: ${{ fromJSON(needs.images.outputs.jobs) }}
     runs-on: ${{ matrix.j.os || 'ubuntu-24.04' }}
-    timeout-minutes: 120
+    timeout-minutes: 60
     name: ${{ matrix.j.id }}
     env:
       ST: sudo env MODE=${{ matrix.j.mode }} LABEL=${{ matrix.j.id }} N=${{ matrix.j.n }} SMALL=${{ matrix.j.one || 0 }} PANEL_REF=${{ needs.images.outputs.panel }} bash audit/s32f/st.sh

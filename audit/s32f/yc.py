@@ -1,13 +1,17 @@
 # TEMPORARY stand of check Ya, part 3: other people's lists on a real panel. Runs at the end of dv.py (exec) and sees all of it. Goes with the branch audit-tmp-ya-3.
-GH_NETS = ("185.199.108.0/22", "140.82.112.0/20", "20.200.0.0/14")
 SELF = "198.51.100.1"
+GONE = "192.0.2.77"
 
 
 def gh_block(on):
-    """The server itself can't reach GitHub (as in China): packets vanish. The exit's server can: its packets are forwarded, not ours."""
-    for n in GH_NETS:
-        for c in (["OUTPUT"], ["FORWARD", "-s", "172.16.0.0/12"]):
-            sh("iptables", "-w", "-I" if on else "-D", c[0], *c[1:], "-d", n, "-p", "tcp", "--dport", "443", "-j", "DROP", check=False)
+    """The panel can't reach GitHub (as in China): its names lead to an address that never answers. Only for the panel's container: the first try dropped GitHub's
+    addresses for the whole machine, the runner lost GitHub too and the machine was gone. The way through an exit asks the names itself (tgreq.py), past this file."""
+    if on:
+        sh("iptables", "-w", "-I", "OUTPUT", "-d", GONE, "-j", "DROP")
+        sh("docker", "exec", "awg-router", "sh", "-c", f"cp /etc/hosts /tmp/hosts.ya3; echo '{GONE} raw.githubusercontent.com github.com objects.githubusercontent.com release-assets.githubusercontent.com' >>/etc/hosts")
+    else:
+        sh("docker", "exec", "awg-router", "sh", "-c", "cat /tmp/hosts.ya3 >/etc/hosts", check=False)
+        sh("iptables", "-w", "-D", "OUTPUT", "-d", GONE, "-j", "DROP", check=False)
 
 
 def nat(on=True):
