@@ -795,6 +795,132 @@ def ufwx():
 
 
 
+# ------------------------------------------------------------------------------------------------ чужое под именами панели; чужие строки PostUp
+def pass_lens(n=5):
+    a, lens = Api(), []
+    for _ in range(n):
+        b = a("GET", "state")["engine"]["last_reconcile"]
+        t = time.time()
+        a("POST", "reapply", {})
+        while a("GET", "state")["engine"]["last_reconcile"] == b and time.time() - t < 60:
+            time.sleep(0.03)
+        lens.append(round(time.time() - t, 2))
+        time.sleep(1)
+    return lens
+
+
+def foreignx():
+    """Чужая сеть с именем связи, чужая сеть на её подсети, чужой контейнер с именем маршрутизатора, образа маршрутизатора нет, сто чужих контейнеров."""
+    if not CONT:
+        return note("container mode only")
+    kind, base = link_()
+    if kind == "veth":
+        return note("no Docker network")
+    kicks()
+    img = sh("docker", "inspect", "-f", "{{.Config.Image}}", RT).stdout.strip()
+    ins = (IN_AWG, IN_WG, "awg-router-socks")
+
+    def off():
+        sh("docker", "stop", "-t", "15", "awg-router", timeout=60)
+
+    def no_link():
+        sh("docker", "rm", "-f", RT, check=False)
+        for c in ins:
+            sh("docker", "network", "disconnect", "-f", "awgr-link", c, check=False)
+        r = sh("docker", "network", "rm", "awgr-link", check=False)
+        return r.returncode
+
+    def look(what, undo, good=False):
+        """Панель запущена на чужом: что видит человек и клиент; чужое убрали — вернулось ли само."""
+        t0 = time.time()
+        sh("docker", "start", "awg-router")
+        a = settle(T.iv, E1, 45)
+        h = head()
+        time.sleep(3)
+        v = past_all(t0)
+        res(not v and (a is not None or not good), f"{what}: nothing past", f"clients at the exit {a}; head {h}; {span(v)}; events {[x[1:] for x in evs_of(t0) if x[2] in ('error', 'warn')][:4]}")
+        if undo:
+            t1 = time.time()
+            undo()
+            b, c = settle(T.iv, E1, 90), settle(T.pe, D, 30)
+            res(b is not None and c is not None and not past_all(t1), f"{what}: undone — back by itself", f"{b}s, Direct {c}s; {span(past_all(t1))}; head {head()}")
+            if b is None or c is None:
+                note(f"networks of the inputs {[sh('docker', 'inspect', '-f', '{{json .NetworkSettings.Networks}}', x, check=False).stdout[:300] for x in ins[:2]]}")
+                sh("docker", "restart", "-t", "1", *ins, check=False)
+                note(f"the inputs restarted by hand: {settle(T.iv, E1, 90)}s")
+    off()
+    rc = no_link()
+    sh("docker", "network", "create", "awgr-link")
+    look(f"a foreign network has the link's name (link removed rc {rc})", lambda: sh("docker", "network", "rm", "awgr-link", check=False))
+    off()
+    no_link()
+    sh("docker", "network", "create", "--subnet", f"{base}/28", "ya-same")
+    look("a foreign network has the link's subnet", None, good=True)
+    note(f"the link now {link_()}")
+    sh("docker", "network", "rm", "ya-same", check=False)
+    off()
+    sh("docker", "rm", "-f", RT)
+    sh("docker", "run", "-d", "--name", RT, "--entrypoint", "sleep", img, "3600")
+    look("a foreign container has the router's name", lambda: sh("docker", "rm", "-f", RT))
+    # образ маршрутизатора пропал (docker image prune -a, уборка), а контейнер удалён
+    tag = "awg-router-net:latest"
+    iid = sh("docker", "image", "inspect", "-f", "{{.Id}}", tag, check=False).stdout.strip()
+    t0 = time.time()
+    r = sh("docker", "rmi", "-f", tag, check=False)
+    sh("docker", "rm", "-f", RT)
+    a = settle(T.iv, E1, 60)
+    res(not past_all(t0), "the router and its image tag are gone: nothing past", f"rmi rc {r.returncode}; back {a}; head {head()}; events {[x[1:] for x in evs_of(t0) if x[2] in ('error', 'warn')][:4]}")
+    if a is None:
+        sh("docker", "tag", iid, tag, check=False)
+        res(settle(T.iv, E1, 60) is not None, "the image is back: the router is made again", f"{head()}")
+    before = pass_lens()
+    sh("sh", "-c", f"for i in $(seq 100); do docker run -d --name ya-n$i --network none --entrypoint sleep {img} 3600 >/dev/null; done", timeout=600)
+    time.sleep(5)
+    after = pass_lens()
+    t0 = time.time()
+    sh("docker", "restart", "-t", "1", IN_AWG)
+    b = settle(T.iv, E1, 60)
+    res(b is not None and max(after) < 5, "a hundred other containers: the pass", f"{before} → {after} s; the AmneziaWG input restarted: back in {b}s; {span(past_all(t0))}")
+    sh("sh", "-c", "docker rm -f $(docker ps -aq --filter name=ya-n) >/dev/null", check=False, timeout=600)
+    kicks(False)
+
+
+def hookx():
+    """Хост: у владельца свои строки в PostUp — в скобках, с `| logger`, с `&&`, с проверкой; чужой `iptables -F`: вернулись ли, не задвоились ли."""
+    if CONT:
+        return note("host mode only")
+    cf = "/etc/amnezia/amneziawg/awg0.conf"
+    s = open(cf).read()
+    extra = ["(iptables -A FORWARD -s 10.8.1.0/24 -m comment --comment own1 -j ACCEPT; iptables -A FORWARD -d 10.8.1.0/24 -m comment --comment own2 -j ACCEPT) 2>&1 | logger -t own",
+             "iptables -t nat -A POSTROUTING -s 10.8.1.0/24 -m comment --comment own3 -j MASQUERADE && echo ok",
+             "iptables -A INPUT -i %i -p icmp -m comment --comment own4 -j ACCEPT || true",
+             "iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -m comment --comment own5 -j TCPMSS --clamp-mss-to-pmtu"]
+    i = s.index("[Peer]") if "[Peer]" in s else len(s)
+    open(cf, "w").write(s[:i].rstrip("\n") + "\n" + "".join(f"PostUp = {x}\n" for x in extra) + "\n" + s[i:])
+    sh("systemctl", "restart", "awg-quick@awg0", timeout=60)
+    settle(T.iv, E1, 60)
+    own = lambda: sorted(re.findall(r"own\d", sh("iptables-save", check=False).stdout))  # noqa: E731
+    base = own()
+    note(f"own lines after the start {base}")
+    for what, cmds in (("iptables -F, -t nat -F and -t mangle -F", [("-F",), ("-t", "nat", "-F"), ("-t", "mangle", "-F")]), ("iptables -t nat -F only", [("-t", "nat", "-F")])):
+        t0 = time.time()
+        for c in cmds:
+            sh("iptables", "-w", *c)
+        for d in T.devs.values():
+            accept(f"dch{d.n}")
+        accept("dsh"), accept("deh")
+        time.sleep(75)
+        a, b = settle(T.iv, E1, 30), settle(T.pe, D, 30)
+        time.sleep(62)
+        now = own()
+        res(a is not None and b is not None and all(now.count(x) <= 1 for x in now), f"own PostUp lines, {what}: the clients go, nothing twice", f"exit {a}, Direct {b}; own lines {base} → {now}; events {evc(t0)}; {span(past_all(t0))}")
+    sh("systemctl", "stop", "awg-quick@awg0", check=False, timeout=60)
+    open(cf, "w").write(s)
+    sh("systemctl", "start", "awg-quick@awg0", check=False, timeout=60)
+    settle(T.iv, E1, 60)
+
+
+
 # ------------------------------------------------------------------------------------------------ Ф1.25: IPv6
 V6 = "import socket,sys\ns=socket.socket(10,2)\nfor i in range(20): s.sendto(b'v6',('fd66:9::2',9))\nt=socket.socket(10,1); t.settimeout(1)\ntry: t.connect(('fd66:9::2',80)); print('open')\nexcept OSError as e: print(type(e).__name__, e.errno)"
 

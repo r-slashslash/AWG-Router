@@ -213,6 +213,12 @@ def one(m):
                 return name, f, "красный", f"{t}: {w[0] if w else r.stderr[-150:]}".replace("\n", " ")
         return name, f, "ЗЕЛЁНЫЙ", f"{len(files)} файлов"
     finally: shutil.rmtree(d, ignore_errors=True)
+if "--apply" in REST:       # поставить одну поломку прямо в код (сетевые тесты)
+    for n, f, o, w in M:
+        if n in ONLY:
+            s = open(f"{CODE}/{f}", encoding="utf-8").read(); assert s.count(o) == 1, n
+            open(f"{CODE}/{f}", "w", encoding="utf-8").write(s.replace(o, w)); print("applied", n, f)
+    sys.exit()
 if "--places" in REST:
     for n, f, o, w in M:
         c = open(f"{CODE}/{f}", encoding="utf-8").read().count(o)

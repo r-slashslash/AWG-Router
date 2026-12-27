@@ -143,6 +143,41 @@ jobs:
           sed -i 's/def test_no_panel_no_names/def off_no_panel_no_names/' /tmp/code/tests/test_v127_ch2.py      # краснеет на этой машине и на целом коде; выжившие — в песочнице
           sudo env PATH="$PATH" PREV=/tmp/prev setsid -w "$(which python3)" -I /tmp/mut1b.py /tmp/code 2 /tmp/mut.tsv --all --shard=${{ matrix.s }}/12 КОНТРОЛЬ gate-remember sh-arping close-closed blames-slots rn-foreign sh-guard6 guard-v6 rs-v6 sh-c2c pass-falling nat-watch-every hold-key-restore rs-arping quic-key pass-v6-last labels-key g-input </dev/null 2>&1
 
+  nbrk:     # часть 1б: поломки, которых не поймал ни один юнит-тест, — против сетевых тестов (слово «nbrk:yes»)
+    if: contains(github.event.head_commit.message, 'nbrk:yes')
+    strategy:
+      fail-fast: false
+      matrix:
+        m: ["КОНТРОЛЬ", "sh-c2c", "rn-foreign", "guard-v6", "labels-key", "rs-arping", "close-closed", "g-input", "hold-key-restore", "gate-remember", "sh-arping", "blames-slots", "sh-guard6", "rs-v6", "nat-watch-every", "quic-key", "pass-v6-last"]
+        w: [net, host]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    name: nbrk-${{ matrix.w }}-${{ matrix.m }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Tools
+        run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq nftables ufw >/dev/null
+          python -m pip install -q --target "$RUNNER_TEMP/py" pyroute2==0.9.7
+          sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall sch_netem 2>/dev/null || {
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null
+            sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall sch_netem
+          }
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null; id=$(docker create "e2e-$stage")
+            docker cp "$id:/out/." "$RUNNER_TEMP/bin/"; docker rm "$id" >/dev/null
+          done
+          python3 -I audit/s32f/mut1b.py "$PWD" 1 /tmp/x.tsv --apply "${{ matrix.m }}"
+      - name: Network tests
+        run: |
+          one() { sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." "$(which python)" "$@" >/tmp/one.log 2>&1; rc=$?
+            echo "RESULT nmut ${{ matrix.m }} :: $* :: rc=$rc :: $(grep -E '^(FAIL|  FAIL|✗|.*FAIL)' /tmp/one.log | head -4 | cut -c1-220 | tr '\n' '|') $(tail -n 1 /tmp/one.log | cut -c1-200)"; }
+          if [ "${{ matrix.w }}" = net ]; then one tests/router_e2e.py; one tests/container_e2e.py router; one tests/container_e2e.py; one tests/netns_e2e.py; else one tests/host_e2e.py; fi
+
   owrt:     # часть 4: сервер панели сам звонит настоящему роутеру OpenWrt в QEMU (слово «ow:yes»)
     needs: images
     if: contains(github.event.head_commit.message, 'ow:yes')

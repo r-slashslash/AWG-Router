@@ -292,5 +292,17 @@
   "mode": "container",
   "inst": "new",
   "dv": "basic,v6,holdx"
+ },
+ {
+  "id": "y14c",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,foreignx"
+ },
+ {
+  "id": "y14h",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,hookx"
  }
 ]
