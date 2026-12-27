@@ -94,7 +94,10 @@ async def nonascii(a, b):
 async def badlist(a, b):
     "Г1: байт не из UTF-8 в файле одного списка"
     lst = TMP + "/l"; open(lst, "wb").write(b"youtube.com\n\xff\n"); dom = {"lists": {"l": lst}, "policies": {"p_global": [[["l"], {"mark": 0x2001, "tcp": False}]]}, "clients": {}}
-    c = cfg(dom=dom); x = subprocess.run([sys.executable, "-I", CODE + "/app/dnsproxy.py", c], capture_output=True, text=True, timeout=20); print("  программа при запуске: код", x.returncode, x.stderr.strip().split("\n")[-1][:140])
+    c = cfg(dom=dom, listen="127.0.0.8")
+    try: x = subprocess.run([sys.executable, "-I", CODE + "/app/dnsproxy.py", c], capture_output=True, text=True, timeout=5)
+    except subprocess.TimeoutExpired: return print("  программа работает")
+    print("  программа при запуске: код", x.returncode, x.stderr.strip().split("\n")[-1][:140])
 @sc
 async def tcpline(a, b):
     "Г15: два вопроса подряд в одном соединении клиента, первое имя медленное (3 с)"
@@ -119,7 +122,7 @@ async def frozen(a, b):
     for ups in ((A,), (A, B)):
         for rp in ((), (1, 2, 4), (5,)):
             p = D.Proxy(cfg(ups, "dot")); a.do = b.do = lambda n, m: a_(m)
-            await asyncio.gather(*(ask(p, f"w{i}.com", f"10.8.1.{i}") for i in range(2, 14))); a.gen += 1
+            await asyncio.gather(*(ask(p, f"w{i}.com", f"10.8.1.{i}") for i in range(2, 14))); await asyncio.sleep(4); a.gen += 1
             async def dev(i):
                 t = time.monotonic(); n = f"y{random.random()}.com"; ts = [asyncio.ensure_future(ask(p, n, f"10.8.1.{i}"))]
                 for d in rp:
@@ -151,6 +154,32 @@ async def early(a, b):
             out[ms] = ok
             if ok == 5 and ms > 50: break
         [x.kill() for x in b_]; [x.wait() for x in b_]; print(f"  занятых процессов {hogs}: выжила из 5 через N мс: {out}")
+@sc
+async def soak(a, b):
+    "Ф2.5: настоящая программа, SECS с: 250 новых имён в секунду, половина повторов, серверы теряют 3 % и рвут, настройки меняются раз в секунду (лёгкие и целиком)"
+    secs = int(os.environ.get("SECS", "240")); lst = TMP + "/sl"; open(lst, "w").write("one.test\n"); rnd = random.Random(3)
+    a.do = lambda n, m: None if rnd.random() < .03 else 0.05 if rnd.random() < .3 else a_(m); b.do = a.do
+    dom = {"lists": {"l": lst}, "policies": {"p_global": [[["l"], {"mark": 0, "tcp": False}, ["tls://dns.test#" + B]]]}, "clients": {}}
+    base = dict(port=15353, clients="127.0.0.0/8", client_nets=["127.0.0.0/8"], dom=dom, beat=TMP + "/beat")
+    kinds = [lambda i: cfg((A, B), "dot", listen=["127.0.0.5"], **base), lambda i: cfg((A, B), "dot", listen=["127.0.0.5", "127.0.0.6"], **base), lambda i: cfg((B, A), "dot", listen=["127.0.0.5"], **base), lambda i: cfg((A,), "plain", listen=["127.0.0.5"], **base)]
+    path = kinds[0](0); log = open(TMP + "/log", "w"); p = subprocess.Popen([sys.executable, CODE + "/app/dnsproxy.py", path], stdout=log, stderr=log); await asyncio.sleep(1)
+    st = lambda: (int([x for x in open(f"/proc/{p.pid}/status") if "VmRSS" in x][0].split()[1]) // 1024, len(os.listdir(f"/proc/{p.pid}/fd")))
+    loop, got, c, t0 = asyncio.get_running_loop(), {}, collections.Counter(), time.monotonic()
+    class Cl(asyncio.DatagramProtocol):
+        def connection_made(self, t): self.t = t
+        def datagram_received(self, d, _): c[got.pop(d[:2], None) is not None and d[3] & 15] += 1
+    cl = [(await loop.create_datagram_endpoint(Cl, local_addr=(f"127.0.1.{i + 1}", 0), remote_addr=("127.0.0.5", 15353)))[1] for i in range(20)]
+    i, rows, nexts = 0, [], 0
+    while time.monotonic() - t0 < secs:
+        for _ in range(5):
+            i += 1; n = f"s{i if i % 2 else rnd.randrange(max(1, i - 400), i + 1)}.{'one.test' if i % 5 == 0 else 'free.test'}"; m = q(n, rnd.choice([1, 1, 1, 28, 65]), rid=i & 65535); got[m[:2]] = 1; cl[i % 20].t.sendto(m); c["вопросов"] += 1
+        now = int(time.monotonic() - t0)
+        if now > nexts:
+            nexts = now; rnd.choice(kinds)(now); p.send_signal(signal.SIGHUP)
+            if now % 40 == 5: rows.append((now, *st()))
+        await asyncio.sleep(.02)
+    await asyncio.sleep(12); rows.append(("после тишины", *st())); t = time.monotonic(); p.send_signal(signal.SIGTERM); p.wait(10); txt = open(TMP + "/log").read()
+    print(f"  {dict(c)}; без ответа {c['вопросов'] - sum(v for k, v in c.items() if k != 'вопросов')}; (с, МБ, дескрипторов): {rows}; остановилась за {time.monotonic() - t:.2f} с, код {p.returncode}; ошибки в журнале: {sorted(set(x[:120] for x in txt.split(chr(10)) if 'rror' in x or 'never' in x or 'Traceback' in x))[:5]}")
 async def main():
     a, b = Up(A), Up(B); await a.start(); await b.start()
     for n in sys.argv[2:] or S:

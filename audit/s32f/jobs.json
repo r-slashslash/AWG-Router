@@ -414,5 +414,17 @@
   "mode": "host",
   "inst": "new",
   "dv": "basic,dpriv,dname"
+ },
+ {
+  "id": "c2b6",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,dview"
+ },
+ {
+  "id": "h2b6",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,dview"
  }
 ]

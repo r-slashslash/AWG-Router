@@ -25,6 +25,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     name: net-${{ matrix.w }}
+    env:
+      MSG: ${{ github.event.head_commit.message }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
@@ -34,7 +36,9 @@ jobs:
           sudo apt-get update -qq; sudo apt-get install -y -qq conntrack >/dev/null
           case "${{ matrix.w }}" in ech*) pip install -q playwright;; esac
           if [ "${{ matrix.w }}" = readme ]; then docker run --rm --network host -v "$PWD:/src:ro" --entrypoint python3 ghcr.io/r-slashslash/awg-router:audit-ya-2b -B /src/audit/ya2b/net2b.py /src readme 2>&1 | cut -c1-900; exit; fi
-          sudo env PATH="$PATH" python3 audit/ya2b/net2b.py "$PWD" ${{ matrix.w }} 2>&1 | grep -v "^$" | cut -c1-2500
+          FIX=$(printf '%s' "$MSG" | sed -n 's/.*fix:\([a-z,]*\);.*/\1/p'); C="$PWD"
+          if [ -n "$FIX" ]; then mkdir -p /tmp/fx; git archive HEAD app | tar -x -C /tmp/fx; python3 -I audit/ya2b/fix2b.py /tmp/fx ${FIX//,/ }; C=/tmp/fx; fi
+          sudo env PATH="$PATH" python3 audit/ya2b/net2b.py "$C" ${{ matrix.w }} 2>&1 | grep -v "^$" | cut -c1-2500
   real:
     if: contains(github.event.head_commit.message, 'real:yes')
     runs-on: ubuntu-24.04

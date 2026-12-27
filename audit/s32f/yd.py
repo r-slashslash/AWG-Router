@@ -332,7 +332,7 @@ def dclean():
 
 def dview():
     """Ф2.12: сервер DNS замолчал, отказывает, вернулся: что и через сколько говорит «Сервер»."""
-    ip2 = "198.51.100.54"
+    ip2 = "198.51.100.55"
     nx("ds", "ip", "addr", "add", f"{ip2}/24", "dev", "eth0", check=False)
     log = yserve(ip2, "yview", "ds")
     say_ = lambda: {**{x["server"]: "нет ответа" if x.get("down") and not x.get("refuses") else "отказывает" if x.get("refuses") else x.get("ms") for x in yst().get("servers") or []}, **{k: v for k, v in yst().items() if k not in ("servers", "state")}}  # noqa: E731
