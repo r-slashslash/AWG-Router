@@ -32,7 +32,7 @@ jobs:
           python-version: "3.15"
       - run: |
           sudo apt-get update -qq; sudo apt-get install -y -qq conntrack >/dev/null
-          [ "${{ matrix.w }}" = ech ] && pip install -q playwright
+          case "${{ matrix.w }}" in ech*) pip install -q playwright;; esac
           if [ "${{ matrix.w }}" = readme ]; then docker run --rm --network host -v "$PWD:/src:ro" --entrypoint python3 ghcr.io/r-slashslash/awg-router:audit-ya-2b -B /src/audit/ya2b/net2b.py /src readme 2>&1 | cut -c1-900; exit; fi
           sudo env PATH="$PATH" python3 audit/ya2b/net2b.py "$PWD" ${{ matrix.w }} 2>&1 | grep -v "^$" | cut -c1-2500
   real:
