@@ -11,7 +11,7 @@ def dicts():
         sys.exit("словари не прочитались: " + out.stderr[-400:])
     return json.loads(out.stdout)
 
-MARKS = "«»「」“”\"‎‏⁦⁩ .:,;…()"
+MARKS = "«»「」“”\"‎‏⁦⁩ .:,;…()。：，；（）؛،"
 def values(x):
     if isinstance(x, str): yield x
     elif isinstance(x, dict):
@@ -37,6 +37,12 @@ def bold(text):
     for n, line in enumerate(text.split("\n"), 1):
         for m in re.finditer(r"\*\*([^*\n]+)\*\*", line):
             yield n, m.group(1), line
+def quoted(text, lang):
+    """Слова в кавычках — тоже имена с экрана («Серверы DNS не отвечают», “Let QUIC …”)."""
+    q = {"en": r"[“\"]([^”\"\n]{4,90})[”\"]", "ru": r"«([^»\n]{4,90})»", "zh": r"「([^」\n]{2,60})」", "fa": r"«([^»\n]{3,90})»"}[lang]
+    text = re.sub(r"(?s)```.*?```|<[^>]+>|`[^`]*`", "", text)
+    for n, line in enumerate(text.split("\n"), 1):
+        for m in re.finditer(q, re.sub(r"\*\*", "", line)): yield n, m.group(1), line
 def main():
     d = dicts()
     files = {"en": "README.md", "ru": "README.ru.md", "zh": "README.zh.md", "fa": "README.fa.md"}
@@ -50,5 +56,10 @@ def main():
                 if k and k not in own and k not in seen:
                     seen[k] = (n, w)
         print(f"== {name}: нет в словаре {lang}: {len(seen)}")
+        if "-q" in sys.argv: seen = {}
+        for n, b, line in (quoted(open(os.path.join(ROOT, name), encoding="utf-8").read(), lang) if "-q" in sys.argv else ()):
+            for w in re.split(r" ?[→←] ?", b):
+                k = norm(w)
+                if k and k not in own and k not in seen: seen[k] = (n, w)
         for k, (n, w) in seen.items(): print(f"  {n}: {w}" + ("   [есть в en]" if k in en and lang != "en" else ""))
 if __name__ == "__main__": main()

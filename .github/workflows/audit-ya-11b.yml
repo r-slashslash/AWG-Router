@@ -1,0 +1,95 @@
+# ВРЕМЕННЫЙ стенд проверки Я 1.27.0, часть 11б: README и тексты. Слово в сообщении коммита: «links:yes;», «road:all;» или «road:first,cmds;»,
+# «ow:yes». Удалить с веткой audit-tmp-ya-11b; метка audit-ya-11b в ghcr.io — владелец.
+name: audit-ya-11b
+on:
+  push:
+    branches: [audit-tmp-ya-11b]
+permissions:
+  contents: read
+jobs:
+  links:
+    if: contains(github.event.head_commit.message, 'links:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Every external link of the documents
+        run: |
+          python3 audit/ya11b/links.py "$PWD" README.md README.ru.md README.zh.md README.fa.md CHANGELOG.md SECURITY.md CONTRIBUTING.md CODE_OF_CONDUCT.md \
+            docs/ARCHITECTURE.md $(git ls-files docs .github | grep -E '\.(md|yml)$' | grep -v workflows/ | sort -u)
+      - name: README's commands that check a published release
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          t=$(mktemp -d); cp README.md "$t/"; cd "$t"; sed -n '/signed build attestation/p' README.md | cut -c1-900
+          gh release download v1.26.0 -R r-slashslash/AWG-Router -p 'awg-router.tar.gz*'; ls -la
+          grep -oE '`gh attestation verify [^`]*`' README.md | tr -d '`' | while read -r c; do
+            c=$(printf '%s' "$c" | sed 's/<version>/1.26.0/g'); echo "$ $c"; bash -c "$c" 2>&1 </dev/null | tail -8 | cut -c1-200 || true
+          done
+          tar -xzOf awg-router.tar.gz --wildcards '*/IMAGES' | cut -c1-160
+          (cat awg-router.tar.gz.sha256; sha256sum awg-router.tar.gz)
+      - name: The name of Private DNS in Android
+        if: always()
+        run: |
+          for l in values values-ru values-zh-rCN values-fa; do
+            echo "== $l"; curl -fsSL -m 60 "https://raw.githubusercontent.com/aosp-mirror/platform_packages_apps_settings/master/res/$l/strings.xml" | grep -E 'name="(select_private_dns_configuration_title|private_dns_mode_[a-z]+)"' || echo none
+          done
+  images:
+    if: contains(github.event.head_commit.message, 'road:') || contains(github.event.head_commit.message, 'ow:yes')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      panel: ${{ steps.b.outputs.panel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Build and push the image (amd64)
+        id: b
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          r=ghcr.io/r-slashslash/awg-router
+          for i in 1 2 3 4; do docker build -q -t "$r:audit-ya-11b" . && break; [ $i = 4 ] && exit 1; sleep 40; done
+          for i in 1 2 3; do docker push -q "$r:audit-ya-11b" >/dev/null && break; sleep 15; done
+          echo "panel=$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$r:audit-ya-11b" | grep awg-router@ | head -1)" >>"$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+  road:
+    needs: images
+    if: contains(github.event.head_commit.message, 'road:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.13"
+      - name: Two servers and a client
+        run: |
+          pip install -q playwright zxing-cpp pillow
+          sudo env PANEL_REF=${{ needs.images.outputs.panel }} PATH="$PATH" bash audit/ya11b/road/boot.sh
+      - name: The road by the README
+        env:
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          w=$(printf '%s' "$MSG" | grep -o 'road:[a-z0-9,]*;' | head -1 | cut -d: -f2 | tr -d ';')
+          sudo env PATH="$PATH" PYTHONUNBUFFERED=1 "$(command -v python3)" audit/ya11b/road/road.py "${w:-all}"
+      - name: Logs of the panels
+        if: always()
+        run: |
+          for ip in 198.51.100.5 198.51.100.44; do
+            echo "== $ip"; sudo ssh -i /root/road/key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR root@$ip \
+              'docker ps -a --format "{{.Names}} {{.Status}}"; grep -hE "WARNING|ERROR|Traceback" /opt/awg-router/data/*.log 2>/dev/null | tail -40' \
+              | sed -E 's/([0-9]{1,3}\.){3}[0-9]{1,3}/<ip>/g; s/[0-9a-f]{12}\b/****/g' || true
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        if: always()
+        with:
+          name: shots
+          path: /root/road/shots
+          retention-days: 3
+          if-no-files-found: ignore
