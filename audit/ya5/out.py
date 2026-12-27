@@ -6,7 +6,8 @@ def prov():
     sh("ip", "link", "add", "pvh", "type", "veth", "peer", "name", "pvn", "netns", "prov")
     sh("ip", "link", "add", "puh", "type", "veth", "peer", "name", "pun", "netns", "prov")
     nx("prov", "ip", "link", "set", "pvn", "address", mac)
-    hw = json.loads(sh("ip", "-j", "link", "show", "pvh").stdout)[0]["address"]
+    hw = "02:5a:00:00:00:51"        # свой: udev меняет адрес новой карты через миг после создания
+    sh("ip", "link", "set", "pvh", "address", hw)
     sh("ip", "addr", "add", "10.251.0.1/30", "dev", "puh")
     nx("prov", "ip", "addr", "add", "10.251.0.2/30", "dev", "pun")
     nx("prov", "ip", "addr", "add", "203.0.113.250/32", "dev", "pvn")
@@ -28,6 +29,14 @@ def prov():
     for d in ("-s", "-d"):
         sh("iptables", "-I", "FORWARD", "1", d, "10.251.0.0/30", "-j", "ACCEPT")
     egress(True)
+    # прибор: с адреса, поставленного руками, интернет есть — тем же путём, каким его проверяет панель
+    sh("ip", "addr", "add", A5 + "/32", "dev", WAN)
+    ok = sh("curl", "-sS", "-m", "8", "--interface", A5, "-o", "/dev/null", "-w", "%{http_code}", "https://1.1.1.1/cdn-cgi/trace", check=False)
+    say("the hoster of the stand: from a second address by hand —", ok.stdout, ok.stderr.strip()[:200], "|", nx("prov", "nft", "list", "ruleset").stdout.count("packets"), nx("prov", "ip", "neigh").stdout.strip()[:200])
+    if ok.stdout != "200":
+        print(mask(sh("sh", "-c", "ip -d link show pvh; tc -s filter show dev pvh ingress; nft list table netdev st; iptables -S FORWARD | head -5; conntrack -L 2>/dev/null | grep -E '198.51.100|10.251' | head").stdout))
+        print(mask(nx("prov", "sh", "-c", "ip -s link; nft list ruleset; ip route").stdout)[:2500])
+    sh("ip", "addr", "del", A5 + "/32", "dev", WAN)
 
 
 def pown():

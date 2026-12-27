@@ -42,7 +42,7 @@ def far():
 
 
 def egress(prov=False):
-    p = f"  ip saddr {A3} fwd to \"pvh\"\n" if prov else ""
+    p = f"  ip saddr {{ {A3}, {A4}, {A5} }} fwd to \"pvh\"\n" if prov else ""
     sh("nft", "-f", "-", inp=f"table netdev st\ndelete table netdev st\ntable netdev st {{\n chain e {{\n  type filter hook egress device \"{WAN}\" priority 0; policy accept;\n"
        f"  ip daddr {{ {NAT}, {SITE}, {FWD}, {PUB2} }} fwd to \"wcli\"\n{p} }}\n}}\n")
 

@@ -3,7 +3,8 @@
 import os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 src = open(os.path.join(HERE, "..", "s4", "net.py"), encoding="utf-8").read().split("\nonly = sys.argv[3]")[0]
-exec(compile(src, os.path.join(HERE, "..", "s4", "net.py"), "exec"), {**globals(), "__file__": os.path.join(HERE, "..", "s4", "net.py")}, globals())
+_me, __file__ = __file__, os.path.join(HERE, "..", "s4", "net.py")
+exec(compile(src, __file__, "exec"))
 VPN = "172.16.0.2"
 
 
