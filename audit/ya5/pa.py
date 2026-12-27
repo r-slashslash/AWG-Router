@@ -8,6 +8,7 @@ _src = open(os.path.join(HERE, "..", "s4", "pan.py"), encoding="utf-8").read()
 exec(compile(_src.split("\ntry:\n    main()")[0], "pan.py", "exec"))          # sh, nx, api, net, Cli, ask, table, entries, own, res, odd …
 SITE, FWD, PUB2, A3, A4, A5 = "203.0.113.80", "203.0.113.50", "203.0.113.78", "198.51.100.33", "198.51.100.44", "198.51.100.45"
 WIDE = [f"198.51.100.{i}" for i in range(101, 114)]      # с A3, A4, A5 — шестнадцать
+ALL16 = ", ".join([A3, A4, A5, *WIDE])
 PUB = [""]
 _mask0 = mask
 
@@ -43,7 +44,7 @@ def far():
 
 
 def egress(prov=False):
-    p = f"  ip saddr {{ {", ".join([A3, A4, A5, *WIDE])} }} fwd to \"pvh\"\n" if prov else ""
+    p = f"  ip saddr {{ {ALL16} }} fwd to \"pvh\"\n" if prov else ""
     sh("nft", "-f", "-", inp=f"table netdev st\ndelete table netdev st\ntable netdev st {{\n chain e {{\n  type filter hook egress device \"{WAN}\" priority 0; policy accept;\n"
        f"  ip daddr {{ {NAT}, {SITE}, {FWD}, {PUB2} }} fwd to \"wcli\"\n{p} }}\n}}\n")
 

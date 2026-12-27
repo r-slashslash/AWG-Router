@@ -262,8 +262,8 @@ jobs:
           done
           sudo python3 audit/ya5/warp.py "$RUNNER_TEMP/bin" go,kernel
 
-  mnet:    # поломки, которых не заметили юнит-тесты, — против сетевых тестов адресов: «mnet:a,b;»
-    if: contains(github.event.head_commit.message, 'mnet:')
+  mutn:    # поломки, которых не заметили юнит-тесты, — против сетевых тестов адресов: «seti:a,b;»
+    if: contains(github.event.head_commit.message, 'seti:')
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -282,13 +282,13 @@ jobs:
             id=$(docker create "e2e-$stage"); docker cp "$id:/out/." "$RUNNER_TEMP/bin/"; docker rm "$id" >/dev/null
           done
           docker pull -q alpine:3.22 >/dev/null
-          names=$(sed -n 's/.*mnet:\([a-z0-9,-]*\);.*/\1/p' <<<"${{ github.event.head_commit.message }}" | tr , ' ')
+          names=$(sed -n 's/.*seti:\([a-z0-9,-]*\);.*/\1/p' <<<"${{ github.event.head_commit.message }}" | tr , ' ')
           for m in control $names; do
             d=$(mktemp -d); chmod 755 "$d"; cp -r app tests "$d/"
             [ "$m" = control ] || python audit/ya5/mut5.py apply "$m" "$d"
             for t in addrs_e2e addrs_docker_e2e; do
-              (cd "$d" && sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." timeout 600 "$(which python)" "tests/$t.py" >"$RUNNER_TEMP/o" 2>&1); rc=$?
-              echo "MNET $m $t rc=$rc $(grep -c '^OK' "$RUNNER_TEMP/o") ok; $(grep '^FAIL' "$RUNNER_TEMP/o" | head -3 | cut -c1-160 | tr '\n' '|') $(tail -1 "$RUNNER_TEMP/o" | cut -c1-120)"
+              (cd "$d" && sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." timeout 600 "$(which python)" "tests/$t.py" >"$RUNNER_TEMP/o" 2>&1) && rc=0 || rc=$?
+              echo "MNET $m $t rc=$rc $(grep -c '^OK' "$RUNNER_TEMP/o" || true) ok; $( (grep '^FAIL' "$RUNNER_TEMP/o" || true) | head -3 | cut -c1-160 | tr '\n' '|') $(tail -1 "$RUNNER_TEMP/o" | cut -c1-120)"
             done
             sudo rm -rf "$d"
           done

@@ -21,7 +21,7 @@ def prov():
     for a in (A3, A4, A5, *WIDE):
         nx("prov", "ip", "route", "add", a + "/32", "dev", "pvn")
         nx("prov", "ip", "neigh", "add", a, "lladdr", hw, "dev", "pvn", "nud", "permanent")
-    nx("prov", "nft", "-f", "-", inp=f"table ip p {{\n counter own {{\n }}\n counter alien {{\n }}\n chain f {{\n  type filter hook forward priority 0;\n  iifname \"pvn\" ip saddr != {{ {", ".join([A3, A4, A5, *WIDE])} }} counter name \"alien\" drop\n"
+    nx("prov", "nft", "-f", "-", inp=f"table ip p {{\n counter own {{\n }}\n counter alien {{\n }}\n chain f {{\n  type filter hook forward priority 0;\n  iifname \"pvn\" ip saddr != {{ {ALL16} }} counter name \"alien\" drop\n"
        "  iifname \"pvn\" tcp dport 443 counter name \"own\"\n }\n chain cut {\n  type filter hook forward priority -10;\n }\n chain n {\n  type nat hook postrouting priority 100;\n  oifname \"pun\" masquerade\n }\n}\n")
     sh("tc", "qdisc", "add", "dev", "pvh", "clsact")
     sh("tc", "filter", "add", "dev", "pvh", "ingress", "protocol", "ip", "u32", "match", "u32", "0", "0", "action", "mirred", "ingress", "redirect", "dev", WAN)
