@@ -70,6 +70,22 @@ jobs:
           name: pages
           path: ${{ runner.temp }}/pages
           retention-days: 3
+  sheets:
+    if: contains(github.event.head_commit.message, 'sheets:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.13"
+      - name: Pictures of the public pages into a branch of their own
+        run: |
+          pip install -q playwright pillow; d="$RUNNER_TEMP/sheets"; mkdir -p "$d"; python3 audit/ya11b/sheets.py "$d"; ls -la "$d" | tail -40
+          git config user.name r-slashslash; git config user.email 349467097+r-slashslash@users.noreply.github.com
+          git checkout -q --orphan pics; git rm -rfq .; cp "$d"/*.jpg .; git add ./*.jpg; git commit -q -m "Stand: pictures of the public pages"; git push -qf origin pics:audit-tmp-ya-11b-pics
   images:
     if: contains(github.event.head_commit.message, 'road:') || contains(github.event.head_commit.message, 'ow:yes')
     runs-on: ubuntu-24.04
