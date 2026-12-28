@@ -28,7 +28,7 @@ jobs:
     needs: plan
     strategy:
       fail-fast: false
-      max-parallel: 13          # очередь GitHub — 20 заданий на всех, рядом идёт часть 6а
+      max-parallel: 11          # очередь GitHub — 20 заданий на всех, рядом идёт часть 6а
       matrix:
         j: ${{ fromJSON(needs.plan.outputs.jobs) }}
     runs-on: ${{ matrix.j.os || 'ubuntu-24.04' }}

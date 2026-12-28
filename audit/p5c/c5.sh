@@ -62,7 +62,9 @@ NFT
   nohup ip netns exec usite python3 "$HERE/srv.py" dns "$SDNS" "$LOGS/dns.log" \
     "site2.p5c=A:$S2" "s2-out4.p5c=A:$S2" "s2-out6.p5c=A:$S2" "s2-loc.p5c=A:$S2" "s2-nat.p5c=A:$S2" "site1.p5c=A:$S1" "v6only.p5c=AAAA:2001:db8:5c::1" "both.p5c=A:$S2" "both.p5c=AAAA:2001:db8:5c::1" \
     >"$LOGS/dns-srv.log" 2>&1 &
-  sleep 1
+  for s in $S1 $S2; do # http.server слушает только после обратного поиска своего имени — бывает долго
+    for _ in $(seq 90); do ip netns exec usite curl -s -m 2 -o /dev/null "http://$s:8090/x" && break; sleep 1; done
+  done
 }
 
 outside_up() { # «интернет» uout: много адресов IPv4, сети /64 одной /48 и другая /48; за ним — два «телефона» за NAT

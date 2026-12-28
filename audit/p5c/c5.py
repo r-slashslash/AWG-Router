@@ -277,8 +277,7 @@ class Tunnel:
             json.dump({"log": {"loglevel": "warning"},
                        "inbounds": [{"listen": "127.0.0.1", "port": 10808, "protocol": "socks",
                                      "settings": {"auth": "noauth", "udp": True, "ip": "127.0.0.1"}}],
-                       "outbounds": [{"protocol": "socks", "settings": {"servers": [
-                           {"address": proxy, "port": prt, "users": [{"user": login, "pass": password}]}]}}]},
+                       "outbounds": [{"protocol": "socks", "settings": {"address": proxy, "port": prt, "user": login, "pass": password}}]},
                       open(conf, "w"))
             cmd = ["/usr/local/bin/xray", "run", "-c", conf]
         sh(["ip", "link", "set", "lo", "up"], ns=ns)
