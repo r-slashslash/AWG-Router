@@ -89,7 +89,7 @@ def udp():
     out = {"type": "socks", "tag": "p", "server": SRV, "server_port": PORT, "version": "5", "username": "anna", "password": PW}
     json.dump({"log": {"level": "warn"}, "inbounds": [{"type": "socks", "listen": "127.0.0.1", "listen_port": 2001}], "outbounds": [out]}, open(L.d + "/sb.json", "w"))
     json.dump({"log": {"loglevel": "warning"}, "inbounds": [{"listen": "127.0.0.1", "port": 2002, "protocol": "socks", "settings": {"udp": True}}],
-               "outbounds": [{"protocol": "socks", "settings": {"servers": [{"address": SRV, "port": PORT, "users": [{"user": "anna", "pass": PW}]}]}}]}, open(L.d + "/xr.json", "w"))
+               "outbounds": [{"protocol": "socks", "settings": {"address": SRV, "port": PORT, "user": "anna", "pass": PW}}]}, open(L.d + "/xr.json", "w"))
     open(L.d + "/config.yaml", "w").write(f"socks-port: 2003\nmode: rule\nlog-level: warning\nipv6: false\nproxies:\n- {{name: p, type: socks5, server: {SRV}, port: {PORT}, username: anna, password: {PW}, udp: true}}\nrules:\n- MATCH,p\n")
     for exe, name, port, cmd in (("sing-box", "sing-box", 2001, ["run", "-c", L.d + "/sb.json"]), ("xray", "Xray", 2002, ["run", "-c", L.d + "/xr.json"]), ("mihomo", "mihomo (Clash)", 2003, ["-d", L.d]),
                                  ("gost", "gost 3", 2004, ["-L", "socks5://127.0.0.1:2004?udp=true", "-F", f"socks5://anna:{PW}@{SRV}:{PORT}"])):

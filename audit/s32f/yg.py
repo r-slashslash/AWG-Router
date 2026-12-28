@@ -176,8 +176,9 @@ class Probe:
 
     def read(self):
         for ln in self.p.stdout:
-            k, t, *r = ln.split(" ", 2)
-            (self.rows if k == "P" else self.long).append((float(t), r[0].strip()))
+            m = re.fullmatch(r"([PL]) (\d+\.\d+) (.+)", ln.strip())        # две нити пишут разом — рваную строку пропустить
+            if m:
+                (self.rows if m[1] == "P" else self.long).append((float(m[2]), m[3]))
 
     def gap(self, t0):
         """(самый долгий перерыв новых соединений, чем отвечал порт, сколько раз порвалось долгое)"""
@@ -262,6 +263,8 @@ def gusers():
         b = guser("heir-b", {"outbound": "block"})
         ip2 = next(c["ip"] for c in state()["clients"] if c["public_key"] == b.pk)
         d2 = Dev("heirb", "socks")
+        time.sleep(2)           # «Сохранить» отвечает раньше, чем правила встали (0,3 с у любого клиента)
+        t1 = time.time()
         d2.start(b.pk)
         time.sleep(12)
         res(ip == ip2 and not bad([d2], NONE, t1) and not bad([d], E1, t1) and not [e for e in seen.of({"heira"}, t1 + 1.5)], "a new user got the address of a deleted one: his Block holds, the old one's connections are gone",
@@ -446,7 +449,7 @@ def gcc():
         rows = {}
         for probe in ("now", "with the trial fix"):
             if probe != "now":
-                sh("docker", "exec", "awg-router", "python3", "-c", "import glob\nfor p in glob.glob('/**/app/socksinput.py', recursive=True):\n s=open(p).read(); a='        s.bind((host, int(port)))\\n'; assert s.count(a)==1\n open(p,'w').write(s.replace(a, a+'        if typ == socket.SOCK_STREAM:\\n            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_CONGESTION, b\"bbr\")\\n'))")
+                sh("docker", "exec", "awg-router", "python3", "-c", "import app.socksinput as m\nfor p in [m.__file__]:\n s=open(p).read(); a='        s.bind((host, int(port)))\\n'; assert s.count(a)==1\n open(p,'w').write(s.replace(a, a+'        if typ == socket.SOCK_STREAM:\\n            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_CONGESTION, b\"bbr\")\\n'))")
                 sh("docker", "restart", "-t", "10", "awg-router", timeout=120)
                 time.sleep(15)
                 sh("docker", "kill", "awg-router-socks")
@@ -465,7 +468,7 @@ def gcc():
 
 def gpatch():
     """Проба Г2 на работающей панели: bbr на слушающем сокете."""
-    sh("docker", "exec", "awg-router", "python3", "-c", "import glob\nfor p in glob.glob('/**/app/socksinput.py', recursive=True):\n s=open(p).read(); a='        s.bind((host, int(port)))\\n'; assert s.count(a)==1\n open(p,'w').write(s.replace(a, a+'        if typ == socket.SOCK_STREAM:\\n            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_CONGESTION, b\"bbr\")\\n'))")
+    sh("docker", "exec", "awg-router", "python3", "-c", "import app.socksinput as m\nfor p in [m.__file__]:\n s=open(p).read(); a='        s.bind((host, int(port)))\\n'; assert s.count(a)==1\n open(p,'w').write(s.replace(a, a+'        if typ == socket.SOCK_STREAM:\\n            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_CONGESTION, b\"bbr\")\\n'))")
     sh("docker", "restart", "-t", "10", "awg-router", timeout=120)
     time.sleep(25)
     sh("docker", "kill", "awg-router-socks")
@@ -531,3 +534,62 @@ def gweak():
         gdel(u)
         for d in T.iv + T.bo + T.gl + T.pe:
             d.start()
+
+
+def grst():
+    """Перезапуск панели ×4: пользователь прокси и клиент VPN рядом, оба на выходе E1 и «Напрямую»: новые соединения и открытое (терпит 60 с тишины)."""
+    gsink()
+    code = CON.split("print(json.dumps")[0] + ("""
+import threading
+u=a
+def con():
+    if not u.get('host'):
+        s=socket.create_connection((u['site'],u['port2']),4); return s
+    s=socket.create_connection((u['host'],u['port']),4); s.settimeout(12); s.sendall(b'\\5\\1\\2'); rx(s,2); s.sendall(b'\\1'+bytes([len(u['login'])])+u['login'].encode()+bytes([len(u['pw'])])+u['pw'].encode()); rx(s,2)
+    s.sendall(b'\\5\\1\\0\\1'+socket.inet_aton(u['site'])+struct.pack('!H',u['port2'])); r=rx(s,10)
+    if r[1]: raise OSError('reply %d'%r[1])
+    return s
+def lg():
+    while True:
+        try:
+            s=con(); s.settimeout(60); print(f'L {time.time():.3f} OPEN\\n',end='',flush=True)
+            while True:
+                t=time.time(); s.sendall(b'x'); rx(s,1)
+                if time.time()-t>0.7: print(f'L {time.time():.3f} WAIT {time.time()-t:.1f}\\n',end='',flush=True)
+                time.sleep(0.05)
+        except (OSError,EOFError) as e: print(f'L {time.time():.3f} {type(e).__name__} {str(e)[:30]}\\n',end='',flush=True); time.sleep(0.05)
+threading.Thread(target=lg,daemon=True).start()
+while True:
+    t=time.time()
+    try: con().close(); r='OPEN'
+    except (OSError,EOFError) as e: r=f'{type(e).__name__} {str(e)[:30]}'
+    print(f'P {t:.3f} {r} after {time.time()-t:.1f}\\n' if r!='OPEN' else f'P {t:.3f} OPEN\\n',end='',flush=True); time.sleep(max(0,0.05-(time.time()-t)))
+""")
+
+    def probe(ns, **kw):
+        p = object.__new__(Probe)
+        p.rows, p.long = [], []
+        p.p = subprocess.Popen(["ip", "netns", "exec", ns, "python3", "-uc", code, json.dumps(dict(site=SITE, port2=5003, **kw))], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        threading.Thread(target=p.read, daemon=True).start()
+        return p
+    ps, us = {}, []
+    try:
+        for tag, out in (("Direct", "direct"), ("exit E1", T.up1)):
+            u = guser("grst", {"outbound": out})
+            us.append(u)
+            ps[f"proxy, {tag}"] = probe("de", host=NETV4, port=u.port, login=u.login, pw=u.pw)
+        ps["VPN (AmneziaWG), exit E1"] = probe(T.iv[0].ns)
+        ps["VPN (AmneziaWG), Direct"] = probe(T.pe[0].ns)
+        time.sleep(5)
+        for i in range(4):
+            t0 = time.time()
+            sh("docker", "restart", "-t", "10", "awg-router", timeout=120)
+            time.sleep(25)
+            for k, p in ps.items():
+                g, bad_, _ = p.gap(t0)
+                lg_ = [r for t, r in p.long if t >= t0]
+                note(f"the panel restarted, round {i}, {k}: new connections — the longest break {g}s {bad_}; the open one {lg_ or 'goes on'}")
+    finally:
+        for p in ps.values():
+            p.close()
+        gdel(*us)
