@@ -623,3 +623,22 @@ def pclient126():
     time.sleep(8)
     a = nx(T.iv[0].ns, sys.executable, "-I", "-c", LANGET, SITE, "x.test", check=False).stdout.split()
     note(f"1.26.0, the proxy runs on a client's device: works in {t}s, the card {esay(x)}; another client through it: [bytes, s, segment] {a}")
+
+
+def pmtu2():
+    """Компьютер за роутером: сайт из правила по имени (ведёт посредник) — через туннель и «Напрямую»; тот же сайт без правила."""
+    for d in T.iv[:2]:
+        lan = lanfor(d)
+        try:
+            for title, body in (("the rule's site by name, exit AmneziaWG", {"outbound": T.up1, "rules_mode": "custom", "rules": T.rules}),
+                                ("the rule's site by name, Direct", {"outbound": T.up1, "rules_mode": "custom", "rules": [{"lists": [T.ldom], "outbound": "direct", "enabled": True}]}),
+                                ("no rule, exit WireGuard", {"outbound": T.up1, "rules_mode": "custom", "rules": []})):
+                api("PUT", f"clients/{q(T.ivan)}", body)
+                time.sleep(9)
+                a = nx(lan, sys.executable, "-I", "-c", LANGET, RNAME, "rule.t.test", check=False).stdout.split()
+                c = nx(d.ns, sys.executable, "-I", "-c", LANGET, RNAME, "rule.t.test", check=False).stdout.split()
+                res(bool(a) and int(a[0]) > 3000000, f"{d.proto}: a computer behind a router: {title}", f"[bytes, s, segment] {a}; the router itself {c}")
+        finally:
+            sh("ip", "netns", "del", lan, check=False)
+            nx(d.ns, "iptables", "-t", "nat", "-F", "POSTROUTING", check=False)
+    api("PUT", f"clients/{q(T.ivan)}", {"outbound": T.up1, "rules_mode": "global", "rules": []})
