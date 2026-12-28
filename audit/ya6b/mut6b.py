@@ -52,7 +52,7 @@ M=[
  ("t-socks-live",TR,'                if not live or "rx" not in live:','                if not live:'),
  ("t-first-seen",TR,'                if last is None:\n                    continue            # первое наблюдение — только точка отсчёта','                if last is None:\n                    last = [0, 0]'),
  ("t-reset",TR,'                delta = [cur[i] - last[i] if cur[i] >= last[i] else cur[i] for i in (0, 1)]\n                if not any(delta):\n                    continue\n                self._add_total','                delta = [max(0, cur[i] - last[i]) for i in (0, 1)]\n                if not any(delta):\n                    continue\n                self._add_total'),
- ("t-lost",TR,'            lost[key] -= n\n            if not lost[key]:\n                del lost[key]\n',''),
+ ("t-lost",TR,'            lost[key] -= n\n',''),
  ("t-acct-base",TR,'            baseline = not self.acct_synced and not fresh','            baseline = False'),
  ("t-racct-base",TR,'            baseline = not self.racct_synced and not fresh','            baseline = False'),
  ("t-own",TR,'            if pk in own:\n                self._add_total(d, delta, mk)\n',''),
