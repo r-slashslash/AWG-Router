@@ -895,5 +895,15 @@
 {"id": "pw-new-fix", "chain": "", "mode": "own", "where": "vm", "vm": "noble", "kind": "cuts", "cuts": "+new:p:dpkg+--status-fd run:y8dpkg new:l:Waiting+for+start-up", "engine": "go"},
 {"id": "pw-env-add", "chain": "", "mode": "own", "where": "vm", "vm": "noble", "kind": "cuts", "cuts": "base run:y8addenv upd:l:Starting upd:l:Waiting+for+start-up upd:l:Starting"},
 {"id": "pw-env-addh", "chain": "", "mode": "host", "where": "vm", "vm": "trixie", "kind": "cuts", "cuts": "base run:y8addenv upd:l:Starting upd:l:Waiting+for+start-up upd:l:Starting"},
-{"id": "pw-env-addfix", "chain": "", "mode": "own", "where": "vm", "vm": "noble", "kind": "cuts", "cuts": "base run:y8addenv upd:l:Starting upd:l:Waiting+for+start-up upd:l:Starting", "fixup": "2"}
+{"id": "pw-env-addfix", "chain": "", "mode": "own", "where": "vm", "vm": "noble", "kind": "cuts", "cuts": "base run:y8addenv upd:l:Starting upd:l:Waiting+for+start-up upd:l:Starting", "fixup": "2"},
+{"id": "pw-img-new22", "chain": "", "mode": "own", "where": "vm", "vm": "jammy", "kind": "cuts", "cuts": "+new:p:dkms run:y8img", "engine": "kernel"},
+{"id": "pw-img-new24", "chain": "", "mode": "own", "where": "vm", "vm": "noble", "kind": "cuts", "cuts": "+new:p:dkms run:y8img", "engine": "kernel"},
+{"id": "pw-img-newfix", "chain": "", "mode": "own", "where": "vm", "vm": "jammy", "kind": "cuts", "cuts": "+new:p:dkms run:y8img", "engine": "kernel", "fixup": "3"},
+{"id": "pw-img-c24", "chain": "", "mode": "own", "where": "vm", "vm": "noble", "kind": "cuts", "cuts": "run:y8base26 +upd:l:The+router+of run:y8img", "engine": "go"},
+{"id": "pw-img-c24s", "chain": "", "mode": "own", "where": "vm", "vm": "noble", "kind": "cuts", "cuts": "run:y8base26 +upd:l:Starting run:y8img", "engine": "go"},
+{"id": "pw-img-c22", "chain": "", "mode": "own", "where": "vm", "vm": "jammy", "kind": "cuts", "cuts": "run:y8base26 +upd:l:The+router+of run:y8img", "engine": "go"},
+{"id": "pw-img-h13", "chain": "", "mode": "host", "where": "vm", "vm": "trixie", "kind": "cuts", "cuts": "run:y8base26 +upd:l:Starting run:y8img", "engine": "go"},
+{"id": "pw-img-c12", "chain": "", "mode": "own", "where": "vm", "vm": "bookworm", "kind": "cuts", "cuts": "run:y8base26 +upd:l:Starting run:y8img", "engine": "go"},
+{"id": "pw-img-c24w", "chain": "", "mode": "own", "where": "vm", "vm": "noble", "kind": "cuts", "cuts": "run:y8base26 +upd:l:Waiting+for+start-up run:y8img", "engine": "go"},
+{"id": "pw-img-fix24", "chain": "", "mode": "own", "where": "vm", "vm": "noble", "kind": "cuts", "cuts": "run:y8base26 +upd:l:The+router+of run:y8img", "engine": "go", "fixup": "3"}
 ]

@@ -469,6 +469,28 @@ PY
       rm -f "$LOGS/prep-done" "$LOGS/wgpk" "$LOGS/next"; y8_up || return 1; ss_on; sleep 5; hm_view "y8base" ;;
     y8dpkg) dpkg --configure -a 2>&1 | tail -5; res "y8dpkg: dpkg --configure -a done, dpkg --audit: $(dpkg --audit | wc -l) lines" ;;
     y8addenv) echo "ACME_HTTP_PORT=80" >>"$DIR/.env"; sync; res "y8addenv: a line the installer only carries over: $(tail -n 1 "$DIR/.env"); fix in the archive: $(tar -xzOf "$LOGS/br.tgz" awg-router/install.sh | grep -c '^sync "$ENV_FILE"')" ;;
+    y8base26)  # до обрыва — 1.26.0; следующее обновление — на этот код (образ новый целиком)
+      rm -f "$LOGS/prep-done" "$LOGS/wgpk" "$LOGS/next"; install_from_rel; prep 1.26.0; echo br >"$LOGS/next"; res "y8base26: the panel $(ver), Docker $(docker version -f '{{.Server.Version}}'), storage $(docker info -f '{{.Driver}}'), fix in the archive: $(tar -xzOf "$LOGS/br.tgz" awg-router/install.sh | grep -c 'sync # 8a')" ;;
+    y8img)     # после обрыва питания: целы ли файлы образа панели; лечит ли та же команда; лечит ли удаление образа
+      y8_iz() { local z=/root/zero.txt; docker run --rm --network none --entrypoint python3 awg-router:latest -c 'import os
+n = z = 0
+for d, ds, fs in os.walk("/"):
+    ds[:] = [x for x in ds if os.path.join(d, x) not in ("/proc", "/sys", "/dev")]
+    for f in fs:
+        p = os.path.join(d, f)
+        if os.path.islink(p) or not os.path.isfile(p): continue
+        n += 1
+        b = open(p, "rb").read()
+        if not b or not b.strip(b"\0"): z += 1; print("Z", len(b), p)
+print("N", n, z)' >"$z" 2>&1; res "y8img $1: files in the image: $(tail -n 1 "$z" | cut -c1-200); empty of ours: $(grep '^Z.*/opt/awg-router' "$z" | wc -l): $(grep '^Z.*/opt/awg-router' "$z" | head -5 | tr '\n' ' ' | cut -c1-300)"; }
+      for t in $(seq 1 60); do docker ps >/dev/null 2>&1 && break; sleep 1; done
+      res "y8img: Docker $(docker version -f '{{.Server.Version}}'), storage $(docker info -f '{{.Driver}}'), names: $(docker images --format '{{.Repository}}:{{.Tag}}={{.ID}}' | grep -i awg | tr '\n' ' ' | cut -c1-300)"; y8_iz "after the power loss"; y8_cs "y8img: after the power loss"
+      res "y8img: the panel says: $(docker logs --tail 4 awg-router 2>&1 | tr '\n' '|' | cut -c1-300)"
+      cmd=$(cat "$LOGS/cut-cmd")
+      for k in "1 the same command" "2 once more"; do timeout 2400 bash -c "$cmd" </dev/null >"$LOGS/img.log" 2>&1; rc=$?; hide_secrets "$DIR"; y8_nc "$LOGS/img.log" | tail -n 9 | sed "s/^/img says: /"; res "y8img $k: rc=$rc, the panel: $(wait_panel 1.27.0 30 >/dev/null; ver 2>/dev/null || echo NONE), $(docker ps -a --format '{{.Names}}={{.Status}}' | grep awg-router | tr '\n' ' ')"; y8_iz "$k"; [ "$rc" = 0 ] && break; done
+      [ "$rc" = 0 ] && { t=$(wait_s2 60) && res "y8img: the client reaches S2 (${t}s)" || res "y8img: the client: no answer from S2 in 60s (a new install has no client yet)"; return 0; }
+      docker ps -aq --filter name=awg | xargs -r docker rm -f >/dev/null 2>&1; docker images -q | sort -u | xargs -r docker image rm -f >/dev/null 2>&1; res "y8img: the image removed by hand: $(docker images -q | wc -l) left"
+      timeout 2400 bash -c "$cmd" </dev/null >"$LOGS/img.log" 2>&1; rc=$?; hide_secrets "$DIR"; y8_nc "$LOGS/img.log" | tail -n 9 | sed "s/^/img says: /"; res "y8img 3 after the image was removed: rc=$rc, the panel: $(wait_panel 1.27.0 30 >/dev/null; ver 2>/dev/null || echo NONE)"; y8_iz "3 after the image was removed" ;;
     y8dl) docker ps -a --format '{{.ID}} names=[{{.Names}}] {{.State}} project={{.Label "com.docker.compose.project"}} oneoff={{.Label "com.docker.compose.oneoff"}}' | sed 's/^/RESULT y8dl: /' ;;
     y8dead)    # после обрыва удаления и самого удаления: что за контейнер без имени мешает новой установке и как его убрать
       y8_dl() { docker ps -a --no-trunc --format '{{.ID}} names=[{{.Names}}] {{.State}} / {{.Status}} project={{.Label "com.docker.compose.project"}} oneoff={{.Label "com.docker.compose.oneoff"}}' | cut -c1-12,65-260 | sed "s/^/RESULT y8dead $1: /"; [ -n "$(docker ps -aq)" ] || echo "RESULT y8dead $1: docker ps -a is empty"; }

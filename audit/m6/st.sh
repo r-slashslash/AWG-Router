@@ -380,6 +380,14 @@ assert s.count(a) == 1
 open(p, "w").write(s.replace(a, "docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^[0-9a-f]{12}_awg-router$' | xargs -r docker rm -f >/dev/null 2>&1\n" + a))
 PY
   fi
+  if [ "${FIXUP:-0}" = 3 ]; then      # проверка Я, 8а: проба исправления — скачанный образ сразу на диск
+    python3 - "$t/awg-router/install.sh" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read(); a = '    if with_spinner pull_image "$ref" "$IMAGE" "$DIR/data/pull.log"; then\n'
+assert s.count(a) == 1
+open(p, "w").write(s.replace(a, a + "      sync # 8a\n"))
+PY
+  fi
   if [ "${FIXUP:-0}" = 2 ]; then      # проверка Я, 8а: проба исправления — дописанный .env сразу на диск
     python3 - "$t/awg-router/install.sh" <<'PY'
 import sys
