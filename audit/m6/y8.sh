@@ -329,7 +329,7 @@ open(f"{d}/awg0.conf", "w").write(conf); json.dump(t, open(f"{d}/clientsTable", 
 PY
       sed -i -E 's#^(Address *= *[0-9.]+)/[0-9]+#\1/16#' "$k/awg0.conf"; if hmode; then systemctl restart awg-quick@awg0; else docker restart -t 3 amnezia-awg2 >/dev/null; fi; t=$(wait_s2 180) && res "y8big: ${N:-1000} clients: the server is up, S2 (${t}s)" || res "y8big: S2 NOT reached with ${N:-1000} clients"; sleep 30
       y8_n() { res "$1: clients in the panel $(api GET state | jqp 'len(d.get("users") or d.get("clients") or [])')"; }; y8_n "y8big: before"
-      for w in "env AWGR_SRC_URL=file://$LOGS/bpx.tgz awg-router update" "env AWGR_MODE=$(hmode && echo container || echo host) AWGR_MOVE=yes AWGR_ACCESS=ssh bash $DIR/install.sh --reconfigure" "env AWGR_MODE=$(hmode && echo host || echo container) AWGR_MOVE=yes AWGR_ACCESS=ssh bash $DIR/install.sh --reconfigure" "env AWGR_SRC_URL=$REL_URL awg-router update" "env AWGR_SRC_URL=file://$LOGS/br.tgz awg-router update"; do
+      for w in "env AWGR_SRC_URL=file://$LOGS/bpx.tgz awg-router update" "env AWGR_MODE=$(hmode && echo "container" || echo "host AWGR_MOVE=yes") AWGR_ACCESS=ssh bash $DIR/install.sh --reconfigure" "env AWGR_MODE=$(hmode && echo "host AWGR_MOVE=yes" || echo "container") AWGR_ACCESS=ssh bash $DIR/install.sh --reconfigure" "env AWGR_SRC_URL=$REL_URL awg-router update" "env AWGR_SRC_URL=file://$LOGS/br.tgz awg-router update"; do
         base; n0=$(date +%s)
         # shellcheck disable=SC2086
         c5_run "$log" $w; rc=$?; t=$(( $(date +%s) - n0 )); k=$(wait_s2 180) || k="NOT in 180"; sleep 15; res "y8big: «$(echo "$w" | sed "s#$LOGS/##; s#$DIR/##" | cut -c1-90)»: rc=$rc in ${t}s, S2 after ${k}s more"; win "y8big"; y8_n "y8big"; y8_nc "$log" | grep -E '^ *!' | sed 's/^/warn: /'
@@ -394,6 +394,15 @@ R
       res "y8aaup: 160 s after the update: the exit: $(y8_lx); last handshake $(( $(date +%s) - $(ip netns exec wx wg show wx0 latest-handshakes | awk '{print $2}') ))s ago"; docker logs awg-router 2>&1 | grep -a "Permission denied" | tail -n 2 | cut -c1-250
       ln -sf /etc/apparmor.d/wg /etc/apparmor.d/disable/wg 2>/dev/null || { mkdir -p /etc/apparmor.d/disable; ln -sf /etc/apparmor.d/wg /etc/apparmor.d/disable/wg; }; [ -f /etc/apparmor.d/wg ] && apparmor_parser -R /etc/apparmor.d/wg; sleep 90
       res "y8aaup: the system's profile taken off: the exit: $(y8_lx); last handshake $(( $(date +%s) - $(ip netns exec wx wg show wx0 latest-handshakes | awk '{print $2}') ))s ago" ;;
+    y8int)     # Ctrl+C (VAR=int) или смерть (VAR=kill) в миг, когда Compose меняет контейнер панели; потом та же команда — сколько раз понадобится
+      y8_up || return 1; log="$LOGS/y8int.log"; base; wgbase
+      setsid env AWGR_SRC_URL="file://$LOGS/bpx.tgz" bash -c 'exec awg-router update </dev/null' >"$log" 2>&1 &
+      python3 "$HERE/cut.py" "${CUT:-up1}" "${VAR:-int}" $! "$log" 600 | tee -a "$LOGS/results.txt"; sleep 25; hide_secrets "$DIR"; y8_nc "$log" | tail -n 5 | sed 's/^/says: /'; sed 's/^/up.log: /' "$DIR/data/up.log" | tail -n 6 | cut -c1-250
+      docker ps -a --format '{{.Names}}={{.State}}' | grep awg-router | tr '\n' ' ' | sed 's/^/now: /'; echo; res "y8int ${VAR:-int} at ${CUT:-up1}: the panel $(ver || echo NONE)"; y8_cs "y8int: after"
+      for k in 1 2 3; do
+        n0=$(date +%s); AWGR_SRC_URL="file://$LOGS/bpx.tgz" awg-router update </dev/null >"$log" 2>&1; rc=$?
+        res "y8int ${VAR:-int} at ${CUT:-up1}: the same command, try $k: rc=$rc in $(( $(date +%s) - n0 ))s: $(y8_nc "$log" | grep -E '✗|ready' | tail -n 1); containers $(docker ps -a --format '{{.Names}}={{.State}}' | grep awg-router | grep -vE 'net|wg=|socks' | tr '\n' ' ') the panel $(ver || echo NONE)"; [ $rc = 0 ] && break; sleep 5
+      done; c5_after "y8int: the end" 60 ;;
     y8aa)      # AppArmor новых систем (Ubuntu 26.04): выходы WireGuard и AmneziaWG, клиент WireGuard; FROMV=26 — то же на 1.26.0
       if [ "${FROMV:-27}" = 26 ]; then install_from_rel; k=1.26.0; else install_from "$LOGS/br.tgz"; k=1.27.0; on_new; fi; wait_panel "$k" 120 >/dev/null
       . /etc/os-release; res "y8aa: $PRETTY_NAME $(uname -r), apparmor $(dpkg-query -W -f='${Version}' apparmor 2>/dev/null), profiles for wg: $(ls /etc/apparmor.d 2>/dev/null | grep -E 'wg|awg' | tr '\n' ' '), the panel's profile: $(docker exec awg-router cat /proc/self/attr/current 2>/dev/null), the panel $(ver)"

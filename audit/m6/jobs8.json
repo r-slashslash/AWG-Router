@@ -755,5 +755,33 @@
 "where": "vm",
 "vm": "noble",
 "kind": "one"
+},
+{
+"id": "int-up1-int",
+"chain": "y8int",
+"mode": "own",
+"var": "int",
+"cut": "up1"
+},
+{
+"id": "int-up1-kill",
+"chain": "y8int",
+"mode": "own",
+"var": "kill",
+"cut": "up1"
+},
+{
+"id": "int-u4-int",
+"chain": "y8int",
+"mode": "own",
+"var": "int",
+"cut": "u4"
+},
+{
+"id": "int-u4-kill",
+"chain": "y8int",
+"mode": "own",
+"var": "kill",
+"cut": "u4"
 }
 ]
