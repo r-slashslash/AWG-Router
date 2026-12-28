@@ -102,3 +102,26 @@ jobs:
       - name: Nothing is left
         if: always()
         run: rm -rf ya-src ya.tgz; ls -A | head
+  diag:      # почему тестовый VPS потерял связь: только чтение, без адресов и имён (слово «diag:yes»)
+    if: contains(github.event.head_commit.message, 'diag:yes')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 10
+    concurrency:
+      group: audit-sh3-vps
+      cancel-in-progress: false
+    steps:
+      - name: Look
+        run: |
+          f() { sed -E 's/([0-9]{1,3}\.){3}[0-9]{1,3}/<ip>/g; s/([0-9a-fA-F]{0,4}:){3,}[0-9a-fA-F:]*/<ip6>/g' | grep -v "UFW" | cut -c1-260; }
+          H=$(hostname); echo "::add-mask::$H"
+          date -u; uptime -p; uptime -s; free -m | f; uname -r
+          echo "--- boots"; sudo journalctl --list-boots --no-pager 2>/dev/null | tail -4 | f
+          for b in 0 -1; do
+            echo "--- kernel, boot $b"
+            sudo journalctl -k -b $b -o short-iso --no-hostname --no-pager --since "2026-12-28 01:40:00 UTC" 2>/dev/null | grep -iE "oom|out of memory|killed process|panic|BUG|hung_task|blocked for more|lockup|rcu:|watchdog|call trace|amneziawg|segfault|general protection|TCP: out of|memory pressure" | tail -40 | f
+            echo "--- last lines of boot $b"; sudo journalctl -b $b -o short-iso --no-hostname --no-pager 2>/dev/null | grep -v UFW | tail -6 | f
+          done
+          echo "--- runner"; sudo journalctl -o short-iso --no-hostname --no-pager --since "2026-12-28 01:45:00 UTC" 2>/dev/null | grep -iE "actions.runner|runsvc|Runner.Listener|lost|timeout" | grep -v UFW | tail -20 | f
+          D=$(ls -d /home/runner/actions-runner/_diag); echo "--- step logs left"; sudo find "$D" -newermt "2026-12-28 01:45:00 UTC" -type f | sed 's|.*/||' | tail -12
+          for x in $(sudo find "$D/pages" "$D/blocks" -newermt "2026-12-28 01:45:00 UTC" ! -newermt "2026-12-28 02:39:00 UTC" -type f 2>/dev/null); do sudo grep -aE "RESULT|=====" "$x"; done | f | cut -c1-420 | sort -u | tail -80
+          echo "--- worker"; for x in $(sudo find "$D" -maxdepth 1 -name 'Worker*' -newermt "2026-12-28 01:45:00 UTC" ! -newermt "2026-12-28 02:39:00 UTC"); do sudo tail -n 8 "$x" | cut -c1-200 | f; done
