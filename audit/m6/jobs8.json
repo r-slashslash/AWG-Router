@@ -462,5 +462,144 @@
 "kind": "cuts",
 "cuts": "+new:p:dkms new:p:dkms",
 "engine": "kernel"
+},
+{
+"id": "black-c",
+"chain": "y8black",
+"mode": "own"
+},
+{
+"id": "plug-c",
+"chain": "y8plug",
+"mode": "own"
+},
+{
+"id": "odd-c",
+"chain": "y8odd",
+"mode": "own"
+},
+{
+"id": "two-c",
+"chain": "y8two",
+"mode": "own"
+},
+{
+"id": "two-h",
+"chain": "y8two",
+"mode": "host"
+},
+{
+"id": "old-100-c",
+"chain": "y8old",
+"mode": "own",
+"fromv": "1.0.0"
+},
+{
+"id": "old-1106-c",
+"chain": "y8old",
+"mode": "own",
+"fromv": "1.10.6"
+},
+{
+"id": "old-1150-c",
+"chain": "y8old",
+"mode": "own",
+"fromv": "1.15.0"
+},
+{
+"id": "old-1200-c",
+"chain": "y8old",
+"mode": "own",
+"fromv": "1.20.0"
+},
+{
+"id": "old-1106-h",
+"chain": "y8old",
+"mode": "host",
+"fromv": "1.10.6"
+},
+{
+"id": "old-1250-h",
+"chain": "y8old",
+"mode": "host",
+"fromv": "1.25.0"
+},
+{
+"id": "rb-1250-c",
+"chain": "y8rbold",
+"mode": "own",
+"fromv": "1.25.0"
+},
+{
+"id": "rb-1240-c",
+"chain": "y8rbold",
+"mode": "own",
+"fromv": "1.24.0"
+},
+{
+"id": "rb-1200-c",
+"chain": "y8rbold",
+"mode": "own",
+"fromv": "1.20.0"
+},
+{
+"id": "rb-1250-h",
+"chain": "y8rbold",
+"mode": "host",
+"fromv": "1.25.0"
+},
+{
+"id": "rb-1200-h",
+"chain": "y8rbold",
+"mode": "host",
+"fromv": "1.20.0"
+},
+{
+"id": "dir-sp",
+"chain": "y8dir",
+"mode": "own",
+"var": "sp"
+},
+{
+"id": "dir-ru",
+"chain": "y8dir",
+"mode": "own",
+"var": "ru"
+},
+{
+"id": "dir-rel",
+"chain": "y8dir",
+"mode": "own",
+"var": "rel"
+},
+{
+"id": "dir-lnk",
+"chain": "y8dir",
+"mode": "own",
+"var": "lnk"
+},
+{
+"id": "dir-sl",
+"chain": "y8dir",
+"mode": "own",
+"var": "sl"
+},
+{
+"id": "dir-in",
+"chain": "y8dir",
+"mode": "own",
+"var": "in"
+},
+{
+"id": "mod-new",
+"chain": "y8mod",
+"mode": "own",
+"var": "new"
+},
+{
+"id": "mod-own",
+"chain": "y8mod",
+"mode": "own",
+"var": "own"
 }
 ]

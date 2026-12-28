@@ -84,12 +84,12 @@ note() { printf '\n--- %s %s\n' "$(date +%T)" "$*"; }
 envget() { grep -E "^$1=" "$DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2-; }
 api() {
   local port; port=$(envget PANEL_PORT); [ -n "$port" ] || { echo '{"_err": "no panel"}'; return 1; }
-  python3 - "$1" "$2" "${3:-}" "$port" "$(envget PANEL_BASE_PATH)" "$(envget PANEL_PASSWORD)" <<'PY'
-import http.cookiejar, json, sys, urllib.request
-m, p, b, port, base, pw = sys.argv[1:7]
-url = f"http://127.0.0.1:{port}{base}/api/"
+  python3 - "$1" "$2" "${3:-}" "$port" "$(envget PANEL_BASE_PATH)" "$(envget PANEL_PASSWORD)" "$(envget PANEL_ACCESS)" <<'PY'
+import http.cookiejar, json, ssl, sys, urllib.request
+m, p, b, port, base, pw, acc = sys.argv[1:8]
+url = f"{'https' if acc == 'public' else 'http'}://127.0.0.1:{port}{base}/api/"
 op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
-                                 urllib.request.ProxyHandler({}))
+                                 urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ssl._create_unverified_context()))
 def call(m, p, body=None):
     r = urllib.request.Request(url + p, method=m, headers={"Content-Type": "application/json"},
                                data=json.dumps(body).encode() if body is not None else None)

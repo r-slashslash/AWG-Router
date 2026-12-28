@@ -19,7 +19,7 @@
 # Удалить с веткой audit-tmp-ya-8a.
 y8_nc() { tr -d '\r\000' <"$1" | sed 's/\x1b\[[0-9;]*m//g; s/[0-9]*\.[0-9]*\.[0-9]*\.[0-9]*/<ip>/g' | grep -vE '^ *$|Password:|Link:|ssh -N|https?://<ip>|http://127'; }
 y8_up() { install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1; appkey >"$LOGS/hostkey"; }
-y8_cs() { res "$1: containers=[$(docker ps -a --format '{{.Names}}={{.State}}' 2>/dev/null | grep -E 'awg|amnezia' | sort | tr '\n' ' ')] policy: panel=$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' awg-router 2>/dev/null) marks=[$(ls "$DIR/data" 2>/dev/null | grep -xE 'mode-from|host-move|port-change.json|installing|old-images' | tr '\n' ' ')] mode=$(envget AWG_MODE) helper=$([ -x /usr/local/bin/awg-router ] && echo yes || echo no) panel=$(ver 2>/dev/null)"; }
+y8_cs() { res "$1: containers=[$(docker ps -a --format '{{.Names}}={{.State}}' 2>/dev/null | grep -E 'awg|amnezia' | sort | tr '\n' ' ')] policy: panel=$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' awg-router 2>/dev/null) marks=[$(ls "$DIR/data" 2>/dev/null | grep -xE 'mode-from|host-move|port-change.json|installing|old-images' | tr '\n' ' ')] images=[$(for c in awg-router awg-router-net amnezia-awg2 awg-router-wg; do printf '%s:%s ' "${c#awg-router}" "$(docker inspect -f '{{.Image}}' $c 2>/dev/null | cut -c8-13)"; done)] files=$(sha256sum "$DIR/IMAGES" 2>/dev/null | cut -c1-6) mode=$(envget AWG_MODE) helper=$([ -x /usr/local/bin/awg-router ] && echo yes || echo no) panel=$(ver 2>/dev/null)"; }
 y8_same() { # $1 метка, $2… та же команда ещё раз
   local l=$1 rc t; shift
   c5_run "$LOGS/y8same.log" "$@"; rc=$?; y8_nc "$LOGS/y8same.log" | tail -n 12 | sed 's/^/again says: /'
@@ -165,7 +165,8 @@ PY
         timeout 20 awg-router $w </dev/null >"$LOGS/y8cmd.log" 2>&1; rc=$?; res "y8cmd: «$w»: rc=$rc: $(y8_nc "$LOGS/y8cmd.log" | tail -n 2 | tr '\n' '|' | cut -c1-200)"; done
       k=$(envget PANEL_PASSWORD); docker stop awg-router >/dev/null; awg-router info >"$LOGS/y8cmd.log" 2>&1; res "y8cmd: info, the panel stopped: rc=$?: $(y8_nc "$LOGS/y8cmd.log" | tr '\n' '|' | cut -c1-200)"
       systemctl stop docker docker.socket; for w in info password restart logs; do timeout 60 awg-router "$w" >"$LOGS/y8cmd.log" 2>&1 </dev/null; rc=$?; hide_secrets "$DIR"; res "y8cmd: Docker stopped: $w: rc=$rc: $(y8_nc "$LOGS/y8cmd.log" | tail -n 4 | tr '\n' '|' | cut -c1-260)"; done
-      res "y8cmd: the password in .env after it: $([ "$k" = "$(envget PANEL_PASSWORD)" ] && echo the same || echo NEW)"; systemctl start docker.socket docker; sleep 5; docker start awg-router >/dev/null
+      res "y8cmd: the password in .env after it: $([ "$k" = "$(envget PANEL_PASSWORD)" ] && echo the same || echo NEW)"; systemctl start docker.socket docker; sleep 5; docker start awg-router >/dev/null; sleep 12
+      res "y8cmd: Docker is back: the password that was shown opens the panel: $([ -n "$(ver)" ] && echo yes || echo NO); the one before it: $(sed -i "s/^PANEL_PASSWORD=.*/PANEL_PASSWORD=$k/" "$DIR/.env"; [ -n "$(ver)" ] && echo yes || echo no)"
       mv "$DIR/.env" "$DIR/.env.away"; for w in info password; do timeout 60 awg-router "$w" >"$LOGS/y8cmd.log" 2>&1 </dev/null; rc=$?; hide_secrets "$DIR"; res "y8cmd: no .env: $w: rc=$rc: $(y8_nc "$LOGS/y8cmd.log" | tail -n 4 | tr '\n' '|' | cut -c1-260)"; done; ls -la "$DIR"/.env* | awk '{print $1, $5, $9}'; mv -f "$DIR/.env.away" "$DIR/.env" ;;
     y8ten)
       y8_up || return 1; y8_v() { echo "$(df -Pm / | awk 'NR==2 {print $3}') MB used, images $(docker images -aq | sort -u | wc -l), containers $(docker ps -aq | wc -l), volumes $(docker volume ls -q | wc -l), cache $(docker system df --format '{{.Type}}={{.Size}}' | tr '\n' ' ') panel folder $(du -sm "$DIR" | cut -f1) MB"; }
@@ -203,6 +204,104 @@ PY
         res "y8cenv [$w]: rc=$rc, the panel $(ver)"; y8_cs "y8cenv [$w]"; t=$(wait_s2 60) && res "y8cenv [$w]: S2 (${t}s)" || res "y8cenv [$w]: S2 NOT reached"; docker ps -a --format '{{.Names}}' | grep other | tr '\n' ' '
         AWGR_SRC_URL="file://$LOGS/br.tgz" awg-router update </dev/null >"$log" 2>&1; rc=$?; wait_panel 1.27.0 60 >/dev/null; res "y8cenv [$w]: then a plain update rc=$rc, the panel $(ver)"
       done ;;
+    y8black)   # github.com молчит (пакеты пропадают): сколько ждёт обновление и что говорит; потом молчит и api.github.com; потом — Compose (версия «старая»)
+      y8_up || return 1; iptables -I OUTPUT -d 198.51.100.7 -j DROP; log="$LOGS/y8black.log"; cp /etc/hosts "$LOGS/hosts.before"
+      for w in "github.com" "github.com api.github.com"; do
+        cp "$LOGS/hosts.before" /etc/hosts; for k in $w; do echo "198.51.100.7 $k" >>/etc/hosts; done; n0=$(date +%s)
+        timeout 2400 awg-router update </dev/null >"$log" 2>&1 & rd=$!
+        for t in $(seq 1 2400); do grep -qE "Rolling back|rolls back|Could not download|Going back|older" "$log" && break; kill -0 $rd 2>/dev/null || break; sleep 1; done
+        res "y8black [$w silent]: ${t}s until something is said after the first line; it said till now: $(y8_nc "$log" | head -n 4 | tr '\n' '|' | cut -c1-300)"
+        pkill -f "install.sh" ; wait $rd; res "y8black [$w silent]: the panel $(ver)"; docker start awg-router >/dev/null 2>&1; sleep 5
+      done
+      cp "$LOGS/hosts.before" /etc/hosts; upd br 1.27.0
+      echo "198.51.100.7 github.com" >>/etc/hosts; for k in /usr/local/lib/docker/cli-plugins /usr/libexec/docker/cli-plugins /usr/lib/docker/cli-plugins /root/.docker/cli-plugins; do [ -f "$k/docker-compose" ] && mv "$k/docker-compose" "$k/docker-compose.away"; done
+      n0=$(date +%s); AWGR_SRC_URL="file://$LOGS/bpx.tgz" timeout 3600 awg-router update </dev/null >"$log" 2>&1; rc=$?; y8_nc "$log" | tail -n 8 | sed 's/^/says: /'
+      res "y8black [no Compose here, github.com silent]: rc=$rc in $(( $(date +%s) - n0 ))s, the panel $(ver), Compose $(docker compose version --short 2>&1 | tail -1 | cut -c1-60)"; cp "$LOGS/hosts.before" /etc/hosts ;;
+    y8plug)    # Compose прежней версии на маленьком диске: новый не поместился
+      y8_up || return 1; k=/usr/local/lib/docker/cli-plugins; mkdir -p "$k"; mount -t tmpfs -o size=75m tmpfs "$k"
+      curl -fsSL --retry 3 -o "$k/docker-compose" https://github.com/docker/compose/releases/download/v2.32.4/docker-compose-linux-x86_64; chmod 755 "$k/docker-compose"
+      dd if=/dev/zero of="$k/ballast" bs=1M count=$(( 75 - $(du -m "$k/docker-compose" | cut -f1) - 6 )) 2>/dev/null; df -m "$k" | tail -1
+      w=$(sha256sum "$k/docker-compose" | cut -c1-12); res "y8plug: before: Compose $(docker compose version --short 2>&1), sum $w"; log="$LOGS/y8plug.log"; base
+      AWGR_SRC_URL="file://$LOGS/bpx.tgz" awg-router update </dev/null >"$log" 2>&1; rc=$?; hide_secrets "$DIR"; y8_nc "$log" | tail -n 14 | sed 's/^/says: /'
+      res "y8plug: the update rc=$rc; Compose now: $(docker compose version --short 2>&1 | tail -1 | cut -c1-120); file: $(stat -c '%s bytes %a' "$k/docker-compose"), sum $(sha256sum "$k/docker-compose" | cut -c1-12)"; y8_cs "y8plug"; t=$(wait_s2 60) && res "y8plug: S2 (${t}s)" || res "y8plug: S2 NOT reached"
+      truncate -s 0 "$k/ballast"; AWGR_SRC_URL="file://$LOGS/bpx.tgz" awg-router update </dev/null >"$log" 2>&1; res "y8plug: room again, the same command: rc=$?; Compose $(docker compose version --short 2>&1 | tail -1 | cut -c1-120), the panel $(ver)" ;;
+    y8old)     # FROMV — выпуск, с которого обновляют сразу до 1.27.0
+      k="https://github.com/r-slashslash/AWG-Router/archive/refs/tags/v$FROMV.tar.gz"; curl -fsSL --retry 5 -o "$LOGS/old.tgz" "$k" || return 1; mkdir -p "$DIR"; tar -xzf "$LOGS/old.tgz" --strip-components=1 -C "$DIR"
+      n0=$(date +%s); env AWGR_INSTALL="$([ "$MODE" = host ] && echo host || echo container)" AWGR_ACCESS=ssh AWGR_ENGINE=go AWGR_AWG_PORT=4712 timeout 2400 bash "$DIR/install.sh" </dev/null >"$LOGS/install.log" 2>&1; rc=$?; hide_secrets "$DIR"; y8_nc "$LOGS/install.log" | tail -n 8 | sed 's/^/says: /'
+      res "y8old $FROMV: installed rc=$rc in $(( $(date +%s) - n0 ))s, the panel $(ver)"; prep "$FROMV" || res "y8old $FROMV: the stand could not make its client on the old panel"; ls -la "$DIR" "$DIR/data" | awk '{print $1, $5, $9}' | head -60; cp "$DIR/.env" "$LOGS/env.before"; k=$(c5_key "$DIR/awg-server/data/awg0.conf" 2>/dev/null)
+      log="$LOGS/y8old.log"; AWGR_SRC_URL="file://$LOGS/br.tgz" timeout 2400 awg-router update </dev/null >"$log" 2>&1; rc=$?; hide_secrets "$DIR"; y8_nc "$log" | tail -n 26 | sed 's/^/says: /'
+      t=$(wait_panel 1.27.0 120); res "y8old $FROMV: the update to 1.27.0 rc=$rc, the panel after ${t}s: $(ver)"; t=$(wait_s2 120) && res "y8old $FROMV: the same client reaches S2 (${t}s)" || res "y8old $FROMV: the same client does NOT reach S2"; y8_cs "y8old $FROMV"; win "y8old $FROMV"
+      res "y8old $FROMV: .env lost: $(comm -23 <(grep -oE '^[A-Z_0-9]+' "$LOGS/env.before" | sort) <(grep -oE '^[A-Z_0-9]+' "$DIR/.env" | sort) | tr '\n' ' ') values changed: $(diff <(grep -v '^#' "$LOGS/env.before" | sort) <(grep -v '^#' "$DIR/.env" | sort) | grep '^>' | sed 's/=.*//' | tr '\n' ' ')"; res "y8old $FROMV: clients in the panel: $(api GET state | jqp 'len(d.get("users") or d.get("clients") or [])')"; wg_up; ss_on; state "y8old" ;;
+    y8rbold)   # FROMV — выпуск, на который откатываются с 1.27.0, потом снова вперёд
+      y8_up || return 1; ss_on; log="$LOGS/y8rb.log"; base; wgbase; k="https://github.com/r-slashslash/AWG-Router/releases/download/v$FROMV/awg-router.tar.gz"
+      AWGR_SRC_URL="$k" timeout 2400 awg-router update </dev/null >"$log" 2>&1; rc=$?; hide_secrets "$DIR"; y8_nc "$log" | tail -n 40 | sed 's/^/says: /'
+      t=$(wait_panel "$FROMV" 150); res "y8rbold $FROMV: rc=$rc, the panel $(ver) after ${t}s"; t=$(wait_s2 120) && res "y8rbold $FROMV: the client reaches S2 (${t}s)" || res "y8rbold $FROMV: the client does NOT reach S2"; y8_cs "y8rbold $FROMV"; win "y8rbold $FROMV"
+      res "y8rbold $FROMV: left of 1.27.0: containers [$(docker ps -a --format '{{.Names}}' | grep -E 'awg-router-' | tr '\n' ' ')] units [$(ls /etc/systemd/system | grep -E '^awg-router' | tr '\n' ' ')] tables [$(nft list tables | grep awgr | tr '\n' ' ')] helper folder $([ -d /usr/local/lib/awg-router ] && echo there || echo no)"
+      reboot_emu; upd br 1.27.0; wg_back "y8rbold $FROMV: forward again" ;;
+    y8odd)     # странные ответы переменными: установленная панель, та же команда ещё раз
+      y8_up || return 1; cp "$DIR/.env" "$LOGS/env.before"; log="$LOGS/y8odd.log"
+      while IFS= read -r w; do
+        [ -n "$w" ] || continue; cp "$LOGS/env.before" "$DIR/.env"; n0=$(date +%s)
+        timeout 900 env "${w%%=*}=${w#*=}" bash "$DIR/install.sh" $([ "${w%%=*}" = AWGR_MODE ] || [ "${w%%=*}" = AWGR_APP ] && echo --reconfigure) </dev/null >"$log" 2>&1; rc=$?; hide_secrets "$DIR"
+        res "y8odd [$w]: rc=$rc $(( $(date +%s) - n0 ))s; .env: $(diff <(grep -v '^#' "$LOGS/env.before" | sort) <(grep -v '^#' "$DIR/.env" | sort) | grep '^>' | grep -vE 'PASSWORD|BASE_PATH|PUBLIC_HOST' | tr '\n' ' ' | cut -c1-200); says: $(y8_nc "$log" | grep -E '^ *!|✗|must|not |wrong|odd|unknown' | tail -n 3 | tr '\n' '|' | cut -c1-300); panel=$(docker inspect -f '{{.State.Status}}' awg-router 2>/dev/null)"
+      done <<'ODD'
+AWGR_MODE=foo
+AWGR_MODE=HOST
+AWGR_ACCESS=foo
+AWGR_ENGINE=foo
+AWGR_APP=foo
+AWGR_AWG_PORT=abc
+AWGR_AWG_PORT=70000
+AWGR_AWG_PORT=022
+AWGR_PORT=abc
+AWGR_PORT=0
+AWGR_PORT=70000
+AWGR_PORT=22
+AWGR_PORT=080
+AWGR_PORT= 8443
+AWGR_DOMAIN=https://example.com/path
+AWGR_DOMAIN=exa mple.com
+AWGR_DOMAIN=пример.рф
+AWGR_DOMAIN=-rf
+AWGR_DOMAIN=a'b"c.com
+AWGR_DOMAIN=$(touch /root/pwned).com
+AWGR_DOMAIN=example.com.
+AWGR_DOMAIN=EXAMPLE.com
+AWGR_DOMAIN=1.2.3.4
+AWGR_DOMAIN=*.example.com
+AWGR_CLIENT_DOMAIN=foo
+AWGR_WEB=foo
+AWGR_VERSION=foo
+AWGR_VERSION=9.9.9
+AWGR_YES=foo
+AWGR_PULL_TIMEOUT=abc
+AWGR_BUILD=foo
+ODD
+      res "y8odd: a command in a value was run: $([ -e /root/pwned ] && echo YES || echo no)"; cp "$LOGS/env.before" "$DIR/.env"; bash "$DIR/install.sh" </dev/null >"$log" 2>&1; res "y8odd: the good answers again rc=$?"; c5_after "y8odd: the end" 60 ;;
+    y8dir)     # папка панели в необычном месте: VAR — sp (пробел), ru (кириллица), rel (относительный путь), lnk (ссылка), sl (со слешем), in (чужая непустая папка)
+      case "${VAR:-sp}" in sp) k="/opt/my panel" ;; ru) k="/opt/панель" ;; rel) k="panel"; cd /srv || return 1 ;; lnk) mkdir -p /srv/awg; ln -s /srv/awg /opt/awg-router; k=/opt/awg-router ;; sl) k="/opt/awg-router/" ;; in) mkdir -p /opt/mine/data /opt/mine/app; echo mine >/opt/mine/data/x; echo mine >/opt/mine/app/x; echo mine >/opt/mine/README.md; k=/opt/mine ;; esac
+      log="$LOGS/y8dir.log"; cat "$SRC/install.sh" | env AWGR_DIR="$k" AWGR_SRC_URL="file://$LOGS/br.tgz" AWGR_INSTALL=container AWGR_ACCESS=ssh AWGR_ENGINE=go timeout 1200 bash >"$log" 2>&1; rc=$?; hide_secrets "$k"; y8_nc "$log" | tail -n 14 | sed 's/^/says: /'
+      res "y8dir [$k]: rc=$rc; containers: $(docker ps -a --format '{{.Names}}={{.State}}' | grep awg | tr '\n' ' ') mounts: $(docker inspect -f '{{range .Mounts}}{{.Source}}→{{.Destination}} {{end}}' awg-router 2>/dev/null | cut -c1-300)"
+      env AWGR_SRC_URL="file://$LOGS/bpx.tgz" awg-router update </dev/null >"$log" 2>&1; res "y8dir [$k]: awg-router update rc=$?: $(y8_nc "$log" | tail -n 2 | tr '\n' '|' | cut -c1-200)"; awg-router info >"$log" 2>&1; res "y8dir [$k]: info rc=$?"
+      y8_un; res "y8dir [$k]: remove everything rc=$?: left: $(ls -la "$k" 2>&1 | wc -l) lines in the folder; others' files: $(cat /opt/mine/data/x /opt/mine/app/x /opt/mine/README.md 2>/dev/null | wc -l)"; y8_nc "$LOGS/un.log" | tail -n 8 | sed 's/^/uninstall says: /' ;;
+    y8two)     # пока идёт обновление — другие команды панели
+      y8_up || return 1; log="$LOGS/y8two.log"; base; wgbase; setsid -w env AWGR_SRC_URL="file://$LOGS/bpx.tgz" awg-router update </dev/null >"$log" 2>&1 & rd=$!
+      for t in $(seq 1 3000); do grep -q "Updating the AmneziaWG container" "$log" && break; sleep 0.1; done
+      for w in "awg-router update" "awg-router reconfigure" "awg-router password" "awg-router restart" "awg-router info" "awg-router 2fa-off" "awg-router uninstall"; do
+        # shellcheck disable=SC2086
+        timeout 60 $w </dev/null >"$LOGS/y8two2.log" 2>&1; rc=$?; hide_secrets "$DIR"; res "y8two: «$w» during an update: rc=$rc: $(y8_nc "$LOGS/y8two2.log" | tail -n 2 | tr '\n' '|' | cut -c1-200)"; done
+      wait $rd; rc=$?; hide_secrets "$DIR"; y8_nc "$log" | tail -n 10 | sed 's/^/says: /'; res "y8two: the update itself rc=$rc"; y8_cs "y8two"; c5_after "y8two" 120
+      res "y8two: the password in .env opens the panel: $(api GET state | jqp 'bool(d)')" ;;
+    y8mod)     # старый модуль ядра уже загружен (тот же код с версией 1.0.0), на нём чужой туннель myawg; VAR=new — новая установка с модулем, VAR=own — свой сервер на старом модуле и «install-kernel»
+      export DEBIAN_FRONTEND=noninteractive; apt-get install -y -qq dkms "linux-headers-$(uname -r)" software-properties-common >/dev/null 2>&1; add-apt-repository -y ppa:amnezia/ppa >/dev/null 2>&1; apt-get update -qq
+      mkdir -p /root/oldmod && cd /root/oldmod && apt-get download -q amneziawg-dkms && dpkg -x amneziawg-dkms_*.deb . && cd usr/src/amneziawg-*/ || return 1
+      grep -rln "WIREGUARD_VERSION" . | head -3; sed -i -E 's/(define WIREGUARD_VERSION ).*/\1"1.0.0"/' version.h; make -s -C "/lib/modules/$(uname -r)/build" M="$PWD" modules 2>&1 | tail -2; install -D -m 644 amneziawg.ko "/lib/modules/$(uname -r)/extra/amneziawg.ko"; depmod -a; modprobe amneziawg
+      cd "$SRC" || return 1; add-apt-repository -y --remove ppa:amnezia/ppa >/dev/null 2>&1; res "y8mod: before the panel: module $(cat /sys/module/amneziawg/version 2>/dev/null || echo NOT LOADED)"
+      ip link add myawg type amneziawg && ip addr add 10.77.0.1/24 dev myawg && ip link set myawg up; res "y8mod: another's tunnel: $(ip -br link show myawg 2>&1)"; log="$LOGS/y8mod.log"
+      if [ "${VAR:-new}" = new ]; then ENGINE=kernel install_from "$LOGS/br.tgz"; y8_nc "$LOGS/install.log" | grep -iE "module|kernel" | sed 's/^/says: /'
+      else y8_up; res "y8mod: our server's engine: $(docker exec amnezia-awg2 sh -c 'pgrep -a amneziawg-go || echo module')"; base; wgbase; AWGR_YES=y awg-router install-kernel </dev/null >"$log" 2>&1; res "y8mod: install-kernel rc=$?"; y8_nc "$log" | sed 's/^/says: /'
+        t=$(wait_s2 150) && res "y8mod: the client reaches S2 (${t}s)" || res "y8mod: the client does NOT reach S2 in 150s"; win "y8mod: after install-kernel"; wwin "y8mod: after install-kernel"; fi
+      res "y8mod: after: module $(cat /sys/module/amneziawg/version 2>/dev/null || echo NOT LOADED); another's tunnel: $(ip -br link show myawg 2>&1); a word about it: $(y8_nc "$([ "${VAR:-new}" = new ] && echo "$LOGS/install.log" || echo "$log")" | grep -ciE 'tunnel|in use|interface')" ;;
     # ------------------------------------------------------------ виртуальные машины (audit/ya8a/vm.sh)
     y8clean)   # MODE own|host; ENGINE kernel|go: команда из README, ответы — в терминале
       k=1; [ "$MODE" = host ] && k=2; w=1; [ "${ENGINE:-kernel}" = go ] && w=2
