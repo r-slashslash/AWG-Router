@@ -1,0 +1,215 @@
+# Часть 2: смена пути — обрыв
+=== a01 посредник: остановили сами — пауза остаётся
+file: app/engine/sni.py
+--- anchor
+            self._sni_retry = 0.0           # остановили сами: правила вернутся — запустить сразу, без паузы после падения (Щ1.03)
+--- repl
+            pass
+=== a02 новая сеть — пауза упавшего
+file: app/engine/sni.py
+--- anchor
+                self._sni_retry = 0.0        # сеть сервера новая: посредник не падал — ждать нечего (Щ1.03)
+--- repl
+                pass
+=== a03 бот — мимо mutate_paths
+file: app/api/telegram.py
+--- anchor
+    routing.mutate_paths(fn)            # открытое прежним выходом — оборвать, как из окна «Маршрутизация» (Щ2.05)
+--- repl
+    store.mutate(fn)
+=== a04 копия — мимо
+file: app/api/backup.py
+--- anchor
+        moved, changed = routing.mutate_paths(lambda st: restore_state(st, new))      # путь клиента сменился — обрыв (Щ2.05)
+--- repl
+        moved, changed = store.mutate(lambda st: restore_state(st, new)), False
+=== a05 резерв — не часть пути
+file: app/engine/routes.py
+--- anchor
+        if out[3:] in down:
+--- repl
+        if False:
+=== a06 резерв работающего выхода — часть пути
+file: app/engine/routes.py
+--- anchor
+frozenset(gone[0] & gone[1])
+--- repl
+frozenset(u["id"] for u in st.get("upstreams") or ())
+=== a07 подключающийся выход — как лежащий
+file: app/engine/routes.py
+--- anchor
+        if u["id"] in self.pending_exits(st, {u["id"]}):
+            return None
+--- repl
+=== a08 лимит выхода: резерв вместо цели лимита
+file: app/engine/routes.py
+--- anchor
+            return self.quota_target(u) if self.over_quota(u) else None
+--- repl
+            return u.get("fallback") if self.over_quota(u) else None
+=== a09 кольцо резервов
+file: app/engine/routes.py
+--- anchor
+proto, down - {out[3:]})}"
+--- repl
+proto, down)}"
+=== a10 содержимое списков не сравнивается
+file: app/engine/routes.py
+--- anchor
+        if moved or names:                      # путь тот же, а сайты в списке — другие (Щ4.10)
+--- repl
+        if names:
+=== a11 списки доменов не сравниваются
+file: app/engine/routes.py
+--- anchor
+        return was, now, {k for k, v in self._names_sum.items() if (sums or {}).get(k, v) != v}
+--- repl
+        return was, now, set()
+=== a12 прежний путь — по новым спискам
+file: app/engine/routes.py
+--- anchor
+f"{lid}@was" if lid in before else lid
+--- repl
+lid
+=== a13 QUIC по имени не трогается
+file: app/engine/routes.py
+--- anchor
+"quic": sorted(ip for ip, x in pend.items() if x["old"]["drules"] != x["new"]["drules"] or
+                              any(lid in names for lids, _ in x["new"]["drules"] for lid in lids))}
+--- repl
+"quic": sorted(ip for ip, x in pend.items() if x["old"]["drules"] != x["new"]["drules"])}
+=== a14 файл «до панели» подменяет содержимое
+file: app/engine/routes.py
+--- anchor
+        if not hold and iface is None:
+            self._lists_now = lst
+--- repl
+        if True:
+            self._lists_now = lst
+=== a15 первый проход сравнивает с пустым
+file: app/engine/routes.py
+--- anchor
+        if was is None:
+            return now, now, set()
+--- repl
+        was = was or dict.fromkeys(now, [])
+=== a16 посредник: содержимое списков не смотрит
+file: app/sniproxy.py
+--- anchor
+        self.relist(old)
+--- repl
+=== a17 посредник: закрывает и тех, чей путь прежний
+file: app/sniproxy.py
+--- anchor
+        gone = [x for x in self.live if self.way(x, maps) != self.way(x, new)]
+--- repl
+        gone = list(self.live)
+=== a18 посредник: решения QUIC остаются
+file: app/sniproxy.py
+--- anchor
+        self.qdone = {}                     # и решения QUIC, которые ещё не в conntrack, — заново
+--- repl
+=== a19 посредник: по адресу не смотрит
+file: app/sniproxy.py
+--- anchor
+            i, r = self.addr_rule(pol, x.ip, maps[1])
+--- repl
+            i, r = None, None
+=== a20 посредник: другое правило — другой путь
+file: app/sniproxy.py
+--- anchor
+        return out, how if out == "direct" else None
+--- repl
+        return out, how
+=== a21 программа: ответ целиком
+file: app/socksout.py
+--- anchor
+            return {"ok": True, "conns": rows[:CONNS_PART], "more": len(rows) > CONNS_PART}
+--- repl
+            return {"ok": True, "conns": rows, "more": False}
+=== a22 панель: только первая часть
+file: app/engine/sox.py
+--- anchor
+            if not got.get("more") or not got["conns"]:
+--- repl
+            if True:
+=== a23 просьба целиком
+file: app/engine/sox.py
+--- anchor
+CUT_PART = 2500
+--- repl
+CUT_PART = 250000
+=== a24 выход целиком — после списка
+file: app/engine/sox.py
+--- anchor
+        if todo["exits"]:                       # выход целиком
+--- repl
+        if todo["exits"] and not clients:       # выход целиком
+=== a25 ответ раньше потока UDP
+file: app/socksout.py
+--- anchor
+                    ans["udp"] = await self.udp_done() - was
+--- repl
+                    ans["udp"] = self.udp.cuts - was
+=== a26 уборки записей нет
+file: app/engine/sox.py
+--- anchor
+        if todo["udp"] and todo["who"]:
+--- repl
+        if False:
+=== a27 просьба без ответа забыта
+file: app/engine/sox.py
+--- anchor
+            todo["udp"] = True
+            return None
+--- repl
+            return None
+=== a28 уборка берёт перенаправленные
+file: app/ctflush.py
+--- anchor
+ and e["rsrc"] == e["dst"]
+            and e["mark"]
+--- repl
+
+            and e["mark"]
+=== a29 уборка берёт работающий выход SOCKS5
+file: app/ctflush.py
+--- anchor
+            and e["mark"] & ~QUIC_CT_BIT not in marks and int
+--- repl
+            and int
+=== a30 уборка берёт местные сети
+file: app/ctflush.py
+--- anchor
+ not in marks and int(ipaddress.IPv4Address(e["dst"])) not in skip]
+--- repl
+ not in marks]
+=== a31 уборка берёт TCP
+file: app/ctflush.py
+--- anchor
+    return [e for e in unnatted(entries) if e["proto"] == socket.IPPROTO_UDP and
+--- repl
+    return [e for e in unnatted(entries) if
+=== a32 уборка после каждого обрыва TCP
+file: app/engine/sox.py
+--- anchor
+        todo["udp"] = todo["udp"] or bool(got.get("udp"))
+--- repl
+        todo["udp"] = True
+=== a33 закрытый поток не считается
+file: app/socksout.py
+--- anchor
+                self.cuts += len(f.conns)
+--- repl
+=== a34 правка списка молчит
+file: app/api/routing.py
+--- anchor
+    return {**(out or {}), **reconnect(bool(Store.list_refs(store.snapshot(), lid)) and was != _sites(lid))}
+--- repl
+    return out
+=== a35 отпечаток имён — время файла
+file: app/engine/sni.py
+--- anchor
+                    memo[lid] = (m, hashlib.sha256(f.read()).hexdigest())
+--- repl
+                    memo[lid] = (m, str(m))
