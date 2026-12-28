@@ -35,7 +35,7 @@ def lay(v6=True):
         def loop():
             while True: c, a = s.accept(); threading.Thread(target=web, args=(c, a), daemon=True).start()
         threading.Thread(target=loop, daemon=True).start()
-    L.serve(80, web); L.site.run(srv6); L7.udp_echo(L); time.sleep(1)
+    L.serve(80, web); v6 and L.site.run(srv6); L7.udp_echo(L); time.sleep(1)
     # роутер дома: порт UDP наружу — случайный
     sh(*ns(L, "cli"), "nft", "-f", "-", input=f"table ip r {{ chain p {{ type nat hook postrouting priority 100; oifname \"c1\" meta l4proto udp snat to {CLI}:20000-60000 fully-random; }}\n}}\n")
     return L
