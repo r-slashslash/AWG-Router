@@ -905,5 +905,12 @@
 {"id": "pw-img-h13", "chain": "", "mode": "host", "where": "vm", "vm": "trixie", "kind": "cuts", "cuts": "run:y8base26 +upd:l:Starting run:y8img", "engine": "go"},
 {"id": "pw-img-c12", "chain": "", "mode": "own", "where": "vm", "vm": "bookworm", "kind": "cuts", "cuts": "run:y8base26 +upd:l:Starting run:y8img", "engine": "go"},
 {"id": "pw-img-c24w", "chain": "", "mode": "own", "where": "vm", "vm": "noble", "kind": "cuts", "cuts": "run:y8base26 +upd:l:Waiting+for+start-up run:y8img", "engine": "go"},
-{"id": "pw-img-fix24", "chain": "", "mode": "own", "where": "vm", "vm": "noble", "kind": "cuts", "cuts": "run:y8base26 +upd:l:The+router+of run:y8img", "engine": "go", "fixup": "3"}
+{"id": "pw-img-fix24", "chain": "", "mode": "own", "where": "vm", "vm": "noble", "kind": "cuts", "cuts": "run:y8base26 +upd:l:The+router+of run:y8img", "engine": "go", "fixup": "3"},
+{"id": "pw-img-vpn", "chain": "", "mode": "own", "where": "vm", "vm": "noble", "kind": "cuts", "cuts": "run:y8base26 +upd:l:The+router+of run:y8img", "engine": "go"},
+{"id": "pw-img-vpn22", "chain": "", "mode": "own", "where": "vm", "vm": "jammy", "kind": "cuts", "cuts": "run:y8base26 +upd:l:The+router+of run:y8img", "engine": "go"},
+{"id": "pw-code-h13", "chain": "", "mode": "host", "where": "vm", "vm": "trixie", "kind": "cuts", "cuts": "run:y8base26 +upd:l:Starting run:y8empty", "engine": "go"},
+{"id": "pw-code-c13", "chain": "", "mode": "own", "where": "vm", "vm": "trixie", "kind": "cuts", "cuts": "run:y8base26 +upd:l:Docker run:y8empty", "engine": "go"},
+{"id": "pw-code-c24", "chain": "", "mode": "own", "where": "vm", "vm": "noble", "kind": "cuts", "cuts": "run:y8base26 +upd:l:Docker run:y8empty", "engine": "go"},
+{"id": "pw-code-h13d", "chain": "", "mode": "host", "where": "vm", "vm": "trixie", "kind": "cuts", "cuts": "run:y8base26 +upd:l:Downloading+the+panel run:y8empty", "engine": "go"},
+{"id": "pw-code-fix", "chain": "", "mode": "host", "where": "vm", "vm": "trixie", "kind": "cuts", "cuts": "run:y8base26 +upd:l:Starting run:y8empty", "engine": "go", "fixup": "4"}
 ]
