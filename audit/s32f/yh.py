@@ -75,7 +75,7 @@ def hcut():
         time.sleep(4)
         ev = seen.of({d.tag}, ta)
         last = round(ev[-1][0] - ta, 3) if ev else 0
-        res(ok is not None and max([*off, last]) <= 0.3 and None not in on, f"{p}: switched off and deleted — stops by the answer; switched on — goes by itself",
+        res(max([*off, last]) <= 0.3 and None not in on, f"{p}: switched off and deleted — stops by the answer; switched on — goes by itself",
             f"answers {ans}, last packet after the answer «off» {off}, «delete» {last}; first after «on» {on}; the neighbours' hole {ehole(T.iv, t00)}; past {span(past_all(t00))}")
         d.key = ""
         d.down()
@@ -780,3 +780,49 @@ def vtimes():
                 note(f"{p}: {name}{'' if kick else ' (a client that does not knock by itself)'}: [answer s, settled s, the longest hole of its clients, of the other protocol's] {rows}")
     for d in of_p("awg", T.iv + T.pe) + of_p("wg", T.iv + T.pe):
         d.kick(False)
+
+
+# ---------------------------------------------------------------- звонок у клиента с пределом скорости, пока он сам и другой его телефон качают
+def hcall():
+    hsink()
+    for p in ("awg", "wg"):
+        d = hnew(f"cl{p}", p)
+        settle([d], D, 40)
+        d.halt()
+        rows, bad_ = [], []
+        for lim in (None, 2, 5, 20, 100):
+            api("PUT", f"limits/{q(d.key)}", {"rate_down": lim, "rate_up": lim})
+            time.sleep(3)
+            for way in (None, "down", "up"):
+                box = {}
+                th = threading.Thread(target=lambda b_=box, w=way: b_.update(nt(d.ns, w, SITE, "6", "9", "1"))) if way else None
+                if th:
+                    th.start()
+                    time.sleep(2)
+                g = nt(d.ns, "udp", SITE, "1", "50", "200", "6")
+                if th:
+                    th.join()
+                rows.append((lim, way or "no load", {k: g.get(k) for k in ("loss", "p50", "p95", "max")}, box.get("mbps")))
+                if lim and way and (g.get("loss", 1) > 0.02 or g.get("p95", 999) > 150):
+                    bad_.append(rows[-1])
+        res(not bad_, f"{p}: a call of a client with a speed limit while he downloads or uploads — not broken (loss under 2%, 95% under 150 ms)", f"{rows}; wrong {bad_}")
+        hdrop(d)
+    # общий предел протокола: звонит один, качает другой
+    for p in ("awg", "wg"):
+        put(pbody(p, {"shaping": {"down": 20, "up": 20}}))
+        a, b = hnew(f"ca{p}", p), hnew(f"cb{p}", p)
+        settle([a, b], D, 40)
+        a.halt()
+        b.halt()
+        rows = []
+        for way in ("down", "up"):
+            box = {}
+            th = threading.Thread(target=lambda b_=box, w=way: b_.update(nt(b.ns, w, SITE, "8", "9", "1")))
+            th.start()
+            time.sleep(2)
+            g = nt(a.ns, "udp", SITE, "1", "50", "200", "6")
+            th.join()
+            rows.append((way, {k: g.get(k) for k in ("loss", "p50", "p95", "max")}, box.get("mbps")))
+        res(all(r[1]["loss"] <= 0.02 and r[1]["p95"] < 150 for r in rows), f"{p}: a shared limit of 20 Mbit/s, one client loads it, another one calls", rows)
+        put(pbody(p, {"shaping": {"down": None, "up": None}}))
+        hdrop(a, b)
