@@ -1013,3 +1013,19 @@ def gports():
     if ok is None:
         api("POST", "server/restart", {})
         note(f"the restart button: back in {settle(of_p('awg', T.iv), E1, 90)}s, listens on {lp()}")
+
+
+def gwrong():
+    """Г18 наверняка: сервер работает, но слушает не свой порт (то, что изредка делает amneziawg-go с занятым портом) — видит ли панель и лечит ли."""
+    for p in ("awg", "wg"):
+        port, tool, new = sview(p)["port"], "awg" if p == "awg" else "wg", free_port()
+        run_ = lambda *a: sh(*(a if HOST else ("docker", "exec", BOX[p], *a)), check=False)
+        if HOST and p == "wg":
+            tool = "awg"
+        t0 = time.time()
+        r = run_(tool, "set", IFN[p], "listen-port", str(new))
+        time.sleep(200)
+        now = run_(tool, "show", IFN[p], "listen-port").stdout.strip()
+        res(now == str(port) or head()["servers"].get(p) != "on", f"Г18: {p}: the server listens on another port — the panel sees it", f"rc {r.returncode}; the config {port}, listens on {now}; the clients' hole {ehole(of_p(p, T.iv), t0)}; head {head()}; events {evc(t0)}; {span(past_all(t0))}")
+        bounce(p)
+        note(f"{p}: restarted by hand: {settle(of_p(p, T.iv), E1, 90)}s")
