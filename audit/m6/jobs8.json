@@ -862,5 +862,32 @@
 "vm": "jammy",
 "kind": "cuts",
 "cuts": "base un:n1 run:y8dead"
+},
+{
+"id": "pw-ready-c24",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "cuts",
+"cuts": "base upd:l:AWG+Router+is+ready run:y8dl upd:l:Waiting+for+start-up run:y8dl"
+},
+{
+"id": "pw-ready-h22",
+"chain": "",
+"mode": "host",
+"where": "vm",
+"vm": "jammy",
+"kind": "cuts",
+"cuts": "base upd:l:Waiting+for+start-up run:y8dl upd:l:AWG+Router+is+ready run:y8dl"
+},
+{
+"id": "pw-ready-c26",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "u2604",
+"kind": "cuts",
+"cuts": "base upd:l:AWG+Router+is+ready run:y8dl"
 }
 ]
