@@ -42,3 +42,26 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - run: bash audit/ya4b/hev.sh
+  ru:      # из России: отвечают ли адреса проверки прокси; без установки и без прав root (слово «fromru:yes»)
+    if: contains(github.event.head_commit.message, 'fromru:yes')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 60
+    concurrency:
+      group: audit-sh3-vps
+      cancel-in-progress: false
+    steps:
+      - name: Own addresses are not printed
+        run: ip -o a | awk '{print $4}' | cut -d/ -f1 | grep -vE '^(127\.|::1)' | sort -u | sed 's/^/::add-mask::/'
+      - name: Code (archive, not git)
+        run: |
+          rm -rf ya-src && mkdir ya-src
+          for i in $(seq 1 12); do
+            curl -fsSL --max-time 120 -o ya.tgz "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" && tar -tzf ya.tgz >/dev/null && break
+            [ "$i" = 12 ] && exit 1; sleep 15
+          done
+          tar -xzf ya.tgz --strip-components=1 -C ya-src; rm -f ya.tgz
+      - name: Look
+        run: cd ya-src && PYTHONDONTWRITEBYTECODE=1 python3 -I audit/ya4b/ru.py "$PWD" 150 3
+      - name: Nothing is left
+        if: always()
+        run: rm -rf ya-src ya.tgz; ls -A | head

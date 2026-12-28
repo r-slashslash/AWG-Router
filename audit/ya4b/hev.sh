@@ -19,4 +19,5 @@ Y
 docker run --rm --privileged --network none -v /tmp/h.yml:/h.yml --entrypoint sh "$IMG" -c '
 hev-socks5-tunnel /h.yml & sleep 1; ip link show awgr9 | head -1; ip addr add 10.9.9.9/32 dev lo; ip link set lo up; ip route add 198.51.100.0/24 dev awgr9 src 10.9.9.9
 ping -c 3 -W 2 198.51.100.80; ip -s link show awgr9 | tail -4'
+docker run --rm --privileged --network none -v /tmp/h.yml:/h.yml -v $PWD/audit/ya4b/hev.py:/hev.py --entrypoint python3 "$IMG" /hev.py
 exit 0
