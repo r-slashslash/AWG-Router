@@ -129,5 +129,7 @@
 {"id": "h5r3", "mode": "host", "inst": "old", "old": 1, "dv": "pcrowd126"},
 {"id": "c5m5", "mode": "container", "inst": "new", "dv": "pmtufix2"},
 {"id": "c5r4", "mode": "container", "inst": "new", "dv": "pcrowd3"},
-{"id": "h5r4", "mode": "host", "inst": "new", "dv": "pcrowd3"}
+{"id": "h5r4", "mode": "host", "inst": "new", "dv": "pcrowd3"},
+{"id": "c5k1", "mode": "container", "inst": "new", "dv": "pkinds"},
+{"id": "h5k1", "mode": "host", "inst": "new", "dv": "pkinds"}
 ]

@@ -39,10 +39,10 @@ def addr(s, t):
 
 def relay(s, c):
     """UDP ASSOCIATE: один сокет к клиенту, один — к сайтам."""
-    u, o = socket.socket(socket.AF_INET, socket.SOCK_DGRAM), socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    u, o = socket.socket(socket.AF_INET6 if ":" in IP else socket.AF_INET, socket.SOCK_DGRAM), socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     u.bind((IP, 0))
     o.bind((SRC, 0))
-    s.sendall(b"\5\0\0\1" + socket.inet_aton(c.get("relay") or IP) + struct.pack("!H", u.getsockname()[1]))
+    s.sendall((b"\5\0\0\4" + socket.inet_pton(socket.AF_INET6, IP) if ":" in IP else b"\5\0\0\1" + socket.inet_aton(c.get("relay") or IP)) + struct.pack("!H", u.getsockname()[1]))
     with MU:
         N["udp"] += 1
     who = None
@@ -160,7 +160,7 @@ try:
     resource.setrlimit(resource.RLIMIT_NOFILE, (200000, 200000))
 except ValueError:
     resource.setrlimit(resource.RLIMIT_NOFILE, (resource.getrlimit(resource.RLIMIT_NOFILE)[1],) * 2)
-t = socket.create_server((IP, PORT), backlog=4096)
+t = socket.create_server((IP, PORT), family=socket.AF_INET6 if ":" in IP else socket.AF_INET, backlog=4096)
 threading.Thread(target=tell, daemon=True).start()
 while True:
     try:

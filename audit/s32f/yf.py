@@ -725,3 +725,85 @@ def pmtufix2():
         if pid.isdigit():
             sh("nsenter", "-t", pid, "-n", "nft", "-f", "-", input="table ip zzmss {\nchain f {\ntype filter hook forward priority -150; policy accept;\ntcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu\n}\n}\n")
     pmtu2()
+
+
+def psmall():
+    """Прокси, сайт и клиенты стенда стоят на том же сервере: их очереди TCP — небольшие (в жизни они на других машинах)."""
+    sox()
+    for n in ["ds", "de"] + [d.ns for d in T.iv + T.bo]:
+        for k, v in (("rmem", "4096 131072 1048576"), ("wmem", "4096 16384 1048576")):
+            nx(n, "sysctl", "-qw", f"net.ipv4.tcp_{k}={v}", check=False)
+
+
+def pkinds():
+    """Где стоит прокси: на этом же сервере (127.0.0.1, внешний адрес сервера, мост Docker), по имени (и имя переехало), по IPv6."""
+    pset()
+    f = f"{W}/px3.json"
+    open(f, "w").write("{}")
+    who = T.iv[1]
+    ps = []
+
+    def exit_(title, cfg, need, secs=50):
+        x = api("POST", "upstreams", {"name": "px-kind", "config": cfg, "fallback": "block"}, quiet=True)
+        if not x:
+            return res(not need, f"{title}: the exit is refused at once", "")
+        x = x["id"]
+        t = ewait(x, True, secs)
+        eout(T.ivan, x)
+        time.sleep(4)
+        t0 = time.time()
+        time.sleep(6)
+        got = {k: sum(1 for e in seen.of({d.tag for d in T.iv}, t0) if e[2] == k) for k in "tuhn"}
+        ok = got["t"] > 5 and t is not None
+        res(ok == need, f"{title}: {'works' if need else 'does not work, and the card says so'}", f"up in {t}s, the card {esay(x)}, udp {eudp(x)}, arrivals by kind {got}")
+        return x
+
+    def drop(x):
+        eout(T.ivan, P.a)
+        settle(T.iv, SX, 40)
+        if x:
+            api("DELETE", f"upstreams/{x}", {"replace": f"up:{P.a}"})
+    # на этом же сервере
+    for title, ip, need in (("a proxy on this server, 127.0.0.1", "127.0.0.1", MODE == "host"), ("a proxy on this server, its own address", "198.51.101.1", True), ("a proxy on this server, the Docker bridge", "172.17.0.1", True)):
+        p = subprocess.Popen([sys.executable, "-I", f"{HERE}/px.py", ip, "1083", "dvu", "dvp", f, "198.51.101.1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        ps.append(p)
+        time.sleep(1)
+        sh("iptables", "-w", "-I", "INPUT", "-p", "tcp", "--dport", "1083", "-j", "ACCEPT")
+        sh("iptables", "-w", "-I", "INPUT", "-p", "udp", "-d", ip, "-j", "ACCEPT")
+        x = exit_(title, f"socks5://dvu:dvp@{ip}:1083", need)
+        drop(x)
+        p.kill()
+        sh("iptables", "-w", "-D", "INPUT", "-p", "tcp", "--dport", "1083", "-j", "ACCEPT")
+        sh("iptables", "-w", "-D", "INPUT", "-p", "udp", "-d", ip, "-j", "ACCEPT")
+    # по имени; имя переехало на другой адрес
+    p1 = spawn("de", sys.executable, "-I", f"{HERE}/px.py", "198.51.101.11", "1084", "dvu", "dvp", f, "198.51.101.11")
+    hosts = lambda ip: sh("docker", "exec", "awg-router", "sh", "-c", f"grep -v px.test /etc/hosts > /tmp/h; echo '{ip} px.test' >> /tmp/h; cat /tmp/h > /etc/hosts")  # noqa: E731
+    hosts("198.51.101.11")
+    time.sleep(1)
+    x = exit_("a proxy by name", "socks5://dvu:dvp@px.test:1084", True)
+    if x:
+        hosts("198.51.101.12")
+        p2 = spawn("de", sys.executable, "-I", f"{HERE}/px.py", "198.51.101.12", "1084", "dvu", "dvp", f, "198.51.101.12")
+        p1.kill()
+        t0 = time.time()
+        time.sleep(3)
+        got = None
+        while time.time() - t0 < 200 and got is None:
+            t1 = time.time()
+            time.sleep(2)
+            if len([e for e in seen.of({who.tag}, t1) if e[2] == "t"]) > 2:
+                got = round(time.time() - t0)
+        res(got is not None, "the name of the proxy moved to another address, the old one is dead", f"the clients are back in {got}s; the card {esay(x)}")
+        drop(x)
+        p2.kill()
+    p1.kill()
+    # IPv6
+    sh("ip", "-6", "addr", "add", "fd00:9::1/64", "dev", "deh", "nodad", check=False)
+    nx("de", "ip", "-6", "addr", "add", "fd00:9::13/64", "dev", "eth0", "nodad", check=False)
+    p6 = spawn("de", sys.executable, "-I", f"{HERE}/px.py", "fd00:9::13", "1085", "dvu", "dvp", f, "198.51.101.13", log=f"{W}/px6.err")
+    time.sleep(2)
+    x = exit_("a proxy at an IPv6 address", "socks5://dvu:dvp@[fd00:9::13]:1085", MODE == "host")
+    drop(x)
+    p6.kill()
+    note(f"proxy over IPv6 said: {open(f'{W}/px6.err').read()[-300:]}")
+
