@@ -107,5 +107,9 @@
 {"id": "h5a4", "mode": "host", "inst": "new", "dv": "basic,pfw,ploop"},
 {"id": "h5a5", "mode": "host", "inst": "new", "dv": "basic,pedit"},
 {"id": "h5a6", "mode": "host", "inst": "new", "dv": "basic,pfull,pmany", "one": 1},
-{"id": "h5a7", "mode": "host", "inst": "new", "dv": "prate"}
+{"id": "h5a7", "mode": "host", "inst": "new", "dv": "prate"},
+{"id": "c5b4", "mode": "container", "inst": "new", "dv": "basic,pfw,ploop", "one": 1},
+{"id": "h5b4", "mode": "host", "inst": "new", "dv": "basic,pfw,ploop", "one": 1},
+{"id": "c5b8", "mode": "container", "inst": "new", "dv": "basic,prouter"},
+{"id": "c5b9", "mode": "container", "inst": "new", "os": "ubuntu-22.04", "docker": "20.10", "dv": "basic,prouter"}
 ]

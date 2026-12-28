@@ -105,6 +105,25 @@ def pfall():
     res(not v and ok is not None, "between a SOCKS5 and a WireGuard exit six times: only by one of them", f"{ok}, {span(v)}")
 
 
+def prouter():
+    """Маршрутизатор перезапущен 14 раз: сколько без связи клиенты выхода SOCKS5 (Иван, Борис) и выхода WireGuard (Глеб)."""
+    pset()
+    rows = []
+    for i in range(14):
+        t0 = time.time()
+        sh("docker", "restart", *(["-t", "0"] if i % 2 else []), "awg-router-net", timeout=120)
+        time.sleep(22 if i % 3 else 9)
+        settle(T.iv + T.bo, SX, 40)
+        h = ehole(T.iv + T.bo, t0)
+        g = ehole(T.gl, t0, src="E1") if T.gl else {}
+        lg = sh("docker", "logs", "--since", f"{int(time.time() - t0) + 1}s", "awg-router", check=False)
+        bad_ = [mask(z)[11:190] for z in (lg.stdout + lg.stderr).split("\n") if "SOCKS5 exits" in z or "not started" in z]
+        rows.append((max(h.values()), max(g.values()) if g else None))
+        note(f"router restart {i + 1}: without the site at most — SOCKS5 exit {rows[-1][0]}s, WireGuard exit {rows[-1][1]}s; log {bad_[:3]}; past {len(bad(T.bo, SX, t0))}")
+    res(max(r[0] for r in rows) <= max((r[1] or 0) for r in rows) + 4, "after a restart of the router a SOCKS5 exit comes back as fast as a WireGuard one", rows)
+    print("  --- socksout.log\n" + mask(sh("docker", "exec", "awg-router", "sh", "-c", "tail -n 30 $(find /data /var/log /run -name socksout.log 2>/dev/null | head -1)", check=False).stdout)[-2500:])
+
+
 # ---------------------------------------------------------------- живость (Ф4.4)
 def plife():
     pset()
@@ -261,8 +280,9 @@ def pfw():
     ports = [x for x in wait_on() if x]
     eout(T.boris, T.e1.uid)
     settle(T.bo, E1, 40)
-    text = (f"table inet zzfw {{ chain input {{ type filter hook input priority 0; policy drop; iif lo accept; ct state established,related accept; icmp type echo-request accept; "
-            f"tcp dport {{ 22, {env('PANEL_PORT')}, {', '.join(map(str, ports))} }} accept; udp dport {{ {', '.join(map(str, ports))} }} accept; ip saddr 172.16.0.0/12 accept; }} }}")
+    ps = ", ".join(sorted({str(x) for x in ports}, key=int))
+    text = "\n".join(["table inet zzfw {", "chain input {", "type filter hook input priority 0; policy drop;", 'iif "lo" accept', "ct state established,related accept", "icmp type echo-request accept",
+                      f"tcp dport {{ {', '.join(sorted({'22', env('PANEL_PORT'), *map(str, ports)}, key=int))} }} accept", f"udp dport {{ {ps} }} accept", "ip saddr 172.16.0.0/12 accept", "}", "}", ""])
     sh("nft", "-f", "-", input=text)
     try:
         time.sleep(100)
@@ -339,6 +359,7 @@ def pedit():
     one("QUIC on", lambda: put(quic=True))
     one("QUIC off", lambda: put(quic=False))
     # медленный логин
+    note(f"connections at the proxy for five devices (sites, names, calls): now {pn()}, the program {({k: v for k, v in ((soxstat().get('exits') or {}).get(P.a) or {}).items() if k in ('tcp', 'udp', 'fails', 'error')})}")
     n0, t0 = pn(), time.time()
     time.sleep(15)
     n1 = pn()

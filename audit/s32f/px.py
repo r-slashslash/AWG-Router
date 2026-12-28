@@ -1,7 +1,7 @@
 """ВРЕМЕННЫЙ стенд проверки Я, часть 4б: прокси SOCKS5 с причудами. px.py <адрес> <порт> <логин|-> <пароль> <файл причуд JSON> [адрес отправителя]
 Причуды (файл читается на каждое соединение): drop, refuse, open — списки адресов сайтов (пакеты теряются, отказ, «открыто» и тишина); udp — false: не умеет;
 relay — какой адрес назвать для UDP; login_wait — с перед ответом на логин; hold — не закрывать вслед за клиентом; dead — принять и молчать. В <файл>.n — счётчики."""
-import contextlib, ipaddress, json, os, select, socket, struct, sys, threading, time
+import contextlib, json, os, resource, select, socket, struct, sys, threading, time
 
 IP, PORT, USER, PW, CTL = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
 SRC = sys.argv[6] if len(sys.argv) > 6 else IP
@@ -48,7 +48,10 @@ def relay(s, c):
     who = None
     try:
         while True:
-            for x in select.select([s, u, o], [], [], 300)[0]:
+            po = select.poll()
+            [po.register(z, select.POLLIN) for z in (s, u, o)]
+            fds = {z.fileno(): z for z in (s, u, o)}
+            for x in [fds[f] for f, _ in po.poll(300000)]:
                 if x is s:
                     if not s.recv(100):
                         return
@@ -153,7 +156,12 @@ def tell():
 
 
 threading.stack_size(262144)
+resource.setrlimit(resource.RLIMIT_NOFILE, (200000, 200000))
 t = socket.create_server((IP, PORT), backlog=4096)
 threading.Thread(target=tell, daemon=True).start()
 while True:
-    threading.Thread(target=one, args=(t.accept()[0],), daemon=True).start()
+    try:
+        threading.Thread(target=one, args=(t.accept()[0],), daemon=True).start()
+    except (OSError, RuntimeError) as e:
+        print(time.strftime("%H:%M:%S"), repr(e), file=sys.stderr, flush=True)
+        time.sleep(0.05)
