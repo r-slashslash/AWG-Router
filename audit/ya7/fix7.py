@@ -8,9 +8,9 @@ FIX = {
  # Г3: порт из запроса не пришёл — как «с любого порта» (один логин на этом месте)
  "cport": [("app/socksinput.py", "            free = [y for y in w if y.cport == 0]\n", "            free = [y for y in w if y.cport == 0] or [y for y in w if y.bind is None]\n")],
  # С7.54: очередь приёма от сайта: сначала 256 КБ (SO_RCVBUF — прав не нужно); клиент забирает всё, что пришло, — подбор размера снова у ядра (SO_BUF_LOCK, 5.14+);
- # клиент не успевает или встал — опять 256 КБ: остальное ждёт у сайта, а не в памяти сервера
+ # клиент встал или берёт меньше 4 Мбит/с — опять 256 КБ (на такую скорость этого хватает и при 0,25 с до сайта): остальное ждёт у сайта, а не в памяти сервера
  "window": [("app/socksinput.py", "        _lowat(out, LOWAT)\n", "        _lowat(out, LOWAT)\n        _hold(out, True)\n"),
-            ("app/socksinput.py", "            p = self.pumps[i]\n", "            p = self.pumps[i]\n            if p.src is self.out:\n                if p.blocked != p.held and (p.blocked or rate):\n                    p.held = p.blocked\n                    _hold(p.src, p.blocked)\n"),
+            ("app/socksinput.py", "            p = self.pumps[i]\n", "            p = self.pumps[i]\n            if p.src is self.out:\n                slow = p.blocked and rate < 500_000\n                if slow != p.held and (slow or rate):\n                    p.held = slow\n                    _hold(p.src, slow)\n"),
             ("app/socksinput.py", '                 "miss", "nap")\n', '                 "miss", "nap", "held")\n'),
             ("app/socksinput.py", "        self.n = 0\n        self.eof = self.blocked", "        self.n, self.held = 0, True\n        self.eof = self.blocked"),
             ("app/socksinput.py", "def _lowat(s: socket.socket, n: int) -> None:\n", "def _hold(s, on):\n    try:\n        s.setsockopt(*((socket.SOL_SOCKET, socket.SO_RCVBUF, 131_072) if on else (socket.SOL_SOCKET, 72, 0)))\n    except OSError:\n        pass\n\n\ndef _lowat(s: socket.socket, n: int) -> None:\n")],
