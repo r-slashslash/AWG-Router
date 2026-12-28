@@ -871,7 +871,7 @@ def hqdisc():
         while time.time() < t0 + 75:
             r = speed_now()
             rows.append((round(time.time() - t0), *r))
-            good = [x is not None and 0.7 * lim <= x <= 1.12 * lim for x in r]
+            good = [x is not None and 0.7 * lim <= x <= 1.7 * lim for x in r]        # отдача за 2 с: первые мегабайты лежат в очереди
             if all(good) and time.time() > t0 + 3:
                 ok = round(time.time() - t0)
                 break
@@ -940,6 +940,13 @@ def hodd():
         r = f.sync()
         time.sleep(25)
         rows = [(hrow(k) or {}).get("name", "-") for k in keys], [(hrow(k) or {}).get("ip", "-") for k in keys]
+        any_ = tryit("POST", "users", {"name": "Another"})
+        petya = q(of_p("awg", T.pe)[0].key)
+        ren = tryit("PUT", "users/" + petya, {"name": "Petya"})
+        note(f"another client while one has no address: added: {any_}; Petya renamed: {ren}")
+        for c in state()["clients"]:
+            if c["name"] == "Another":
+                api("DELETE", f"users/{q(c['public_key'])}", quiet=True)
         did = {}
         for w, k in zip(("no address", "IPv6 only", "no name"), keys):
             did[w] = [("config", tryit("GET", f"users/{q(k)}/config")), ("block", tryit("PUT", f"clients/{q(k)}", {"outbound": "block"})), ("speed", tryit("PUT", f"limits/{q(k)}", {"rate_down": 5})),

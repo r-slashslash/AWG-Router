@@ -28,7 +28,7 @@ index c003633..b86e077 100644
      return enable
  
 diff --git a/app/awgserver.py b/app/awgserver.py
-index c25083f..e5c2d58 100644
+index c25083f..159c5d0 100644
 --- a/app/awgserver.py
 +++ b/app/awgserver.py
 @@ -140,6 +140,7 @@ class ServerConf:
@@ -39,7 +39,27 @@ index c25083f..e5c2d58 100644
  
      # -------------------------------------------------------------- доступ
      def get(self, key: str, default: str = "") -> str:
-@@ -306,9 +307,14 @@ def parse(text: str) -> ServerConf:
+@@ -225,7 +226,8 @@ class ServerConf:
+             lines = [("PublicKey", p.public_key)]
+             if p.psk:
+                 lines.append(("PresharedKey", p.psk))
+-            lines.append(("AllowedIPs", p.allowed_ips))
++            if p.allowed_ips:                       # «AllowedIPs = » без значения awg не берёт — отказ всему файлу
++                lines.append(("AllowedIPs", p.allowed_ips))
+             lines += p.extra
+             if p.enabled:
+                 out.append("[Peer]")
+@@ -274,7 +276,8 @@ class ServerConf:
+             out.append(f"PublicKey = {p.public_key}")
+             if p.psk:
+                 out.append(f"PresharedKey = {p.psk}")
+-            out.append(f"AllowedIPs = {p.allowed_ips}")
++            if p.allowed_ips:
++                out.append(f"AllowedIPs = {p.allowed_ips}")
+             out += [f"{k} = {v}" for k, v in p.extra if k.lower() not in QUICK_ONLY]
+         return "\n".join(out) + "\n"
+ 
+@@ -306,9 +309,14 @@ def parse(text: str) -> ServerConf:
          if disabled_block:
              body = line.lstrip("#").strip()
              if body == "[Peer]":
@@ -55,7 +75,7 @@ index c25083f..e5c2d58 100644
                  k, v = (x.strip() for x in body.split("=", 1))
                  _peer_kv(peer, k, v)
                  continue
-@@ -321,6 +327,11 @@ def parse(text: str) -> ServerConf:
+@@ -321,6 +329,11 @@ def parse(text: str) -> ServerConf:
              if section == "peer":
                  peer = Peer(public_key="")
              continue
@@ -67,6 +87,20 @@ index c25083f..e5c2d58 100644
          if line.startswith("#") or line.startswith(";"):
              m = re.match(r"^#\s*(I[1-5])\s*=\s*(.*)\Z", line)
              if m and section == "interface" and m.group(2).strip():
+diff --git a/app/engine/speed.py b/app/engine/speed.py
+index befb3c3..e9d0624 100644
+--- a/app/engine/speed.py
++++ b/app/engine/speed.py
+@@ -115,6 +115,9 @@ class SpeedMixin:
+                     errors.append(Msg("sh.no_ifb", detail=(r.stderr or r.stdout or "").strip()[-200:]))
+                     continue
+                 links.add(ifb)
++                for src, l in ingress.items():       # правило смотрит на прежний ifb: пакеты в него пропадали бы и дальше
++                    if l == ifb:
++                        self._shape.pop("ing:" + src, None)
+             t.ns(["ip", "link", "set", ifb, "up"], check=False)
+         for dev, cmds in roots.items():
+             h = shaping.digest(cmds)
 diff --git a/app/users.py b/app/users.py
 index fb3b03b..b210526 100644
 --- a/app/users.py
