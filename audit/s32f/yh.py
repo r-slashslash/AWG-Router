@@ -1003,3 +1003,46 @@ def hodd():
         kicks(False)
         time.sleep(12)
         note(f"the file as it was: {settle(T.iv, E1, 60)}s; {len(state()['clients'])} rows")
+
+
+# ---------------------------------------------------------------- Я0.01, Я0.02 на живом сервере: скорость «сейчас»
+def hnow():
+    hsink()
+    who = T.iv
+    c = api("GET", f"users/{q(who[2].key)}/config")
+    for d in who:
+        d.halt()
+
+    def ask():
+        """Состояние, как его просит вкладка «Клиенты»: со скоростями (X-Speeds)."""
+        state()
+        base = f"http://127.0.0.1:{env('PANEL_PORT')}{env('PANEL_BASE_PATH')}/api/state"
+        with api.op.open(urllib.request.Request(base, headers={"X-Speeds": "1"}), timeout=30) as f:
+            return json.loads(f.read())
+
+    def view():
+        ask()
+        time.sleep(4)
+        s = ask()
+        sp = s.get("speeds") or {}
+        return {n: [round(x * 8 / 1e6, 1) for x in sp[d.key]] if d.key in sp else None for n, d in zip(("AmneziaWG", "WireGuard", "SOCKS5"), who)}
+    ps = [subprocess.Popen(["ip", "netns", "exec", d.ns, f"{W}/nt", "down", SITE, "2", "60", "0"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for d in who[:2]]
+    out = {}
+    th = threading.Thread(target=pull, args=(who[2].ns, 25, out), kwargs={"warm": 0, "addr": f"{who[2].host}:{c['port']}", "cred": (c["login"], c["password"])})
+    th.start()
+    time.sleep(12)
+    note(f"all three download, speed «now» in the list after 12 s: {view()}")
+    time.sleep(8)
+    note(f"…after 20 s: {view()}")
+    th.join()
+    put(pbody("awg", {"awg_on": False}))
+    time.sleep(25)
+    note(f"AmneziaWG switched off during the phone's download, 25 s later: {view()}; its row enabled {hrow(who[0].key)['enabled']}, handshake {(hrow(who[0].key).get('live') or {}).get('handshake')}")
+    time.sleep(60)
+    note(f"…85 s later: {view()}")
+    [p.kill() for p in ps]
+    put(pbody("awg", {"awg_on": True}))
+    wup("awg")
+    for d in who:
+        d.start()
+    settle(who, E1, 60)

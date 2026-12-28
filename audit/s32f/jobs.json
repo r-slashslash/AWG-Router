@@ -162,5 +162,17 @@
 "mode": "host",
 "inst": "new",
 "dv": "basic,hodd"
+},
+{
+"id": "c6bo",
+"mode": "container",
+"inst": "new",
+"dv": "basic,hnow"
+},
+{
+"id": "h6bo",
+"mode": "host",
+"inst": "new",
+"dv": "basic,hnow"
 }
 ]
