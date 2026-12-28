@@ -719,11 +719,12 @@ def hlan2():
     kicks(True)
     try:
         t = re.sub(r"^(PostUp|PostDown) = .*\n", "", old, flags=re.M)
-        t = t.replace("[Interface]\n", "[Interface]\n" + "".join(f"Post{w} = iptables -{a} FORWARD -i %i -j ACCEPT; iptables -t nat -{b} POSTROUTING -o dsh -m physdev ! --physdev-is-bridged -j MASQUERADE; iptables -t nat -{b} POSTROUTING -o {wan} -j MASQUERADE\n"
+        t = t.replace("[Interface]\n", "[Interface]\n" + "".join(f"Post{w} = iptables -{a} FORWARD -i %i -j ACCEPT; iptables -t nat -{b} POSTROUTING -o dsh ! -s 198.51.101.0/24 -j MASQUERADE; iptables -t nat -{b} POSTROUTING -o {wan} -j MASQUERADE\n"
                                                              for w, a, b in (("Up", "A", "A"), ("Down", "D", "D"))), 1)
         for d, _, net in pick:
             ip = re.search(rf"PublicKey = {re.escape(d.key)}\n(?:PresharedKey = .*\n)?AllowedIPs = (\S+)\n", t)[1]
             t = t.replace(f"AllowedIPs = {ip}\n", f"AllowedIPs = {ip}, 192.168.{net}.0/24\n")
+        sh("systemctl", "stop", UNIT["awg"], check=False, timeout=60)
         wrote("awg", t)
         bounce("awg")
         settle(T.iv, E1, 90)
@@ -744,6 +745,7 @@ def hlan2():
     finally:
         for d, _, _ in pick:
             sh("ip", "netns", "del", f"lan{d.n}", check=False)
+        sh("systemctl", "stop", UNIT["awg"], check=False, timeout=60)          # PostDown — ещё с этим файлом: подмена стенда уходит
         wrote("awg", old)
         bounce("awg")
         note(f"the file as it was: {settle(T.iv, E1, 120)}s")
