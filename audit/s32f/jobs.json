@@ -138,5 +138,17 @@
 "mode": "host",
 "inst": "new",
 "dv": "basic,hcall"
+},
+{
+"id": "c6bm",
+"mode": "container",
+"inst": "new",
+"dv": "basic,hqdisc"
+},
+{
+"id": "h6bm",
+"mode": "host",
+"inst": "new",
+"dv": "basic,hqdisc"
 }
 ]

@@ -826,3 +826,90 @@ def hcall():
         res(all(r[1]["loss"] <= 0.02 and r[1]["p95"] < 150 for r in rows), f"{p}: a shared limit of 20 Mbit/s, one client loads it, another one calls", rows)
         put(pbody(p, {"shaping": {"down": None, "up": None}}))
         hdrop(a, b)
+
+
+# ---------------------------------------------------------------- Ф6.10, вид 3: очереди сняли, заменили, модуля нет, интерфейс новый
+def hqdisc():
+    hsink()
+
+    def tc(*a, check=False):
+        if HOST:
+            return sh(*a, check=check)
+        pid = sh("docker", "inspect", "-f", "{{.State.Pid}}", "awg-router-net").stdout.strip()
+        return sh("nsenter", "-t", pid, "-n", *a, check=check)
+
+    def view():
+        qs = json.loads(tc("tc", "-j", "qdisc", "show").stdout or "[]")
+        return sorted({f"{x['dev']}:{x['kind']}" for x in qs if x["dev"].startswith("awg") and (x.get("root") or x["kind"] in ("ingress", "clsact"))})
+
+    def sh_state():
+        s = state()
+        return {k: s.get(k) for k in s if "shap" in k or "speed" in k}
+    lim = 20
+    p = "awg"
+    d, call = hnew("qd", p), hnew("qc", p)
+    settle([d, call], D, 40)
+    d.halt()
+    put(pbody(p, {"shaping": {"down": lim, "up": lim}}))
+    time.sleep(12)
+    note(f"queues as the panel made them: {view()}")
+    links = [x.split(":")[0] for x in view()]
+    dev = next(x.split(":")[0] for x in view() if x.endswith(":ingress"))
+    ifb = "awgq0"
+
+    def speed_now(sec="2"):
+        return [nt(d.ns, w, SITE, "4", sec, "0").get("mbps") for w in ("down", "up")]
+
+    def watch(what, harm, undo=None):
+        base = speed_now("3")
+        t0 = time.time()
+        harm()
+        rows, ok = [], None
+        while time.time() < t0 + 75:
+            r = speed_now()
+            rows.append((round(time.time() - t0), *r))
+            good = [x is not None and 0.7 * lim <= x <= 1.12 * lim for x in r]
+            if all(good) and time.time() > t0 + 3:
+                ok = round(time.time() - t0)
+                break
+        hole = ehole([call], t0)
+        res(ok is not None and max(hole.values()) < 20, f"{what}: the limit is back by itself and nobody is cut off", f"before {base}; back after {ok}s; [s, down, up] {rows[:3]}…{rows[-3:]}; the neighbour's hole {hole}; queues {view()}; {sh_state()}; events {evc(t0)}")
+        if undo:
+            undo()
+        if ok is None:
+            put(pbody(p, {"shaping": {"down": None, "up": None}}))
+            time.sleep(12)
+            put(pbody(p, {"shaping": {"down": lim, "up": lim}}))
+            time.sleep(12)
+            note(f"after the limit was taken off and set again: {speed_now('3')}")
+    watch("the download queue removed by hand", lambda: tc("tc", "qdisc", "del", "dev", dev, "root"))
+    watch("the upload queue removed by hand", lambda: tc("tc", "qdisc", "del", "dev", ifb, "root"))
+    watch("the redirection removed by hand", lambda: tc("tc", "qdisc", "del", "dev", dev, "ingress"))
+    watch("the ifb device removed by hand (rmmod ifb does the same)", lambda: tc("ip", "link", "del", ifb))
+    watch("another program put its own queue instead", lambda: tc("tc", "qdisc", "replace", "dev", dev, "root", "fq_codel"))
+    watch("another program put its own ingress instead", lambda: (tc("tc", "qdisc", "del", "dev", dev, "ingress"), tc("tc", "qdisc", "add", "dev", dev, "handle", "ffff:", "ingress")))
+    watch("the server restarted", lambda: bounce(p))
+    # чужой clsact на интерфейсе клиентов: предел отдачи поставить некуда
+    put(pbody(p, {"shaping": {"down": None, "up": None}}))
+    time.sleep(12)
+    r = tc("tc", "qdisc", "add", "dev", dev, "clsact")
+    t0 = time.time()
+    put(pbody(p, {"shaping": {"down": lim, "up": lim}}))
+    time.sleep(15)
+    note(f"somebody's clsact on the clients' interface (rc {r.returncode}), then a limit: {speed_now('4')}; {sh_state()}; events {evc(t0)}; the neighbour {ehole([call], t0)}")
+    tc("tc", "qdisc", "del", "dev", dev, "clsact")
+    time.sleep(75)
+    note(f"…removed: {speed_now('4')}; {sh_state()}; events {evc(t0)}")
+    # модуля ifb нет вовсе
+    put(pbody(p, {"shaping": {"down": None, "up": None}}))
+    time.sleep(12)
+    open("/etc/modprobe.d/no-ifb.conf", "w").write("install ifb /bin/false\n")
+    r = sh("modprobe", "-r", "ifb", check=False)
+    t0 = time.time()
+    put(pbody(p, {"shaping": {"down": lim, "up": lim}}))
+    time.sleep(15)
+    got = speed_now("4")
+    res(got[0] is not None and got[0] <= 1.12 * lim and got[1] is not None and got[1] > 1, "no ifb module: downloads are limited, uploads go on, the panel says why", f"rmmod rc {r.returncode}; {got}; {sh_state()}; events {evc(t0)}; the neighbour {ehole([call], t0)}")
+    os.unlink("/etc/modprobe.d/no-ifb.conf")
+    put(pbody(p, {"shaping": {"down": None, "up": None}}))
+    hdrop(d, call)
