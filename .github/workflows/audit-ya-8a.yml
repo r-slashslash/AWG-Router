@@ -1,0 +1,160 @@
+# ВРЕМЕННЫЙ стенд проверки Я, часть 8а: новые сценарии установщика. Слова в сообщении коммита: «go:<id>,…;» или «go:all;» (audit/m6/jobs8.json),
+# «mut:yes;» — поломки install.sh (audit/ya8a/mut8a.py), «sums:yes;» — суммы и подписи закреплённых версий. Удалить с веткой audit-tmp-ya-8a; метки audit-ya-8a-n* в ghcr.io — владелец.
+name: audit-ya-8a
+on:
+  push:
+    branches: [audit-tmp-ya-8a]
+permissions:
+  contents: read
+jobs:
+  images:
+    if: contains(github.event.head_commit.message, 'go:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      panel: ${{ steps.b.outputs.npanel }}
+      panelx: ${{ steps.b.outputs.npanelx }}
+      nopy: ${{ steps.b.outputs.nopy }}
+      jobs: ${{ steps.p.outputs.jobs }}
+      vm: ${{ steps.p.outputs.vm }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Which jobs
+        id: p
+        env:
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          python3 - >>"$GITHUB_OUTPUT" <<'PY'
+          import json, os, re
+          jobs = json.load(open("audit/m6/jobs8.json"))
+          want = re.search(r"go:([A-Za-z0-9_,-]+);", os.environ["MSG"]).group(1).split(",")
+          bad = [x for x in want if x != "all" and x not in {j["id"] for j in jobs}]
+          assert not bad, bad
+          jobs = [j for j in jobs if "all" in want or j["id"] in want]
+          for k in ("jobs", "vm"):
+              print(f"{k}=" + json.dumps([j for j in jobs if j.get("where", "jobs") == k]))
+          PY
+          cat "$GITHUB_OUTPUT"
+      - name: Build and push the images (amd64)
+        id: b
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          r=ghcr.io/r-slashslash/awg-router
+          for i in 1 2 3; do docker build -q -t "$r:audit-ya-8a-npanel" . && break; [ $i = 3 ] && exit 1; sleep 30; done
+          printf 'FROM %s\nRUN echo another >/another\n' "$r:audit-ya-8a-npanel" | docker build -q -t "$r:audit-ya-8a-npanelx" -
+          # nopy: python3 в образе нет — контейнер панели не запускается вовсе («up» отвечает отказом сразу)
+          printf 'FROM %s\nRUN p=$(command -v python3); for f in $(ls -d $p $(readlink -f $p)); do mv "$f" "$f.away"; done\n' "$r:audit-ya-8a-npanel" | docker build -q -t "$r:audit-ya-8a-nopy" -
+          docker run --rm --entrypoint sh "$r:audit-ya-8a-nopy" -c 'command -v python3 || echo "no python3 in nopy, as wanted"'
+          for t in npanel npanelx nopy; do
+            for i in 1 2 3; do docker push -q "$r:audit-ya-8a-$t" >/dev/null && break; sleep 10; done
+            echo "$t=$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$r:audit-ya-8a-$t" | grep awg-router@ | head -1)" >>"$GITHUB_OUTPUT"
+          done
+          cat "$GITHUB_OUTPUT"
+
+  stand:
+    needs: images
+    if: needs.images.outputs.jobs != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        j: ${{ fromJSON(needs.images.outputs.jobs) }}
+    runs-on: ${{ matrix.j.os || 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    name: ${{ matrix.j.id }}
+    env:
+      ST0: sudo env MODE=${{ matrix.j.mode }} CHAIN=${{ matrix.j.id }} VAR=${{ matrix.j.var }} MV=${{ matrix.j.mv || '0' }} LATE=${{ matrix.j.late }} FROMV=${{ matrix.j.fromv }} UFW=${{ matrix.j.ufw }} ENGINE=${{ matrix.j.engine || 'go' }} F2_LOGS=/root/y8
+      REFS: PANEL_REF=${{ needs.images.outputs.panel }} PANELX_REF=${{ needs.images.outputs.panelx }} PANELNOPY_REF=${{ needs.images.outputs.nopy }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Machine
+        run: |
+          sudo apt-get install -y -qq wireguard-tools >/dev/null 2>&1 || true; command -v wg
+          docker version --format 'docker {{.Server.Version}}'; uname -r; uname -m; nproc
+          sudo sysctl -w net.netfilter.nf_log_all_netns=1
+      - name: Chain
+        run: |
+          if [ "${{ matrix.j.local }}" = 1 ]; then R=""; else R="$REFS"; fi
+          # shellcheck disable=SC2086
+          $ST0 $R bash audit/m6/st.sh chain ${{ matrix.j.chain }}
+      - name: Logs
+        if: always()
+        run: $ST0 bash audit/m6/st.sh logs || true
+
+  vm:
+    needs: images
+    if: needs.images.outputs.vm != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        j: ${{ fromJSON(needs.images.outputs.vm) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 170
+    name: ${{ matrix.j.id }}
+    env:
+      PANEL_REF: ${{ needs.images.outputs.panel }}
+      PANELX_REF: ${{ needs.images.outputs.panelx }}
+      E: MODE=${{ matrix.j.mode }} CHAIN=${{ matrix.j.id }} ENGINE=${{ matrix.j.engine || 'go' }}
+      XFS: ${{ matrix.j.xfs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Boot
+        run: bash audit/ya8a/boot.sh ${{ matrix.j.vm }}
+      - name: Setup
+        run: bash audit/ya8a/vm.sh setup
+      - name: Clean install
+        if: matrix.j.kind == 'clean'
+        run: |
+          bash audit/ya8a/vm.sh run "$E" y8clean
+          bash audit/ya8a/vm.sh boot && bash audit/ya8a/vm.sh run "$E VAR=reboot" y8after
+          bash audit/ya8a/vm.sh run "$E" y8gone
+          bash audit/ya8a/vm.sh boot && bash audit/ya8a/vm.sh run "$E VAR=gone-reboot" y8look
+      - name: Power cuts
+        if: matrix.j.kind == 'cuts'
+        run: |
+          case "${{ matrix.j.cuts }}" in +new*) ;; *) bash audit/ya8a/vm.sh tools ;; esac
+          bash audit/ya8a/vm.sh cuts "$E" "${{ matrix.j.cuts }}"
+      - name: Logs
+        if: always()
+        run: bash audit/ya8a/vm.sh logs "$E" || true
+
+  mut:
+    if: contains(github.event.head_commit.message, 'mut:yes;')
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        s: [0, 1, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    name: mut-${{ matrix.s }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Breakages
+        run: |
+          mkdir -p "$HOME/code" "$HOME/prev"; git archive ba4ea09 | tar -x -C "$HOME/code"; git archive v1.26.0 | tar -x -C "$HOME/prev"; chmod -R a+rX "$HOME/code" "$HOME/prev"
+          export PREV="$HOME/prev"; cp audit/ya8a/mut8a.py "$HOME/"; cd "$HOME"
+          python -I mut8a.py "$HOME/code" 4 out.tsv --places
+          python -I mut8a.py "$HOME/code" 4 out.tsv --shard=${{ matrix.s }}/3
+
+  sums:
+    if: contains(github.event.head_commit.message, 'sums:yes;')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - run: bash audit/ya8a/sums.sh
+        env:
+          GH_TOKEN: ${{ github.token }}

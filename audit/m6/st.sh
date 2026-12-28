@@ -392,6 +392,7 @@ archives() { # из этого кода: br — образ ветки; bpx, brx 
   if [ -n "${PANELG_REF:-}" ]; then mk brg "$PANELG_REF"; fi
   if [ -n "${PANELLATE_REF:-}" ]; then mk late "$PANELLATE_REF"; fi
   if [ -n "${PANELHL_REF:-}" ]; then mk hl "$PANELHL_REF"; fi
+  if [ -n "${PANELNOPY_REF:-}" ]; then mk nopy "$PANELNOPY_REF"; fi      # проверка Я, 8а: образ, в котором нет python3, — «up» отказывает сразу
   rm -rf "$t"; ls -la "$LOGS"/*.tgz
 }
 rel_tgz() { # архив 1.26.0 из выпуска — один раз, с проверкой суммы → $LOGS/rel.tgz
@@ -1842,6 +1843,7 @@ chain() {
     c5*) c5_chain "$c" ;;      # проверка Ч, часть 4б — audit/m6/ch5.sh
     sx*|mx*) sx_chain "$c" ;;      # этап 3.1, часть 3г — audit/s31h/sx.sh
     s1*) s1_chain "$c" ;;      # проверка Ш, часть 1 — audit/m6/sh1.sh
+    y8*) y8_chain "$c" ;;      # проверка Я, часть 8а — audit/m6/y8.sh
     *) echo "no chain $c"; return 2 ;;
   esac
 }
@@ -1870,6 +1872,8 @@ install_from_rel() {
 . "$HERE/sh1.sh"       # проверка Ш, часть 1
 # shellcheck source=/dev/null
 . "$SRC/audit/s31h/sx.sh"  # этап 3.1, часть 3г
+# shellcheck source=/dev/null
+. "$HERE/y8.sh"        # проверка Я, часть 8а
 
 case "${1:-}" in
   chain) chain "$2" ;;

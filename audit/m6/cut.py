@@ -372,6 +372,19 @@ def cond():
         return ni_cond()
     if POINT in C5:                   # проверка Ч, часть 4б
         return c5_cond()
+    if POINT.startswith("l:"):        # проверка Я, 8а: в журнале установщика появились слова (пробел — «+»)
+        return log_has(POINT[2:].replace("+", " "))
+    if POINT.startswith("p:"):        # …или работает программа с такими словами в команде (dpkg, dkms) — и уже 2 с
+        got = [ln for ln in subprocess.run(["pgrep", "-af", POINT[2:].replace("+", " ")], capture_output=True, text=True).stdout.splitlines()
+               if "cut.py" not in ln and "CUT=" not in ln]          # не сам стенд: слова шага есть и в его командах
+        seen.setdefault("p", 0)
+        seen["p"] = (seen["p"] or time.time()) if got else 0
+        return bool(seen["p"]) and time.time() - seen["p"] > 2
+    if POINT == "put":                # проверка Я, 8а: put_code — прежняя папка app уже в стороне или новая ещё не вся на месте
+        return bool(glob.glob("/opt/awg-router/.new-*.app")) or not os.path.exists("/opt/awg-router/app/version.py")
+    if POINT == "put2":               # …app уже новая, docker-compose.yml, IMAGES и install.sh ещё прежние
+        return bool(glob.glob("/opt/awg-router/.new-*/install.sh")) and not glob.glob("/opt/awg-router/.new-*/app") \
+            and not glob.glob("/opt/awg-router/.new-*.app") and log_has("Downloading AWG Router")
     if POINT.startswith("o:"):
         mod = POINT[2:].replace("+", " ")     # часть 5б: «o:app.movehost+check» — пробел в строке ST workflow нельзя
         flt = urllib.parse.quote(json.dumps({"label": ["com.docker.compose.oneoff=True"]}))
@@ -405,15 +418,20 @@ t0 = time.time()
 while time.time() - t0 < WAIT:
     if cond():
         break
-    if ACTION == "kill" and not alive(PID):
+    if ACTION in ("kill", "power") and not alive(PID):
         print(f"CUT {POINT} not hit: the installer ended after {time.time() - t0:.1f}s", flush=True)
         sys.exit(2)
-    time.sleep(0.005 if POINT in ("hm6", "hm7", "nih1", "mh1", "mh3", "mr0") else 0.02)   # часть 6в: окна hm6, hm7 — доли секунды; 4б: nih1
+    time.sleep(0.005 if POINT in ("hm6", "hm7", "nih1", "mh1", "mh3", "mr0", "put", "put2") else 0.02)   # часть 6в: окна hm6, hm7 — доли секунды; 4б: nih1
 else:
     print(f"CUT {POINT} not hit in {WAIT:.0f}s", flush=True)
     sys.exit(3)
 
 hit = time.time()
+if ACTION == "power":            # проверка Я, 8а (только в виртуальной машине): питание пропало — перезагрузка без записи на диск
+    with open("/dev/console", "w") as f:
+        print(f"CUT {POINT} power at +{hit - t0:.2f}s", file=f, flush=True)
+    open("/proc/sysrq-trigger", "w").write("b")
+    time.sleep(30)
 if ACTION == "ssh":
     os.kill(PID, signal.SIGKILL)
 elif ACTION == "int":
