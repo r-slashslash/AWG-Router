@@ -949,3 +949,24 @@ def gfull():
     fresh_conf(of_p("awg") + of_p("wg"))
     t1 = time.time()
     res(settle(T.iv, E1, 120) is not None, "the disk is free again — everybody works", f"{r[:2]}, {round(time.time() - t1, 1)}s; {evc(t1)}")
+
+
+def gring():
+    """Сервер перезапустили (кнопка, обновление, перезагрузка): клиент сам замечает это через 15–20 с. А если сервер сразу «позвонит» по прежним адресам клиентов?"""
+    for p in ("awg", "wg"):
+        ds = of_p(p, T.iv + T.pe)
+        tool = "awg" if p == "awg" else "wg"
+
+        def show(*a):
+            return (sh(tool, "show", IFN[p], *a, check=False) if HOST else sh("docker", "exec", BOX[p], tool, "show", IFN[p], *a, check=False)).stdout
+        for ring in (False, True, False, True):
+            time.sleep(25)
+            eps = [x.split("\t") for x in show("endpoints").strip().split("\n") if "\t" in x and "(none)" not in x]
+            t0 = time.time()
+            bounce(p)
+            wup(p)
+            if ring:
+                a = sum((["peer", k, "endpoint", e, "persistent-keepalive", "25"] for k, e in eps), [])
+                r = sh(tool, "set", IFN[p], *a, check=False) if HOST else sh("docker", "exec", BOX[p], tool, "set", IFN[p], *a, check=False)
+            time.sleep(35)
+            note(f"{p}: the server restarted, {'it rings the clients itself' if ring else 'as now'}: holes {ehole(ds, t0)}; endpoints known {len(eps)}{'; rc %s' % r.returncode if ring else ''}")
