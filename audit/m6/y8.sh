@@ -494,7 +494,7 @@ PY
       [ "$VAR" = reboot ] && upd bpx 1.27.0 ;;
     y8cutvm)   # CUT — шаг, VAR — команда: обрыв питания; дальше — y8after и y8again
       case "${VAR:-upd}" in upd) cmd="env AWGR_SRC_URL=file://$LOGS/$(cat "$LOGS/next" 2>/dev/null || echo bpx).tgz awg-router update" ;; rb) cmd="env AWGR_SRC_URL=$REL_URL awg-router update" ;; tohost) cmd="env AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh bash $DIR/install.sh --reconfigure" ;;
-        tocont) cmd="env AWGR_MODE=container AWGR_ACCESS=ssh bash $DIR/install.sh --reconfigure" ;; new) cmd="env AWGR_SRC_URL=file://$LOGS/br.tgz AWGR_INSTALL=$([ "$MODE" = host ] && echo host || echo container) AWGR_ACCESS=ssh AWGR_ENGINE=${ENGINE:-go} bash /root/src/install.sh --update" ;;
+        tocont) cmd="env AWGR_MODE=container AWGR_ACCESS=ssh bash $DIR/install.sh --reconfigure" ;; new) cmd="cat /root/src/install.sh | env AWGR_SRC_URL=file://$LOGS/br.tgz AWGR_INSTALL=$([ "$MODE" = host ] && echo host || echo container) AWGR_ACCESS=ssh AWGR_ENGINE=${ENGINE:-go} bash" ;;
         un) cmd="bash $HERE/st.sh fn y8_un" ;; esac
       echo "$cmd" >"$LOGS/cut-cmd"; log="$LOGS/cutvm.log"; [ "${VAR:-}" = un ] && log="$LOGS/un.log"; [ -f "$DIR/.env" ] && { cp "$DIR/.env" "/root/env.before"; base; wgbase; }; sync
       setsid bash -c "$cmd" </dev/null >"$LOGS/cutvm.log" 2>&1 &
