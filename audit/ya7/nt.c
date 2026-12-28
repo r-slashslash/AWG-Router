@@ -63,7 +63,7 @@ static void sink(void) {
         for (int i = 0; i < n; i++) { int s = ev[i].data.fd; struct fdst *f = &F[s]; ssize_t k;
             if (f->kind == K_LISTEN) { for (int j = 0; j < 256; j++) { int c = accept4(s, 0, 0, SOCK_NONBLOCK); if (c < 0) break; if (c >= MAXFD) { close(c); continue; }
                     nodelay(c); { struct sockaddr_in me; socklen_t ml = sizeof me; if (!getsockname(c, (void *)&me, &ml) && is77(me.sin_addr)) { struct sockaddr_in pe; ml = sizeof pe; tiny(c); if (is78(me.sin_addr) && !getpeername(c, (void *)&pe, &ml) && ((ntohl(pe.sin_addr.s_addr) >> 8) & 255) == 2) small(c, 32768); /* без прокси: очередь — через настоящую дорогу */ } } memset(&F[c], 0, 60); F[c].left = 0; F[c].port = f->port;
-                    switch (f->port) { case 5001: F[c].kind = K_DISCARD; add(c, EPOLLIN); break; case 5002: F[c].kind = K_SOURCE; add(c, EPOLLOUT); break;
+                    switch (f->port) { case 5001: F[c].kind = K_DISCARD; add(c, EPOLLIN); break; case 5002: F[c].kind = K_SOURCE; if (getenv("SBUF")) small(c, atoi(getenv("SBUF"))); add(c, EPOLLOUT); break;
                     case 5003: F[c].kind = K_ECHO; add(c, EPOLLIN); break; case 5005: send(c, zero, 100, MSG_NOSIGNAL); F[c].kind = K_DISCARD; add(c, EPOLLIN); break;
                     case 5006: F[c].kind = K_REQ; add(c, EPOLLIN); break; default: F[c].kind = K_ONCE; add(c, EPOLLIN); } } }
             else if (f->kind == K_UDP) { for (int r = 0; r < 4; r++) { for (int j = 0; j < 64; j++) { iv[j] = (struct iovec){ub[j], 2048};

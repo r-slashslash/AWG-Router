@@ -12,6 +12,7 @@ for name in ("on_read", "flush", "_wait", "copy"):
     f = getattr(si.Pump, name)
     def w(self, *a, _f=f, _n=name): C[_n] += 1; return _f(self, *a)
     setattr(si.Pump, name, w)
+if os.environ.get("LOWB"): si.tcpmem.low_bound = lambda *a, **k: int(os.environ["LOWB"])       # как на сервере с 1 ГБ
 t = si.tcpmem.Ceiling.tick
 def tick(self):
     a = time.thread_time(); t(self); C["tick"] += 1; C["tick_us"] += int((time.thread_time() - a) * 1e6)

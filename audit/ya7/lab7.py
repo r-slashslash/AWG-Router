@@ -38,7 +38,7 @@ class Lab:
         us = [{"login": u, "password": PW, "addr": A[u]} for u in self.users]
         si.write_config(self.conf, si.build_config(us, "10.77.0.0/24", [DNS], old=old, own=[SRV], **kw))
     def start(self, code=CODE):
-        self.p = subprocess.Popen([sys.executable, *([os.path.join(HERE, "spy.py")] if os.environ.get("SPY") or os.environ.get("SPYASSOC") else ["-m", "app.socksinput"]), "--conf", self.conf, "--ctl", self.ctl, "--listen", f"[::]:{PORT}", "--log", self.d + "/log"], cwd=code)
+        self.p = subprocess.Popen([sys.executable, *([os.path.join(HERE, "spy.py")] if os.environ.get("SPY") or os.environ.get("SPYASSOC") or os.environ.get("LOWB") else ["-m", "app.socksinput"]), "--conf", self.conf, "--ctl", self.ctl, "--listen", f"[::]:{PORT}", "--log", self.d + "/log"], cwd=code)
         for _ in range(100):
             with contextlib.suppress(OSError, ValueError):
                 if self.stats().get("tcp"): return self
@@ -143,6 +143,35 @@ def cc():
             out += ["мимо, сайт cubic " + go({"SITE": SITE}), "мимо, сайт bbr " + go({"SITE": "198.51.101.2"})]
             say(f"дорога туда-обратно {2 * ms:.0f} мс, потери {loss} %:", " | ".join(out))
     [x.kill() for x in sinks.values()]; L.site2.close(); L.close()
+def crowd():
+    """Много загрузок разом на сервере с 1 ГБ: у ядра на все соединения TCP 45–90 МБ (tcp_mem — ставит задание, LOWB — то же число программе). Дорога до клиента
+    80 мс, сайт рядом и держит у себя мало (SBUF): его память — не память сервера. Рядом — sing-box, простой прокси на C (nt proxy) и мимо прокси"""
+    B, AP = os.environ.get("BIN", "/tmp"), os.environ.get("APPS", "/tmp/apps"); L = Lab(); L.start(); sb = L.d + "/sb.json"
+    json.dump({"log": {"level": "error"}, "inbounds": [{"type": "socks", "listen": SRV, "listen_port": 1081, "users": [{"username": "anna", "password": PW}]}], "outbounds": [{"type": "direct"}]}, open(sb, "w"))
+    procs = [subprocess.Popen(["unshare", "-m", B + "/nt", "proxy", SRV, "1082", "anna", PW], stdout=subprocess.DEVNULL)]
+    if os.path.exists(AP + "/sing-box"): procs.append(subprocess.Popen([AP + "/sing-box", "run", "-c", sb], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+    mem = lambda: int(open("/proc/net/sockstat").read().split("TCP:")[1].split("mem ")[1].split()[0]) * 4 // 1024
+    press = lambda: sum(int(L_.run(lambda: dict(zip(*[x.split()[1:] for x in open("/proc/net/netstat").read().splitlines()[:2]])).get("TCPMemoryPressures", 0))) for L_ in (L.cli, L.site)) + int(dict(zip(*[x.split()[1:] for x in open("/proc/net/netstat").read().splitlines()[:2]])).get("TCPMemoryPressures", 0))
+    base = {**os.environ, "LOGIN": "anna", "PW": PW, "SITE": SITE}
+    for sbuf in os.environ.get("SBUFS", "131072,0").split(","):
+        env = {k: v for k, v in os.environ.items() if k != "SBUF"}; env.update({"SBUF": sbuf} if sbuf != "0" else {})
+        L.site.run(lambda: setattr(L, "sink", subprocess.Popen(["unshare", "-m", B + "/nt", "sink"], env=env, stdout=subprocess.DEVNULL))); time.sleep(0.5)
+        for ms in map(float, os.environ.get("MS", "40").split(",")):
+            netem("c0", ms, 0); L.cli.run(netem, "c1", ms, 0)
+            for n in os.environ.get("CONNS", "1,8,16,32,64,128").split(","):
+                out = []
+                for title, port in (("наш прокси", PORT), ("sing-box", 1081), ("простой на C", 1082), ("мимо", 0)):
+                    if port == 1081 and len(procs) < 2: continue
+                    while mem() > 8: time.sleep(0.3)
+                    e = {**base, **({"PROXY": f"{SRV}:{port}"} if port else {})}; p0, top, stop = press(), [0], threading.Event()
+                    def watch():
+                        while not stop.is_set(): top[0] = max(top[0], mem()); time.sleep(0.05)
+                    threading.Thread(target=watch, daemon=True).start()
+                    r = L.cli.run(lambda: subprocess.run([B + "/s5", "down", n, os.environ.get("SECS", "10"), "2"], env=e, capture_output=True, text=True)); stop.set()
+                    w = (r.stdout.split(",") + ["", "", ""])[:3]; out.append(f"{title}: {w[0].strip()} ({w[1].strip()}; память TCP до {top[0]} МБ, ядро сжимало {press() - p0})")
+                say(f"дорога {2 * ms:.0f} мс, сайт держит {'мало' if sbuf != '0' else 'сколько хочет'}, загрузок {n}:", " | ".join(out))
+        L.sink.kill(); L.sink.wait()
+    [p.kill() for p in procs]; L.close()
 def cport():
     "Г3: программа называет в запросе UDP свой порт, а роутер дома его меняет"
     L = Lab().start()
