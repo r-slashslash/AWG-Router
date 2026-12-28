@@ -63,6 +63,18 @@ def fresh_conf(ds):
         d.configure(api("GET", f"users/{q(d.key)}/config", tries=5)["conf"])
 
 
+def renew(ds):
+    """Конфиг другой версии маскировки: прежние значения интерфейс помнит (setconf их не убирает) — туннель устройства с нуля."""
+    for d in ds:
+        d.halt()
+        if d.go:
+            d.go.kill()
+            d.go.wait()
+        nx(d.ns, "ip", "link", "del", d.dev, check=False)
+        d.link()
+        d.start()
+
+
 def of_p(p, ds=None):
     return [d for d in (ds or T.iv + T.bo + T.ve + T.gl + T.pe) if d.proto == p]
 
@@ -599,6 +611,29 @@ def gforeign():
         settle(T.iv, E1, 90)
 
 
+def gutf():
+    """Один байт не UTF-8 в файле сервера (комментарий, имя из Windows-редактора): что с остальными серверами, DNS и личными выходами; потом панель перезапущена."""
+    kicks(True)
+    names = os.path.dirname(cfile("awg")) + "/clientsTable"
+    for what, path, mk in (("awg0.conf", cfile("awg"), lambda b: b"# \xcf\xf0\xe8\n" + b), ("awgw0.conf", cfile("wg"), lambda b: b"# \xcf\xf0\xe8\n" + b), ("clientsTable", names, lambda b: b.replace(b"Ivan", b"Iv\xe0n", 1))):
+        old = open(path, "rb").read()
+        try:
+            for step, act in (("the byte appears", lambda: open(path, "wb").write(mk(old))), ("and the panel restarted", lambda: sh("docker", "restart", "-t", "15", "awg-router", timeout=120))):
+                t0 = time.time()
+                act()
+                api.op = None
+                time.sleep(50)
+                v = past_all(t0)
+                rows = {k: settle(ds, w, 6) for k, ds, w in (("awg", of_p("awg", T.iv), E1), ("wg", of_p("wg", T.iv), E1), ("socks", of_p("socks", T.iv), E1), ("petya", T.pe, D))}
+                res(not v and None not in rows.values(), f"a byte not in UTF-8 in {what}: {step} — everybody works, nobody past", f"back {rows}; {span(v)}; head {head()}; events {evc(t0)}; tab {str((api('GET', 'server', quiet=True) or {}).get('port'))}")
+        finally:
+            with open(path, "wb") as f:
+                f.write(old)
+        t0 = time.time()
+        note(f"{what} as it was: {settle(T.iv, E1, 150)}s, {evc(t0)}")
+    kicks(False)
+
+
 # ---------------------------------------------------------------- Ф6.3: подсеть (последним: клиентов сервера удаляем)
 def gnet():
     global seen
@@ -705,7 +740,7 @@ def gold():
     api.op = None
     time.sleep(15)
     phones = of_p("awg", T.iv)
-    fresh_conf(of_p("awg"))
+    renew(of_p("awg"))
     ok = settle(phones, E1, 90)
     s = srv()
     res(ok is not None, "a container with the previous AmneziaWG (1.5) is taken, its clients go by the rules", f"{ok}s; version on the tab {s.get('version')}; engine {(state().get('awg_engine') or {}).get('server')}; head {head()}")
@@ -716,7 +751,7 @@ def gold():
         ok = settle(phones, E1, 90)
         res(r[0] == "ok", f"Г8: «Generate new» on a server with the previous AmneziaWG, try {n + 1}", f"{r[0][:200]} in {r[1]}s; the old configs are back in {ok}s, hole {ehole(phones, t0)}; events {evc(t0)}")
         if r[0] == "ok":
-            fresh_conf(of_p("awg"))
+            renew(of_p("awg"))
             note(f"new configs: {settle(phones, E1, 60)}; interface {iup('awg')}; file {[x for x in open(f'{mine}/awg0.conf').read().split(chr(10)) if 'Header' in x][:1]}")
             break
     sh("docker", "stop", "-t", "15", "awg-router", timeout=60)
@@ -727,7 +762,7 @@ def gold():
     sh("docker", "start", "awg-router")
     api.op = None
     time.sleep(10)
-    fresh_conf(of_p("awg"))
+    renew(of_p("awg"))
     note(f"the panel's own container is back: {settle(T.iv, E1, 120)}s")
 
 

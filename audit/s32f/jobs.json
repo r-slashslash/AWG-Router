@@ -21,5 +21,9 @@
 {"id": "c6k", "mode": "container", "inst": "upd", "dv": "basic,gback"},
 {"id": "h6k", "mode": "host", "inst": "upd", "dv": "basic,gback"},
 {"id": "c6m", "mode": "container", "inst": "new", "dv": "basic,gonoff", "mod": 1, "kern": 1},
-{"id": "h6m", "mode": "host", "inst": "new", "dv": "basic,gonoff", "mod": 1, "kern": 1}
+{"id": "h6m", "mode": "host", "inst": "new", "dv": "basic,gonoff", "mod": 1, "kern": 1},
+{"id": "c6n", "mode": "container", "inst": "new", "dv": "basic,gutf"},
+{"id": "h6n", "mode": "host", "inst": "new", "dv": "basic,gutf"},
+{"id": "c6p", "mode": "container", "inst": "new", "dv": "basic,gport,gonoff,ghand", "os": "ubuntu-22.04", "docker": "20.10"},
+{"id": "c6q", "mode": "container", "inst": "new", "dv": "basic,gportx,gkill", "os": "ubuntu-22.04", "docker": "28."}
 ]
