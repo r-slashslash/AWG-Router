@@ -329,7 +329,7 @@
 "where": "vm",
 "vm": "noble",
 "kind": "cuts",
-"cuts": "base upd:put upd:u1 upd:u2 upd:u3 upd:u4 upd:i2 upd:l:Starting"
+"cuts": "base upd:put upd:u2 upd:u3 upd:i2 upd:l:Starting"
 },
 {
 "id": "pw-upd-h",
@@ -601,5 +601,84 @@
 "chain": "y8mod",
 "mode": "own",
 "var": "own"
+},
+{
+"id": "sur-umask",
+"chain": "y8sur",
+"mode": "own",
+"var": "umask"
+},
+{
+"id": "sur-noexec",
+"chain": "y8sur",
+"mode": "own",
+"var": "noexec"
+},
+{
+"id": "sur-clockb",
+"chain": "y8sur",
+"mode": "own",
+"var": "clockb"
+},
+{
+"id": "sur-clockf",
+"chain": "y8sur",
+"mode": "own",
+"var": "clockf"
+},
+{
+"id": "sur-dns",
+"chain": "y8sur",
+"mode": "own",
+"var": "dns"
+},
+{
+"id": "sur-tz",
+"chain": "y8sur",
+"mode": "own",
+"var": "tz"
+},
+{
+"id": "big-c",
+"chain": "y8big",
+"mode": "own"
+},
+{
+"id": "big-h",
+"chain": "y8big",
+"mode": "host"
+},
+{
+"id": "ans-c",
+"chain": "y8ans",
+"mode": "own"
+},
+{
+"id": "pw-up-c",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "cuts",
+"cuts": "base upd:up1 upd:u4 upd:up2 upd:up3 upd:u4"
+},
+{
+"id": "pw-up-h",
+"chain": "",
+"mode": "host",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "base upd:up1 upd:u4 upd:up2 upd:up3"
+},
+{
+"id": "pw-up-fix",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "cuts",
+"cuts": "base upd:u4 upd:up2 upd:up3 upd:u4",
+"fixup": "1"
 }
 ]

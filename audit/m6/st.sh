@@ -372,6 +372,14 @@ archives() { # из этого кода: br — образ ветки; bpx, brx 
   t=$(mktemp -d); mkdir -p "$t/awg-router"
   if [ -f "$SRC/.code.tar" ]; then tar -xf "$SRC/.code.tar" -C "$t/awg-router"; else
   (cd "$SRC" && git -c safe.directory='*' ls-files | grep -vE '^(audit|\.github)/' | tar -cf - -T -) | tar -x -C "$t/awg-router"; fi
+  if [ "${FIXUP:-0}" = 1 ]; then      # проверка Я, 8а: проба исправления — недоделанный контейнер панели убрать до «up»
+    python3 - "$t/awg-router/install.sh" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read(); a = 'docker compose up -d --no-build --force-recreate >"$DIR/data/up.log" 2>&1 ||'
+assert s.count(a) == 1
+open(p, "w").write(s.replace(a, "docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^[0-9a-f]{12}_awg-router$' | xargs -r docker rm -f >/dev/null 2>&1\n" + a))
+PY
+  fi
   mk() { # $1 имя, $2 образ (пусто — без IMAGES)
     rm -f "$t/awg-router/IMAGES"
     if [ -n "$2" ]; then printf 'PANEL_IMAGE=%s\n' "$2" >"$t/awg-router/IMAGES"; fi

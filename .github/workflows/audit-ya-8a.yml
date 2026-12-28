@@ -101,7 +101,7 @@ jobs:
     env:
       PANEL_REF: ${{ needs.images.outputs.panel }}
       PANELX_REF: ${{ needs.images.outputs.panelx }}
-      E: MODE=${{ matrix.j.mode }} CHAIN=${{ matrix.j.id }} ENGINE=${{ matrix.j.engine || 'go' }}
+      E: MODE=${{ matrix.j.mode }} CHAIN=${{ matrix.j.id }} ENGINE=${{ matrix.j.engine || 'go' }} FIXUP=${{ matrix.j.fixup || '0' }}
       XFS: ${{ matrix.j.xfs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7

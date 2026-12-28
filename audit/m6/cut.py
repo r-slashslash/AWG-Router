@@ -380,6 +380,11 @@ def cond():
         seen.setdefault("p", 0)
         seen["p"] = (seen["p"] or time.time()) if got else 0
         return bool(seen["p"]) and time.time() - seen["p"] > 2
+    if POINT in ("up1", "up2", "up3"):  # …Compose меняет контейнер панели: up1 — новый уже есть под временным именем, прежний ещё работает; up2 — прежнего
+        n = names()                    # под своим именем уже нет; up3 — новый под своим именем, ещё не запущен
+        tmp = any(k.endswith("_awg-router") for k in n)
+        st = (n.get("awg-router") or {}).get("State")
+        return {"up1": tmp and st == "running", "up2": tmp and st is None, "up3": not tmp and st == "created"}[POINT]
     if POINT == "put":                # проверка Я, 8а: put_code — прежняя папка app уже в стороне или новая ещё не вся на месте
         return bool(glob.glob("/opt/awg-router/.new-*.app")) or not os.path.exists("/opt/awg-router/app/version.py")
     if POINT == "put2":               # …app уже новая, docker-compose.yml, IMAGES и install.sh ещё прежние
@@ -421,7 +426,7 @@ while time.time() - t0 < WAIT:
     if ACTION in ("kill", "power") and not alive(PID):
         print(f"CUT {POINT} not hit: the installer ended after {time.time() - t0:.1f}s", flush=True)
         sys.exit(2)
-    time.sleep(0.005 if POINT in ("hm6", "hm7", "nih1", "mh1", "mh3", "mr0", "put", "put2") else 0.02)   # часть 6в: окна hm6, hm7 — доли секунды; 4б: nih1
+    time.sleep(0.005 if POINT in ("hm6", "hm7", "nih1", "mh1", "mh3", "mr0", "put", "put2", "up1", "up2", "up3") else 0.02)   # часть 6в: окна hm6, hm7 — доли секунды; 4б: nih1
 else:
     print(f"CUT {POINT} not hit in {WAIT:.0f}s", flush=True)
     sys.exit(3)
