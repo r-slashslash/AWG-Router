@@ -94,10 +94,10 @@ def udp():
     for exe, name, port, cmd in (("sing-box", "sing-box", 2001, ["run", "-c", L.d + "/sb.json"]), ("xray", "Xray", 2002, ["run", "-c", L.d + "/xr.json"]), ("mihomo", "mihomo (Clash)", 2003, ["-d", L.d]),
                                  ("gost", "gost 3", 2004, ["-L", "socks5://127.0.0.1:2004?udp=true", "-F", f"socks5://anna:{PW}@{SRV}:{PORT}"])):
         if not os.path.exists(f"{AP}/{exe}"): say(name, "не скачан"); continue
-        run(f"{AP}/{exe}", *cmd, wait=3); via(port, name)
+        open(L.d + "/app.log", "w").close(); p = run(f"{AP}/{exe}", *cmd, wait=4); via(port, name); say("   ", name, "работает" if p.poll() is None else f"вышел с кодом {p.poll()}", "|", open(L.d + "/app.log").read().replace(PW, "…")[-300:].replace("\n", " / ") if port in (2002, 2004) else "")
     # программы «весь трафик устройства»: сетевая карта tun
     sh(*ns(L, "cli"), "ip", "link", "set", "lo", "up")
-    for exe, name, mk in (("tun2socks", "tun2socks", lambda: ["-device", "tun9", "-proxy", f"socks5://anna:{PW}@{SRV}:{PORT}", "-loglevel", "warn"]), ("tun2proxy-bin", "tun2proxy", lambda: ["--tun", "tun9", "--proxy", f"socks5://anna:{PW}@{SRV}:{PORT}", "--dns", "direct"])):
+    for exe, name, mk in (("tun2socks", "tun2socks", lambda: ["--device", "tun9", "--proxy", f"socks5://anna:{PW}@{SRV}:{PORT}", "--loglevel", "warn"]), ("tun2proxy-bin", "tun2proxy", lambda: ["--tun", "tun9", "--proxy", f"socks5://anna:{PW}@{SRV}:{PORT}", "--dns", "direct"])):
         if not os.path.exists(f"{AP}/{exe}"): say(name, "не скачан"); continue
         n0 = len(f()); sh(*ns(L, "cli"), "ip", "tuntap", "add", "tun9", "mode", "tun"); sh(*ns(L, "cli"), "ip", "addr", "add", "10.99.0.2/24", "dev", "tun9"); sh(*ns(L, "cli"), "ip", "link", "set", "tun9", "up")
         p = run(f"{AP}/{exe}", *mk(), wait=3); sh(*ns(L, "cli"), "ip", "route", "replace", SITE, "dev", "tun9")

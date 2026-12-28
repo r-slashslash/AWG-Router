@@ -2,7 +2,7 @@
 # Настоящие приложения для apps7.py — в /tmp/apps (машина GitHub).
 set -uo pipefail
 mkdir -p /tmp/apps && cd /tmp/apps
-sudo apt-get update -qq; sudo apt-get install -y -qq python3-pyqt5 python3-pyqt5.qtnetwork dante-client python3-libtorrent python3-venv >/dev/null 2>&1; dpkg -l python3-pyqt5 dante-client python3-libtorrent | grep '^ii' | awk '{print $2,$3}'
+sudo apt-get update -qq; for x in python3-pyqt5 dante-client python3-libtorrent python3-venv; do sudo apt-get install -y -qq $x >/dev/null 2>&1 || echo "no $x"; done; dpkg -l python3-pyqt5 dante-client python3-libtorrent | grep '^ii' | awk '{print $2,$3}'
 python3 -m venv venv && venv/bin/pip -q install 'requests[socks]' 'httpx[socks]' yt-dlp && venv/bin/pip list 2>/dev/null | grep -iE '^(requests|httpx|yt-dlp|pysocks|socksio|urllib3) '
 npm init -y >/dev/null 2>&1; npm i --silent socks-proxy-agent >/dev/null 2>&1
 get() { # репозиторий, образец имени → файл
