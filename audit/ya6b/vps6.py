@@ -13,6 +13,7 @@ def who(port): return sorted({x.split('"')[1] for x in sh("ss", "-Hlunp", f"spor
 def ports(): s = srv(); return {"awg": s["port"], "wg": s["wg"]["port"]}
 def look(ps): h = head(); return {"up": {p: iup(p) for p in ps}, "holds": {p: who(n) for p, n in ps.items()}, "servers": h.get("servers"), "problem": h.get("problem") and h["problem"].get("$t") if isinstance(h.get("problem"), dict) else h.get("problem")}
 def clients(tag):
+    os.environ["CLI_KERNEL"] = "1" if os.path.isdir("/sys/module/amneziawg") else "0"        # панель могла отключить модуль (Я6а.17)
     G["T"].devs = {}; lay_net(); time.sleep(1); out = {}
     ks = json.load(open(KEEP))["keys"]; ds = []
     for p, k in ks.items():
@@ -40,16 +41,19 @@ try:
             if s != last: rows.append((up_s(), x)); last = s
             if up_s() > THIEF:
                 for p, n in ps.items():
-                    if p not in back and iup(p) and who(n) and "python3" not in who(n): back[p] = up_s()
+                    if p not in back and iup(p) and "python3" not in who(n): back[p] = up_s()        # у модуля ядра порт — без программы
             time.sleep(3)
         for r in rows[:24]: note(f"+{r[0]}s {r[1]}")
         note(f"events {evs_of(t0)[:14]}")
         res(len(back) == 2, "the ports were taken from the boot, the thief left — both servers are back by themselves", f"the thief left at about {THIEF}+ s of uptime, back at {back}")
-        print("the clients:", clients("b"))
         sh("systemctl", "disable", "ya6b-thief.service", check=False); os.path.exists(UNITF) and os.remove(UNITF); sh("systemctl", "daemon-reload")
         if len(back) < 2:
             api("POST", "server/restart", {}, quiet=True); time.sleep(30); note(f"after the restart button: {look(ps)}")
         k["jmax"] = srv()["params"].get("Jmax"); json.dump(k, open(KEEP, "w"))
+        try:
+            note(f"the clients after the thief left: {clients('b')}; the engine {json.dumps((srv() or {}).get('engine'))[:200]}")
+        except Exception as e:  # noqa: BLE001
+            note(f"the clients after the thief left: not measured: {type(e).__name__} {mask(str(e))[:160]}")
         note(f"Jmax emptied on the tab: {put({'params': {'Jmax': ''}})[:2]}; now {look(ps)}")
     elif STEP == "post2":
         k = json.load(open(KEEP)); ps = k["ports"]; t0 = time.time() - up_s()
