@@ -1,4 +1,5 @@
 # ВРЕМЕННЫЙ стенд проверки Я, часть 4б: выходы SOCKS5 на настоящей панели. Подключается в конце dv.py (exec). Удалить с веткой.
+import atexit
 SX = W_("SX")
 PXF = f"{W}/px.json"
 P = types.SimpleNamespace(proc=None, a="", b="")
@@ -13,7 +14,27 @@ def pctl(**c):
 
 def pstart():
     P.proc = spawn("de", sys.executable, "-I", f"{HERE}/px.py", "198.51.101.13", "1081", "dvu", "dvp", PXF, "198.51.101.13", log=f"{W}/px.err")
+    own_cgroup(P.proc)
     time.sleep(0.7)
+
+
+CG = "/sys/fs/cgroup/ya4b"
+
+
+def own_cgroup(p):
+    """Потоки прокси стенда — не в счёт предела задач службы раннера (на 1 ГБ — около 1100): иначе раннер сам не может запустить поток."""
+    if os.path.exists("/sys/fs/cgroup/cgroup.procs"):
+        if not os.path.isdir(CG):
+            os.mkdir(CG)
+            atexit.register(lambda: (p_kill(), time.sleep(1), os.path.isdir(CG) and os.rmdir(CG)))
+        with open(CG + "/cgroup.procs", "w") as f:
+            f.write(str(p.pid))
+
+
+def p_kill():
+    if P.proc:
+        P.proc.kill()
+        P.proc.wait()
 
 
 def pstop():
