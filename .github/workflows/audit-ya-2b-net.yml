@@ -150,16 +150,26 @@ jobs:
           MSG: ${{ github.event.head_commit.message }}
         run: |
           case "$MSG" in *burst*) timeout 2400 python3 -I audit/ya2b/burst.py . raw page 2>&1 | cut -c1-1500;; *) timeout 1800 python3 -I audit/ya2b/ru2b.py . audit/ya2b/names.txt 2>&1 | cut -c1-1500;; esac
-  legokey:      # первая попытка сертификата без сети, вторая — с сетью (Let's Encrypt, проверочный сервер): слово «legokey:yes»
+  legokey:      # попытка сертификата, оборванная на середине, и попытка при молчащем DNS (слово «legokey:yes»); проверочный сервер Let's Encrypt
     if: contains(github.event.head_commit.message, 'legokey:yes')
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        how: [silent, kill, refused]
+    name: legokey-${{ matrix.how }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - run: |
           set +e
-          for img in "$(sed -n 's/^ARG LEGO_IMAGE=//p' Dockerfile)" goacme/lego:v5.8.2; do
-            v=$(echo "$img" | sed 's/@.*//'); sudo rm -rf /tmp/d; mkdir /tmp/d; docker pull -q "$img" >/dev/null
-            go() { docker run --rm $1 -v /tmp/d:/d "$img" run --accept-tos --path /d --server https://acme-staging-v02.api.letsencrypt.org/directory --key-type ec256 --http --no-random-sleep --http.address :80 -d audit-ya.example.com 2>&1 | tail -4 | cut -c1-420 | sed "s#^#RESULT $v $2: #"; echo "RESULT $v $2: files: $(cd /tmp/d; sudo find . -type f | tr '\n' ' ')"; }
-            go "--network none" "1 no network"; go "" "2 network is back"; go "" "3 once more"; sudo mv /tmp/d/accounts /tmp/d/accounts.old; go "" "4 accounts moved away"
-          done
+          img="$(sed -n 's/^ARG LEGO_IMAGE=//p' Dockerfile)"; mkdir /tmp/d /tmp/b; docker pull -q "$img" >/dev/null; c=$(docker create "$img"); docker cp $c:/lego /tmp/b/lego
+          H='--accept-tos --path /tmp/d --key-type ec256 --http --no-random-sleep --http.address :8099 -d audit-ya.example.com'; S=https://acme-staging-v02.api.letsencrypt.org/directory
+          show() { tail -3 /tmp/o | cut -c1-380 | sed "s#^#RESULT ${{ matrix.how }} $1: #"; echo "RESULT ${{ matrix.how }} $1: код $2, $3 с; files: $(cd /tmp/d; sudo find . -type f | tr '\n' ' ')"; }
+          go() { t=$SECONDS; sudo timeout -s KILL 240 /tmp/b/lego run --server $S $H >/tmp/o 2>&1; show "$1" $? $((SECONDS-t)); }     # 240 с и SIGKILL — как у панели (tlsmgr._issue)
+          case ${{ matrix.how }} in
+            silent)  sudo iptables -I OUTPUT -p udp --dport 53 -j DROP; sudo iptables -I OUTPUT -p tcp --dport 53 -j DROP; go "1 DNS is silent"; sudo iptables -D OUTPUT -p udp --dport 53 -j DROP; sudo iptables -D OUTPUT -p tcp --dport 53 -j DROP;;
+            kill)    sudo iptables -I OUTPUT -p tcp --dport 443 -j DROP; t=$SECONDS; sudo timeout -s KILL 6 /tmp/b/lego run --server $S $H >/tmp/o 2>&1; show "1 killed in 6 s (the panel is restarted)" $? $((SECONDS-t)); sudo iptables -D OUTPUT -p tcp --dport 443 -j DROP;;
+            refused) sudo iptables -I OUTPUT -p tcp --dport 443 -j DROP; go "1 port 443 is silent"; sudo iptables -D OUTPUT -p tcp --dport 443 -j DROP;;
+          esac
+          go "2 everything works again"; go "3 once more"; sudo mv /tmp/d/accounts /tmp/d/accounts.old; go "4 accounts moved away"
