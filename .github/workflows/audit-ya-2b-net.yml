@@ -150,3 +150,16 @@ jobs:
           MSG: ${{ github.event.head_commit.message }}
         run: |
           case "$MSG" in *burst*) timeout 2400 python3 -I audit/ya2b/burst.py . raw page 2>&1 | cut -c1-1500;; *) timeout 1800 python3 -I audit/ya2b/ru2b.py . audit/ya2b/names.txt 2>&1 | cut -c1-1500;; esac
+  legokey:      # первая попытка сертификата без сети, вторая — с сетью (Let's Encrypt, проверочный сервер): слово «legokey:yes»
+    if: contains(github.event.head_commit.message, 'legokey:yes')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - run: |
+          set +e
+          for img in "$(sed -n 's/^ARG LEGO_IMAGE=//p' Dockerfile)" goacme/lego:v5.8.2; do
+            v=$(echo "$img" | sed 's/@.*//'); sudo rm -rf /tmp/d; mkdir /tmp/d; docker pull -q "$img" >/dev/null
+            go() { docker run --rm $1 -v /tmp/d:/d "$img" run --accept-tos --path /d --server https://acme-staging-v02.api.letsencrypt.org/directory --key-type ec256 --http --no-random-sleep --http.address :80 -d audit-ya.example.com 2>&1 | tail -4 | cut -c1-420 | sed "s#^#RESULT $v $2: #"; echo "RESULT $v $2: files: $(cd /tmp/d; sudo find . -type f | tr '\n' ' ')"; }
+            go "--network none" "1 no network"; go "" "2 network is back"; go "" "3 once more"; sudo mv /tmp/d/accounts /tmp/d/accounts.old; go "" "4 accounts moved away"
+          done
