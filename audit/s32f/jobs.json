@@ -133,5 +133,19 @@
 {"id": "c5k1", "mode": "container", "inst": "new", "dv": "pkinds"},
 {"id": "h5k1", "mode": "host", "inst": "new", "dv": "pkinds"},
 {"id": "c5k2", "mode": "container", "inst": "new", "dv": "pkill1"},
-{"id": "h5k2", "mode": "host", "inst": "new", "dv": "pkill1"}
+{"id": "h5k2", "mode": "host", "inst": "new", "dv": "pkill1"},
+{"id": "c7a", "mode": "container", "inst": "new", "dv": "basic,gports,gdest,gsee"},
+{"id": "c7b", "mode": "container", "inst": "new", "dv": "basic,gup"},
+{"id": "c7c", "mode": "container", "inst": "new", "dv": "basic,gusers"},
+{"id": "c7d", "mode": "container", "inst": "new", "dv": "basic,gmtu,gbad"},
+{"id": "c7e", "mode": "container", "inst": "new", "dv": "gcc"},
+{"id": "h7a", "mode": "host", "inst": "new", "dv": "basic,gports,gdest,gsee"},
+{"id": "h7b", "mode": "host", "inst": "new", "dv": "basic,gup"},
+{"id": "h7c", "mode": "host", "inst": "new", "dv": "basic,gusers"},
+{"id": "h7d", "mode": "host", "inst": "new", "dv": "basic,gmtu,gbad"},
+{"id": "h7e", "mode": "host", "inst": "new", "dv": "gcc"},
+{"id": "c7a20", "mode": "container", "inst": "new", "os": "ubuntu-22.04", "docker": "20.10", "dv": "basic,gports,gdest,gmtu"},
+{"id": "h7a29", "mode": "host", "inst": "new", "docker": "29.", "dv": "basic,gports,gup"},
+{"id": "c7a29", "mode": "container", "inst": "new", "docker": "29.", "dv": "basic,gports,gup"},
+{"id": "c7b1", "mode": "container", "inst": "new", "one": 1, "dv": "basic,gup"}
 ]
