@@ -981,5 +981,29 @@
 "mode": "host",
 "inst": "new",
 "dv": "basic,gdie"
+},
+{
+"id": "c7f",
+"mode": "container",
+"inst": "new",
+"dv": "basic,gbans,gro"
+},
+{
+"id": "c7m",
+"mode": "container",
+"inst": "new",
+"dv": "basic,gmany"
+},
+{
+"id": "h7f",
+"mode": "host",
+"inst": "new",
+"dv": "basic,gbans,gro"
+},
+{
+"id": "h7m",
+"mode": "host",
+"inst": "new",
+"dv": "basic,gmany"
 }
 ]

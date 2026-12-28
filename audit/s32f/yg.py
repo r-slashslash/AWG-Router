@@ -659,3 +659,139 @@ def gdie():
     finally:
         p.close()
         gdel(u)
+
+
+def gbans():
+    """5000 запретов по адресу в INPUT (fail2ban, чужой список) выше и ниже: место правила прокси, время прохода, вход; чужая таблица nft с запретом — подсказка и только."""
+    gsink()
+    u = guser("gbans", {"outbound": "direct"})
+    say_in = lambda: gcon("de", [dict(host=NETV4, port=u.port, login=u.login, pw=u.pw, dst=SITE, dport=80)])[0]  # noqa: E731
+    look = lambda: [(i, x[:70]) for i, x in enumerate(sh("iptables", "-S", "INPUT").stdout.splitlines()) if "awgr-socks" in x][:3]  # noqa: E731
+    pid = sh("docker", "inspect", "-f", "{{.State.Pid}}", "awg-router").stdout.strip()
+
+    def cpu():
+        w = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()
+        return (int(w[11]) + int(w[12]) + int(w[13]) + int(w[14])) / 100
+    try:
+        c0 = cpu()
+        time.sleep(65)
+        base = cpu() - c0
+        rules = "*filter\n" + "".join(f"-I INPUT -s 100.{70 + i // 65536}.{i // 256 % 256}.{i % 256}/32 -j DROP\n" for i in range(5000)) + "COMMIT\n"
+        t = time.time()
+        sh("iptables-restore", "-n", input=rules, timeout=120)
+        note(f"5000 bans put in {time.time() - t:.1f} s; before: {look()}")
+        c0 = cpu()
+        time.sleep(130)
+        spot = look()
+        res(bool(spot) and spot[0][0] > 5000 and say_in().startswith("OPEN"), "5000 bans above: the port's rule stays below them and the user gets in", f"{spot}; the panel's CPU a minute: {base:.1f} s before, {(cpu() - c0) / 2.17:.1f} s with them")
+        t = time.time()
+        api("PUT", "server", {"socks": {"accept": {"internet": True, "local": False}}, "confirm": True})
+        api("PUT", "server", {"socks": {"accept": {"internet": True, "local": True}}, "confirm": True})
+        note(f"«Accept connections» twice with 5000 bans: {time.time() - t:.1f} s; {look()}")
+        sh("iptables", "-I", "INPUT", "-s", "198.51.101.2", "-j", "DROP")
+        time.sleep(1)
+        res(say_in() in ("SILENT", "TimeoutError"), "a ban of the client's own address works at once", say_in())
+        sh("iptables", "-D", "INPUT", "-s", "198.51.101.2", "-j", "DROP")
+    finally:
+        sh("sh", "-c", "iptables-save | grep -v -- '-s 100\\.7[0-9]\\.' | iptables-restore", check=False, timeout=120)
+        gdel(u)
+
+
+def gro():
+    """Файл пользователей прокси не пишется (диск полон, только чтение): отказ словами, прежние работают, полдела нет."""
+    gsink()
+    u = guser("gro", {"outbound": "direct"})
+    f = f"{DIR}/awg-server/socks"
+    p = Probe(u)
+    time.sleep(3)
+    h = lambda: sh("sh", "-c", f"cat {f}/socks.conf {f}/clientsTable | sha256sum").stdout[:16]  # noqa: E731
+    h0, t0 = h(), time.time()
+
+    def ask(m, path, body=None):
+        try:
+            api(m, path, body)
+            return "taken"
+        except RuntimeError as e:
+            return mask(str(e))[-170:]
+    try:
+        sh("mount", "--bind", f, f)
+        sh("mount", "-o", "remount,ro,bind", f)
+        pid = sh("docker", "inspect", "-f", "{{.State.Pid}}", "awg-router").stdout.strip()
+        ro = sh("nsenter", "-t", pid, "-m", "sh", "-c", f"touch {f}/x 2>&1; rm -f {f}/x", check=False).stdout.strip()[-60:]
+        if not ro:
+            sh("umount", f, check=False)
+            sh("chattr", "+i", f"{f}/socks.conf", f"{f}/clientsTable")
+        note(f"the panel sees: {ro or 'chattr +i'}")
+        for what, a in (("a new user", ("POST", "users", {"name": "gro2", "proto": "socks"})), ("«New password»", ("POST", f"socks-password/{q(u.pk)}", {})), ("deletion", ("DELETE", f"users/{q(u.pk)}")), ("another port", ("PUT", "server", {"socks": {"port": 7599}, "confirm": True}))):
+            note(f"{what}: {ask(*a)}")
+        time.sleep(20)
+        names = [c["name"] for c in state()["clients"] if c["name"].startswith("gro")]
+        res(h() == h0 and names == ["gro"] and p.gap(t0)[0] < 1, "the proxy's file can't be written: nothing half done, the user goes on", f"file the same {h() == h0}, clients {names}, the longest break {p.gap(t0)}")
+    finally:
+        sh("chattr", "-i", f"{f}/socks.conf", f"{f}/clientsTable", check=False)
+        sh("umount", f, check=False)
+        p.close()
+    time.sleep(8)
+    note(f"writable again: «New password» — {ask('POST', f'socks-password/{q(u.pk)}', {})}")
+    gdel(u)
+
+
+def gmany():
+    """1000 пользователей прокси, у трёхсот свои правила и выходы: сколько занимает правка, окно, проход; ходят ли своим путём; «Проверка маршрута» против дела."""
+    gsink()
+    old = json.loads(json.dumps(api("GET", "server")["socks"]))
+    us, t0 = [], time.time()
+    try:
+        api("PUT", "server", {"socks": {"address": "10.66.0.0/22"}, "confirm": True})
+        time.sleep(12)
+        lock, left = threading.Lock(), list(range(1000))
+
+        def work():
+            a = Api()
+            while True:
+                with lock:
+                    if not left:
+                        return
+                    i = left.pop()
+                r = a("POST", "users", {"name": f"many{i}", "proto": "socks"}, tries=4)
+                if i % 10 < 3:
+                    a("PUT", f"clients/{q(r['public_key'])}", {"outbound": [T.up1, T.up2, "block"][i % 10], "rules_mode": "custom", "rules": [{"lists": [T.lip], "outbound": "direct", "enabled": True}]} if i % 10 < 2 else {"outbound": "block"}, tries=4)
+                with lock:
+                    us.append((i, r["public_key"]))
+        ths = [threading.Thread(target=work) for _ in range(4)]
+        [t.start() for t in ths]; [t.join() for t in ths]
+        note(f"1000 users, 300 with rules of their own: {time.time() - t0:.0f} s")
+        time.sleep(20)
+
+        def took(f):
+            t = time.time(); r = f(); return round(time.time() - t, 2), r
+        d = dict(us)
+        note(f"with 1000 users: the state {took(lambda: api('GET', 'state'))[0]} s, the server tab {took(lambda: api('GET', 'server'))[0]} s, one more user {took(lambda: us.append((1000, api('POST', 'users', {'name': 'many1000', 'proto': 'socks'})['public_key'])))[0]} s, «New password» {took(lambda: api('POST', f'socks-password/{q(d[5])}', {}))[0]} s")
+        rows = []
+        for i, want in ((0, "E1"), (1, "E2"), (2, None), (5, "D")):
+            c = gcfg(d[i])
+            dev_ = Dev(f"many{i}", "socks")
+            t1 = time.time()
+            dev_.start(d[i])
+            time.sleep(8)
+            ev = seen.of({f"many{i}"}, t1)
+            got = collections.Counter((e[2], e[3]) for e in ev)
+            tr = {k: (api("POST", "trace", {"client": d[i], "ip": x}, quiet=True) or {}) for k, x in (("t", SITE), ("l", RIP))}
+            rows.append((i, want, {f"{k}→{s}": n for (k, s), n in got.items()}, {k: mask(json.dumps({x: y for x, y in v.items() if x not in ("steps", "ip")}, ensure_ascii=False))[:160] for k, v in tr.items()}))
+            dev_.down()
+            _ = c
+        note(f"what the sites saw and what «Check the route» says: {rows}")
+        rss = sh("sh", "-c", "docker stats --no-stream --format '{{.Name}} {{.MemUsage}} {{.CPUPerc}}'").stdout.replace("\n", "; ")
+        note(f"memory and CPU: {rss[:400]}")
+        t = time.time()
+        sh("docker", "restart", "-t", "10", "awg-router", timeout=120)
+        while time.time() - t < 90 and not (api("GET", "server", tries=30)["socks"] or {}).get("listening"):
+            time.sleep(0.5)
+        note(f"the panel restarted with 1000 users: works again in {time.time() - t:.1f} s")
+    finally:
+        a = Api()
+        t = time.time()
+        for _, k in us:
+            a("DELETE", f"users/{q(k)}", quiet=True)
+        note(f"{len(us)} users deleted in {time.time() - t:.0f} s")
+        api("PUT", "server", {"socks": {"address": old["address"]}, "confirm": True}, quiet=True)
