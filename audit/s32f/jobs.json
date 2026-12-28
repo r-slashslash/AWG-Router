@@ -1,44 +1,124 @@
 [
-{"id": "try", "mode": "container", "inst": "new", "dv": "basic,paths"},
-{"id": "c6a", "mode": "container", "inst": "new", "dv": "basic,gjmax,ggen"},
-{"id": "h6a", "mode": "host", "inst": "new", "dv": "basic,gjmax,ggen"},
-{"id": "c6b", "mode": "container", "inst": "new", "dv": "basic,gbad,gport,gportx"},
-{"id": "h6b", "mode": "host", "inst": "new", "dv": "basic,gbad,gport,gportx"},
-{"id": "c6c", "mode": "container", "inst": "new", "dv": "basic,gonoff"},
-{"id": "h6c", "mode": "host", "inst": "new", "dv": "basic,gonoff"},
-{"id": "c6d", "mode": "container", "inst": "new", "dv": "basic,gkill"},
-{"id": "h6d", "mode": "host", "inst": "new", "dv": "basic,gkill"},
-{"id": "c6e", "mode": "container", "inst": "new", "dv": "basic,ghand,gbusy"},
-{"id": "h6e", "mode": "host", "inst": "new", "dv": "basic,ghand,gbusy"},
-{"id": "c6f", "mode": "container", "inst": "new", "dv": "basic,gmod", "mod": 1},
-{"id": "h6f", "mode": "host", "inst": "new", "dv": "basic,gmod", "mod": 1},
-{"id": "c6g", "mode": "container", "inst": "new", "dv": "basic,gforeign"},
-{"id": "h6g", "mode": "host", "inst": "new", "dv": "basic,gforeign"},
-{"id": "c6h", "mode": "container", "inst": "new", "dv": "basic,gnet"},
-{"id": "h6h", "mode": "host", "inst": "new", "dv": "basic,gnet"},
-{"id": "h6i", "mode": "host", "inst": "new", "dv": "basic,gform"},
-{"id": "c6j", "mode": "container", "inst": "new", "dv": "basic,gold", "oldawg": 1},
-{"id": "c6k", "mode": "container", "inst": "upd", "dv": "basic,gback"},
-{"id": "h6k", "mode": "host", "inst": "upd", "dv": "basic,gback"},
-{"id": "c6m", "mode": "container", "inst": "new", "dv": "basic,gonoff", "mod": 1, "kern": 1},
-{"id": "h6m", "mode": "host", "inst": "new", "dv": "basic,gonoff", "mod": 1, "kern": 1},
-{"id": "c6n", "mode": "container", "inst": "new", "dv": "basic,gutf"},
-{"id": "h6n", "mode": "host", "inst": "new", "dv": "basic,gutf"},
-{"id": "c6r", "mode": "container", "inst": "new", "dv": "basic,gkeep"},
-{"id": "h6r", "mode": "host", "inst": "new", "dv": "basic,gkeep"},
-{"id": "c6s", "mode": "container", "inst": "new", "dv": "basic,gmany"},
-{"id": "h6s", "mode": "host", "inst": "new", "dv": "basic,gmany"},
-{"id": "c6t", "mode": "container", "inst": "new", "dv": "basic,gmany", "one": 1},
-{"id": "h6t", "mode": "host", "inst": "new", "dv": "basic,gmany", "one": 1},
-{"id": "c6u", "mode": "container", "inst": "new", "dv": "basic,gbusyon"},
-{"id": "h6u", "mode": "host", "inst": "new", "dv": "basic,gbusyon"},
-{"id": "h6v", "mode": "host", "inst": "new", "dv": "basic,gbusy"},
-{"id": "c6w", "mode": "container", "inst": "new", "dv": "basic,gring"},
-{"id": "h6w", "mode": "host", "inst": "new", "dv": "basic,gring"},
-{"id": "h6x", "mode": "host", "inst": "new", "dv": "basic,gports"},
-{"id": "h6y", "mode": "host", "inst": "new", "dv": "basic,gports", "one": 1},
-{"id": "c6z", "mode": "container", "inst": "new", "dv": "basic,gwrong"},
-{"id": "h6z", "mode": "host", "inst": "new", "dv": "basic,gwrong"},
-{"id": "c6p", "mode": "container", "inst": "new", "dv": "basic,gport,gonoff,ghand", "os": "ubuntu-22.04", "docker": "20.10"},
-{"id": "c6q", "mode": "container", "inst": "new", "dv": "basic,gportx,gkill", "os": "ubuntu-22.04", "docker": "28."}
+{
+"id": "c6ba",
+"mode": "container",
+"inst": "new",
+"dv": "basic,hcut,hlimit"
+},
+{
+"id": "h6ba",
+"mode": "host",
+"inst": "new",
+"dv": "basic,hcut,hlimit"
+},
+{
+"id": "c6bb",
+"mode": "container",
+"inst": "new",
+"dv": "basic,happ"
+},
+{
+"id": "h6bb",
+"mode": "host",
+"inst": "new",
+"dv": "basic,happ"
+},
+{
+"id": "c6bc",
+"mode": "container",
+"inst": "new",
+"dv": "basic,hlan,hcps"
+},
+{
+"id": "h6bc",
+"mode": "host",
+"inst": "new",
+"dv": "basic,hlan,hcps"
+},
+{
+"id": "c6bd",
+"mode": "container",
+"inst": "new",
+"dv": "basic,hrate,hshape"
+},
+{
+"id": "h6bd",
+"mode": "host",
+"inst": "new",
+"dv": "basic,hrate,hshape"
+},
+{
+"id": "c6be",
+"mode": "container",
+"inst": "new",
+"dv": "basic,hcount,hdial"
+},
+{
+"id": "h6be",
+"mode": "host",
+"inst": "new",
+"dv": "basic,hcount,hdial"
+},
+{
+"id": "c6bf",
+"mode": "container",
+"inst": "new",
+"dv": "basic,killsync,killp"
+},
+{
+"id": "h6bf",
+"mode": "host",
+"inst": "new",
+"dv": "basic,killsync,killp"
+},
+{
+"id": "c6bg",
+"mode": "container",
+"inst": "new",
+"dv": "basic,hmany",
+"one": 1
+},
+{
+"id": "h6bg",
+"mode": "host",
+"inst": "new",
+"dv": "basic,hmany",
+"one": 1
+},
+{
+"id": "c6bh",
+"mode": "container",
+"inst": "new",
+"dv": "basic,admins,race,seqs"
+},
+{
+"id": "h6bh",
+"mode": "host",
+"inst": "new",
+"dv": "basic,admins,race,seqs"
+},
+{
+"id": "c6bi",
+"mode": "container",
+"inst": "new",
+"dv": "basic,hmany"
+},
+{
+"id": "h6bi",
+"mode": "host",
+"inst": "new",
+"dv": "basic,hmany"
+},
+{
+"id": "c6bj",
+"mode": "container",
+"inst": "upd",
+"dv": "basic,moves,proto,quota,speed"
+},
+{
+"id": "h6bj",
+"mode": "host",
+"inst": "upd",
+"dv": "basic,moves,proto,quota,speed"
+}
 ]

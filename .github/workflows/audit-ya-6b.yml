@@ -1,9 +1,9 @@
-# ВРЕМЕННЫЙ стенд проверки Я, часть 6а: серверы на настоящей панели (audit/s32f). Задания — слово в сообщении коммита:
-# «go:<id>,<id>;» или «go:all;» (audit/s32f/jobs.json). Удалить с веткой audit-tmp-ya-6a; метка audit-ya-6a в ghcr.io — владелец.
-name: audit-ya-6a
+# ВРЕМЕННЫЙ стенд проверки Я, часть 6б: серверы на настоящей панели (audit/s32f). Задания — слово в сообщении коммита:
+# «go:<id>,<id>;» или «go:all;» (audit/s32f/jobs.json). Удалить с веткой audit-tmp-ya-6b; метка audit-ya-6b в ghcr.io — владелец.
+name: audit-ya-6b
 on:
   push:
-    branches: [audit-tmp-ya-6a]
+    branches: [audit-tmp-ya-6b]
 permissions:
   contents: read
 jobs:
@@ -48,9 +48,9 @@ jobs:
           set -e
           echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           r=ghcr.io/r-slashslash/awg-router
-          for i in 1 2 3 4; do docker build -q -t "$r:audit-ya-6a" . && break; [ $i = 4 ] && exit 1; sleep 40; done
-          for i in 1 2 3; do docker push -q "$r:audit-ya-6a" >/dev/null && break; sleep 15; done
-          echo "panel=$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$r:audit-ya-6a" | grep awg-router@ | head -1)" >>"$GITHUB_OUTPUT"
+          for i in 1 2 3 4; do docker build -q -t "$r:audit-ya-6b" . && break; [ $i = 4 ] && exit 1; sleep 40; done
+          for i in 1 2 3; do docker push -q "$r:audit-ya-6b" >/dev/null && break; sleep 15; done
+          echo "panel=$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$r:audit-ya-6b" | grep awg-router@ | head -1)" >>"$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
   stand:

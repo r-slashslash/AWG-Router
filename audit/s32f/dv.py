@@ -1573,6 +1573,7 @@ exec(compile(open(f"{HERE}/yd.py", encoding="utf-8").read(), "yd.py", "exec"))  
 exec(compile(open(f"{HERE}/ye.py", encoding="utf-8").read(), "ye.py", "exec"))      # часть 4а
 exec(compile(open(f"{HERE}/yf.py", encoding="utf-8").read(), "yf.py", "exec"))      # часть 4б
 exec(compile(open(f"{HERE}/yg.py", encoding="utf-8").read(), "yg.py", "exec"))      # часть 6а
+exec(compile(open(f"{HERE}/yh.py", encoding="utf-8").read(), "yh.py", "exec"))      # часть 6б
 
 if __name__ == "__main__":
     sys.exit(main())

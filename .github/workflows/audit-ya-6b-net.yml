@@ -1,27 +1,29 @@
-# ВРЕМЕННЫЙ стенд проверки Я, часть 6а: таблица значений маскировки на amneziawg-go и на модуле ядра («tab:yes»), поломки защит серверов («brk:yes»). Удалить с веткой audit-tmp-ya-6a.
-name: audit-ya-6a-net
+# ВРЕМЕННЫЙ стенд проверки Я, часть 6б: таблица значений маскировки на amneziawg-go и на модуле ядра («tab:yes»), поломки защит серверов («brk:yes»). Удалить с веткой audit-tmp-ya-6b.
+name: audit-ya-6b-net
 on:
   push:
-    branches: [audit-tmp-ya-6a]
+    branches: [audit-tmp-ya-6b]
 permissions:
   contents: read
 jobs:
-  tab:
-    if: contains(github.event.head_commit.message, 'tab:yes')
-    strategy:
-      fail-fast: false
-      matrix:
-        on: [go, kernel]
+  app:      # исходный текст программы, которой ставят сервер: как она правит файл; и настоящий awg на таком файле («app:yes»)
+    if: contains(github.event.head_commit.message, 'app:yes')
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    name: tab-${{ matrix.on }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - run: |
+          git init -q /tmp/a && cd /tmp/a && git remote add origin https://github.com/amnezia-vpn/amnezia-client && git ls-remote --tags origin | awk '{print $2}' | sort -V | tail -4
+          for r in refs/heads/dev refs/tags/4.8.10.0; do
+            git fetch -q --depth 1 --filter=blob:none origin $r 2>/dev/null || { echo "RESULT src $r: none"; continue; }
+            echo "RESULT src $r $(git log -1 --format='%h %ad' FETCH_HEAD)"
+            git grep -nE 'split\("\["|join\("\["|\[Peer\]|ScpAppendToExisting|syncconf' FETCH_HEAD -- '*.cpp' '*.sh' | cut -c1-260 | sed 's/^/RESULT src   /' | head -40
+          done
+          git grep -nE -A46 'revokeWireGuard\(|removeOne\(section' FETCH_HEAD -- '*anagement*' | grep -E 'split|join|remove|contains|syncconf|insert' | cut -c1-240 | head -30
+      - run: |
           mkdir -p "$RUNNER_TEMP/bin"
           for stage in awg-go awg-tools; do docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null; id=$(docker create "e2e-$stage" x); docker cp "$id:/out/." "$RUNNER_TEMP/bin/"; docker rm "$id" >/dev/null; done
-          if [ ${{ matrix.on }} = kernel ]; then sudo env AWGR_YES=y bash install.sh --install-kernel 2>&1 | tail -4; sudo modprobe amneziawg; modinfo amneziawg | grep -E '^(version|srcversion)'; fi
-          sudo python3 audit/ya6a/etab.py "$PWD" "$RUNNER_TEMP/bin" ${{ matrix.on }}
+          sudo python3 audit/ya6b/appfile.py "$PWD" "$RUNNER_TEMP/bin"
   brk:
     if: contains(github.event.head_commit.message, 'brk:yes')
     strategy:
@@ -40,10 +42,10 @@ jobs:
           sudo apt-get update -qq; sudo apt-get install -y -qq nftables >/dev/null
           sudo modprobe -a nft_tproxy nft_socket tcp_bbr sch_netem 2>/dev/null || { sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null; sudo modprobe -a nft_tproxy nft_socket tcp_bbr sch_netem; }
           git fetch -q --depth 1 origin tag v1.26.0; mkdir -p /tmp/prev && git archive v1.26.0 | tar -x -C /tmp/prev; chmod -R a+rX /tmp/prev
-          mkdir -p /tmp/code && git archive HEAD | tar -x -C /tmp/code && rm -rf /tmp/code/audit /tmp/code/.github/workflows/audit-ya-6a*.yml; cp audit/ya6a/mut6a.py /tmp/mut6a.py; chmod -R a+rX /tmp/ 2>/dev/null || true
+          mkdir -p /tmp/code && git archive HEAD | tar -x -C /tmp/code && rm -rf /tmp/code/audit /tmp/code/.github/workflows/audit-ya-6b*.yml; cp audit/ya6b/mut6b.py /tmp/mut6b.py; chmod -R a+rX /tmp/ 2>/dev/null || true
           sed -i 's/def test_no_panel_no_names/def off_no_panel_no_names/' /tmp/code/tests/test_v127_ch2.py
           NAMES=$(git log -1 --format=%B | grep -oE 'names:[a-z0-9,-]+;' | sed 's/names://; s/;//; s/,/ /g')
-          sudo env PATH="$PATH" PREV=/tmp/prev setsid -w "$(which python3)" -I /tmp/mut6a.py /tmp/code 3 /tmp/mut.tsv $(git log -1 --format=%B | grep -q "rest:yes" && echo --rest || echo --all) --shard=${{ matrix.s }}/7 $NAMES </dev/null 2>&1 | cut -c1-600
+          sudo env PATH="$PATH" PREV=/tmp/prev setsid -w "$(which python3)" -I /tmp/mut6b.py /tmp/code 3 /tmp/mut.tsv $(git log -1 --format=%B | grep -q "rest:yes" && echo --rest || echo --all) --shard=${{ matrix.s }}/7 $NAMES </dev/null 2>&1 | cut -c1-600
   nets:      # зелёные поломки разом — на сетевых тестах выпуска (слово «nets:yes», имена — «netn:a,b;»); whole — целый код
     if: contains(github.event.head_commit.message, 'nets:yes')
     strategy:
@@ -66,7 +68,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin"
           for stage in awg-go awg-tools wg-tools; do docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null; id=$(docker create "e2e-$stage"); docker cp "$id:/out/." "$RUNNER_TEMP/bin/"; docker rm "$id" >/dev/null; done
           NAMES=$(git log -1 --format=%B | grep -oE 'netn:[a-z0-9,-]+;' | sed 's/netn://; s/;//; s/,/ /g')
-          [ ${{ matrix.g }} = whole ] || python3 -I audit/ya6a/mut6a.py "$PWD" 1 /tmp/x.tsv --apply $NAMES
+          [ ${{ matrix.g }} = whole ] || python3 -I audit/ya6b/mut6b.py "$PWD" 1 /tmp/x.tsv --apply $NAMES
           git diff --stat | tail -1
           T="netns_e2e router_e2e wg_compat_e2e addrs_e2e awg_real_e2e shaping_e2e container_e2e"; [ ${{ matrix.on }} = net ] || T="host_e2e"
           for t in $T; do
