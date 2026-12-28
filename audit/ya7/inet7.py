@@ -34,7 +34,19 @@ def seal():
     c = api("GET", f"users/{g['q'](pk)}/config", tries=5); six = [x["local"] for i in json.loads(sh("ip", "-j", "-6", "addr", "show", "scope", "global").stdout or "[]") for x in i["addr_info"] if x.get("local", "").startswith("2") and not x.get("temporary")]
     v4 = c["server"]; HIDE[:] = [v4, c["login"], c["password"], *six]; [print("::add-mask::" + h, flush=True) for h in HIDE]; b = json.dumps({"h": v4, "p": c["port"], "l": c["login"], "w": c["password"], "s": six[:1]}).encode(); open(D + "/pk", "w").write(pk)
     x = subprocess.run(["openssl", "pkeyutl", "-encrypt", "-pubin", "-inkey", D + "/pub.pem", "-pkeyopt", "rsa_padding_mode:oaep", "-pkeyopt", "rsa_oaep_md:sha256"], input=b, capture_output=True); assert x.returncode == 0, "openssl"
-    put("letter", base64.b64encode(x.stdout).decode()); v = api("GET", "server")["socks"]; say("VPS: пользователь есть, письмо отправлено; вход слушает:", v.get("listening"), "IPv6 у сервера:", bool(six), "congestion:", sh("sysctl", "-n", "net.ipv4.tcp_congestion_control").stdout.strip()); get("p1", 1500)
+    put("letter", base64.b64encode(x.stdout).decode()); v = api("GET", "server")["socks"]; say("VPS: пользователь есть, письмо отправлено; вход слушает:", v.get("listening"), "IPv6 у сервера:", bool(six), "congestion:", sh("sysctl", "-n", "net.ipv4.tcp_congestion_control").stdout.strip()); tcpmem("p1", 1800)
+def tcpmem(name, secs):
+    "ждать клиента и записывать память TCP всего сервера"
+    mem = lambda: int(open("/proc/net/sockstat").read().split("TCP:")[1].split("mem ")[1].split()[0]) * 4 / 1024
+    low = [round(int(x) * 4 / 1024) for x in open("/proc/sys/net/ipv4/tcp_mem").read().split()]; stop, rows, t0 = threading.Event(), [], time.time()
+    def loop():
+        while not stop.is_set(): rows.append((time.time() - t0, mem())); time.sleep(1)
+    threading.Thread(target=loop, daemon=True).start()
+    try: get(name, secs)
+    finally:
+        stop.set(); step = {}
+        for t, m in rows: step[int(t // 10) * 10] = max(step.get(int(t // 10) * 10, 0), m)
+        say("VPS: память TCP сервера, МБ, наибольшее за каждые 10 с:", " ".join(f"{m:.0f}" for m in step.values())); say("VPS: границы ядра, МБ (мало / сжимать / всё):", low)
 P = r'''
 import app.socksinput as m
 p=m.__file__; s=open(p).read(); a='        s.bind((host, int(port)))\n'; assert s.count(a)==1
@@ -105,6 +117,24 @@ def stun(c, secs=20, pps=10):
         say(f"UDP {host}: послано {len(sent)}, пришло {len(got)}, задержка медиана {round(statistics.median(got) * 1000) if got else '—'} мс; сервер виден как адрес VPS: {who == {c['h']}}")
         if got: break
     s.close()
+def paused(c):
+    "загрузки, которые человек не дочитывает (видео на паузе): соседу по прокси и самой загрузке — что остаётся"
+    for n in (0, 30, 60, 90):
+        ss = []
+        for _ in range(n):
+            try: s = con(c, "speedtest.selectel.ru", 80, 15); s.setsockopt(1, 8, 32768); s.sendall(b"GET /1GB HTTP/1.1\r\nHost: speedtest.selectel.ru\r\n\r\n"); ss.append(s)
+            except (OSError, EOFError, AssertionError): pass
+        for s in ss:
+            try: s.recv(20000)
+            except OSError: pass
+        time.sleep(10); v = []
+        for _ in range(2): r = curl(c, "http://speedtest.selectel.ru/1GB", 12); v.append(round(float(r[1][2]) * 8 / 1e6, 1) if r[1] else 0)
+        t = []
+        for _ in range(5):
+            z = time.time()
+            try: x = con(c, "ya.ru", 80, 15); x.sendall(b"HEAD / HTTP/1.0\r\n\r\n"); x.recv(20); t.append(round(time.time() - z, 1)); x.close()
+            except (OSError, EOFError, AssertionError) as e: t.append(type(e).__name__)
+        say(f"не дочитывают {len(ss)} загрузок: сосед качает {v} Мбит/с, открыть сайт — {t} с"); [s.close() for s in ss]; time.sleep(8)
 def a():
     c = letter(); t = []
     for _ in range(10): z = time.time(); s = socket.create_connection((c["h"], c["p"]), 10); t.append(time.time() - z); s.close()
@@ -121,7 +151,7 @@ def a():
     ths = [threading.Thread(target=one) for _ in range(60)]; [x.start() for x in ths]; [x.join() for x in ths]; say("шестьдесят соединений разом: удалось", sum(o for o, _ in out), "медиана", round(statistics.median(x for _, x in out), 2), "с, дольше всех", round(max(x for _, x in out), 2), "с")
     try: stun(c)
     except Exception as e: say("UDP:", type(e).__name__, e)
-    speed(c, "сейчас"); put("p1", "ok")
+    speed(c, "сейчас"); paused(c); put("p1", "ok")
 def b():
     c = letter(); get("p2go", 1500); speed(c, "с пробой bbr"); put("done", "ok")
 if __name__ == "__main__":
