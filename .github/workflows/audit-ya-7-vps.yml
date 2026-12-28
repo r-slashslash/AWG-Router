@@ -56,6 +56,9 @@ jobs:
     needs: [images]
     runs-on: [self-hosted, russia]
     timeout-minutes: 200
+    permissions:
+      contents: read
+      checks: write
     outputs:
       free: ${{ steps.free.outcome }}
     env:
@@ -94,11 +97,44 @@ jobs:
         run: |
           $ST install upd
           $ST logson
+      - name: The real internet (a client on a GitHub machine)
+        if: contains(github.event.head_commit.message, 'inet:yes;')
+        continue-on-error: true
+        timeout-minutes: 60
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run() { sudo env PYTHONDONTWRITEBYTECODE=1 INET_DIR=/opt/awgr25/inet GH_TOKEN="$GH_TOKEN" REPO="${{ github.repository }}" SHA="${{ github.sha }}" RUN="${{ github.run_id }}" python3 e2e-src/audit/ya7/inet7.py "$1"; }
+          rc=0; { run seal && run patch; } || rc=1
+          run end || rc=1
+          exit $rc
       - name: Stand
         run: $ST dv ${{ needs.images.outputs.dv }}
       - name: The network of the stand gone
         if: always()
         run: $ST clean
+
+  cli:
+    if: ${{ needs.images.result == 'success' && contains(github.event.head_commit.message, 'inet:yes;') }}
+    needs: [images]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    permissions:
+      contents: read
+      checks: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      SHA: ${{ github.sha }}
+      RUN: ${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - run: python3 audit/ya7/inet7.py key
+      - run: python3 audit/ya7/inet7.py a
+      - if: always()
+        run: python3 audit/ya7/inet7.py b
+      - if: always()
+        run: rm -rf /tmp/inet7
 
   fin:
     if: ${{ always() && (needs.n1.outputs.free == 'success' || contains(github.event.head_commit.message, 'phase:cl')) }}

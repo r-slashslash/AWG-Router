@@ -518,7 +518,7 @@ def gweak():
                 note(f"new connections: {go('cps', 16, 8)}")
                 for pps, size in ((50, 160), (2000, 1200), (8000, 1200)):
                     note(f"{go('udp', pps, size, 6)} | past the proxy: {go('udp', pps, size, 6, direct=True)}")
-                note(f"a thousand people at 0.1 Mbit/s: {go('down', 1000, 12, 4, 0.1)}")
+                [note(f"{n} people at 0.1 Mbit/s: {go('down', n, 12, 4, 0.1)} | past the proxy: {go('down', n, 12, 4, 0.1, direct=True)}") for n in (250, 1000)]
                 pid = pcpu()[1]
                 m = lambda: (int(re.search(r"MemAvailable: *(\d+)", open("/proc/meminfo").read())[1]) // 1024, int(re.search(r"VmRSS:\s*(\d+)", open(f"/proc/{pid}/status").read())[1]) // 1024)  # noqa: E731
                 a = m()
