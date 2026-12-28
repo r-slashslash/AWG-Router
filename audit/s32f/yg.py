@@ -970,3 +970,40 @@ def gring():
                 r = sh(tool, "set", IFN[p], *a, check=False) if HOST else sh("docker", "exec", BOX[p], tool, "set", IFN[p], *a, check=False)
             time.sleep(35)
             note(f"{p}: the server restarted, {'it rings the clients itself' if ring else 'as now'}: holes {ehole(ds, t0)}; endpoints known {len(eps)}{'; rc %s' % r.returncode if ring else ''}")
+
+
+def gports():
+    """Г18: порт AmneziaWG на хосте занят к запуску службы — как часто интерфейс поднимается на другом порту; что тогда видит и делает панель, пока порт занят и когда освободился."""
+    if not HOST:
+        return note("host mode only")
+    port, u = sview("awg")["port"], UNIT["awg"]
+    lp = lambda: sh("awg", "show", "awg0", "listen-port", check=False).stdout.strip()
+    got = []
+    for i in range(12):
+        sh("docker", "stop", "-t", "15", "awg-router", check=False, timeout=60) if not i else None
+        sh("systemctl", "stop", u, check=False)
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.bind(("0.0.0.0", port))
+        r = sh("systemctl", "start", u, check=False, timeout=90).returncode
+        time.sleep(2)
+        got.append((r, "up" if iup("awg") else "no interface", lp() or None))
+        if iup("awg") and lp() != str(port):
+            break
+        s.close()
+    note(f"the port {port} is taken when the service starts, {len(got)} tries: {got}")
+    if not (iup("awg") and lp() != str(port)):
+        sh("docker", "start", "awg-router")
+        api.op = None
+        return
+    t0 = time.time()
+    sh("docker", "start", "awg-router")
+    api.op = None
+    time.sleep(150)
+    res(head()["servers"].get("awg") != "on", "Г18: the interface is up on another port — the panel sees that the server does not work", f"listens on {lp()}, the config says {port}; head {head()}; the clients' hole {ehole(of_p('awg', T.iv), t0)}; events {evc(t0)}; {span(past_all(t0))}")
+    s.close()
+    t1 = time.time()
+    ok = settle(of_p("awg", T.iv), E1, 300)
+    res(ok is not None, "Г18: the port is free again — the server comes back by itself", f"{ok}s; listens on {lp()}; head {head()}; events {evc(t1)}")
+    if ok is None:
+        api("POST", "server/restart", {})
+        note(f"the restart button: back in {settle(of_p('awg', T.iv), E1, 90)}s, listens on {lp()}")

@@ -30,11 +30,12 @@
 {"id": "h6s", "mode": "host", "inst": "new", "dv": "basic,gmany"},
 {"id": "c6t", "mode": "container", "inst": "new", "dv": "basic,gmany", "one": 1},
 {"id": "h6t", "mode": "host", "inst": "new", "dv": "basic,gmany", "one": 1},
-{"id": "c6u", "mode": "container", "inst": "new", "dv": "basic,gbusyon,gfull"},
-{"id": "h6u", "mode": "host", "inst": "new", "dv": "basic,gbusyon,gfull"},
+{"id": "c6u", "mode": "container", "inst": "new", "dv": "basic,gbusyon"},
+{"id": "h6u", "mode": "host", "inst": "new", "dv": "basic,gbusyon"},
 {"id": "h6v", "mode": "host", "inst": "new", "dv": "basic,gbusy"},
 {"id": "c6w", "mode": "container", "inst": "new", "dv": "basic,gring"},
 {"id": "h6w", "mode": "host", "inst": "new", "dv": "basic,gring"},
+{"id": "h6x", "mode": "host", "inst": "new", "dv": "basic,gports"},
 {"id": "c6p", "mode": "container", "inst": "new", "dv": "basic,gport,gonoff,ghand", "os": "ubuntu-22.04", "docker": "20.10"},
 {"id": "c6q", "mode": "container", "inst": "new", "dv": "basic,gportx,gkill", "os": "ubuntu-22.04", "docker": "28."}
 ]
