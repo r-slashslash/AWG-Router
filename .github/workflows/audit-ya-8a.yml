@@ -152,6 +152,29 @@ jobs:
           python -I mut8a.py "$HOME/code" 4 out.tsv --places
           python -I mut8a.py "$HOME/code" 4 out.tsv --shard=${{ matrix.s }}/3
 
+  mutrest:      # поломки, которых не заметил набор из 54 файлов, — против всех остальных файлов тестов
+    if: contains(github.event.head_commit.message, 'rest:yes;')
+    strategy:
+      fail-fast: false
+      matrix:
+        s: [0, 1, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    name: mutrest-${{ matrix.s }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Breakages
+        run: |
+          mkdir -p "$HOME/code" "$HOME/prev"; git archive ba4ea09 | tar -x -C "$HOME/code"; git archive v1.26.0 | tar -x -C "$HOME/prev"; chmod -R a+rX "$HOME/code" "$HOME/prev"
+          export PREV="$HOME/prev"; cp audit/ya8a/mut8a.py audit/ya8a/surv.txt "$HOME/"; cd "$HOME"
+          # shellcheck disable=SC2046
+          python -I mut8a.py "$HOME/code" 4 out.tsv --rest --shard=${{ matrix.s }}/3 $(cat surv.txt)
+
   sums:
     if: contains(github.event.head_commit.message, 'sums:yes;')
     runs-on: ubuntu-24.04
