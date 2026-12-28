@@ -335,7 +335,8 @@ def pping():
         api("PUT", f"clients/{q(T.ivan)}", {"outbound": out})
         time.sleep(6)
         r = nx(d.ns, "ping", "-n", "-c", "4", "-i", "0.3", "-W", "2", SITE, check=False).stdout
-        note(f"ping through {title}: {' '.join(re.findall(r'(\d+ received|\d+% packet loss)', r))} {'prohibited' if 'rohibited' in r or 'iltered' in r else ''}")
+        got = " ".join(re.findall(r"(\d+ received|\d+% packet loss)", r))
+        note(f"ping through {title}: {got} {'prohibited' if 'rohibited' in r or 'iltered' in r else ''}")
     settle(T.iv, SX, 40)
     for title, c in (("0.0.0.0", {"relay": "0.0.0.0"}), ("its address behind the provider's NAT, 100.64.0.9", {"relay": "100.64.0.9"}), ("its Docker address, 172.17.0.9", {"relay": "172.17.0.9"}),
                      ("127.0.0.1", {"relay": "127.0.0.1"})):
