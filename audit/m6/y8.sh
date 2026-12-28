@@ -380,6 +380,20 @@ R
       sleep 90; t=$(wait_s2 30) && res "y8ora: 90 s after the advice: the client reaches S2 (${t}s)" || res "y8ora: 90 s after the advice: the client does NOT reach S2"; win "y8ora: after the advice"; iptables -S FORWARD | head -12 | sed 's/^/FORWARD: /'
       api GET state | python3 -c 'import json,sys; d=json.load(sys.stdin); print("RESULT y8ora: the panel says: ", json.dumps([d.get("target_error"), d.get("last_error"), d.get("warnings")], ensure_ascii=False)[:300])'
       systemctl restart docker; sleep 20; t=$(wait_s2 100) && res "y8ora: Docker restarted: S2 (${t}s)" || res "y8ora: Docker restarted: S2 NOT reached" ;;
+    y8aaup)    # Ubuntu 26.04: живой выход обычного WireGuard на 1.26.0 → обновление до 1.27.0 → откат
+      install_from_rel; wait_panel 1.26.0 120 >/dev/null; . /etc/os-release
+      ip netns add wx; ip link add wxa type veth peer name wxb netns wx; ip addr add 10.252.0.1/30 dev wxa; ip link set wxa up; ip netns exec wx sh -c 'ip addr add 10.252.0.2/30 dev wxb; ip link set wxb up; ip link set lo up'
+      k=$(docker exec awg-router awg genkey); w=$(docker exec awg-router awg genkey); mkdir -p /etc/wireguard
+      printf '[Interface]\nPrivateKey = %s\nListenPort = 51999\n[Peer]\nPublicKey = %s\nAllowedIPs = 10.99.1.2/32\n' "$k" "$(echo "$w" | docker exec -i awg-router awg pubkey)" >/etc/wireguard/wx.conf; chmod 600 /etc/wireguard/wx.conf
+      ip netns exec wx sh -c 'ip link add wx0 type wireguard && wg setconf wx0 /etc/wireguard/wx.conf && ip addr add 10.99.1.1/24 dev wx0 && ip link set wx0 up'; ip netns exec wx wg show wx0 | grep -E "listening|allowed" | sed 's/^/wx: /'
+      ap=$(echo "$k" | docker exec -i awg-router awg pubkey)
+      api POST upstreams "$(python3 -c 'import json,sys; print(json.dumps({"name": "live-wg", "config": f"[Interface]\nPrivateKey = {sys.argv[1]}\nAddress = 10.99.1.2/32\n\n[Peer]\nPublicKey = {sys.argv[2]}\nAllowedIPs = 0.0.0.0/0\nEndpoint = 10.252.0.2:51999\nPersistentKeepalive = 5\n", "fallback": "block", "make_default": True}))' "$w" "$ap")" | cut -c1-120
+      y8_lx() { api GET state | python3 -c 'import json,re,sys; t=json.dumps(json.load(sys.stdin), ensure_ascii=False); print(" ".join(sorted(set(re.findall(r"\"(?:state|healthy|error)\": (?:\"[^\"]*\"|true|false)", t))))[:300])'; }
+      sleep 30; res "y8aaup: $PRETTY_NAME: 1.26.0: the exit: $(y8_lx); handshake at the other end: $(ip netns exec wx wg show wx0 latest-handshakes | awk '{print ($2 > 0) ? "yes" : "no"}')"
+      upd br 1.27.0; sleep 40; res "y8aaup: updated to 1.27.0: the exit: $(y8_lx); last handshake $(( $(date +%s) - $(ip netns exec wx wg show wx0 latest-handshakes | awk '{print $2}') ))s ago"; sleep 120
+      res "y8aaup: 160 s after the update: the exit: $(y8_lx); last handshake $(( $(date +%s) - $(ip netns exec wx wg show wx0 latest-handshakes | awk '{print $2}') ))s ago"; docker logs awg-router 2>&1 | grep -a "Permission denied" | tail -n 2 | cut -c1-250
+      ln -sf /etc/apparmor.d/wg /etc/apparmor.d/disable/wg 2>/dev/null || { mkdir -p /etc/apparmor.d/disable; ln -sf /etc/apparmor.d/wg /etc/apparmor.d/disable/wg; }; [ -f /etc/apparmor.d/wg ] && apparmor_parser -R /etc/apparmor.d/wg; sleep 90
+      res "y8aaup: the system's profile taken off: the exit: $(y8_lx); last handshake $(( $(date +%s) - $(ip netns exec wx wg show wx0 latest-handshakes | awk '{print $2}') ))s ago" ;;
     y8aa)      # AppArmor новых систем (Ubuntu 26.04): выходы WireGuard и AmneziaWG, клиент WireGuard; FROMV=26 — то же на 1.26.0
       if [ "${FROMV:-27}" = 26 ]; then install_from_rel; k=1.26.0; else install_from "$LOGS/br.tgz"; k=1.27.0; on_new; fi; wait_panel "$k" 120 >/dev/null
       . /etc/os-release; res "y8aa: $PRETTY_NAME $(uname -r), apparmor $(dpkg-query -W -f='${Version}' apparmor 2>/dev/null), profiles for wg: $(ls /etc/apparmor.d 2>/dev/null | grep -E 'wg|awg' | tr '\n' ' '), the panel's profile: $(docker exec awg-router cat /proc/self/attr/current 2>/dev/null), the panel $(ver)"

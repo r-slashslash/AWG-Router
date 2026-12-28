@@ -731,5 +731,29 @@
 "id": "ora-h",
 "chain": "y8ora",
 "mode": "host"
+},
+{
+"id": "aaup-2604-c",
+"chain": "y8aaup",
+"mode": "own",
+"where": "vm",
+"vm": "u2604",
+"kind": "one"
+},
+{
+"id": "aaup-2604-h",
+"chain": "y8aaup",
+"mode": "host",
+"where": "vm",
+"vm": "u2604",
+"kind": "one"
+},
+{
+"id": "aaup-noble",
+"chain": "y8aaup",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "one"
 }
 ]
