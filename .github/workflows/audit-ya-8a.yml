@@ -92,7 +92,7 @@ jobs:
     if: needs.images.outputs.vm != '[]'
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 5
       matrix:
         j: ${{ fromJSON(needs.images.outputs.vm) }}
     runs-on: ubuntu-24.04
@@ -116,6 +116,9 @@ jobs:
           bash audit/ya8a/vm.sh boot && bash audit/ya8a/vm.sh run "$E VAR=reboot" y8after
           bash audit/ya8a/vm.sh run "$E" y8gone
           bash audit/ya8a/vm.sh boot && bash audit/ya8a/vm.sh run "$E VAR=gone-reboot" y8look
+      - name: One chain
+        if: matrix.j.kind == 'one'
+        run: bash audit/ya8a/vm.sh tools; bash audit/ya8a/vm.sh run "$E FROMV=${{ matrix.j.fromv }}" ${{ matrix.j.chain }}
       - name: Power cuts
         if: matrix.j.kind == 'cuts'
         run: |

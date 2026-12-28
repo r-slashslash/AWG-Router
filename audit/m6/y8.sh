@@ -356,6 +356,36 @@ PY
       upd bpx 1.27.0; k=container; [ "$MODE" = own ] && k=host
       c5_run "$LOGS/arm.log" env AWGR_MODE=$k AWGR_MOVE=yes AWGR_ACCESS=ssh bash "$DIR/install.sh" --reconfigure; res "y8arm: the switch to $k rc=$?"; c5_after "y8arm: switched"; reboot_emu
       y8_un; res "y8arm: remove everything rc=$?"; y8_nc "$LOGS/un.log" | tail -n 16 | sed 's/^/uninstall says: /' ;;
+    y8aa)      # AppArmor новых систем (Ubuntu 26.04): выходы WireGuard и AmneziaWG, клиент WireGuard; FROMV=26 — то же на 1.26.0
+      if [ "${FROMV:-27}" = 26 ]; then install_from_rel; k=1.26.0; else install_from "$LOGS/br.tgz"; k=1.27.0; on_new; fi; wait_panel "$k" 120 >/dev/null
+      . /etc/os-release; res "y8aa: $PRETTY_NAME $(uname -r), apparmor $(dpkg-query -W -f='${Version}' apparmor 2>/dev/null), profiles for wg: $(ls /etc/apparmor.d 2>/dev/null | grep -E 'wg|awg' | tr '\n' ' '), the panel's profile: $(docker exec awg-router cat /proc/self/attr/current 2>/dev/null), the panel $(ver)"
+      y8_ex() { api GET state | jqp 'json.dumps([(u.get("name"), (u.get("status") or u).get("state"), (u.get("status") or u).get("error")) for u in d.get("upstreams") or d.get("exits") or []])' 2>/dev/null | cut -c1-400; }
+      pp=$(docker exec awg-router awg genkey); ap=$(docker exec awg-router awg genkey | docker exec -i awg-router awg pubkey)
+      python3 - "$pp" "$ap" >"$LOGS/ex.json" <<'PY'
+import json, sys
+c = f"[Interface]\nPrivateKey = {sys.argv[1]}\nAddress = 10.99.0.2/32\n%s\n[Peer]\nPublicKey = {sys.argv[2]}\nAllowedIPs = 0.0.0.0/0\nEndpoint = 192.0.2.10:51820\n"
+print(json.dumps({"name": "ex-wg", "config": c % "", "fallback": "block"})); print(json.dumps({"name": "ex-awg", "config": c % "Jc = 4\nJmin = 40\nJmax = 70\nS1 = 20\nS2 = 30\nH1 = 11111\nH2 = 22222\nH3 = 33333\nH4 = 44444\n", "fallback": "block"}))
+PY
+      while IFS= read -r w; do api POST upstreams "$w" | cut -c1-200; done <"$LOGS/ex.json"; sleep 25
+      res "y8aa: exits (plain WireGuard, AmneziaWG): $(y8_ex)"; res "y8aa: a WireGuard client is made: $(api POST users '{"name": "aa-wg", "proto": "wg"}' | sed -E 's/"(public_key|conf)": "[^"]*"/"\1": …/g' | cut -c1-300)"; res "y8aa: an AmneziaWG client is made: $(api POST users '{"name": "aa-awg"}' | sed -E 's/"(public_key|conf)": "[^"]*"/"\1": …/g' | cut -c1-200)"
+      journalctl -k --no-pager 2>/dev/null | grep -i 'apparmor="DENIED"' | sed 's/^.*audit/audit/' | sort | uniq -c | sort -rn | cut -c1-300 | head -12 | sed 's/^/denied: /'
+      docker logs awg-router 2>&1 | grep -iE "denied|error" | sort | uniq -c | sort -rn | head -8 | cut -c1-260 | sed 's/^/panel log: /'
+      # какие программы образа попадают под чужие профили системы
+      docker exec awg-router sh -c 'ls -d /bin/* /sbin/* /usr/bin/* /usr/sbin/* /usr/local/bin/* 2>/dev/null' | sort -u >"$LOGS/bins"; python3 - "$LOGS/bins" <<'PY'
+import glob, re, sys
+bins = open(sys.argv[1]).read().split(); hit = {}
+for f in glob.glob("/etc/apparmor.d/*"):
+    try: t = open(f, errors="replace").read()
+    except OSError: continue
+    for m in re.finditer(r"^\s*(?:profile\s+(\S+)\s+)?(\"?/[^\s{]*(?:\{[^}]*\}[^\s{]*)*)\s*(?:xattrs=\S+\s*)?(?:flags=\(([^)]*)\))?\s*\{", t, re.M):
+        pat = m[2].strip('"'); fl = m[3] or ""
+        rx = re.sub(r"@\{\w+\}", ".*", pat); rx = re.escape(rx).replace(r"\.\*", ".*").replace(r"\*\*", ".*").replace(r"\*", "[^/]*").replace(r"\{", "(?:").replace(r"\}", ")").replace(",", "|")
+        for b in bins:
+            if re.fullmatch(rx, b): hit.setdefault((f.split("/")[-1], fl), []).append(b)
+for k, v in sorted(hit.items()): print("RESULT y8aa profile", k[0], f"({k[1] or 'enforce'})", "takes the panel's", " ".join(v)[:200])
+PY
+      docker exec awg-router sh -c 'printf "[Interface]\nPrivateKey = %s\n" "$(awg genkey)" >/tmp/t.conf; ip link add aat type wireguard; /usr/bin/wg setconf aat /tmp/t.conf; echo "RESULT y8aa: /usr/bin/wg setconf: rc=$?"; mkdir -p /opt/x; cp /usr/bin/wg /opt/x/wg; /opt/x/wg setconf aat /tmp/t.conf; echo "RESULT y8aa: the same program from /opt/x/wg: rc=$?"; /usr/bin/wg setconf aat /dev/stdin </tmp/t.conf; echo "RESULT y8aa: through /dev/stdin: rc=$?"; /usr/bin/wg show aat >/dev/null; echo "RESULT y8aa: wg show: rc=$?"; echo x | /usr/bin/wg pubkey; echo "RESULT y8aa: wg pubkey: rc=$?"; ip link del aat' 2>&1 | cut -c1-200
+      if [ -f /etc/apparmor.d/wg ]; then mkdir -p /etc/apparmor.d/disable; ln -sf /etc/apparmor.d/wg /etc/apparmor.d/disable/wg; apparmor_parser -R /etc/apparmor.d/wg; sleep 70; res "y8aa: the system's profile of wg taken off by hand: exits: $(y8_ex)"; res "y8aa: then a WireGuard client: $(api POST users '{"name": "aa-wg2", "proto": "wg"}' | sed -E 's/"(public_key|conf)": "[^"]*"/"\1": …/g' | cut -c1-200)"; fi ;;
     y8base)    # установка со всеми входами и клиентами, без вопросов (до обрывов)
       rm -f "$LOGS/prep-done" "$LOGS/wgpk" "$LOGS/next"; y8_up || return 1; ss_on; sleep 5; hm_view "y8base" ;;
     y8look)    # взгляд без клиентов: после обрыва новой установки или удаления

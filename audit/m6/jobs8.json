@@ -680,5 +680,46 @@
 "kind": "cuts",
 "cuts": "base upd:u4 upd:up2 upd:up3 upd:u4",
 "fixup": "1"
+},
+{
+"id": "aa-2604-c",
+"chain": "y8aa",
+"mode": "own",
+"where": "vm",
+"vm": "u2604",
+"kind": "one"
+},
+{
+"id": "aa-2604-h",
+"chain": "y8aa",
+"mode": "host",
+"where": "vm",
+"vm": "u2604",
+"kind": "one"
+},
+{
+"id": "aa-2604-26",
+"chain": "y8aa",
+"mode": "own",
+"where": "vm",
+"vm": "u2604",
+"kind": "one",
+"fromv": "26"
+},
+{
+"id": "aa-deb13",
+"chain": "y8aa",
+"mode": "own",
+"where": "vm",
+"vm": "trixie",
+"kind": "one"
+},
+{
+"id": "aa-noble",
+"chain": "y8aa",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "one"
 }
 ]
