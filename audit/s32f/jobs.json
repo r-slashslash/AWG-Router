@@ -120,5 +120,11 @@
 "mode": "host",
 "inst": "upd",
 "dv": "basic,moves,proto,quota,speed"
+},
+{
+"id": "h6bk",
+"mode": "host",
+"inst": "new",
+"dv": "basic,hlan2"
 }
 ]

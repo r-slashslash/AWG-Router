@@ -707,3 +707,76 @@ def hmany():
     note(f"200 personal pages at once, 1000 clients: {round(time.time() - t0, 1)}s in all, median {good[len(good) // 2] if good else None}, worst {good[-1:]}, refused {collections.Counter(x for x in got if isinstance(x, str))}")
     a.halt()
     T.iv = []
+
+
+# ---------------------------------------------------------------- Г9, хост: сервер, поставленный руками, с NAT «как в руководствах» (без -s)
+def hlan2():
+    if not HOST:
+        return note("host mode only")
+    old = open(cfile("awg")).read()
+    wan = sh("sh", "-c", "ip -4 route show default | awk '{print $5; exit}'").stdout.strip()
+    pick = [(T.iv[0], "own exit", 101), (T.bo[0], "Block", 102)]
+    kicks(True)
+    try:
+        t = re.sub(r"^(PostUp|PostDown) = .*\n", "", old, flags=re.M)
+        t = t.replace("[Interface]\n", "[Interface]\n" + "".join(f"Post{w} = iptables -{a} FORWARD -i %i -j ACCEPT; iptables -t nat -{b} POSTROUTING -o dsh -j MASQUERADE; iptables -t nat -{b} POSTROUTING -o {wan} -j MASQUERADE\n"
+                                                             for w, a, b in (("Up", "A", "A"), ("Down", "D", "D"))), 1)
+        for d, _, net in pick:
+            ip = re.search(rf"PublicKey = {re.escape(d.key)}\n(?:PresharedKey = .*\n)?AllowedIPs = (\S+)\n", t)[1]
+            t = t.replace(f"AllowedIPs = {ip}\n", f"AllowedIPs = {ip}, 192.168.{net}.0/24\n")
+        wrote("awg", t)
+        bounce("awg")
+        settle(T.iv, E1, 90)
+        time.sleep(15)
+        for d, what, net in pick:
+            lan, veth = f"lan{d.n}", f"lanr{d.n}"
+            sh("ip", "netns", "add", lan)
+            sh("ip", "link", "add", veth, "netns", d.ns, "type", "veth", "peer", "name", "eth0", "netns", lan)
+            for c in (["ip", "addr", "add", f"192.168.{net}.1/24", "dev", veth], ["ip", "link", "set", veth, "up"], ["sysctl", "-qw", "net.ipv4.ip_forward=1"]):
+                nx(d.ns, *c)
+            for c in (["ip", "addr", "add", f"192.168.{net}.2/24", "dev", "eth0"], ["ip", "link", "set", "eth0", "up"], ["ip", "route", "add", "default", "via", f"192.168.{net}.1"]):
+                nx(lan, *c)
+            tag, t0 = f"lan{d.tag}", time.time()
+            r = nx(lan, sys.executable, "-I", "-c", LANC, tag, SITE, "8", check=False).stdout.strip()
+            src = collections.Counter(e[3] for e in seen.of({tag}, t0))
+            own = tally(seen.of({d.tag}, t0))[:120]
+            res(set(src) <= ({"E1"} if what == "own exit" else set()), f"Г9 host, NAT without -s: a computer behind a router-client ({what}) — by the client's exit or nowhere", f"asked, answered {r}; the site saw {dict(src)}; the router itself: {own or 'nothing'}")
+    finally:
+        for d, _, _ in pick:
+            sh("ip", "netns", "del", f"lan{d.n}", check=False)
+        wrote("awg", old)
+        bounce("awg")
+        note(f"the file as it was: {settle(T.iv, E1, 120)}s")
+        kicks(False)
+
+
+# ---------------------------------------------------------------- хвост 6а: секунды без VPN (1 vCPU на тестовом VPS)
+def vtimes():
+    for kick in (True, False):
+        for p in ("awg", "wg"):
+            ds = of_p(p, T.iv + T.pe)
+            other = of_p("wg" if p == "awg" else "awg", T.iv + T.pe)
+            on = "awg_on" if p == "awg" else "on"
+            for d in ds:
+                d.kick(kick)
+            for name, act in (("off and on at once", lambda: (put(pbody(p, {on: False})), put(pbody(p, {on: True})))), ("a new port", lambda: put(pbody(p, {"port": free_port()}))),
+                              ("«Generate new»", lambda: put({"params": api("POST", "server/generate", {})["params"]})), ("the restart button", lambda: api("POST", "server/restart", {}))):
+                if p == "wg" and name in ("«Generate new»", "the restart button"):
+                    continue
+                rows = []
+                for _ in range(2):
+                    t0 = time.time()
+                    act()
+                    a = round(time.time() - t0, 1)
+                    if name == "a new port":
+                        fresh_conf(ds)
+                    elif name == "«Generate new»":
+                        renew(ds)
+                        for d in ds:
+                            d.kick(kick)
+                    ok = settle(ds, plus(E1, D), 120)
+                    rows.append((a, ok, max(ehole(ds, t0).values()), max(ehole(other, t0).values())))
+                    time.sleep(12)
+                note(f"{p}: {name}{'' if kick else ' (a client that does not knock by itself)'}: [answer s, settled s, the longest hole of its clients, of the other protocol's] {rows}")
+    for d in of_p("awg", T.iv + T.pe) + of_p("wg", T.iv + T.pe):
+        d.kick(False)
