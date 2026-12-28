@@ -156,7 +156,10 @@ def tell():
 
 
 threading.stack_size(262144)
-resource.setrlimit(resource.RLIMIT_NOFILE, (200000, 200000))
+try:
+    resource.setrlimit(resource.RLIMIT_NOFILE, (200000, 200000))
+except ValueError:
+    resource.setrlimit(resource.RLIMIT_NOFILE, (resource.getrlimit(resource.RLIMIT_NOFILE)[1],) * 2)
 t = socket.create_server((IP, PORT), backlog=4096)
 threading.Thread(target=tell, daemon=True).start()
 while True:
