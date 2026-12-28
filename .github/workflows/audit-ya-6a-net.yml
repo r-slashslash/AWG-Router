@@ -1,0 +1,24 @@
+# ВРЕМЕННЫЙ стенд проверки Я, часть 6а: таблица значений маскировки на amneziawg-go и на модуле ядра («tab:yes»), поломки защит серверов («brk:yes»). Удалить с веткой audit-tmp-ya-6a.
+name: audit-ya-6a-net
+on:
+  push:
+    branches: [audit-tmp-ya-6a]
+permissions:
+  contents: read
+jobs:
+  tab:
+    if: contains(github.event.head_commit.message, 'tab:yes')
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [go, kernel]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    name: tab-${{ matrix.on }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools; do docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null; id=$(docker create "e2e-$stage" x); docker cp "$id:/out/." "$RUNNER_TEMP/bin/"; docker rm "$id" >/dev/null; done
+          if [ ${{ matrix.on }} = kernel ]; then sudo env AWGR_YES=y bash install.sh --install-kernel 2>&1 | tail -4; sudo modprobe amneziawg; modinfo amneziawg | grep -E '^(version|srcversion)'; fi
+          sudo python3 audit/ya6a/etab.py "$PWD" "$RUNNER_TEMP/bin" ${{ matrix.on }}
