@@ -807,3 +807,18 @@ def pkinds():
     p6.kill()
     note(f"proxy over IPv6 said: {open(f'{W}/px6.err').read()[-300:]}")
 
+
+def pkill1():
+    """Программа выходов проработала полминуты и убита — пять раз: через сколько снова интернет (DEVELOPMENT: 0,6–1,1 с)."""
+    pset()
+    rows, ds = [], T.iv + T.bo
+    for _ in range(5):
+        time.sleep(30)
+        t0 = time.time()
+        for z in soxpid():
+            os.kill(z, signal.SIGKILL)
+        time.sleep(15)
+        settle(ds, SX, 40)
+        rows.append((max(ehole(ds, t0).values()), len(bad(ds, SX, t0))))
+    res(max(r[0] for r in rows) < 4 and not any(r[1] for r in rows), "the program killed after half a minute of work: [the longest hole, s; past the exit]", rows)
+
