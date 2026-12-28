@@ -1,0 +1,61 @@
+# ВРЕМЕННЫЙ стенд проверки Я, часть 7: программа входа SOCKS5 без панели (audit/ya7/lab7.py) — задержка, потери, IPv6, настоящие приложения; поломки.
+# Слова в сообщении коммита: «apps:yes;», «lab:<сценарий>,…;» (каждый — своим заданием), «mut:yes;». Удалить с веткой audit-tmp-ya-7.
+name: audit-ya-7-net
+on:
+  push:
+    branches: [audit-tmp-ya-7]
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      labs: ${{ steps.p.outputs.labs }}
+      apps: ${{ steps.p.outputs.apps }}
+    steps:
+      - id: p
+        env:
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          python3 - >>"$GITHUB_OUTPUT" <<'PY'
+          import json, os, re
+          m = os.environ["MSG"]; w = re.search(r"\blab:([a-z0-9_,]+);", m)
+          print("labs=" + json.dumps(w.group(1).split(",") if w else []))
+          print("apps=" + ("yes" if "apps:yes;" in m else "no"))
+          PY
+  lab:
+    needs: plan
+    if: needs.plan.outputs.labs != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        s: ${{ fromJSON(needs.plan.outputs.labs) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    name: lab-${{ matrix.s }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Kernel modules and tools
+        run: |
+          sudo modprobe sch_netem; sudo modprobe tcp_bbr; sudo modprobe nft_masq || true; uname -r; nproc
+          gcc -O2 -o /tmp/s5 audit/ya7/s5.c; gcc -O2 -w -o /tmp/nt audit/ya7/nt.c
+          sudo sysctl -q fs.nr_open net.core.rmem_max net.ipv4.tcp_congestion_control
+          python3 audit/ya7/fix7.py . /tmp/fixed half,cport,bbr
+      - name: Lab
+        run: sudo sh -c 'ulimit -n 1000000; FIXED=/tmp/fixed SECS=10 unshare -n python3 audit/ya7/lab7.py . ${{ matrix.s }}'
+  apps:
+    needs: plan
+    if: needs.plan.outputs.apps == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Applications
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash audit/ya7/apps7.sh
+      - name: By the panel's line
+        run: sudo unshare -n python3 audit/ya7/apps7.py . url
+      - name: UDP
+        if: always()
+        run: sudo unshare -n python3 audit/ya7/apps7.py . udp
