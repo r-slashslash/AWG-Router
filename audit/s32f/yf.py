@@ -642,3 +642,70 @@ def pmtu2():
             sh("ip", "netns", "del", lan, check=False)
             nx(d.ns, "iptables", "-t", "nat", "-F", "POSTROUTING", check=False)
     api("PUT", f"clients/{q(T.ivan)}", {"outbound": T.up1, "rules_mode": "global", "rules": []})
+
+
+def snap4(where):
+    """Окна и скорости соединений данных в трёх сетях: маршрутизатор, прокси (de), сайт (ds). Считается, адресов не печатает."""
+    out = {}
+    rp = sh("docker", "inspect", "-f", "{{.State.Pid}}", "awg-router-net", check=False).stdout.strip() if MODE != "host" else "1"
+    for name, pre in (("router", ["nsenter", "-t", rp, "-n"]), ("proxy", ["ip", "netns", "exec", "de"]), ("client", ["ip", "netns", "exec", where])):
+        t = subprocess.run([*pre, "ss", "-tinmH", "state", "established"], capture_output=True, text=True).stdout.split("\n")
+        rows = []
+        for a, b in zip(t, t[1:]):
+            if not a or a[0] in " \t" or not b[:1] in (" ", "\t"):
+                continue
+            w = a.split()
+            f = dict(re.findall(r"(\w+):([\d.]+)", b))
+            m = re.search(r"skmem:\(r(\d+),rb(\d+),t(\d+),tb(\d+)", b)
+            rows.append({"to": w[3].rsplit(":", 1)[-1] if len(w) > 3 else "?", "from": w[2].rsplit(":", 1)[-1], "rq": int(w[0]), "sq": int(w[1]), "cwnd": f.get("cwnd"), "rtt": f.get("rtt"), "ato": f.get("ato"), "wnd": f.get("snd_wnd"), "rwnd": f.get("rcv_wnd"),
+                         "rss": f.get("rcv_ssthresh"), "rsp": f.get("rcv_space"), "un": f.get("unacked"), "minrtt": f.get("minrtt"), "sent": int(f.get("bytes_acked", 0)), "got": int(f.get("bytes_received", 0)), "m": m.groups() if m else None,
+                         "lim": re.findall(r"(\w+_limited:[\w.]+(?:\([\d.]+%\))?)", b), "bbr": (re.findall(r"bbr:\(([^)]*)\)", b) or [""])[0], "rate": (re.findall(r"delivery_rate (\S+)", b) or [""])[0]})
+        rows.sort(key=lambda r: -max(r["sent"], r["got"]))
+        out[name] = (len(rows), [r for r in rows if max(r["sent"], r["got"]) > 200000][:4])
+    return out
+
+
+def pcrowd2():
+    """Медленный круг: что в этот миг с окнами у маршрутизатора, прокси и клиента."""
+    import threading
+    d = T.iv[1] if len(T.iv) > 1 else T.iv[0]
+    ds = [y for y in T.iv + T.bo + T.ve + T.gl + T.pe if y is not d]
+    for y in ds:
+        y.halt()
+    sox()
+    note(f"sockets: tcp_mem {open('/proc/sys/net/ipv4/tcp_mem').read().split()} rmem {open('/proc/sys/net/ipv4/tcp_rmem').read().split()} wmem {open('/proc/sys/net/ipv4/tcp_wmem').read().split()} cc in the proxy {nx('de', 'sysctl', '-n', 'net.ipv4.tcp_congestion_control', check=False).stdout.strip()}, kernel {os.uname().release}")
+    eout(T.ivan, T.sx)
+    time.sleep(8)
+    rows, shown, good = [], 0, 0
+    for i in range(int(os.environ.get("ROUNDS", "60"))):
+        got = {}
+
+        def look():
+            for t in (3.5, 6.5):
+                time.sleep(3.3)
+                try:
+                    got[t] = (snap4(d.ns), open("/proc/net/sockstat").read().split("\n")[1])
+                except Exception as e:  # noqa: BLE001
+                    got[t] = repr(e)[:200]
+        th = threading.Thread(target=look)
+        th.start()
+        m = nt(d.ns, "down", SITE, "32", "8", "2", secs=60)
+        th.join()
+        rows.append(m.get("mbps", -1))
+        slow = len(rows) > 2 and rows[-1] < sorted(rows)[len(rows) // 2] / 3
+        if (slow and shown < 5) or (not slow and good < 1 and i > 2):
+            shown, good = shown + slow, good + (not slow)
+            for t, g in got.items():
+                if isinstance(g, str):
+                    note(f"{'SLOW' if slow else 'usual'} round {i + 1} {m}: {g}")
+                    continue
+                note(f"{'SLOW' if slow else 'usual'} round {i + 1} at {t}s {m}; {g[1]}")
+                for k, v in g[0].items():
+                    for r in v[1][:3]:
+                        note(f"   {k} ({v[0]}): {r}")
+    s = sorted(rows)
+    note(f"32 downloads at once, {len(rows)} rounds, SOCKS5: median {s[len(s) // 2]:.0f}, slower than a third {sum(x < s[len(s) // 2] / 3 for x in s)}, by order {[round(z) for z in rows]}")
+
+
+def pcrowd126():
+    pcrowd2()
