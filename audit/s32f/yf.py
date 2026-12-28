@@ -707,6 +707,13 @@ def pcrowd2():
     note(f"32 downloads at once, {len(rows)} rounds, SOCKS5: median {s[len(s) // 2]:.0f}, slower than a third {sum(x < s[len(s) // 2] / 3 for x in s)}, by order {[round(z) for z in rows]}")
 
 
+def pcrowd3():
+    """То же, но прокси стенда не копит гигабайт: его очередь приёма — до 2 МБ (в жизни он на другой машине)."""
+    sox()
+    note(nx("de", "sysctl", "-w", "net.ipv4.tcp_rmem=4096 131072 2097152", check=False).stdout.strip())
+    pcrowd2()
+
+
 def pcrowd126():
     pcrowd2()
 
