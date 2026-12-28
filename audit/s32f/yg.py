@@ -593,3 +593,40 @@ while True:
         for p in ps.values():
             p.close()
         gdel(*us)
+
+
+def ghang():
+    """Программа входа зависла совсем (SIGSTOP) на четыре минуты: что говорит панель, чинит ли сама; то же у программы выходов — для сравнения нет: проверена в части 4б."""
+    gsink()
+    u = guser("ghang", {"outbound": "direct"})
+    p = Probe(u)
+    time.sleep(3)
+    try:
+        pid = sh("docker", "inspect", "-f", "{{.State.Pid}}", "awg-router-socks").stdout.strip()
+        t0 = time.time()
+        sh("kill", "-STOP", pid)
+        said = None
+        while time.time() - t0 < 240:
+            time.sleep(5)
+            v = state()
+            if said is None and any(e["t"] > t0 and "socks_input_failed" in json.dumps(e) for e in v["events"][:12]):
+                said = round(time.time() - t0)
+            now = sh("docker", "inspect", "-f", "{{.State.Pid}}", "awg-router-socks", check=False).stdout.strip()
+            if now != pid:
+                note(f"the panel restarted the hung program after {time.time() - t0:.0f} s")
+                break
+        else:
+            note("240 s: the hung program is still the same, nobody restarted it")
+        v = api("GET", "server")["socks"]
+        note(f"said in Events after {said} s; the Server tab: running {v.get('running')}, listening {v.get('listening')}, failed {v.get('failed')}; servers {state()['servers']}; what clients saw: {p.gap(t0)}")
+        api("PUT", "server", {"socks": {"on": False}, "confirm": True}, quiet=True)
+        time.sleep(8)
+        api("PUT", "server", {"socks": {"on": True}, "confirm": True}, quiet=True)
+        t1 = time.time()
+        time.sleep(15)
+        ok = next((round(t - t1, 1) for t, r in p.rows if t > t1 and r.startswith("OPEN")), None)
+        note(f"«off» and «on» by hand: back in {ok} s")
+    finally:
+        sh("kill", "-CONT", pid, check=False)
+        p.close()
+        gdel(u)

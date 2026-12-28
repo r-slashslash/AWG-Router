@@ -24,7 +24,7 @@ M=[
  ('bnd-public',SI,'        if ipaddress.ip_address(p).version == v and not is_local(p):','        if not is_local(p):'),
  ('bnd-local-client',SI,'    if is_local(client, own) or not is_local(local):\n        return local','    if not is_local(local):\n        return local'),
  ('bnd-zero6',SI,'    return "::" if v == 6 else "0.0.0.0"','    return "0.0.0.0"'),
- ('lst-v6only',SI,'            s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)\n',''),
+ ('lst-v6only',SI,'            s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)\n','            pass\n'),
  ('lst-nov6',SI,'            if old:\n                return listen_sockets(port, "0.0.0.0", extra, have)\n',''),
  ('lst-spare-busy',SI,'            if p != port and not old:\n                continue\n',''),
  ('lst-reuse-udp',SI,'        if typ == socket.SOCK_STREAM:\n            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n','        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n'),

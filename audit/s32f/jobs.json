@@ -957,5 +957,17 @@
 "mode": "host",
 "inst": "new",
 "dv": "basic,grst,gup"
+},
+{
+"id": "c7h",
+"mode": "container",
+"inst": "new",
+"dv": "basic,ghang"
+},
+{
+"id": "h7h",
+"mode": "host",
+"inst": "new",
+"dv": "basic,ghang"
 }
 ]
