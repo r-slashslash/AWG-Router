@@ -721,5 +721,15 @@
 "where": "vm",
 "vm": "noble",
 "kind": "one"
+},
+{
+"id": "ora-c",
+"chain": "y8ora",
+"mode": "own"
+},
+{
+"id": "ora-h",
+"chain": "y8ora",
+"mode": "host"
 }
 ]

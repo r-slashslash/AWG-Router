@@ -356,6 +356,30 @@ PY
       upd bpx 1.27.0; k=container; [ "$MODE" = own ] && k=host
       c5_run "$LOGS/arm.log" env AWGR_MODE=$k AWGR_MOVE=yes AWGR_ACCESS=ssh bash "$DIR/install.sh" --reconfigure; res "y8arm: the switch to $k rc=$?"; c5_after "y8arm: switched"; reboot_emu
       y8_un; res "y8arm: remove everything rc=$?"; y8_nc "$LOGS/un.log" | tail -n 16 | sed 's/^/uninstall says: /' ;;
+    y8ora)     # совет README для Oracle, выполненный буквально: правила образа, установка, строки в rules.v4, iptables-restore; потом — работает ли VPN
+      mkdir -p /etc/iptables; cat >/etc/iptables/rules.v4 <<'R'
+*filter
+:INPUT ACCEPT [0:0]
+:FORWARD ACCEPT [0:0]
+:OUTPUT ACCEPT [463:49013]
+-A INPUT -m state --state RELATED,ESTABLISHED -j ACCEPT
+-A INPUT -p icmp -j ACCEPT
+-A INPUT -i lo -j ACCEPT
+-A INPUT -p udp -m udp --sport 123 -j ACCEPT
+-A INPUT -p tcp -m state --state NEW -m tcp --dport 22 -j ACCEPT
+-A INPUT -j REJECT --reject-with icmp-host-prohibited
+-A FORWARD -j REJECT --reject-with icmp-host-prohibited
+COMMIT
+R
+      y8_outnet; k=$(hostip); systemctl stop docker docker.socket; iptables-restore </etc/iptables/rules.v4; systemctl start docker.socket docker; sleep 5      # как после загрузки: правила образа, потом Docker
+      c5_unpack; log="$LOGS/y8ora.log"; c5_run "$log" env AWGR_INSTALL="$([ "$MODE" = host ] && echo host || echo container)" AWGR_ACCESS=public AWGR_ENGINE=go bash "$DIR/install.sh"; rc=$?; pp=$(envget PANEL_PORT)
+      res "y8ora: installed rc=$rc; from outside: the panel $(y8_out "$k" "$pp"), port 80 $(y8_out "$k" 80)"; prep 1.27.0; t=$(wait_s2 40) && res "y8ora: before the advice: the client reaches S2 (${t}s)" || res "y8ora: before the advice: the client does NOT get in"
+      ap=$(api GET server | jqp 'd.get("port")'); w=$(iptables -S FORWARD | wc -l)
+      sed -i "/^-A INPUT -j REJECT/i -A INPUT -p tcp -m state --state NEW -m tcp --dport 80 -j ACCEPT\n-A INPUT -p tcp -m state --state NEW -m tcp --dport $pp -j ACCEPT\n-A INPUT -p udp -m state --state NEW -m udp --dport $ap -j ACCEPT" /etc/iptables/rules.v4
+      base; iptables-restore < /etc/iptables/rules.v4; res "y8ora: the README's advice done: FORWARD rules $w → $(iptables -S FORWARD | wc -l), from outside: the panel $(y8_out "$k" "$pp")"
+      sleep 90; t=$(wait_s2 30) && res "y8ora: 90 s after the advice: the client reaches S2 (${t}s)" || res "y8ora: 90 s after the advice: the client does NOT reach S2"; win "y8ora: after the advice"; iptables -S FORWARD | head -12 | sed 's/^/FORWARD: /'
+      api GET state | python3 -c 'import json,sys; d=json.load(sys.stdin); print("RESULT y8ora: the panel says: ", json.dumps([d.get("target_error"), d.get("last_error"), d.get("warnings")], ensure_ascii=False)[:300])'
+      systemctl restart docker; sleep 20; t=$(wait_s2 100) && res "y8ora: Docker restarted: S2 (${t}s)" || res "y8ora: Docker restarted: S2 NOT reached" ;;
     y8aa)      # AppArmor новых систем (Ubuntu 26.04): выходы WireGuard и AmneziaWG, клиент WireGuard; FROMV=26 — то же на 1.26.0
       if [ "${FROMV:-27}" = 26 ]; then install_from_rel; k=1.26.0; else install_from "$LOGS/br.tgz"; k=1.27.0; on_new; fi; wait_panel "$k" 120 >/dev/null
       . /etc/os-release; res "y8aa: $PRETTY_NAME $(uname -r), apparmor $(dpkg-query -W -f='${Version}' apparmor 2>/dev/null), profiles for wg: $(ls /etc/apparmor.d 2>/dev/null | grep -E 'wg|awg' | tr '\n' ' '), the panel's profile: $(docker exec awg-router cat /proc/self/attr/current 2>/dev/null), the panel $(ver)"
