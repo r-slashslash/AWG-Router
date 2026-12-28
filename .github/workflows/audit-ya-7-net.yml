@@ -52,7 +52,7 @@ jobs:
           sysctl net.ipv4.tcp_mem net.ipv4.tcp_rmem net.ipv4.tcp_wmem
           sudo sysctl -w net.ipv4.tcp_mem="11000 14700 22000"
       - name: Lab
-        run: sudo sh -c 'ulimit -n 1000000; case ${{ matrix.s }} in crowd|paused) python3 audit/ya7/fix7.py . /tmp/fixw window; export LOWB=45056000 APPS=/tmp/apps FIXED2=/tmp/fixw;; esac; FIXED=/tmp/fixed SECS=10 unshare -n python3 audit/ya7/lab7.py . ${{ matrix.s }}'
+        run: sudo sh -c 'ulimit -n 1000000; case ${{ matrix.s }} in far) python3 audit/ya7/fix7.py . /tmp/fixw window; export FIXED2=/tmp/fixw;; crowd|paused) python3 audit/ya7/fix7.py . /tmp/fixw window; export LOWB=45056000 APPS=/tmp/apps FIXED2=/tmp/fixw;; esac; FIXED=/tmp/fixed SECS=10 unshare -n python3 audit/ya7/lab7.py . ${{ matrix.s }}'
   apps:
     needs: plan
     if: needs.plan.outputs.apps == 'yes'

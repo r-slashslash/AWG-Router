@@ -205,6 +205,18 @@ def paused():
             c = crowd.communicate()[0].split(",") if crowd else ["—", ""]
             say(f"{title}, {n} загрузок по {rate} Мбит/с: память TCP {m0:.0f} → {m1:.0f} МБ (на сервере принято и не отдано {r:.0f}, послано {t:.0f}), потом {m2:.0f}; сосед по прокси {a} Мбит/с, сам сервер {b} Мбит/с; сама толпа {c[0].strip()}, {c[1].strip()}")
     [p.kill() for p in procs]; own.kill(); L.sink.kill(); L.close()
+def far():
+    """Не дорого ли обходится проба window: сайт далеко (дорога до него SMS×2), клиент — MS×2; сейчас и с пробой, одна загрузка и восемь; клиент быстрый и на 20 Мбит/с"""
+    B = os.environ.get("BIN", "/tmp"); code = os.environ["FIXED2"]; L = Lab(); L.start()
+    L.site.run(lambda: setattr(L, "sink", subprocess.Popen(["unshare", "-m", B + "/nt", "sink"], stdout=subprocess.DEVNULL))); time.sleep(0.5)
+    env = {**os.environ, "LOGIN": "anna", "PW": PW, "SITE": SITE, "PROXY": f"{SRV}:{PORT}"}
+    def go(n, rate=""): return L.cli.run(lambda: subprocess.run([B + "/s5", "down", str(n), "14", "4", *([rate] if rate else [])], env=env, capture_output=True, text=True)).stdout.split(",")[0].replace(" Мбит/с", "")
+    for sms, ms in ((2, 20), (20, 5), (20, 40), (75, 20)):
+        netem("c0", ms, 0); L.cli.run(netem, "c1", ms, 0); netem("s0", sms, 0); L.site.run(netem, "s1", sms, 0); out = []
+        for title, c in (("сейчас", CODE), ("с пробой", code)):
+            L.p.terminate(); L.p.wait(); L.start(c); out.append(f"{title}: одна {go(1)}, восемь {go(8)}, десять по 20 Мбит/с {go(10, '20')}")
+        say(f"до сайта {2 * sms} мс, до клиента {2 * ms} мс, Мбит/с —", " | ".join(out))
+    L.sink.kill(); L.close()
 def cport():
     "Г3: программа называет в запросе UDP свой порт, а роутер дома его меняет"
     L = Lab().start()
