@@ -187,10 +187,8 @@ print(n, round(time.time() - t, 2), s.getsockopt(6, 2))
 """
 
 
-def pmtu():
-    pset()
-    d = T.iv[1]                 # роутер: WireGuard
-    f = T.iv[0]
+def lanfor(d):
+    """Компьютер за роутером d (сегменты 1460, как у обычной сети), роутер их не уменьшает."""
     lan = f"lan{d.n}"
     sh("ip", "netns", "add", lan)
     sh("ip", "link", "add", "lanr", "netns", d.ns, "type", "veth", "peer", "name", "eth0", "netns", lan)
@@ -199,31 +197,63 @@ def pmtu():
         nx(d.ns, *c)
     for c in (["ip", "addr", "add", "192.168.77.2/24", "dev", "eth0"], ["ip", "link", "set", "eth0", "up"], ["ip", "route", "add", "default", "via", "192.168.77.1"]):
         nx(lan, *c)
-    get = lambda name="x.test": nx(lan, sys.executable, "-I", "-c", LANGET, SITE if name == "x.test" else RNAME, name, check=False).stdout.split()  # noqa: E731
-    try:
-        for title, out in (("SOCKS5", f"up:{P.a}"), ("WireGuard", f"up:{T.e1.uid}"), ("direct", "direct"), ("SOCKS5", f"up:{P.a}")):
-            api("PUT", f"clients/{q(T.ivan)}", {"outbound": out})
-            time.sleep(8)
-            cap = subprocess.Popen(["timeout", "20", "tcpdump", "-lnni", "any", "icmp and icmp[0]=3 and icmp[1]=4"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-            time.sleep(1)
-            a = get()
-            nx(d.ns, "iptables", "-t", "mangle", "-A", "FORWARD", "-p", "tcp", "--tcp-flags", "SYN,RST", "SYN", "-j", "TCPMSS", "--set-mss", "1200")
-            b = get()
-            nx(d.ns, "iptables", "-t", "mangle", "-F", "FORWARD")
-            cap.terminate()
-            ic = [mask(x)[:170] for x in cap.communicate()[0].split("\n") if x]
-            res(a and int(a[0]) > 3000000, f"a computer behind a router (segments of 1460): a download through {title}", f"bytes, s, mss: {a}; with segments of 1200: {b}; «too big» seen on the host {len(ic)}: {ic[:2]}")
-        # MTU у входа и у устройства
-        for c in ("awg-router-wg", "awg-router-socks", "amnezia-awg2", "awg-router-net"):
-            pid = sh("docker", "inspect", "-f", "{{.State.Pid}}", c, check=False).stdout.strip()
-            if pid and pid != "0":
-                note(f"{c}: " + mask(" ".join(re.findall(r"\d+: (\S+): .*? mtu (\d+)", sh("nsenter", "-t", pid, "-n", "ip", "link", check=False).stdout) and
-                                         [f"{a}={b}" for a, b in re.findall(r"\d+: (\S+): .*? mtu (\d+)", sh("nsenter", "-t", pid, "-n", "ip", "link", check=False).stdout)])))
-    finally:
-        sh("ip", "netns", "del", lan, check=False)
-        nx(d.ns, "iptables", "-t", "nat", "-F", "POSTROUTING", check=False)
-        eout(T.ivan, P.a)
-        settle([f], SX, 40)
+    return lan
+
+
+def mtus():
+    for c in ("awg-router-wg", "awg-router-socks", "amnezia-awg2", "awg-router-net"):
+        pid = sh("docker", "inspect", "-f", "{{.State.Pid}}", c, check=False).stdout.strip()
+        if pid.isdigit() and pid != "0":
+            out = sh("nsenter", "-t", pid, "-n", "ip", "link", check=False).stdout
+            note(f"{c}: " + " ".join(f"{x}={y}" for x, y in re.findall(r"\d+: (\S+): .*? mtu (\d+)", out)))
+    note("host: " + " ".join(f"{x}={y}" for x, y in re.findall(r"\d+: (\S+): .*? mtu (\d+)", sh("ip", "link").stdout) if x.startswith(("aw", "eth", "docker"))))
+
+
+def pmtu():
+    if not getattr(T, "old", False):
+        pset()
+    for d in T.iv[:2]:
+        lan = lanfor(d)
+        get = lambda lan=lan: nx(lan, sys.executable, "-I", "-c", LANGET, SITE, "x.test", check=False).stdout.split()  # noqa: E731
+        try:
+            for title, out in (("SOCKS5", f"up:{P.a}"), ("WireGuard", f"up:{T.e1.uid}"), ("direct", "direct"), ("SOCKS5 again", f"up:{P.a}")):
+                api("PUT", f"clients/{q(T.ivan)}", {"outbound": out})
+                time.sleep(8)
+                cap = subprocess.Popen(["timeout", "40", "tcpdump", "-lnni", "any", "icmp and icmp[0]=3 and icmp[1]=4"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                time.sleep(1)
+                a = get()
+                nx(d.ns, "iptables", "-t", "mangle", "-A", "FORWARD", "-p", "tcp", "--tcp-flags", "SYN,RST", "SYN", "-j", "TCPMSS", "--clamp-mss-to-pmtu")
+                b = get()
+                nx(d.ns, "iptables", "-t", "mangle", "-F", "FORWARD")
+                cap.terminate()
+                ic = collections.Counter(" ".join(x.split()[1:3]) for x in cap.communicate()[0].split("\n") if len(x.split()) > 3)
+                c = nx(d.ns, sys.executable, "-I", "-c", LANGET, SITE, "x.test", check=False).stdout.split()
+                res(bool(a) and int(a[0]) > 3000000, f"{d.proto}: a computer behind a router (segments of 1460): a download through {title}",
+                    f"[bytes, s, segment] {a}; the router lowers the segments {b}; the router itself {c}; «too big» on the host {dict(ic)}")
+        finally:
+            sh("ip", "netns", "del", lan, check=False)
+            nx(d.ns, "iptables", "-t", "nat", "-F", "POSTROUTING", check=False)
+    mtus()
+    api("PUT", f"clients/{q(T.ivan)}", {"outbound": f"up:{P.a}"})
+    if not getattr(T, "old", False):
+        settle(T.iv, SX, 40)
+
+
+def setup126():
+    """1.26.0: один клиент AmneziaWG, выход WireGuard-подобный (AmneziaWG без маскировки) и прокси."""
+    T.old, T.devs, T.bo, T.ve, T.gl, T.pe = True, {}, [], [], [], []
+    lay_net()
+    T.e1 = Exit(1, False).add("direct")
+    pctl()
+    pstart()
+    P.a = api("POST", "upstreams", {"name": "px-a", "config": PX, "fallback": "block"})["id"]
+    T.ivan = api("POST", "users", {"name": "Ivan"})["public_key"]
+    time.sleep(3)
+    T.devs["ivphone"] = d = Dev("ivphone", "awg")
+    d.key = T.ivan
+    d.configure(api("GET", f"users/{q(T.ivan)}/config")["conf"])
+    T.iv = [d]
+    note(f"1.26.0: the exits work in {ewait(T.e1.uid)}s and {ewait(P.a)}s")
 
 
 # ---------------------------------------------------------------- круг: прокси выхода — свой же вход SOCKS5 (Г8)
@@ -519,6 +549,42 @@ print(round(time.time() - t, 3))
         a = [nt(d.ns, "down", SITE, "1", "6", "2", secs=60).get("mbps", -1) for _ in range(2)]
         rows.append((round(m), round(a[0]), round(a[1])))
     note(f"32 downloads, then one, then one more (Mbit/s), ten times: {rows}")
+    eout(T.ivan, T.e1.uid)
+    for z in ds:
+        z.start()
+    settle(evpn(T.iv), E1, 60)
+
+
+def pcrowd():
+    """32 загрузки разом, много кругов: бывает ли круг в разы медленнее (c5a7: один из десяти — 37 Мбит/с вместо 1770)."""
+    d = T.iv[1]
+    ds = T.iv + T.bo + T.ve + T.gl + T.pe
+    for y in ds:
+        y.halt()
+    sox()
+    pid = lambda: sh("docker", "inspect", "-f", "{{.State.Pid}}", "awg-router-net", check=False).stdout.strip() if MODE != "host" else "1"  # noqa: E731
+
+    def cnt():
+        out = {}
+        for f in ("snmp", "netstat"):
+            ls = open(f"/proc/{pid()}/net/{f}").read().split("\n")
+            for a, b in zip(ls[::2], ls[1::2]):
+                out.update({k: int(v) for k, v in zip(a.split()[1:], b.split()[1:])})
+        return out
+    for name, uid in (("SOCKS5", T.sx), ("WireGuard", T.e1.uid)):
+        eout(T.ivan, uid)
+        time.sleep(8)
+        rows = []
+        for i in range(int(os.environ.get("ROUNDS", "40"))):
+            c0 = cnt()
+            m = nt(d.ns, "down", SITE, "32", "8", "2", secs=60)
+            c1 = cnt()
+            rows.append(m.get("mbps", -1))
+            if rows[-1] < sorted(rows)[len(rows) // 2] / 3:
+                x = soxstat() if name == "SOCKS5" else {}
+                note(f"{name}, round {i + 1}: {m}; what grew: { {k: c1[k] - c0.get(k, 0) for k in c1 if c1[k] - c0.get(k, 0) > 0 and any(z in k for z in ('Prune', 'Drop', 'Pressure', 'Abort', 'Timeout', 'Collapse', 'Retrans', 'Reset', 'Fail', 'Overflow'))} }; program { {k: x.get(k) for k in ('mem', 'mem_peak', 'mem_low', 'tight', 'held', 'pipes', 'accepted', 'refused')} } {((x.get('exits') or {}).get(uid) or {})}")
+        s = sorted(rows)
+        note(f"32 downloads at once, {len(rows)} rounds, {name}: median {s[len(s) // 2]:.0f}, worst {[round(z) for z in s[:4]]}, by order {[round(z) for z in rows]}")
     eout(T.ivan, T.e1.uid)
     for z in ds:
         z.start()

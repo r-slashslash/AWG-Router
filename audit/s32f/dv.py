@@ -1538,7 +1538,7 @@ def main():
         shutil.rmtree(W, ignore_errors=True)
         return 0
     try:
-        setup()
+        setup126() if os.environ.get("OLD") == "1" else setup()
         for x in todo:
             say("=====", x)
             t = time.time()

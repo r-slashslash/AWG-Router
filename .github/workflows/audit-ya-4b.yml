@@ -64,7 +64,7 @@ jobs:
     timeout-minutes: 170
     name: ${{ matrix.j.id }}
     env:
-      ST: sudo env MODE=${{ matrix.j.mode }} LABEL=${{ matrix.j.id }} N=${{ matrix.j.n }} SMALL=${{ matrix.j.one || 0 }} PANEL_REF=${{ needs.images.outputs.panel }} bash audit/s32f/st.sh
+      ST: sudo env MODE=${{ matrix.j.mode }} LABEL=${{ matrix.j.id }} N=${{ matrix.j.n }} SMALL=${{ matrix.j.one || 0 }} OLD=${{ matrix.j.old || 0 }} PANEL_REF=${{ needs.images.outputs.panel }} bash audit/s32f/st.sh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: Docker version

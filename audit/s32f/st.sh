@@ -30,6 +30,7 @@ case "$1" in
       inst "$A/from.tgz" from
       AWGR_SRC_URL="file://$A/branch.tgz" awg-router update </dev/null >"$A/logs/update.log" 2>&1; rc=$?
       echo "update: rc=$rc"; [ "$rc" = 0 ] || exit 1
+    elif [ "$2" = old ]; then curl -fsSL --retry 5 -o "$A/from.tgz" "$REL_URL" || exit 1; inst "$A/from.tgz" from
     else inst "$A/branch.tgz" new; fi
     docker ps --format '{{.Names}} {{.Status}}' ;;
   logson)       # журнал панели (по умолчанию его нет): только для стенда
