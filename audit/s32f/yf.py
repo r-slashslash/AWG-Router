@@ -765,7 +765,7 @@ def pkinds():
             api("DELETE", f"upstreams/{x}", {"replace": f"up:{P.a}"})
     # на этом же сервере
     for title, ip, need in (("a proxy on this server, 127.0.0.1", "127.0.0.1", MODE == "host"), ("a proxy on this server, its own address", "198.51.101.1", True), ("a proxy on this server, the Docker bridge", "172.17.0.1", True)):
-        p = subprocess.Popen([sys.executable, "-I", f"{HERE}/px.py", ip, "1083", "dvu", "dvp", f, "198.51.101.1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        p = subprocess.Popen([sys.executable, "-I", f"{HERE}/px.py", ip, "1083", "dvu", "dvp", f, "0.0.0.0"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         ps.append(p)
         time.sleep(1)
         sh("iptables", "-w", "-I", "INPUT", "-p", "tcp", "--dport", "1083", "-j", "ACCEPT")
