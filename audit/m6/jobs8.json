@@ -835,5 +835,32 @@
 "kind": "cuts",
 "cuts": "base upd:l:Docker upd:l:Docker upd:l:Docker upd:l:Docker upd:l:Downloading+the+panel upd:l:Downloading+the+panel upd:l:Downloading+the+panel upd:l:Starting upd:l:Starting",
 "xfs": "1"
+},
+{
+"id": "dead-c24",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "cuts",
+"cuts": "base un:n1 run:y8dead"
+},
+{
+"id": "dead-h13",
+"chain": "",
+"mode": "host",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "base un:hn1 run:y8dead"
+},
+{
+"id": "dead-c22",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "jammy",
+"kind": "cuts",
+"cuts": "base un:n1 run:y8dead"
 }
 ]

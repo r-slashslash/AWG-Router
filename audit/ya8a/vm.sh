@@ -43,6 +43,7 @@ V
     for x in $3; do
       one=0; [ "${x:0:1}" = + ] && { one=1; x=${x:1}; }      # «+» — после обрыва не повторять: следующий обрыв в списке — уже повтор
       [ "$x" = base ] && { step "$2" y8base; continue; }
+      case "$x" in run:*) step "$2" "${x#run:}"; continue ;; boot) b=$(bid); $S 'sync; systemctl reboot' || true; up "$b"; continue ;; esac
       cmd=${x%%:*}; cut=${x#*:}; echo "RESULT ==== $cmd, power lost at $cut"
       b=$(bid); step "$2 VAR=$cmd CUT=$cut" y8cutvm; grep -a '^CUT ' serial.log | tail -1 | sed 's/^/RESULT /'
       nb=$(bid 2>/dev/null); if [ "$nb" = "$b" ]; then echo "RESULT $cmd $cut: the power was not cut (the step was not seen)"; else up "$b" || exit 1; fi
