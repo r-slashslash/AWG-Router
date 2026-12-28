@@ -467,6 +467,7 @@ PY
       if [ -f /etc/apparmor.d/wg ]; then mkdir -p /etc/apparmor.d/disable; ln -sf /etc/apparmor.d/wg /etc/apparmor.d/disable/wg; apparmor_parser -R /etc/apparmor.d/wg; sleep 70; res "y8aa: the system's profile of wg taken off by hand: exits: $(y8_ex)"; res "y8aa: then a WireGuard client: $(api POST users '{"name": "aa-wg2", "proto": "wg"}' | sed -E 's/"(public_key|conf)": "[^"]*"/"\1": …/g' | cut -c1-200)"; fi ;;
     y8base)    # установка со всеми входами и клиентами, без вопросов (до обрывов)
       rm -f "$LOGS/prep-done" "$LOGS/wgpk" "$LOGS/next"; y8_up || return 1; ss_on; sleep 5; hm_view "y8base" ;;
+    y8dpkg) dpkg --configure -a 2>&1 | tail -5; res "y8dpkg: dpkg --configure -a done, dpkg --audit: $(dpkg --audit | wc -l) lines" ;;
     y8dl) docker ps -a --format '{{.ID}} names=[{{.Names}}] {{.State}} project={{.Label "com.docker.compose.project"}} oneoff={{.Label "com.docker.compose.oneoff"}}' | sed 's/^/RESULT y8dl: /' ;;
     y8dead)    # после обрыва удаления и самого удаления: что за контейнер без имени мешает новой установке и как его убрать
       y8_dl() { docker ps -a --no-trunc --format '{{.ID}} names=[{{.Names}}] {{.State}} / {{.Status}} project={{.Label "com.docker.compose.project"}} oneoff={{.Label "com.docker.compose.oneoff"}}' | cut -c1-12,65-260 | sed "s/^/RESULT y8dead $1: /"; [ -n "$(docker ps -aq)" ] || echo "RESULT y8dead $1: docker ps -a is empty"; }

@@ -889,5 +889,8 @@
 "vm": "u2604",
 "kind": "cuts",
 "cuts": "base upd:l:AWG+Router+is+ready run:y8dl"
-}
+},
+{"id": "pw-new-c24b", "chain": "", "mode": "own", "where": "vm", "vm": "noble", "kind": "cuts", "cuts": "+new:l:Starting new:ni3", "engine": "go"},
+{"id": "pw-new-h13b", "chain": "", "mode": "host", "where": "vm", "vm": "trixie", "kind": "cuts", "cuts": "+new:nih1 new:ni4", "engine": "go"},
+{"id": "pw-new-fix", "chain": "", "mode": "own", "where": "vm", "vm": "noble", "kind": "cuts", "cuts": "+new:p:dpkg+--status-fd run:y8dpkg new:l:Waiting+for+start-up", "engine": "go"}
 ]
