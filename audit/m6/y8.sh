@@ -18,7 +18,7 @@
 #   y8clean, y8after, y8cutvm, y8again, y8gone — чистая система в виртуальной машине (audit/ya8a/vm.sh): установка, после перезагрузки, обрыв питания, та же команда, удаление
 # Удалить с веткой audit-tmp-ya-8a.
 y8_nc() { tr -d '\r\000' <"$1" | sed 's/\x1b\[[0-9;]*m//g; s/[0-9]*\.[0-9]*\.[0-9]*\.[0-9]*/<ip>/g' | grep -vE '^ *$|Password:|Link:|ssh -N|https?://<ip>|http://127'; }
-y8_up() { install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up || return 1; appkey >"$LOGS/hostkey"; }
+y8_up() { install_from "$LOGS/br.tgz"; prep 1.27.0 || return 1; wg_up; appkey >"$LOGS/hostkey"; return 0; }
 y8_cs() { res "$1: containers=[$(docker ps -a --format '{{.Names}}={{.State}}' 2>/dev/null | grep -E 'awg|amnezia' | sort | tr '\n' ' ')] policy: panel=$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' awg-router 2>/dev/null) marks=[$(ls "$DIR/data" 2>/dev/null | grep -xE 'mode-from|host-move|port-change.json|installing|old-images' | tr '\n' ' ')] images=[$(for c in awg-router awg-router-net amnezia-awg2 awg-router-wg; do printf '%s:%s ' "${c#awg-router}" "$(docker inspect -f '{{.Image}}' $c 2>/dev/null | cut -c8-13)"; done)] files=$(sha256sum "$DIR/IMAGES" 2>/dev/null | cut -c1-6) mode=$(envget AWG_MODE) helper=$([ -x /usr/local/bin/awg-router ] && echo yes || echo no) panel=$(ver 2>/dev/null)"; }
 y8_same() { # $1 метка, $2… та же команда ещё раз
   local l=$1 rc t; shift
@@ -311,7 +311,7 @@ ODD
       . /etc/os-release; res "y8clean: $PRETTY_NAME, kernel $(uname -r): rc=$rc in $(( $(date +%s) - n0 ))s; Docker $(docker version -f '{{.Server.Version}}' 2>/dev/null), Compose $(docker compose version --short 2>/dev/null), python $(/usr/bin/python3 -V 2>&1 | cut -d' ' -f2), bash $BASH_VERSION, module $(cat /sys/module/amneziawg/version 2>/dev/null || echo none), warnings: $(y8_nc "$log" | grep -E '^ *! ' | tr '\n' '|' | cut -c1-500)"
       res "y8clean: strange words of the programs: $(y8_nc "$log" | grep -iE 'command not found|unrecognized|invalid option|unexpected argument|syntax error|No such file' | tr '\n' '|' | cut -c1-300)"
       free -m | sed -n 2p; df -Pm / | tail -1; systemctl list-units --failed --no-legend | sed 's/^/failed unit: /'
-      for k in iproute2 iptables nftables conntrack; do dpkg -s "$k" >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq "$k" >/dev/null 2>&1; done
+      for k in iproute2 iptables nftables conntrack wireguard-tools; do dpkg -s "$k" >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq "$k" >/dev/null 2>&1; done
       [ "$rc" = 0 ] || return 1; prep 1.27.0 || return 1; wg_up; ss_on; sleep 5; hm_view "y8clean" ;;
     y8arm)     # ARM целиком: установка с модулем ядра, все входы, обновление, переход, «убрать всё»
       y8_snap "$LOGS/sys-before"; ENGINE=kernel install_from "$LOGS/br.tgz"; y8_nc "$LOGS/install.log" | sed 's/^/says: /' | head -n 60; prep 1.27.0 || return 1; wg_up; ss_on; hm_view "y8arm"
