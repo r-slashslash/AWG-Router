@@ -630,3 +630,32 @@ def ghang():
         sh("kill", "-CONT", pid, check=False)
         p.close()
         gdel(u)
+
+
+def gdie():
+    """Сколько прокси лежит после одного падения (между падениями — минута покоя): kill -9 самой программы, docker kill, docker stop, панель стоит."""
+    gsink()
+    u = guser("gdie", {"outbound": "direct"})
+    p = Probe(u)
+    time.sleep(3)
+    pid = lambda: sh("docker", "inspect", "-f", "{{.State.Pid}}", "awg-router-socks", check=False).stdout.strip()  # noqa: E731
+    acts = (("kill -9 of the program", lambda: sh("kill", "-9", pid(), check=False)), ("docker kill", lambda: sh("docker", "kill", "awg-router-socks", check=False)), ("docker stop", lambda: sh("docker", "stop", "awg-router-socks", check=False)))
+    try:
+        for i in range(3):
+            for what, act in acts:
+                time.sleep(45 if not SMALL else 30)
+                t0 = time.time()
+                act()
+                time.sleep(20)
+                note(f"round {i}, {what} after a minute of calm: {p.gap(t0)[0]} s without new connections {p.gap(t0)[1]}")
+        sh("docker", "stop", "-t", "10", "awg-router", timeout=60)
+        time.sleep(5)
+        t0 = time.time()
+        sh("kill", "-9", pid(), check=False)
+        time.sleep(15)
+        note(f"the panel is stopped, kill -9 of the program: {p.gap(t0)[0]} s without the proxy {p.gap(t0)[1]}")
+        sh("docker", "start", "awg-router")
+        time.sleep(15)
+    finally:
+        p.close()
+        gdel(u)

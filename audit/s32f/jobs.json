@@ -969,5 +969,17 @@
 "mode": "host",
 "inst": "new",
 "dv": "basic,ghang"
+},
+{
+"id": "c7d2",
+"mode": "container",
+"inst": "new",
+"dv": "basic,gdie"
+},
+{
+"id": "h7d2",
+"mode": "host",
+"inst": "new",
+"dv": "basic,gdie"
 }
 ]
