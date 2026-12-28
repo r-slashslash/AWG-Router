@@ -174,5 +174,29 @@
 "mode": "host",
 "inst": "new",
 "dv": "basic,hnow"
+},
+{
+"id": "c6bp",
+"mode": "container",
+"inst": "new",
+"dv": "basic,newdev,turnon,early,killon"
+},
+{
+"id": "h6bp",
+"mode": "host",
+"inst": "new",
+"dv": "basic,newdev,turnon,early,killon"
+},
+{
+"id": "c6bq",
+"mode": "container",
+"inst": "new",
+"dv": "basic,spd,falls,killj"
+},
+{
+"id": "h6bq",
+"mode": "host",
+"inst": "new",
+"dv": "basic,spd,falls,killj"
 }
 ]
