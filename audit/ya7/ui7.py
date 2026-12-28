@@ -9,7 +9,7 @@ def login(port, l, p):
 for c in api("GET", "state")["clients"]:
     if c["proto"] == "socks": api("DELETE", "users/" + q(c["public_key"]))
 r = api("POST", "users", {"name": "Анна", "proto": "socks"}); pk = r["public_key"]; port = r["port"]
-share = api("POST", "users/" + q(pk) + "/share", {}); 
+share = api("POST", "shares/" + q(pk), {})
 with sync_playwright() as pw:
     br = pw.chromium.launch(executable_path=EXE, args=["--no-sandbox"])
     def page(lang="ru", w=1280):

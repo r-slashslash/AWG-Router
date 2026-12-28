@@ -191,7 +191,7 @@ def paused():
             if w[3] == "01": x, y = w[4].split(":"); t += int(x, 16); r += int(y, 16)
         return r / 1048576, t / 1048576
     base = {**os.environ, "PW": PW, "SITE": SITE}
-    def one(env): return L.cli.run(lambda: subprocess.run([B + "/s5", "down", "1", "8", "2"], env=env, capture_output=True, text=True)).stdout.split(",")[0].replace(" Мбит/с", "")
+    def one(env): return L.cli.run(lambda: subprocess.run([B + "/s5", "down", "1", "6", "2"], env=env, capture_output=True, text=True)).stdout.split(",")[0].replace(" Мбит/с", "")
     for title, port in (("наш прокси", PORT), ("наш прокси с пробой", PORT), ("sing-box", 1081)):
         if port == 1081 and not procs or "проб" in title and not code: continue
         if "проб" in title: L.p.terminate(); L.p.wait(); L.start(code)
@@ -201,7 +201,7 @@ def paused():
             m0 = mem(); crowd = None
             if n != "0":
                 crowd = L.cli.run(lambda: subprocess.Popen([B + "/s5", "down", n, "40", "20", rate], env={**base, "LOGIN": "anna", "PROXY": f"{SRV}:{port}", "RBUF": os.environ.get("RBUF", "8192")}, stdout=subprocess.PIPE, text=True)); time.sleep(12)
-            m1, (r, t) = mem(), q(); a = one({**base, "LOGIN": "bot", "PROXY": f"{SRV}:{port}"}); b = one({**base, "SITE": SRV}); m2 = mem()
+            m1, (r, t) = mem(), q(); a = "/".join(one({**base, "LOGIN": "bot", "PROXY": f"{SRV}:{port}"}) for _ in range(3)); b = one({**base, "SITE": SRV}); m2 = mem()
             c = crowd.communicate()[0].split(",") if crowd else ["—", ""]
             say(f"{title}, {n} загрузок по {rate} Мбит/с: память TCP {m0:.0f} → {m1:.0f} МБ (на сервере принято и не отдано {r:.0f}, послано {t:.0f}), потом {m2:.0f}; сосед по прокси {a} Мбит/с, сам сервер {b} Мбит/с; сама толпа {c[0].strip()}, {c[1].strip()}")
     [p.kill() for p in procs]; own.kill(); L.sink.kill(); L.close()

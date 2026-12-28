@@ -119,7 +119,7 @@ def stun(c, secs=20, pps=10):
     s.close()
 def paused(c):
     "загрузки, которые человек не дочитывает (видео на паузе): соседу по прокси и самой загрузке — что остаётся"
-    for n in (0, 30, 60, 90):
+    for n in map(int, E.get("PAUSED", "0,30,60,90").split(",")):
         ss = []
         for _ in range(n):
             try: s = con(c, "speedtest.selectel.ru", 80, 15); s.setsockopt(1, 8, 32768); s.sendall(b"GET /1GB HTTP/1.1\r\nHost: speedtest.selectel.ru\r\n\r\n"); ss.append(s)
@@ -128,7 +128,7 @@ def paused(c):
             try: s.recv(20000)
             except OSError: pass
         time.sleep(10); v = []
-        for _ in range(2): r = curl(c, "http://speedtest.selectel.ru/1GB", 12); v.append(round(float(r[1][2]) * 8 / 1e6, 1) if r[1] else 0)
+        for _ in range(3): r = curl(c, "http://speedtest.selectel.ru/1GB", 12); v.append(round(float(r[1][2]) * 8 / 1e6, 1) if r[1] else 0)
         t = []
         for _ in range(5):
             z = time.time()
@@ -152,10 +152,13 @@ def a():
     try: stun(c)
     except Exception as e: say("UDP:", type(e).__name__, e)
     speed(c, "сейчас"); paused(c); put("p1", "ok")
+def again7():
+    "только недочитанные загрузки, другим порядком — случайность ли падение у соседа"
+    c = letter(); paused(c); put("p1", "ok"); get("p2go", 1500); put("done", "ok")
 def b():
     c = letter(); get("p2go", 1500); speed(c, "с пробой bbr"); put("done", "ok")
 if __name__ == "__main__":
     try: globals()[sys.argv[1]]()
     except Exception as e:
-        if sys.argv[1] in ("a", "b"): put({"a": "p1", "b": "done"}[sys.argv[1]], "failed")
+        if sys.argv[1] in ("a", "b", "again7"): put({"a": "p1", "b": "done", "again7": "p1"}[sys.argv[1]], "failed")
         say("СБОЙ", sys.argv[1] if len(sys.argv) > 1 else "", type(e).__name__, e); sys.exit(1)

@@ -130,9 +130,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - run: python3 audit/ya7/inet7.py key
-      - run: python3 audit/ya7/inet7.py a
-      - if: always()
+      - if: ${{ !contains(github.event.head_commit.message, 'only:paused;') }}
+        run: python3 audit/ya7/inet7.py a
+      - if: ${{ always() && !contains(github.event.head_commit.message, 'only:paused;') }}
         run: python3 audit/ya7/inet7.py b
+      - if: contains(github.event.head_commit.message, 'only:paused;')
+        env:
+          PAUSED: "0,90,0,90,60,0"
+        run: python3 audit/ya7/inet7.py again7
       - if: always()
         run: rm -rf /tmp/inet7
 
