@@ -158,20 +158,53 @@ def crowd():
         L.site.run(lambda: setattr(L, "sink", subprocess.Popen(["unshare", "-m", B + "/nt", "sink"], env=env, stdout=subprocess.DEVNULL))); time.sleep(0.5)
         for ms in map(float, os.environ.get("MS", "40").split(",")):
             netem("c0", ms, 0); L.cli.run(netem, "c1", ms, 0)
-            for n in os.environ.get("CONNS", "1,8,16,32,64,128").split(","):
-                out = []
+            for n in os.environ.get("CONNS", "1,8,16,32,64,128,250x0.1,1000x0.1,250x1").split(","):
+                out = []; n, _, rate = n.partition("x")
                 for title, port in (("наш прокси", PORT), ("sing-box", 1081), ("простой на C", 1082), ("мимо", 0)):
                     if port == 1081 and len(procs) < 2: continue
-                    while mem() > 8: time.sleep(0.3)
-                    e = {**base, **({"PROXY": f"{SRV}:{port}"} if port else {})}; p0, top, stop = press(), [0], threading.Event()
+                    end = time.time() + 20
+                    while mem() > 8 and time.time() < end: time.sleep(0.3)
+                    m0 = mem()
+                    e = {**base, **({"PROXY": f"{SRV}:{port}"} if port else {}), **({"RBUF": os.environ["RBUF"]} if rate and os.environ.get("RBUF") else {})}; p0, top, stop = press(), [0], threading.Event()
                     def watch():
                         while not stop.is_set(): top[0] = max(top[0], mem()); time.sleep(0.05)
                     threading.Thread(target=watch, daemon=True).start()
-                    r = L.cli.run(lambda: subprocess.run([B + "/s5", "down", n, os.environ.get("SECS", "10"), "2"], env=e, capture_output=True, text=True)); stop.set()
-                    w = (r.stdout.split(",") + ["", "", ""])[:3]; out.append(f"{title}: {w[0].strip()} ({w[1].strip()}; память TCP до {top[0]} МБ, ядро сжимало {press() - p0})")
-                say(f"дорога {2 * ms:.0f} мс, сайт держит {'мало' if sbuf != '0' else 'сколько хочет'}, загрузок {n}:", " | ".join(out))
+                    r = L.cli.run(lambda: subprocess.run([B + "/s5", "down", n, os.environ.get("SECS", "10"), "2", *([rate] if rate else [])], env=e, capture_output=True, text=True)); stop.set()
+                    w = (r.stdout.split(",") + ["", "", ""])[:3]; out.append(f"{title}: {w[0].strip()} ({w[1].strip()}; память TCP {m0} → до {top[0]} МБ, ядро сжимало {press() - p0})")
+                say(f"дорога {2 * ms:.0f} мс, сайт держит {'мало' if sbuf != '0' else 'сколько хочет'}, загрузок {n}{' по ' + rate + ' Мбит/с' if rate else ''}:", " | ".join(out))
         L.sink.kill(); L.sink.wait()
     [p.kill() for p in procs]; L.close()
+def paused():
+    """Сколько памяти TCP сервера держат загрузки, которые человек не дочитывает (видео на паузе, телефон в кармане) или берёт медленно, и что тогда у остальных:
+    сосед по прокси качает один файл; сам сервер (панель, SSH) отдаёт один файл мимо прокси. Дорога до клиентов MS×2; память клиентов и сайта — мала (они не на сервере)"""
+    B, AP = os.environ.get("BIN", "/tmp"), os.environ.get("APPS", "/tmp/apps"); ms = float(os.environ.get("MS", "40")); L = Lab(); L.start(); sb = L.d + "/sb.json"; code = os.environ.get("FIXED2", "")
+    json.dump({"log": {"level": "error"}, "inbounds": [{"type": "socks", "listen": SRV, "listen_port": 1081, "users": [{"username": u, "password": PW} for u in ("anna", "bot")]}], "outbounds": [{"type": "direct"}]}, open(sb, "w")); procs = []
+    if os.path.exists(AP + "/sing-box"): procs.append(subprocess.Popen([AP + "/sing-box", "run", "-c", sb], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+    if ms: netem("c0", ms, 0); L.cli.run(netem, "c1", ms, 0)
+    L.site.run(lambda: setattr(L, "sink", subprocess.Popen(["unshare", "-m", B + "/nt", "sink"], env={**os.environ, "SBUF": "16384"}, stdout=subprocess.DEVNULL)))
+    own = subprocess.Popen(["unshare", "-m", B + "/nt", "sink"], stdout=subprocess.DEVNULL); time.sleep(0.5)
+    mem = lambda: int(open("/proc/net/sockstat").read().split("TCP:")[1].split("mem ")[1].split()[0]) * 4 / 1024
+    def q():
+        r = t = 0
+        for l in open("/proc/net/tcp").read().splitlines()[1:] + (open("/proc/net/tcp6").read().splitlines()[1:] if os.path.exists("/proc/net/tcp6") else []):
+            w = l.split()
+            if w[3] == "01": x, y = w[4].split(":"); t += int(x, 16); r += int(y, 16)
+        return r / 1048576, t / 1048576
+    base = {**os.environ, "PW": PW, "SITE": SITE}
+    def one(env): return L.cli.run(lambda: subprocess.run([B + "/s5", "down", "1", "8", "2"], env=env, capture_output=True, text=True)).stdout.split(",")[0].replace(" Мбит/с", "")
+    for title, port in (("наш прокси", PORT), ("наш прокси с пробой", PORT), ("sing-box", 1081)):
+        if port == 1081 and not procs or "проб" in title and not code: continue
+        if "проб" in title: L.p.terminate(); L.p.wait(); L.start(code)
+        for spec in os.environ.get("CONNS", "0x0,20x0.001,40x0.001,60x0.001,100x0.001,250x0.001,250x0.5,1000x0.1").split(","):
+            n, _, rate = spec.partition("x"); end = time.time() + 25
+            while mem() > 5 and time.time() < end: time.sleep(0.5)
+            m0 = mem(); crowd = None
+            if n != "0":
+                crowd = L.cli.run(lambda: subprocess.Popen([B + "/s5", "down", n, "40", "20", rate], env={**base, "LOGIN": "anna", "PROXY": f"{SRV}:{port}", "RBUF": os.environ.get("RBUF", "8192")}, stdout=subprocess.PIPE, text=True)); time.sleep(12)
+            m1, (r, t) = mem(), q(); a = one({**base, "LOGIN": "bot", "PROXY": f"{SRV}:{port}"}); b = one({**base, "SITE": SRV}); m2 = mem()
+            c = crowd.communicate()[0].split(",") if crowd else ["—", ""]
+            say(f"{title}, {n} загрузок по {rate} Мбит/с: память TCP {m0:.0f} → {m1:.0f} МБ (на сервере принято и не отдано {r:.0f}, послано {t:.0f}), потом {m2:.0f}; сосед по прокси {a} Мбит/с, сам сервер {b} Мбит/с; сама толпа {c[0].strip()}, {c[1].strip()}")
+    [p.kill() for p in procs]; own.kill(); L.sink.kill(); L.close()
 def cport():
     "Г3: программа называет в запросе UDP свой порт, а роутер дома его меняет"
     L = Lab().start()

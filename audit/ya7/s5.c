@@ -21,7 +21,7 @@ static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
 static char zero[1 << 18], sink[1 << 18];
 static int rx(int s, void *b, int n) { int g = 0; while (g < n) { int r = recv(s, (char *)b + g, n - g, 0); if (r <= 0) return -1; g += r; } return g; }
 static int dial(int port) {
-  char *p = getenv("PROXY"), *site = getenv("SITE"), h[64]; int pp = port, s = socket(AF_INET, SOCK_STREAM, 0), one = 1;
+  char *p = getenv("PROXY"), *site = getenv("SITE"), h[64]; int pp = port, s = socket(AF_INET, SOCK_STREAM, 0), one = 1; if (getenv("RBUF")) { int rb = atoi(getenv("RBUF")); setsockopt(s, SOL_SOCKET, SO_RCVBUF, &rb, sizeof rb); }
   snprintf(h, 64, "%s", p ? p : site); if (p) { char *c = strrchr(h, ':'); *c = 0; pp = atoi(c + 1); }
   struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(pp)}; inet_pton(AF_INET, h, &a.sin_addr);
   struct timeval tv = {20, 0}; setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv); setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);

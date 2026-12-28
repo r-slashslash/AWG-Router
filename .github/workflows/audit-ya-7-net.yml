@@ -42,7 +42,7 @@ jobs:
           sudo sysctl -q fs.nr_open net.core.rmem_max net.ipv4.tcp_congestion_control
           python3 audit/ya7/fix7.py . /tmp/fixed half,cport,bbr
       - name: As a machine with 1 GB (the kernel's memory for all TCP connections)
-        if: matrix.s == 'crowd'
+        if: matrix.s == 'crowd' || matrix.s == 'paused'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -52,7 +52,7 @@ jobs:
           sysctl net.ipv4.tcp_mem net.ipv4.tcp_rmem net.ipv4.tcp_wmem
           sudo sysctl -w net.ipv4.tcp_mem="11000 14700 22000"
       - name: Lab
-        run: sudo sh -c 'ulimit -n 1000000; if [ ${{ matrix.s }} = crowd ]; then export LOWB=45056000 APPS=/tmp/apps; fi; FIXED=/tmp/fixed SECS=10 unshare -n python3 audit/ya7/lab7.py . ${{ matrix.s }}'
+        run: sudo sh -c 'ulimit -n 1000000; case ${{ matrix.s }} in crowd|paused) python3 audit/ya7/fix7.py . /tmp/fixw window; export LOWB=45056000 APPS=/tmp/apps FIXED2=/tmp/fixw;; esac; FIXED=/tmp/fixed SECS=10 unshare -n python3 audit/ya7/lab7.py . ${{ matrix.s }}'
   apps:
     needs: plan
     if: needs.plan.outputs.apps == 'yes'
