@@ -136,8 +136,11 @@ def hlimit():
             out = {}
             if p == "socks":
                 c = api("GET", f"users/{q(d.key)}/config")
-                pull(d.ns, 24, out, warm=0, addr=f"{d.host}:{c['port']}", cred=(c["login"], c["password"]))
-                sp = out[d.ns]
+                try:
+                    pull(d.ns, 24, out, warm=0, addr=f"{d.host}:{c['port']}", cred=(c["login"], c["password"]))
+                except subprocess.TimeoutExpired:
+                    print(f"    the {i + 1}th download through the proxy: no end in 54 s; row {hrow(d.key).get('enabled')}; events {evs_of(t0)}")
+                sp = out.get(d.ns, "no end in 54 s, unknown")
             else:
                 sp = nt(d.ns, "down", SITE, "4", "24", "0").get("mbps")
             time.sleep(12)
