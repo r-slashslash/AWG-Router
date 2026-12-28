@@ -150,5 +150,17 @@
 "mode": "host",
 "inst": "new",
 "dv": "basic,hqdisc"
+},
+{
+"id": "c6bn",
+"mode": "container",
+"inst": "new",
+"dv": "basic,hodd"
+},
+{
+"id": "h6bn",
+"mode": "host",
+"inst": "new",
+"dv": "basic,hodd"
 }
 ]

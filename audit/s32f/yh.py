@@ -913,3 +913,80 @@ def hqdisc():
     os.unlink("/etc/modprobe.d/no-ifb.conf")
     put(pbody(p, {"shaping": {"down": None, "up": None}}))
     hdrop(d, call)
+
+
+# ---------------------------------------------------------------- Ф6.15, вид 2: клиенты без адреса, только с IPv6, без имён; clientsTable старого вида и битый
+def hodd():
+    f = Fake()
+    old, names = f.text(), open(f.names).read() if os.path.exists(f.names) else "[]"
+    keys = []
+    for _ in range(3):
+        priv = subprocess.run([f"{W}/awg", "genkey"], capture_output=True, text=True).stdout
+        keys.append(subprocess.run([f"{W}/awg", "pubkey"], input=priv, capture_output=True, text=True).stdout.strip())
+    kicks(True)
+
+    def tryit(*a):
+        try:
+            r = api(*a)
+            return "ok" if isinstance(r, dict) else type(r).__name__
+        except RuntimeError as e:
+            return mask(str(e))[-110:]
+    try:
+        t0 = time.time()
+        f.put(old.rstrip() + f"\n\n[Peer]\nPublicKey = {keys[0]}\n\n[Peer]\nPublicKey = {keys[1]}\nAllowedIPs = fd00:77::5/128\n\n[Peer]\nPublicKey = {keys[2]}\nAllowedIPs = 10.8.1.200/32\n")
+        r = f.sync()
+        time.sleep(25)
+        rows = [(hrow(k) or {}).get("name", "-") for k in keys], [(hrow(k) or {}).get("ip", "-") for k in keys]
+        did = {}
+        for w, k in zip(("no address", "IPv6 only", "no name"), keys):
+            did[w] = [("config", tryit("GET", f"users/{q(k)}/config")), ("block", tryit("PUT", f"clients/{q(k)}", {"outbound": "block"})), ("speed", tryit("PUT", f"limits/{q(k)}", {"rate_down": 5})),
+                      ("link", tryit("POST", f"shares/{q(k)}")), ("call", tryit("PUT", f"dial/{q(k)}", {"dial": "10.251.250.2:5000"})), ("masking", tryit("PUT", f"cps/{q(k)}", {"preset": "stun"})),
+                      ("name", tryit("PUT", f"users/{q(k)}", {"name": "Named"})), ("off", tryit("PUT", f"users/{q(k)}", {"enabled": False})), ("on", tryit("PUT", f"users/{q(k)}", {"enabled": True}))]
+            time.sleep(12)
+        note(f"peers without an address, with IPv6 only, without a name: sync {r}; names, addresses {rows}; {did}")
+        time.sleep(12)
+        res(max(ehole(T.iv + T.pe, t0).values()) < 5 and not evc(t0).get("ev.apply_failed") and iup("awg") and set(keys) <= peers_live("awg"), "…the others notice nothing, the server holds, the panel works on",
+            f"holes {ehole(T.iv + T.pe, t0)}; past {bad(T.iv, E1, t0) + bad(T.bo, NONE, t0)}; head {head()}; events {evc(t0)}; on the server {[k in peers_live('awg') for k in keys]}")
+        note(f"deleted: {[tryit('DELETE', f'users/{q(k)}') for k in keys]}; rows left {[hrow(k) is not None for k in keys]}")
+        # имена: старый вид, битый файл, пусто
+        was = {c["public_key"]: c["name"] for c in state()["clients"]}
+        good = open(f.names).read()
+        for what, text in (("the old form (a dictionary)", json.dumps({x["clientId"]: {"clientName": x["userData"]["clientName"], "creationDate": ""} for x in json.loads(good)})), ("cut in the middle", good[: len(good) // 2]), ("empty", "")):
+            t1 = time.time()
+            open(f.names, "w").write(text)
+            time.sleep(14)
+            now = {c["public_key"]: c["name"] for c in state()["clients"]}
+            a = tryit("POST", "users", {"name": "Probe"})
+            time.sleep(12)
+            after = {c["public_key"]: c["name"] for c in state()["clients"]}
+            note(f"clientsTable: {what}: names kept {sum(now.get(k) == v for k, v in was.items())} of {len(was)}, clients shown {len(now)}; a client added: {a}; names after it {sum(after.get(k) == v for k, v in was.items())}; the table is {len(json.loads(open(f.names).read() or '[]')) if a == 'ok' else '—'} long; holes {max(ehole(T.iv + T.pe, t1).values())}; events {evc(t1)}")
+            for c in state()["clients"]:
+                if c["public_key"] not in was:
+                    api("DELETE", f"users/{q(c['public_key'])}", quiet=True)
+            open(f.names, "w").write(good)
+            time.sleep(12)
+        # приложение и панель правят файл в один и тот же миг: чья правка пропала
+        lost = collections.Counter()
+        like = of_p("awg", T.pe)[0].conf
+        for i in range(8):
+            box = {}
+            th = threading.Thread(target=lambda b_=box, n_=i: b_.update(k=f.add(f"App{n_}", like)[0]))
+            th2 = threading.Thread(target=lambda b_=box, n_=i: b_.update(p=api("POST", "users", {"name": f"Pan{n_}"})["public_key"]))
+            th.start()
+            time.sleep(0.02 * i)
+            th2.start()
+            th.join()
+            th2.join()
+            time.sleep(1)
+            txt = f.text()
+            lost["app's client lost" if box["k"] not in txt else "panel's client lost" if box["p"] not in txt else "both there"] += 1
+            for k in box.values():
+                api("DELETE", f"users/{q(k)}", quiet=True)
+        note(f"the panel and another program write the file at one moment ×8: {dict(lost)}")
+    finally:
+        f.put(old)
+        open(f.names, "w").write(names)
+        f.sync()
+        kicks(False)
+        time.sleep(12)
+        note(f"the file as it was: {settle(T.iv, E1, 60)}s; {len(state()['clients'])} rows")
