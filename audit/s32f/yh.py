@@ -833,6 +833,7 @@ def hcall():
 # ---------------------------------------------------------------- Ф6.10, вид 3: очереди сняли, заменили, модуля нет, интерфейс новый
 def hqdisc():
     hsink()
+    mine = set()
 
     def tc(*a, check=False):
         if HOST:
@@ -842,7 +843,8 @@ def hqdisc():
 
     def view():
         qs = json.loads(tc("tc", "-j", "qdisc", "show").stdout or "[]")
-        return sorted({f"{x['dev']}:{x['kind']}" for x in qs if x["dev"].startswith("awg") and (x.get("root") or x["kind"] in ("ingress", "clsact"))})
+        mine.update(x["dev"] for x in qs if x.get("handle") == "7a77:" or x["kind"] in ("ingress", "clsact") and x["dev"][:3] in ("awg", "wg0"))
+        return sorted({f"{x['dev']}:{x['kind']}" for x in qs if x["dev"] in mine and (x.get("root") or x["kind"] in ("ingress", "clsact"))})
 
     def sh_state():
         s = state()
@@ -855,7 +857,6 @@ def hqdisc():
     put(pbody(p, {"shaping": {"down": lim, "up": lim}}))
     time.sleep(12)
     note(f"queues as the panel made them: {view()}")
-    links = [x.split(":")[0] for x in view()]
     dev = next(x.split(":")[0] for x in view() if x.endswith(":ingress"))
     ifb = "awgq0"
 
