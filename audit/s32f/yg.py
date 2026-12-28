@@ -979,18 +979,24 @@ def gports():
     port, u = sview("awg")["port"], UNIT["awg"]
     lp = lambda: sh("awg", "show", "awg0", "listen-port", check=False).stdout.strip()
     got = []
-    for i in range(12):
+    load = []
+    for i in range(90):
         sh("docker", "stop", "-t", "15", "awg-router", check=False, timeout=60) if not i else None
+        if i == 30:         # занятый процессор — как при загрузке машины
+            load = [subprocess.Popen(["sh", "-c", "while :; do :; done"]) for _ in range(3 * (os.cpu_count() or 1))]
         sh("systemctl", "stop", u, check=False)
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.bind(("0.0.0.0", port))
+        sh("systemctl", "reset-failed", u, check=False)
         r = sh("systemctl", "start", u, check=False, timeout=90).returncode
-        time.sleep(2)
+        time.sleep(1.5)
         got.append((r, "up" if iup("awg") else "no interface", lp() or None))
         if iup("awg") and lp() != str(port):
             break
         s.close()
-    note(f"the port {port} is taken when the service starts, {len(got)} tries: {got}")
+    for x in load:
+        x.kill()
+    note(f"the port {port} is taken when the service starts, {len(got)} tries: {collections.Counter(got)}; the last {got[-1]}")
     if not (iup("awg") and lp() != str(port)):
         sh("docker", "start", "awg-router")
         api.op = None
