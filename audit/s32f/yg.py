@@ -815,3 +815,71 @@ def gback():
     v = past_all(t0)
     res(not v, "all that way nothing past", span(v))
     kicks(False)
+
+
+import base64
+
+
+def gmany():
+    """Вид 5: по 1000 клиентов у AmneziaWG и WireGuard — сколько секунд нет VPN при выключателе, порте, «Сгенерировать новые», кнопке; другой протокол не замечает; сохранение без перезапуска."""
+    for d in of_p("awg") + of_p("wg"):
+        d.halt()
+        api("DELETE", f"users/{q(d.key)}", quiet=True)
+    T.iv, T.bo, T.ve, T.gl, T.pe = [], [], [], [], []
+    time.sleep(3)
+    dv = {}
+    for p, net in (("awg", "10.77.0.0/16"), ("wg", "10.78.0.0/16")):
+        r = put(pbody(p, {"address": net}))
+        time.sleep(4)
+        u = api("POST", "users", {"name": f"One {p}", "proto": p})
+        d = dv[p] = Dev(f"one{p}", p)
+        d.start(u["public_key"])
+        b = net.split(".")[:2]
+        t = open(cfile(p)).read().rstrip("\n")
+        t += "".join(f"\n\n[Peer]\nPublicKey = {base64.b64encode(os.urandom(32)).decode()}\nPresharedKey = {base64.b64encode(os.urandom(32)).decode()}\nAllowedIPs = {b[0]}.{b[1]}.{1 + i // 250}.{1 + i % 250}/32" for i in range(1000)) + "\n"
+        wrote(p, t)
+        t0 = time.time()
+        bounce(p)
+        note(f"{p}: {r[0]}; 1000 clients in the file, the server restarted: up in {wup(p, secs=120)}s, the client is back in {settle([d], D, 120)}s, its hole {ehole([d], t0)}")
+    time.sleep(20)
+    note(f"clients in the panel: {collections.Counter(c.get('proto') or 'awg' for c in state()['clients'])}; cores {os.cpu_count()}")
+
+    def go(p, what, body, fresh=False, off=False):
+        o = "wg" if p == "awg" else "awg"
+        t0 = time.time()
+        r = put(pbody(p, body)) if body is not None else ("ok", *(lambda a: (round(time.time() - a, 1), api("POST", "server/restart", {})))(time.time()))
+        if off:
+            time.sleep(10)
+            return note(f"{p}: {what}: {r[0]} in {r[1]}s; interface {iup(p)}")
+        if fresh:
+            fresh_conf([dv[p]]) if fresh == 1 else renew([dv[p]])
+        ok = settle([dv[p]], D, 180)
+        res(r[0] == "ok" and ok is not None, f"{p}: 1000 clients: {what}", f"the answer in {r[1]}s; the client's hole {ehole([dv[p]], t0)}; the other protocol's {ehole([dv[o]], t0)}")
+    for p in ("awg", "wg"):
+        on = "awg_on" if p == "awg" else "on"
+        go(p, "keepalive and MTU", {"client_mtu": 1300})
+        go(p, "off", {on: False}, off=True)
+        go(p, "on", {on: True})
+        go(p, "port", {"port": free_port()}, fresh=1)
+        if p == "awg":
+            go(p, "«Generate new»", {"params": api("POST", "server/generate", {})["params"]}, fresh=2)
+            go(p, "the restart button", None)
+        t0 = time.time()
+        u = api("POST", "users", {"name": f"Two {p}", "proto": p})
+        note(f"{p}: a client added in {round(time.time() - t0, 1)}s; GET server {(lambda a: (srv(), round(time.time() - a, 1))[1])(time.time())}s; hole {ehole(list(dv.values()), t0)}")
+    # подсеть /24 заполнена
+    d = dv["wg"]
+    d.halt()
+    old = open(cfile("wg")).read()
+    head_, b = old.split("\n[Peer]")[0], []
+    head_ = re.sub(r"Address = \S+", "Address = 10.78.1.1/24", head_)
+    wrote("wg", head_ + "".join(f"\n[Peer]\nPublicKey = {base64.b64encode(os.urandom(32)).decode()}\nAllowedIPs = 10.78.1.{i}/32\n" for i in range(2, 254)))
+    bounce("wg")
+    time.sleep(12)
+    out = []
+    for i in range(3):
+        try:
+            out.append(api("POST", "users", {"name": f"Full {i}", "proto": "wg"})["public_key"][:4])
+        except RuntimeError as e:
+            out.append(mask(str(e))[:160])
+    note(f"the /24 is full: {out}")
