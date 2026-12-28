@@ -126,5 +126,6 @@
 {"id": "c5r2", "mode": "container", "inst": "new", "dv": "pcrowd2"},
 {"id": "h5r2", "mode": "host", "inst": "new", "dv": "pcrowd2"},
 {"id": "c5r3", "mode": "container", "inst": "old", "old": 1, "dv": "pcrowd126"},
-{"id": "h5r3", "mode": "host", "inst": "old", "old": 1, "dv": "pcrowd126"}
+{"id": "h5r3", "mode": "host", "inst": "old", "old": 1, "dv": "pcrowd126"},
+{"id": "c5m5", "mode": "container", "inst": "new", "dv": "pmtufix2"}
 ]

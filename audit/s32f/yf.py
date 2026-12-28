@@ -641,7 +641,7 @@ def pmtu2():
         finally:
             sh("ip", "netns", "del", lan, check=False)
             nx(d.ns, "iptables", "-t", "nat", "-F", "POSTROUTING", check=False)
-    api("PUT", f"clients/{q(T.ivan)}", {"outbound": T.up1, "rules_mode": "global", "rules": []})
+    api("PUT", f"clients/{q(T.ivan)}", {"outbound": T.up1, "rules_mode": "global"})
 
 
 def snap4(where):
@@ -709,3 +709,12 @@ def pcrowd2():
 
 def pcrowd126():
     pcrowd2()
+
+
+def pmtufix2():
+    """Та же проба исправления — для сайтов из правил по имени."""
+    for c in ("awg-router-wg", "amnezia-awg2"):
+        pid = sh("docker", "inspect", "-f", "{{.State.Pid}}", c, check=False).stdout.strip()
+        if pid.isdigit():
+            sh("nsenter", "-t", pid, "-n", "nft", "-f", "-", input="table ip zzmss {\nchain f {\ntype filter hook forward priority -150; policy accept;\ntcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu\n}\n}\n")
+    pmtu2()
