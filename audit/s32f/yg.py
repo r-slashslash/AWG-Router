@@ -141,6 +141,32 @@ def gjmax():
             note(f"   put back: {r[0]} in {r[1]}s, {settle(pe, D, 90)}s")
 
 
+def gkeep():
+    """Г17: сервер не взял маскировку — «панель вернула прежние»: вернула ли; что дальше само и как выбраться со вкладки."""
+    pe, old = of_p("awg"), srv()["params"]
+    t0 = time.time()
+    r = put({"params": {"S1": "5"}})
+    time.sleep(5)
+    s1 = re.findall(r"^S1 = \S+", open(cfile("awg")).read(), re.M)
+    lines = [x[-160:] for x in sh("sh", "-c", f"docker logs --since {int(time.time() - t0) + 1}s awg-router 2>&1", check=False).stdout.split("\n") if "config" in x and ("put" in x or "back" in x)]
+    res(r[0] != "ok" and s1 == [f"S1 = {old['S1']}"], "Г17: the server did not take S1 = 5 — the previous config is back", f"{r[0]} in {r[1]}s; the file {s1}, was {old['S1']}; the tab {srv()['params'].get('S1')}; the panel's log {[mask(x) for x in lines]}")
+    time.sleep(200)
+    note(f"200 s later by itself: up {iup('awg')}, holes {ehole(pe, t0)}, head {head()}; events {evc(t0)}")
+    if not iup("awg"):
+        r = put({"params": {"Jc": "6"}})
+        note(f"the person changes a client-side value: {r[0]} in {r[1]}s; up {iup('awg')}")
+        t1 = time.time()
+        u = None
+        try:
+            u = api("POST", "users", {"name": "While down", "proto": "awg"})
+        except RuntimeError as e:
+            note(f"add a client while the server is down: {mask(str(e))[:200]}")
+        r = put({"params": {"S1": old["S1"]}})
+        note(f"the person puts S1 back: {r[0]} in {r[1]}s; the clients are back in {settle(pe, D, 90)}s")
+        if u:
+            api("DELETE", f"users/{q(u['public_key'])}", quiet=True)
+
+
 def ggen():
     """«Сгенерировать новые»: прежние конфиги — нет, новые — да, другой протокол не замечает."""
     ph, wg = of_p("awg"), of_p("wg", T.iv)
@@ -693,7 +719,7 @@ def gform():
     for port, net in ((53, "10.8.1.0/24"), (70000, "10.8.1.0/24"), ("x", "10.8.1.0/24"), (1.5, "10.8.1.0/24"), (wg["port"], "10.8.1.0/24"), (5555, wg["address"]), (5555, "10.8.1.0/30"), (5555, "127.0.0.0/8"),
                       (5555, "fd00::/64"), (5555, "x"), (5555, "172.17.0.0/16"), (5555, "10.0.0.0/7")):
         r = init(port, net)
-        if not (r[0].startswith("400") and '"field"' in r[0]):
+        if not (r[0].startswith("init: 400") and '"field"' in r[0]):
             odd.append((port, net, r))
     res(not odd, "the form: wrong ports and subnets — 400 at the field", odd)
     a = par(lambda: init(5571, "10.8.7.9/24"), lambda: init(5572, "10.8.8.0/24"))
