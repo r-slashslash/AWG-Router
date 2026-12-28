@@ -12,7 +12,7 @@ M=[
  ("conf-strip-extra",A,"            out += [f\"{k} = {v}\" for k, v in p.extra if k.lower() not in QUICK_ONLY]\n",""),
  ("conf-cr",A,"(text or \"\").replace(\"\\r\", \"\")","(text or \"\")"),
  ("conf-disabled-end",A,"        if not line:\n            if disabled_block:\n                close_peer()\n                disabled_block = False\n            continue","        if not line:\n            continue"),
- ("conf-nextip-self",A,"        if net:\n            out.add(str(net.ip))\n","        "),
+ ("conf-nextip-self",A,"        if net:\n            out.add(str(net.ip))\n        return out","        return out"),
  ("conf-fits",A,"return not any(ip in mine.network and ip not in his.network for ip in ips)","return True"),
  ("par-int-max",A,"            if int(v) > INT_MAX.get(k, 65535):","            if False:"),
  ("par-hrange",A,"limit = 2 ** 32 - 1 if kind == \"hrange\" else 65535","limit = 2 ** 32 - 1"),
@@ -186,7 +186,8 @@ files = []
 for t in FIRST:
     for f in (f"tests/test_v127_{t}.py", f"tests/test_{t}.py"):
         if os.path.exists(f"{CODE}/{f}") and f not in files: files.append(f)
-if ALL:                 # сперва вероятные, потом все остальные
+if "--rest" in REST: files = sorted(f"tests/{x}" for x in os.listdir(f"{CODE}/tests") if x.startswith("test_") and x.endswith(".py") and f"tests/{x}" not in files); REST.remove("--rest"); ONLY = set(REST)
+if ALL:
     files += sorted(f"tests/{x}" for x in os.listdir(f"{CODE}/tests") if x.startswith("test_") and x.endswith(".py") and f"tests/{x}" not in files)
 KILL = collections.Counter()
 def one(m):
