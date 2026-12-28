@@ -380,6 +380,14 @@ assert s.count(a) == 1
 open(p, "w").write(s.replace(a, "docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^[0-9a-f]{12}_awg-router$' | xargs -r docker rm -f >/dev/null 2>&1\n" + a))
 PY
   fi
+  if [ "${FIXUP:-0}" = 2 ]; then      # проверка Я, 8а: проба исправления — дописанный .env сразу на диск
+    python3 - "$t/awg-router/install.sh" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read(); a = 'if [ "$HAD_ENV" = 1 ]; then keep_env "$ENV_FILE.bak" "$ENV_FILE"; fi\n'
+assert s.count(a) == 1
+open(p, "w").write(s.replace(a, a + 'sync "$ENV_FILE" "$ENV_FILE.bak" 2>/dev/null || sync\n'))
+PY
+  fi
   mk() { # $1 имя, $2 образ (пусто — без IMAGES)
     rm -f "$t/awg-router/IMAGES"
     if [ -n "$2" ]; then printf 'PANEL_IMAGE=%s\n' "$2" >"$t/awg-router/IMAGES"; fi

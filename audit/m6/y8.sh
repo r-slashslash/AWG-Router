@@ -468,6 +468,7 @@ PY
     y8base)    # установка со всеми входами и клиентами, без вопросов (до обрывов)
       rm -f "$LOGS/prep-done" "$LOGS/wgpk" "$LOGS/next"; y8_up || return 1; ss_on; sleep 5; hm_view "y8base" ;;
     y8dpkg) dpkg --configure -a 2>&1 | tail -5; res "y8dpkg: dpkg --configure -a done, dpkg --audit: $(dpkg --audit | wc -l) lines" ;;
+    y8addenv) echo "ACME_HTTP_PORT=80" >>"$DIR/.env"; sync; res "y8addenv: a line the installer only carries over: $(tail -n 1 "$DIR/.env"); fix in the archive: $(tar -xzOf "$LOGS/br.tgz" awg-router/install.sh | grep -c '^sync "$ENV_FILE"')" ;;
     y8dl) docker ps -a --format '{{.ID}} names=[{{.Names}}] {{.State}} project={{.Label "com.docker.compose.project"}} oneoff={{.Label "com.docker.compose.oneoff"}}' | sed 's/^/RESULT y8dl: /' ;;
     y8dead)    # после обрыва удаления и самого удаления: что за контейнер без имени мешает новой установке и как его убрать
       y8_dl() { docker ps -a --no-trunc --format '{{.ID}} names=[{{.Names}}] {{.State}} / {{.Status}} project={{.Label "com.docker.compose.project"}} oneoff={{.Label "com.docker.compose.oneoff"}}' | cut -c1-12,65-260 | sed "s/^/RESULT y8dead $1: /"; [ -n "$(docker ps -aq)" ] || echo "RESULT y8dead $1: docker ps -a is empty"; }
