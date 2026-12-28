@@ -601,3 +601,25 @@ def pmtufix():
         sh("nsenter", "-t", pid, "-n", "nft", "-f", "-", input="table ip zzmss {\nchain f {\ntype filter hook forward priority -150; policy accept;\ntcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu\n}\n}\n")
     note(f"the line is in {cs}")
     pmtu()
+
+
+def pclient126():
+    """1.26.0: прокси на устройстве клиента этого же VPN — выходом."""
+    k = api("POST", "users", {"name": "Petr"})["public_key"]
+    d = Dev("petr", "awg")
+    T.devs["petr"] = d
+    d.key = k
+    d.configure(api("GET", f"users/{q(k)}/config")["conf"])
+    api("PUT", f"clients/{q(k)}", {"outbound": f"up:{T.e1.uid}"})
+    ip = re.search(r"^Address *= *([^/,\s]+)", d.conf, re.M).group(1)
+    nx(d.ns, "ip", "route", "replace", "1.1.1.1/32", "dev", d.dev)
+    f = f"{W}/px2.json"
+    open(f, "w").write("{}")
+    spawn(d.ns, sys.executable, "-I", f"{HERE}/px.py", ip, "1080", "dvu", "dvp", f, ip)
+    time.sleep(8)
+    x = api("POST", "upstreams", {"name": "px-dev", "config": f"socks5://dvu:dvp@{ip}:1080", "fallback": "block"})["id"]
+    t = ewait(x, True, 60)
+    api("PUT", f"clients/{q(T.ivan)}", {"outbound": f"up:{x}"})
+    time.sleep(8)
+    a = nx(T.iv[0].ns, sys.executable, "-I", "-c", LANGET, SITE, "x.test", check=False).stdout.split()
+    note(f"1.26.0, the proxy runs on a client's device: works in {t}s, the card {esay(x)}; another client through it: [bytes, s, segment] {a}")
