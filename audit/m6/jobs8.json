@@ -793,5 +793,10 @@
 "id": "two-c2",
 "chain": "y8two",
 "mode": "own"
+},
+{
+"id": "two-h2",
+"chain": "y8two",
+"mode": "host"
 }
 ]

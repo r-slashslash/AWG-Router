@@ -316,7 +316,7 @@ ODD
       y8_un; res "y8dir [$k]: remove everything rc=$?: left: $(ls -la "$k" 2>&1 | wc -l) lines in the folder; others' files: $(cat /opt/mine/data/x /opt/mine/app/x /opt/mine/README.md 2>/dev/null | wc -l)"; y8_nc "$LOGS/un.log" | tail -n 8 | sed 's/^/uninstall says: /' ;;
     y8two)     # пока идёт обновление — другие команды панели
       y8_up || return 1; log="$LOGS/y8two.log"; base; wgbase; setsid -w env AWGR_SRC_URL="file://$LOGS/bpx.tgz" awg-router update </dev/null >"$log" 2>&1 & rd=$!
-      for t in $(seq 1 3000); do grep -q "Updating the AmneziaWG container" "$log" && break; sleep 0.1; done
+      for t in $(seq 1 3000); do grep -q "$([ "$MODE" = host ] && echo Starting || echo "Updating the AmneziaWG container")" "$log" && break; sleep 0.1; done
       for w in ${ONLY:+"awg-router $ONLY"} "awg-router update" "awg-router reconfigure" "awg-router password" "awg-router restart" "awg-router info" "awg-router 2fa-off" "awg-router uninstall"; do
         # shellcheck disable=SC2086
         timeout 60 $w </dev/null >"$LOGS/y8two2.log" 2>&1; rc=$?; hide_secrets "$DIR"; res "y8two: «$w» during an update: rc=$rc: $(y8_nc "$LOGS/y8two2.log" | tail -n 2 | tr '\n' '|' | cut -c1-200)"; done
@@ -385,7 +385,7 @@ PY
     y8arm)     # ARM целиком: установка с модулем ядра, все входы, обновление, переход, «убрать всё»
       y8_snap "$LOGS/sys-before"; ENGINE=kernel install_from "$LOGS/br.tgz"; y8_nc "$LOGS/install.log" | sed 's/^/says: /' | head -n 60; prep 1.27.0 || return 1; wg_up; ss_on; hm_view "y8arm"
       upd bpx 1.27.0; k=container; [ "$MODE" = own ] && k=host
-      c5_run "$LOGS/arm.log" env AWGR_MODE=$k AWGR_MOVE=yes AWGR_ACCESS=ssh bash "$DIR/install.sh" --reconfigure; res "y8arm: the switch to $k rc=$?"; c5_after "y8arm: switched"; reboot_emu
+      c5_run "$LOGS/arm.log" env AWGR_MODE=$k $([ $k = host ] && echo AWGR_MOVE=yes) AWGR_ACCESS=ssh bash "$DIR/install.sh" --reconfigure; res "y8arm: the switch to $k rc=$?"; c5_after "y8arm: switched"; reboot_emu
       y8_un; res "y8arm: remove everything rc=$?"; y8_nc "$LOGS/un.log" | tail -n 16 | sed 's/^/uninstall says: /' ;;
     y8ora)     # совет README для Oracle, выполненный буквально: правила образа, установка, строки в rules.v4, iptables-restore; потом — работает ли VPN
       mkdir -p /etc/iptables; cat >/etc/iptables/rules.v4 <<'R'
