@@ -224,8 +224,9 @@ def gup():
         def newimg():
             sh("docker", "build", "-q", "-t", "awg-router:latest", "-", input=f"FROM {img}\nLABEL ya7=1\n", timeout=300)
             sh("docker", "restart", "-t", "10", "awg-router", timeout=120)
-        step("an update (another image of the panel): the input is made again", newimg, 45, 20, True)
-        step("Docker restarted", lambda: sh("systemctl", "restart", "docker", timeout=180), 70)
+        if not SMALL:           # на тестовом VPS чужого не трогать: ни лишнего образа, ни перезапуска Docker
+            step("an update (another image of the panel): the input is made again", newimg, 45, 20, True)
+            step("Docker restarted", lambda: sh("systemctl", "restart", "docker", timeout=180), 70)
         g = step("after that", lambda: None, 10, 0.5, False)
         # панель стоит, программа умерла: порт никто не вернёт
         sh("docker", "stop", "-t", "10", "awg-router", timeout=60)
@@ -460,3 +461,73 @@ def gcc():
         sh("tc", "qdisc", "del", "dev", "deh", "root", check=False)
         nx("de", "tc", "qdisc", "del", "dev", "eth0", "root", check=False)
         gdel(u)
+
+
+def gpatch():
+    """Проба Г2 на работающей панели: bbr на слушающем сокете."""
+    sh("docker", "exec", "awg-router", "python3", "-c", "import glob\nfor p in glob.glob('/**/app/socksinput.py', recursive=True):\n s=open(p).read(); a='        s.bind((host, int(port)))\\n'; assert s.count(a)==1\n open(p,'w').write(s.replace(a, a+'        if typ == socket.SOCK_STREAM:\\n            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_CONGESTION, b\"bbr\")\\n'))")
+    sh("docker", "restart", "-t", "10", "awg-router", timeout=120)
+    time.sleep(25)
+    sh("docker", "kill", "awg-router-socks")
+    time.sleep(25)
+
+
+def gweak():
+    """Слабый сервер (1 vCPU, 1 ГБ): скорость прокси рядом с «мимо», процессор, UDP, память с 2000 соединений; bbr — сколько стоит."""
+    gsink()
+    sh("modprobe", "sch_netem", check=False)
+    T.sx = 1
+    for d in T.iv + T.bo + T.gl + T.pe:         # устройства стенда — молчат: меряем прокси
+        d.halt()
+    u = guser("gweak", {"outbound": "direct"})
+    s5 = f"{HERE}/../ya7/s5"
+    env_ = [f"PROXY={NETV4}:{u.port}", f"LOGIN={u.login}", f"PW={u.pw}", f"SITE={SITE}"]
+
+    def cpu():
+        f = [int(x) for x in open("/proc/stat").readline().split()[1:9]]
+        return sum(f), f[3] + f[4]
+
+    def pcpu():
+        pid = sh("docker", "inspect", "-f", "{{.State.Pid}}", "awg-router-socks").stdout.strip()
+        w = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()
+        return (int(w[11]) + int(w[12])) / 100, pid
+
+    def go(*a, direct=False, secs=10):
+        c0, p0, t0 = cpu(), pcpu()[0], time.time()
+        r = sh("ip", "netns", "exec", "de", "env", *(env_[3:] if direct else env_), s5, *a, check=False, timeout=120)
+        c1, p1 = cpu(), pcpu()[0]
+        return f"{(r.stdout or r.stderr).strip()[:110]} [cpu {100 - 100 * (c1[1] - c0[1]) / max(1, c1[0] - c0[0]):.0f}%, the program {(p1 - p0) / (time.time() - t0) * 100:.0f}%]"
+    try:
+        nx("de", "ip", "route", "replace", "198.51.100.0/24", "via", "198.51.101.1")
+        for probe in ("now", "bbr"):
+            if probe == "bbr":
+                gpatch()
+            for loss in ("none", "0%", "0.5%"):
+                if loss != "none":
+                    sh("tc", "qdisc", "replace", "dev", "deh", "root", "netem", "delay", "40ms", "loss", loss, "limit", "20000")
+                    nx("de", "tc", "qdisc", "replace", "dev", "eth0", "root", "netem", "delay", "40ms", "limit", "20000")
+                for n in (1, 8, 32):
+                    note(f"{probe}, {'no delay' if loss == 'none' else '80 ms, losses ' + loss}, {n} downloads: {go('down', n, 10, 2)}" + (f" | past the proxy: {go('down', n, 6, 1, direct=True)}" if probe == "now" else ""))
+            sh("tc", "qdisc", "del", "dev", "deh", "root", check=False)
+            nx("de", "tc", "qdisc", "del", "dev", "eth0", "root", check=False)
+            if probe == "now":
+                note(f"uploads: {go('up', 1, 8, 2)}; {go('up', 8, 8, 2)}")
+                note(f"new connections: {go('cps', 16, 8)}")
+                for pps, size in ((50, 160), (2000, 1200), (8000, 1200)):
+                    note(f"{go('udp', pps, size, 6)} | past the proxy: {go('udp', pps, size, 6, direct=True)}")
+                note(f"a thousand people at 0.1 Mbit/s: {go('down', 1000, 12, 4, 0.1)}")
+                pid = pcpu()[1]
+                m = lambda: (int(re.search(r"MemAvailable: *(\d+)", open("/proc/meminfo").read())[1]) // 1024, int(re.search(r"VmRSS:\s*(\d+)", open(f"/proc/{pid}/status").read())[1]) // 1024)  # noqa: E731
+                a = m()
+                h = subprocess.Popen(["ip", "netns", "exec", "de", "env", *env_, s5, "hold", "2000", "12"], stdout=subprocess.PIPE, text=True)
+                time.sleep(9)
+                b = m()
+                out = h.communicate(timeout=60)[0].strip()
+                time.sleep(3)
+                note(f"2000 open connections: {out}; free memory {a[0]} → {b[0]} → {m()[0]} MB, the program {a[1]} → {b[1]} → {m()[1]} MB")
+    finally:
+        sh("tc", "qdisc", "del", "dev", "deh", "root", check=False)
+        nx("de", "tc", "qdisc", "del", "dev", "eth0", "root", check=False)
+        gdel(u)
+        for d in T.iv + T.bo + T.gl + T.pe:
+            d.start()

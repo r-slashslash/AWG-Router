@@ -454,7 +454,9 @@ def many():
         for n in map(int, os.environ.get("NS", "1,8,32,128,512").split(",")):
             c0 = L.cpu(); r = go(px, d, n, 8, 2, *([rate] if rate else [])); c = (L.cpu() - c0) / 8; st = L.stats()
             say(f"{d} ×{n}: прокси {r}; программа {c * 100:.0f} % ядра, каналов {st['pipes']}" + ("" if rate else f" | мимо: {go(env, d, n, 5, 1)}"))
-    say("новые соединения:", go(px, "cps", 16, 5)); L.sink.kill(); L.close()
+    say("новые соединения:", go(px, "cps", 16, 5))
+    for pps, size in ((50, 160), (2000, 1200), (10000, 1200), (30000, 1200)): c0 = L.cpu(); r = go(px, "udp", pps, size, 5); say(r, f"программа {(L.cpu() - c0) / 5 * 100:.0f} % | мимо:", go(env, "udp", pps, size, 3))
+    say(go(px, "hold", 1500, 3)); L.sink.kill(); L.close()
 def return_to_clean():
     for d in ("c0", "s0"):
         with contextlib.suppress(OSError): N.ask(17, 0, struct.pack("BxHiII", 0, 0, socket.if_nametoindex(d), 0, 0))
