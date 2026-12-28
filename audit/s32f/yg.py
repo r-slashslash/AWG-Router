@@ -535,6 +535,8 @@ def gbusy():
                 time.sleep(0.05)
         t0 = time.time()
         time.sleep(100)
+        lp = lambda: sh(*(["nsenter", "-t", str(pid_of(BOX[p])), "-n"] if not HOST else []), "awg" if p == "awg" else "wg", "show", IFN[p], "listen-port", check=False).stdout.strip() if iup(p) else None
+        note(f"{p}: the config's port {port}, the interface is up {iup(p)} and listens on {lp()}; systemd {sh('systemctl', 'is-active', UNIT[p], check=False).stdout.strip() if HOST else ''}; the clients' hole so far {ehole(of_p(p, T.iv), t0)}")
         said = json.dumps(evs_of(t0), ensure_ascii=False) + json.dumps(head(), ensure_ascii=False)
         res("port_busy" in said or "in use" in said, f"Г11: {p}: the port is taken by another program — the panel says so", f"interface {iup(p)}; {said[:900]}")
         t1 = time.time()
@@ -542,6 +544,9 @@ def gbusy():
         if p == "awg" and not HOST:
             sh("docker", "start", BOX[p], check=False)
         ok = settle(of_p(p, T.iv), E1, 400)
+        if ok is None:
+            note(f"{p}: 400 s after the port is free: interface {iup(p)}, listens on {lp()}, head {head()}")
+            note(f"{p}: the restart button: {api('POST', 'server/restart', {})}; back in {settle(of_p(p, T.iv), E1, 90)}s")
         note(f"{p}: the port is free — back in {ok}s; the other server's longest hole {max(ehole(of_p('wg' if p == 'awg' else 'awg', T.iv), t0).values())}; {span(past_all(t0))}; {evc(t1)}")
 
 
@@ -883,3 +888,64 @@ def gmany():
         except RuntimeError as e:
             out.append(mask(str(e))[:160])
     note(f"the /24 is full: {out}")
+
+
+def gbusyon():
+    """Г14: сервер выключен, его порт взяла чужая программа, его включают: что отвечает панель, что в шапке и событиях, мешает ли другому; порт освободился — через сколько."""
+    for p in ("awg", "wg"):
+        o, port = "wg" if p == "awg" else "awg", sview(p)["port"]
+        on = "awg_on" if p == "awg" else "on"
+        note(f"{p} off: {put(pbody(p, {on: False}))[:2]}")
+        time.sleep(12)
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        for _ in range(100):
+            try:
+                s.bind(("0.0.0.0", port))
+                break
+            except OSError:
+                time.sleep(0.2)
+        t0 = time.time()
+        r = put(pbody(p, {on: True}))
+        time.sleep(70)
+        said = json.dumps(evs_of(t0), ensure_ascii=False) + json.dumps(head(), ensure_ascii=False)
+        res("port_busy" in said + r[0], f"Г14: {p}: switched on while its port is taken — «port N is taken»", f"{r[0]} in {r[1]}s; switch {sview(p).get(on)}, interface {iup(p)}; {said[:900]}")
+        t1 = time.time()
+        s.close()
+        note(f"{p}: the port is free — back in {settle(of_p(p, T.iv), E1, 400)}s; the other server's hole {ehole(of_p(o, T.iv), t0)}; {span(past_all(t0))}; {evc(t1)}")
+
+
+def gfull():
+    """Диск с папкой серверов полон: сохранить порт, маскировку, клиента — ничего не поменялось, VPN работает; место появилось — всё сохраняется."""
+    where = os.path.dirname(cfile("awg"))
+    free = shutil.disk_usage(where).free
+    big = f"{W}/fill" if os.stat(W).st_dev == os.stat(where).st_dev else f"{where}/fill"
+    before = {p: open(cfile(p)).read() for p in ("awg", "wg")}
+    s0 = srv()
+    sh("fallocate", "-l", str(max(free - 4096, 1)), big, check=False)
+    sh("sh", "-c", f"dd if=/dev/zero of={big}2 bs=4k 2>/dev/null", check=False)
+    try:
+        note(f"free {shutil.disk_usage(where).free}")
+        t0 = time.time()
+        got = {}
+        for name, body in (("awg port", {"port": free_port()}), ("wg port", {"wg": {"port": free_port()}}), ("awg masking", {"params": {"S1": "44"}}), ("awg Jc", {"params": {"Jc": "9"}}), ("mtu", {"client_mtu": 1311}), ("awg off", {"awg_on": False}), ("wg off", {"wg": {"on": False}})):
+            r = put(body)
+            got[name] = r[:2]
+            time.sleep(8)
+        try:
+            api("POST", "users", {"name": "Full disk", "proto": "awg"})
+            got["client"] = "ok"
+        except RuntimeError as e:
+            got["client"] = mask(str(e))[:140]
+        now = {p: open(cfile(p)).read() == before[p] for p in before}
+        s1 = srv()
+        note(f"on a full disk: {got}; the files as they were: {now}; the tab: port {s0['port']} → {s1.get('port')}, wg {s0['wg']['port']} → {(s1.get('wg') or {}).get('port')}, MTU {s0['client_mtu']} → {s1.get('client_mtu')}, on {s1.get('awg_on')}/{(s1.get('wg') or {}).get('on')}; interfaces {iup('awg')}/{iup('wg')}")
+        note(f"the clients all that time: holes {ehole(T.iv, t0)}; {span(past_all(t0))}; head {head()}; events {evc(t0)}")
+    finally:
+        for x in (big, big + "2"):
+            if os.path.exists(x):
+                os.unlink(x)
+    time.sleep(5)
+    r = put({"awg_on": True, "wg": {"on": True}})
+    fresh_conf(of_p("awg") + of_p("wg"))
+    t1 = time.time()
+    res(settle(T.iv, E1, 120) is not None, "the disk is free again — everybody works", f"{r[:2]}, {round(time.time() - t1, 1)}s; {evc(t1)}")
