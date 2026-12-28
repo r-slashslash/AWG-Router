@@ -590,3 +590,14 @@ def pcrowd():
     for z in ds:
         z.start()
     settle(evpn(T.iv), E1, 60)
+
+
+def pmtufix():
+    """Проба исправления: во входах — сегменты SYN по наименьшему MTU дороги туда и обратно (одна строка nft)."""
+    pset()
+    cs = [c for c in ("awg-router-wg", "amnezia-awg2") if sh("docker", "inspect", "-f", "{{.State.Pid}}", c, check=False).stdout.strip().isdigit()]
+    for c in cs:
+        pid = sh("docker", "inspect", "-f", "{{.State.Pid}}", c).stdout.strip()
+        sh("nsenter", "-t", pid, "-n", "nft", "-f", "-", input="table ip zzmss {\nchain f {\ntype filter hook forward priority -150; policy accept;\ntcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu\n}\n}\n")
+    note(f"the line is in {cs}")
+    pmtu()

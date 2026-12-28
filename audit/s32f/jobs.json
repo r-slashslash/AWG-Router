@@ -117,5 +117,7 @@
 {"id": "c5r1", "mode": "container", "inst": "new", "dv": "pcrowd"},
 {"id": "h5o1", "mode": "host", "inst": "old", "old": 1, "dv": "pmtu"},
 {"id": "h5m1", "mode": "host", "inst": "new", "dv": "pmtu"},
-{"id": "h5r1", "mode": "host", "inst": "new", "dv": "pcrowd"}
+{"id": "h5r1", "mode": "host", "inst": "new", "dv": "pcrowd"},
+{"id": "c5m2", "mode": "container", "inst": "new", "dv": "pmtufix"},
+{"id": "c5m3", "mode": "container", "inst": "new", "os": "ubuntu-22.04", "docker": "20.10", "dv": "pmtu,pmtufix"}
 ]
