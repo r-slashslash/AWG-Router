@@ -43,9 +43,11 @@ jobs:
       - name: Build and push the image (amd64)
         id: b
         env:
+          MSG: ${{ github.event.head_commit.message }}
           TOKEN: ${{ github.token }}
         run: |
           set -e
+          case "$MSG" in *"fix:yes;"*) git apply audit/ya6b/fix-clients.diff; git diff --stat;; esac
           echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           r=ghcr.io/r-slashslash/awg-router
           for i in 1 2 3 4; do docker build -q -t "$r:audit-ya-6b" . && break; [ $i = 4 ] && exit 1; sleep 40; done

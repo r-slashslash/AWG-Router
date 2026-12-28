@@ -688,7 +688,7 @@ def hmany():
     res(off is not None and off < 25, "300 clients expire at one moment — all are off", f"after {off}s; the neighbour's hole {ehole([a], t0)}; passes {pass_lens(3)}")
     # личные страницы: 200 открытых разом
     tok = [api("POST", f"shares/{q(k)}")["url"].rsplit("/", 1)[1] for k in [a.key]]
-    base = f"http://127.0.0.1:{env('PANEL_PORT')}{env('PANEL_BASE_PATH')}/s/api/{tok[0]}"
+    base = f"http://127.0.0.1:{env('PANEL_PORT')}/s/api/{tok[0]}"
     got = []
 
     def page():
@@ -719,7 +719,7 @@ def hlan2():
     kicks(True)
     try:
         t = re.sub(r"^(PostUp|PostDown) = .*\n", "", old, flags=re.M)
-        t = t.replace("[Interface]\n", "[Interface]\n" + "".join(f"Post{w} = iptables -{a} FORWARD -i %i -j ACCEPT; iptables -t nat -{b} POSTROUTING -o dsh -j MASQUERADE; iptables -t nat -{b} POSTROUTING -o {wan} -j MASQUERADE\n"
+        t = t.replace("[Interface]\n", "[Interface]\n" + "".join(f"Post{w} = iptables -{a} FORWARD -i %i -j ACCEPT; iptables -t nat -{b} POSTROUTING -o dsh -m physdev ! --physdev-is-bridged -j MASQUERADE; iptables -t nat -{b} POSTROUTING -o {wan} -j MASQUERADE\n"
                                                              for w, a, b in (("Up", "A", "A"), ("Down", "D", "D"))), 1)
         for d, _, net in pick:
             ip = re.search(rf"PublicKey = {re.escape(d.key)}\n(?:PresharedKey = .*\n)?AllowedIPs = (\S+)\n", t)[1]

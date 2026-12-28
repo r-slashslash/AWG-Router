@@ -130,7 +130,7 @@ M=[
  ("a-share-out",CL,'"traffic": {k: v for k, v in traf.items() if k != "by_out"},','"traffic": traf,'),
  ("a-share-token",CL,'    return bool(TOKEN_RE.match(token)) and store.peek(','    return store.peek('),
  ("a-out-bal",CL,'{**clbal.drop(old), "outbound": to','{**old, "outbound": to'),
- ("a-out-empty",CL,'            st["clients"].pop(pk, None)                 # «как у всех» без своего и заметки — записи нет (как у put_client)\n            return\n',''),
+ ("a-out-empty",CL,'        if to == "inherit" and old.get("rules_mode", "inherit") == "inherit" and not old.get("note"):','        if False:'),
  ("a-cps-nobody",CL,'    if not any(c["public_key"] == pk for c in engine.clients):\n        bad("err.not_found", 404)\n    body = req.json()\n    entry','    body = req.json()\n    entry'),
  ("a-host-proto",CL,'    if host and host not in engine.srv.host_choices(store.snapshot(), proto):\n        bad("err.bad_value", field="host")','    if False:\n        pass'),
  ("a-login-proto",CL,'        if body.get(k) is not None and proto != "socks":\n            bad("err.bad_value", field=k)','        pass'),
