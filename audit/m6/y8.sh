@@ -474,6 +474,8 @@ PY
       sysctl -qw net.netfilter.nf_log_all_netns=1 2>/dev/null; for t in $(seq 1 60); do docker ps >/dev/null 2>&1 && break; sleep 1; done
       res "$VAR: up $(cut -d. -f1 /proc/uptime)s, boot problems: $(systemctl list-units --failed --no-legend | awk '{print $1, $2}' | tr '\n' ' '), module $(cat /sys/module/amneziawg/version 2>/dev/null || echo none)"; y8_cs "$VAR: before anybody"
       res "$VAR: files of zero length in the panel's folder: $(find "$DIR" -maxdepth 3 -type f -size 0 -not -name '*.lock' -not -path '*/static/*' -not -name '__init__.py' 2>/dev/null | sed "s,$DIR/,," | tr '\n' ' ')"
+      for k in "$DIR/.env" "$DIR/.env.bak"; do res "$VAR: $(basename "$k"): $([ -e "$k" ] && echo "$(stat -c '%s bytes, inode %i, changed %y' "$k" | cut -c1-70), lines $(wc -l <"$k"), zero bytes $(tr -dc '\000' <"$k" | wc -c), has: $(grep -oE '^(PANEL_PASSWORD|PANEL_ACCESS|PANEL_PORT|AWG_MODE)=.' "$k" | cut -d= -f1 | tr '\n' ' ')" || echo MISSING)"; done
+      res "$VAR: the root file system: $(findmnt -no FSTYPE,OPTIONS -T "$DIR" | cut -c1-80)"
       renet; pkill -f 'probe' ; sleep 1; client_up; [ -f "$LOGS/wgpk" ] && wg_client; c5_after "$VAR" 200; y8_cs "$VAR"
       [ "$VAR" = reboot ] && upd bpx 1.27.0 ;;
     y8cutvm)   # CUT — шаг, VAR — команда: обрыв питания; дальше — y8after и y8again

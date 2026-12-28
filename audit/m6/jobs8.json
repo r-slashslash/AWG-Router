@@ -798,5 +798,42 @@
 "id": "two-h2",
 "chain": "y8two",
 "mode": "host"
+},
+{
+"id": "pw-env-h13",
+"chain": "",
+"mode": "host",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "base upd:l:Docker upd:l:Docker upd:l:Docker upd:l:Docker upd:l:Downloading+the+panel upd:l:Downloading+the+panel upd:l:Downloading+the+panel upd:l:Starting upd:l:Starting"
+},
+{
+"id": "pw-env-c24",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "cuts",
+"cuts": "base upd:l:Docker upd:l:Docker upd:l:Docker upd:l:Docker upd:l:Downloading+the+panel upd:l:Downloading+the+panel upd:l:Downloading+the+panel upd:l:Starting upd:l:Starting"
+},
+{
+"id": "pw-env-rb13",
+"chain": "",
+"mode": "host",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "base rb:l:Starting rb:l:Starting rb:l:Docker rb:l:Starting"
+},
+{
+"id": "pw-env-xfs",
+"chain": "",
+"mode": "host",
+"where": "vm",
+"vm": "noble",
+"kind": "cuts",
+"cuts": "base upd:l:Docker upd:l:Docker upd:l:Docker upd:l:Docker upd:l:Downloading+the+panel upd:l:Downloading+the+panel upd:l:Downloading+the+panel upd:l:Starting upd:l:Starting",
+"xfs": "1"
 }
 ]
