@@ -783,5 +783,15 @@
 "mode": "own",
 "var": "kill",
 "cut": "u4"
+},
+{
+"id": "odd2-c",
+"chain": "y8odd2",
+"mode": "own"
+},
+{
+"id": "two-c2",
+"chain": "y8two",
+"mode": "own"
 }
 ]

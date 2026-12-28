@@ -278,6 +278,36 @@ AWGR_PULL_TIMEOUT=abc
 AWGR_BUILD=foo
 ODD
       res "y8odd: a command in a value was run: $([ -e /root/pwned ] && echo YES || echo no)"; cp "/root/env.before" "$DIR/.env"; bash "$DIR/install.sh" </dev/null >"$log" 2>&1; res "y8odd: the good answers again rc=$?"; c5_after "y8odd: the end" 60 ;;
+    y8odd2)    # те же странные значения — там, где их читают: reconfigure с открытой панелью
+      y8_up || return 1; cp "$DIR/.env" /root/env.before; log="$LOGS/y8odd.log"
+      while IFS= read -r w; do
+        [ -n "$w" ] || continue; cp /root/env.before "$DIR/.env"; n0=$(date +%s)
+        timeout 900 env AWGR_MODE=container AWGR_ENGINE=go AWGR_ACCESS=public "${w%%=*}=${w#*=}" bash "$DIR/install.sh" --reconfigure </dev/null >"$log" 2>&1; rc=$?; hide_secrets "$DIR"
+        res "y8odd2 [$w]: rc=$rc $(( $(date +%s) - n0 ))s; .env: $(grep -E '^(PANEL_PORT|TLS_DOMAIN|TLS_MODE)=' "$DIR/.env" | tr '\n' ' ') says: $(y8_nc "$log" | grep -E '^ *!|✗|port|Domain|domain|address' | grep -v 'Public address\|Panel domain\|no ports open' | head -n 5 | tr '\n' '|' | cut -c1-420); the last: $(y8_nc "$log" | tail -n 1 | cut -c1-120)"
+      done <<'ODD'
+AWGR_PORT=abc
+AWGR_PORT=0
+AWGR_PORT=70000
+AWGR_PORT=22
+AWGR_PORT=080
+AWGR_PORT= 8443
+AWGR_PORT=80
+AWGR_PORT=443
+AWGR_DOMAIN=https://example.com/path
+AWGR_DOMAIN=exa mple.com
+AWGR_DOMAIN=пример.рф
+AWGR_DOMAIN=-rf
+AWGR_DOMAIN=a'b"c.com
+AWGR_DOMAIN=$(touch /root/pwned).com
+AWGR_DOMAIN=example.com.
+AWGR_DOMAIN=EXAMPLE.com
+AWGR_DOMAIN=1.2.3.4
+AWGR_DOMAIN=*.example.com
+AWGR_DOMAIN=localhost
+AWGR_MODE=foo
+AWGR_ACCESS=foo
+ODD
+      res "y8odd2: a command in a value was run: $([ -e /root/pwned ] && echo YES || echo no)"; cp /root/env.before "$DIR/.env"; env AWGR_MODE=container AWGR_ENGINE=go AWGR_ACCESS=ssh bash "$DIR/install.sh" --reconfigure </dev/null >"$log" 2>&1; res "y8odd2: the good answers again rc=$?"; c5_after "y8odd2: the end" 60 ;;
     y8dir)     # папка панели в необычном месте: VAR — sp (пробел), ru (кириллица), rel (относительный путь), lnk (ссылка), sl (со слешем), in (чужая непустая папка)
       case "${VAR:-sp}" in sp) k="/opt/my panel" ;; ru) k="/opt/панель" ;; rel) k="panel"; cd /srv || return 1 ;; lnk) mkdir -p /srv/awg; ln -s /srv/awg /opt/awg-router; k=/opt/awg-router ;; sl) k="/opt/awg-router/" ;; in) mkdir -p /opt/mine/data /opt/mine/app; echo mine >/opt/mine/data/x; echo mine >/opt/mine/app/x; echo mine >/opt/mine/README.md; k=/opt/mine ;; esac
       log="$LOGS/y8dir.log"; cat "$SRC/install.sh" | env AWGR_DIR="$k" AWGR_SRC_URL="file://$LOGS/br.tgz" AWGR_INSTALL=container AWGR_ACCESS=ssh AWGR_ENGINE=go timeout 1200 bash >"$log" 2>&1; rc=$?; hide_secrets "$k"; y8_nc "$log" | tail -n 14 | sed 's/^/says: /'
@@ -287,11 +317,12 @@ ODD
     y8two)     # пока идёт обновление — другие команды панели
       y8_up || return 1; log="$LOGS/y8two.log"; base; wgbase; setsid -w env AWGR_SRC_URL="file://$LOGS/bpx.tgz" awg-router update </dev/null >"$log" 2>&1 & rd=$!
       for t in $(seq 1 3000); do grep -q "Updating the AmneziaWG container" "$log" && break; sleep 0.1; done
-      for w in "awg-router update" "awg-router reconfigure" "awg-router password" "awg-router restart" "awg-router info" "awg-router 2fa-off" "awg-router uninstall"; do
+      for w in ${ONLY:+"awg-router $ONLY"} "awg-router update" "awg-router reconfigure" "awg-router password" "awg-router restart" "awg-router info" "awg-router 2fa-off" "awg-router uninstall"; do
         # shellcheck disable=SC2086
         timeout 60 $w </dev/null >"$LOGS/y8two2.log" 2>&1; rc=$?; hide_secrets "$DIR"; res "y8two: «$w» during an update: rc=$rc: $(y8_nc "$LOGS/y8two2.log" | tail -n 2 | tr '\n' '|' | cut -c1-200)"; done
       wait $rd; rc=$?; hide_secrets "$DIR"; y8_nc "$log" | tail -n 10 | sed 's/^/says: /'; res "y8two: the update itself rc=$rc"; y8_cs "y8two"; c5_after "y8two" 120
-      res "y8two: the password in .env opens the panel: $(api GET state | jqp 'bool(d)')" ;;
+      res "y8two: the password in .env opens the panel: $(api GET state | jqp 'bool(d)')"; sed 's/^/up.log: /' "$DIR/data/up.log" | tail -n 6 | cut -c1-260
+      y8_same "y8two" env AWGR_SRC_URL="file://$LOGS/bpx.tgz" awg-router update ;;
     y8mod)     # старый модуль ядра уже загружен (тот же код с версией 1.0.0), на нём чужой туннель myawg; VAR=new — новая установка с модулем, VAR=own — свой сервер на старом модуле и «install-kernel»
       export DEBIAN_FRONTEND=noninteractive; apt-get install -y -qq dkms "linux-headers-$(uname -r)" software-properties-common >/dev/null 2>&1; add-apt-repository -y ppa:amnezia/ppa >/dev/null 2>&1; apt-get update -qq
       mkdir -p /root/oldmod && cd /root/oldmod && apt-get download -q amneziawg-dkms && dpkg -x amneziawg-dkms_*.deb . && cd usr/src/amneziawg-*/ || return 1
@@ -393,6 +424,7 @@ R
       upd br 1.27.0; sleep 40; res "y8aaup: updated to 1.27.0: the exit: $(y8_lx); last handshake $(( $(date +%s) - $(ip netns exec wx wg show wx0 latest-handshakes | awk '{print $2}') ))s ago"; sleep 120
       res "y8aaup: 160 s after the update: the exit: $(y8_lx); last handshake $(( $(date +%s) - $(ip netns exec wx wg show wx0 latest-handshakes | awk '{print $2}') ))s ago"; docker logs awg-router 2>&1 | grep -a "Permission denied" | tail -n 2 | cut -c1-250
       ln -sf /etc/apparmor.d/wg /etc/apparmor.d/disable/wg 2>/dev/null || { mkdir -p /etc/apparmor.d/disable; ln -sf /etc/apparmor.d/wg /etc/apparmor.d/disable/wg; }; [ -f /etc/apparmor.d/wg ] && apparmor_parser -R /etc/apparmor.d/wg; sleep 90
+      docker restart -t 5 awg-router >/dev/null; sleep 40; res "y8aaup: …and the panel restarted: the exit: $(y8_lx)"
       res "y8aaup: the system's profile taken off: the exit: $(y8_lx); last handshake $(( $(date +%s) - $(ip netns exec wx wg show wx0 latest-handshakes | awk '{print $2}') ))s ago" ;;
     y8int)     # Ctrl+C (VAR=int) или смерть (VAR=kill) в миг, когда Compose меняет контейнер панели; потом та же команда — сколько раз понадобится
       y8_up || return 1; log="$LOGS/y8int.log"; base; wgbase
