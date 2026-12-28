@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        s: [0, 1, 2, 3, 4, 5, 6]
+        s: [0, 1, 2, 3, 4]
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     name: brk-${{ matrix.s }}
@@ -45,7 +45,7 @@ jobs:
           mkdir -p /tmp/code && git archive HEAD | tar -x -C /tmp/code && rm -rf /tmp/code/audit /tmp/code/.github/workflows/audit-ya-6b*.yml; cp audit/ya6b/mut6b.py /tmp/mut6b.py; chmod -R a+rX /tmp/ 2>/dev/null || true
           sed -i 's/def test_no_panel_no_names/def off_no_panel_no_names/' /tmp/code/tests/test_v127_ch2.py
           NAMES=$(git log -1 --format=%B | grep -oE 'names:[a-z0-9,-]+;' | sed 's/names://; s/;//; s/,/ /g')
-          sudo env PATH="$PATH" PREV=/tmp/prev setsid -w "$(which python3)" -I /tmp/mut6b.py /tmp/code 3 /tmp/mut.tsv $(git log -1 --format=%B | grep -q "rest:yes" && echo --rest || echo --all) --shard=${{ matrix.s }}/7 $NAMES </dev/null 2>&1 | cut -c1-600
+          sudo env PATH="$PATH" PREV=/tmp/prev setsid -w "$(which python3)" -I /tmp/mut6b.py /tmp/code 3 /tmp/mut.tsv $(git log -1 --format=%B | grep -q "rest:yes" && echo --rest || echo --all) --shard=${{ matrix.s }}/5 $NAMES </dev/null 2>&1 | cut -c1-600
   nets:      # зелёные поломки разом — на сетевых тестах выпуска (слово «nets:yes», имена — «netn:a,b;»); whole — целый код
     if: contains(github.event.head_commit.message, 'nets:yes')
     strategy:

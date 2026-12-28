@@ -23,7 +23,7 @@ for what, off, edit in (("no one is off, B removed", "", lambda t: revoke(t, P["
     d = tempfile.mkdtemp(); f = d + "/awg0.conf"; open(f, "w").write(conf(off)); os.chmod(f, 0o600)
     st = lambda: run("bash", "-c", f"awg-quick strip {f}")
     r0 = run("awg", "setconf", "awg0", "/dev/stdin", inp=st().stdout)
-    open(f, "w").write(edit(open(f).read()))
+    new = edit(open(f).read()); open(f, "w").write(new)
     s = st(); r = run("awg", "syncconf", "awg0", "/dev/stdin", inp=s.stdout)
     live = sorted(nm(x) for x in run("awg", "show", "awg0", "allowed-ips").stdout.strip().split("\n"))
     r2 = run("awg", "setconf", "awg0", "/dev/stdin", inp=s.stdout)
