@@ -88,8 +88,9 @@ def one(s):
     try:
         s.settimeout(900)
         s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        if c.get("dead"):
-            time.sleep(600)
+        if c.get("dead"):                     # молчит, пока не закроет другая сторона: иначе потоки копятся тысячами
+            while s.recv(4096):
+                pass
             return
         _, k = rn(s, 2)
         ms = rn(s, k)

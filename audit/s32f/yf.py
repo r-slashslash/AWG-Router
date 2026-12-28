@@ -73,6 +73,16 @@ def rss(pid):
 # ---------------------------------------------------------------- сбои программы, маршрутизатора, панели (Ф4.6 вид 3)
 def pfall():
     pset()
+    mw = {}
+    threading.Thread(target=memwatch, args=(mw,), daemon=True).start()
+    try:
+        pfall_()
+    finally:
+        mw["on"] = False
+        note(f"available memory at least {mw.get('min')} MB, load at most {mw.get('load')}")
+
+
+def pfall_():
     ds = T.iv + T.bo
 
     def one(what, act, secs=45, calm=60):
@@ -125,8 +135,27 @@ def prouter():
 
 
 # ---------------------------------------------------------------- живость (Ф4.4)
+def memwatch(box):
+    """Самое малое доступной памяти и самая большая нагрузка, пока box["on"]."""
+    while box.get("on", True):
+        m = {x.split(":")[0]: int(x.split()[1]) // 1024 for x in open("/proc/meminfo").read().split("\n") if x.startswith("MemAvail")}
+        box["min"] = min(box.get("min", 1 << 30), m["MemAvailable"])
+        box["load"] = max(box.get("load", 0), os.getloadavg()[0])
+        time.sleep(1)
+
+
 def plife():
     pset()
+    mw = {}
+    threading.Thread(target=memwatch, args=(mw,), daemon=True).start()
+    try:
+        plife_()
+    finally:
+        mw["on"] = False
+        note(f"available memory at least {mw.get('min')} MB, load at most {mw.get('load')}")
+
+
+def plife_():
     iv = T.iv
     w, t0 = Watch(P.a, P.b), time.time()
     pstop()
