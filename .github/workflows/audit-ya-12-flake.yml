@@ -1,0 +1,49 @@
+# ВРЕМЕННЫЙ стенд проверки Я, часть 12: срываются ли сами host_e2e.py и container_e2e.py — четыре ядра и одно, по четыре раза на целом коде.
+# Слово в сообщении: «flake:<попытки через запятую>;». Удалить с веткой audit-tmp-ya-12.
+name: audit-ya-12-flake
+on:
+  push:
+    branches: [audit-tmp-ya-12]
+permissions:
+  contents: read
+jobs:
+  t:
+    if: contains(github.event.head_commit.message, 'flake:yes;')
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [host, container]
+        cores: [4, 1]
+        n: [1, 2, 3, 4]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    name: ${{ matrix.what }}-${{ matrix.cores }}-${{ matrix.n }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables ufw >/dev/null
+          python -m pip install -q --target "$RUNNER_TEMP/py" pyroute2==0.9.7
+          sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall sch_netem 2>/dev/null || {
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null
+            sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall sch_netem
+          }
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage"); docker cp "$id:/out/." "$RUNNER_TEMP/bin/"; docker rm "$id" >/dev/null
+          done
+      - name: One core
+        if: matrix.cores == 1
+        run: for c in /sys/devices/system/cpu/cpu[1-9]*/online; do echo 0 | sudo tee "$c" >/dev/null; done; nproc
+      - name: The test
+        run: |
+          t0=$(date +%s); rc=0
+          sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." "$(which python)" tests/${{ matrix.what }}_e2e.py >/tmp/t.log 2>&1 || rc=$?
+          sed -E 's/([0-9]{1,3}\.){3}[0-9]{1,3}/<ip>/g' /tmp/t.log | grep -aE 'FAIL|✗|Traceback|Error|НЕ |не прошл|ok:|OK|прошло' | tail -40
+          echo "RESULT flake ${{ matrix.what }} cores=${{ matrix.cores }} n=${{ matrix.n }} rc=$rc in $(( $(date +%s) - t0 ))s"
+          sed -E 's/([0-9]{1,3}\.){3}[0-9]{1,3}/<ip>/g' /tmp/t.log | tail -30
