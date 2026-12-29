@@ -619,6 +619,73 @@ def govar():
             note(f"variant {v} (exits up in {up}s), {name}: [speed, MB of the server/of the exit, ping ms p50/p95 under it]: {row}")
 
 
+def put_go(v):
+    """Поставить панели и её серверу другую сборку amneziawg-go и перезапустить."""
+    for b in ["awg-router"] + ([] if MODE == "host" else ["amnezia-awg2"]):
+        sh("docker", "cp", f"/tmp/awgv/{v}", f"{b}:/usr/bin/amneziawg-go")
+    for h in ("/usr/local/bin/amneziawg-go", "/usr/local/lib/awg-router/bin/amneziawg-go", "/usr/bin/amneziawg-go"):
+        if MODE == "host" and os.path.exists(h):
+            shutil.copy(f"/tmp/awgv/{v}", h + ".new")
+            os.chmod(h + ".new", 0o755)
+            os.replace(h + ".new", h)
+    if MODE == "host":
+        sh("systemctl", "restart", "awg-quick@awg0", check=False, timeout=60)
+    else:
+        sh("docker", "restart", "-t", "2", "amnezia-awg2", check=False, timeout=60)
+    sh("docker", "restart", "-t", "9", "awg-router", check=False, timeout=60)
+    time.sleep(15)
+
+
+def oomgo():
+    """Сервер с 1 ГБ: свободно столько, сколько бывает у людей (FREE МБ), движок amneziawg-go, клиент качает. Доживает ли VPN.
+    Устройства и выходные серверы стенда — на сборке q64: их память мала и ни при чём."""
+    os.makedirs(W, exist_ok=True)
+    shutil.copy("/tmp/awgv/q64", f"{W}/awg-go")
+    os.chmod(f"{W}/awg-go", 0o755)
+    full()
+    d = T.a = getattr(T, "a", None) or client("m12a")
+    sh("swapoff", "-a", check=False)
+    for v in os.environ.get("VARS", "orig,q128,orig").split(","):
+        put_go(v)
+        healthy(T.e1.uid, T.e2.uid, T.sx)
+        for free in [int(x) for x in os.environ.get("FREE", "450").split(",")]:
+            for name, pol in (("Direct", {"outbound": "direct", "rules_mode": "inherit", "rules": []}), ("exit AmneziaWG", {"outbound": f"up:{T.e2.uid}", "rules_mode": "inherit", "rules": []})):
+                api("PUT", f"clients/{q(d.key)}", pol, tries=20)
+                for _ in range(60):
+                    if nt12(d.ns, "ttfb", S1, 1, 1, "q", secs=10).get("n"):
+                        break
+                    time.sleep(1)
+                h = subprocess.Popen([sys.executable, "-c", HOG, str(max(1, mem_now()[0]["MemAvailable"] - free))], stdout=subprocess.PIPE, text=True)
+                h.stdout.readline()
+                since, was = sh("date", "+%s").stdout.strip(), {k: v2 for k, v2 in gos().items()}
+                top, low_, stop = {}, [9 ** 9], threading.Event()
+
+                def look(top=top, low_=low_, stop=stop):
+                    while not stop.wait(0.2):
+                        for k, x in gos().items():
+                            top[k] = max(top.get(k, 0), x)
+                        low_[0] = min(low_[0], int(re.search(r"MemAvailable:\s+(\d+)", rd("/proc/meminfo"))[1]) // 1024)
+                th = threading.Thread(target=look)
+                th.start()
+                runs = []
+                for n in (1, 8, 32):
+                    t = time.time()
+                    r = nt12(d.ns, "down", S1, n, 15, 2)
+                    up = None
+                    while time.time() - t < 120:
+                        if nt12(d.ns, "ttfb", S1, 1, 1, "q", secs=6).get("n"):
+                            up = round(time.time() - t - 17, 1)
+                            break
+                    runs.append((f"down×{n}", r.get("mbps"), f"works again after {up}s"))
+                stop.set()
+                th.join()
+                h.kill()
+                h.wait()
+                kills = sh("sh", "-c", f"journalctl -k --since @{since} --no-pager 2>/dev/null | grep -oE 'Killed process [0-9]+ .[^)]*.' | sort | uniq -c | head -12", check=False).stdout.strip().split("\n")
+                res(not [k for k in kills if k], f"{v}: {free} MB free, amneziawg-go, a client downloads, {name}: nothing is killed", f"runs {runs}; MB at rest {was}, at most {top}; least available {low_[0]} MB; killed {kills}")
+                time.sleep(20)
+
+
 def golim():
     """Те же замеры с пределом памяти Go (GOLIM) у программ выходов: переменная — через .env панели."""
     lim = os.environ.get("GOLIM", "48MiB")

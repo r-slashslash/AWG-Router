@@ -77,7 +77,7 @@ jobs:
         run: |
           sudo env AWGR_YES=y bash install.sh --install-kernel 2>&1 | tail -4; sudo modprobe amneziawg; modinfo amneziawg | grep -E '^(version|srcversion)'
       - name: Variants of amneziawg-go
-        if: contains(matrix.j.m, 'govar')
+        if: contains(matrix.j.m, 'govar') || contains(matrix.j.m, 'oomgo')
         run: |
           set -e
           sha=$(sed -n 's/^ARG AWG_GO_SHA=//p' Dockerfile | head -1); echo "$sha"
