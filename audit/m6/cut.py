@@ -426,7 +426,7 @@ t0 = time.time()
 while time.time() - t0 < WAIT:
     if cond():
         break
-    if ACTION in ("kill", "power") and not alive(PID):
+    if ACTION in ("kill", "power") and not re.match(r"f\d+:", POINT) and not alive(PID):     # 8б: f<N> — и после конца установщика
         print(f"CUT {POINT} not hit: the installer ended after {time.time() - t0:.1f}s", flush=True)
         sys.exit(2)
     time.sleep(0.005 if POINT in ("hm6", "hm7", "nih1", "mh1", "mh3", "mr0", "put", "put2", "up1", "up2", "up3") else 0.02)   # часть 6в: окна hm6, hm7 — доли секунды; 4б: nih1
