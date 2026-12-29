@@ -280,6 +280,7 @@ KEYS = []
 def many():
     """1000 клиентов в файле сервера: покой, проход, правка."""
     full()
+    T.a = getattr(T, "a", None) or client("m12a")
     import base64
     n = int(os.environ.get("MANY", "1000"))
     path = dv.cfile("awg") if hasattr(dv, "cfile") else None
