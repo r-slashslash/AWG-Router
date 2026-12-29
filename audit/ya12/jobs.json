@@ -6,5 +6,9 @@
 {"id": "cok", "mode": "container", "inst": "old", "old": 1, "mod": 1, "m": "idle,speed"},
 {"id": "cnk", "mode": "container", "inst": "new", "old": 0, "mod": 1, "m": "idle,speed"},
 {"id": "hok", "mode": "host", "inst": "old", "old": 1, "mod": 1, "m": "idle,speed"},
-{"id": "hnk", "mode": "host", "inst": "new", "old": 0, "mod": 1, "m": "idle,speed"}
+{"id": "hnk", "mode": "host", "inst": "new", "old": 0, "mod": 1, "m": "idle,speed"},
+{"id": "cu", "mode": "container", "inst": "old", "old": 1, "both": 1, "mod": 0, "m": "speed,loss"},
+{"id": "hu", "mode": "host", "inst": "old", "old": 1, "both": 1, "mod": 0, "m": "speed,loss"},
+{"id": "cuk", "mode": "container", "inst": "old", "old": 1, "both": 1, "mod": 1, "m": "speed,loss"},
+{"id": "huk", "mode": "host", "inst": "old", "old": 1, "both": 1, "mod": 1, "m": "speed,loss"}
 ]

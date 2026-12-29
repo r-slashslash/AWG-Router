@@ -98,7 +98,12 @@ jobs:
         run: |
           sudo env $E bash audit/s32f/st.sh install ${{ matrix.j.inst }}
       - name: Stand
-        run: sudo env $E python3 audit/ya12/m12.py ${{ matrix.j.m }}
+        run: sudo env $E python3 audit/ya12/m12.py ${{ matrix.j.m }}${{ matrix.j.both == 1 && ',wipe' || '' }}
+      - name: The same machine, this code
+        if: matrix.j.both == 1
+        run: |
+          sudo env $E bash audit/s32f/st.sh update
+          sudo env $E OLD=0 LABEL=${{ matrix.j.id }}-1.27.0 python3 audit/ya12/m12.py ${{ matrix.j.m }}
       - name: Logs
         if: always()
         run: |
