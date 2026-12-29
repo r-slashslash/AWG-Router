@@ -109,8 +109,9 @@ def idle(tag, secs=None):
 
 # ---------------------------------------------------------------- состав
 def nt12(ns, *a, host="other.test", secs=60):
+    pre = ["env", f"HOSTHDR={host}"] if a[0] in ("down", "ttfb") else []          # остальному имя сайта мешает: оно шлёт запрос вместо отдачи
     try:
-        return json.loads(nx(ns, "env", f"HOSTHDR={host}", f"{W}/nt12", *map(str, a), check=False, timeout=secs).stdout.strip().split("\n")[-1] or "{}")
+        return json.loads(nx(ns, *pre, f"{W}/nt12", *map(str, a), check=False, timeout=secs).stdout.strip().split("\n")[-1] or "{}")
     except (ValueError, subprocess.TimeoutExpired):
         return {}
 
@@ -568,6 +569,54 @@ def gomem():
             time.sleep(max(0, t0 + s_ - time.time()))
             row.append((s_, gos()))
         note(f"{name}: after the load [s, MB]: {row}")
+
+
+def govar():
+    """Варианты сборки amneziawg-go (/tmp/awgv/<имя>): память, скорость и задержка — у сервера и у выхода."""
+    full()
+    d = T.a = getattr(T, "a", None) or client("m12a")
+    boxes = ["awg-router"] + ([] if MODE == "host" else ["amnezia-awg2"])
+    hostbin = sh("sh", "-c", "systemctl cat awg-quick@awg0 2>/dev/null; ls /usr/local/bin/amneziawg-go /usr/local/lib/awg-router/bin/amneziawg-go /usr/bin/amneziawg-go 2>/dev/null", check=False).stdout.split("\n") if MODE == "host" else []
+    hostbin = [x for x in hostbin if x.startswith("/") and x.endswith("amneziawg-go")]
+    for v in os.environ.get("VARS", "orig,q128,q64,p4096,orig").split(","):
+        for b in boxes:
+            sh("docker", "cp", f"/tmp/awgv/{v}", f"{b}:/usr/bin/amneziawg-go")
+        for h in hostbin:
+            shutil.copy(f"/tmp/awgv/{v}", h + ".new")
+            os.chmod(h + ".new", 0o755)
+            os.replace(h + ".new", h)
+        if MODE == "host":
+            sh("systemctl", "restart", "awg-quick@awg0", check=False, timeout=60)
+        else:
+            sh("docker", "restart", "-t", "2", "amnezia-awg2", check=False, timeout=60)
+        sh("docker", "restart", "-t", "9", "awg-router", check=False, timeout=60)
+        time.sleep(15)
+        up = healthy(T.e1.uid, T.e2.uid, T.sx)
+        for _ in range(40):
+            if nt12(d.ns, "ttfb", S1, 1, 1, "q", secs=10).get("n"):
+                break
+            time.sleep(1)
+        for name, pol in (("exit AmneziaWG", {"outbound": f"up:{T.e2.uid}", "rules_mode": "inherit", "rules": []}), ("Direct", {"outbound": "direct", "rules_mode": "inherit", "rules": []})):
+            api("PUT", f"clients/{q(d.key)}", pol)
+            time.sleep(8)
+            row = {}
+            for w, n in (("down", 1), ("down", 8), ("down", 32), ("up", 1), ("up", 8)):
+                top, stop, box = {}, threading.Event(), {}
+
+                def look(top=top, stop=stop):
+                    while not stop.wait(0.3):
+                        for k, x in gos().items():
+                            top[k] = max(top.get(k, 0), x)
+                th = threading.Thread(target=look)
+                th.start()
+                tp = threading.Thread(target=lambda box=box: (time.sleep(4), box.update(nt12(d.ns, "ping", S1, 6, 50))))
+                tp.start()
+                r = nt12(d.ns, w, S1, n, 12, 2)
+                stop.set()
+                th.join()
+                tp.join()
+                row[f"{w}×{n}"] = f"{r.get('mbps', -1):.0f} Mbit/s, MB {top.get('awg0')}/{top.get('awgr2')}, ping {box.get('p50')}/{box.get('p95')}"
+            note(f"variant {v} (exits up in {up}s), {name}: [speed, MB of the server/of the exit, ping ms p50/p95 under it]: {row}")
 
 
 def golim():

@@ -76,6 +76,18 @@ jobs:
         if: matrix.j.mod == 1
         run: |
           sudo env AWGR_YES=y bash install.sh --install-kernel 2>&1 | tail -4; sudo modprobe amneziawg; modinfo amneziawg | grep -E '^(version|srcversion)'
+      - name: Variants of amneziawg-go
+        if: contains(matrix.j.m, 'govar')
+        run: |
+          set -e
+          sha=$(sed -n 's/^ARG AWG_GO_SHA=//p' Dockerfile | head -1); echo "$sha"
+          mkdir -p /tmp/awgv /tmp/src && git init -q /tmp/src && cd /tmp/src && git remote add origin https://github.com/amnezia-vpn/amneziawg-go && git fetch -q --depth 1 origin "$sha" && git checkout -q FETCH_HEAD
+          q=device/queueconstants_default.go
+          mk() { docker run --rm -v /tmp/src:/s -v /tmp/awgv:/o -w /s -e CGO_ENABLED=0 golang:1.27-alpine go build -trimpath -buildvcs=false -ldflags "-s -w" -o "/o/$1" . ; sudo chown "$(id -u)" "/tmp/awgv/$1"; }
+          mk orig
+          for n in 128 64; do git checkout -q -- . ; sed -i -E "s/(QueueOutboundSize +=) 1024/\1 $n/; s/(QueueInboundSize +=) 1024/\1 $n/" $q; git diff --stat | tail -1; mk q$n; done
+          git checkout -q -- . ; sed -i -E 's/(PreallocatedBuffersPerPool =) 0/\1 4096/' $q; git diff --stat | tail -1; mk p4096
+          ls -la /tmp/awgv
       - name: One core, as on an ordinary VPS
         run: |
           for c in /sys/devices/system/cpu/cpu[1-9]*/online; do echo 0 | sudo tee "$c" >/dev/null; done; nproc
