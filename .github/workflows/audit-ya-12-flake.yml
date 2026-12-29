@@ -47,3 +47,53 @@ jobs:
           sed -E 's/([0-9]{1,3}\.){3}[0-9]{1,3}/<ip>/g' /tmp/t.log | grep -aE 'FAIL|✗|Traceback|Error|НЕ |не прошл|ok:|OK|прошло' | tail -40
           echo "RESULT flake ${{ matrix.what }} cores=${{ matrix.cores }} n=${{ matrix.n }} rc=$rc in $(( $(date +%s) - t0 ))s"
           sed -E 's/([0-9]{1,3}\.){3}[0-9]{1,3}/<ip>/g' /tmp/t.log | tail -30
+
+  q32:
+    if: contains(github.event.head_commit.message, 'q32:yes;')
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [host, container, netns, awg_real]
+        cores: [4, 1]
+        n: [1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    name: q32-${{ matrix.what }}-${{ matrix.cores }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: The draft of the fix - short queues of amneziawg-go
+        run: |
+          python3 - <<'PY'
+          s = open("Dockerfile").read()
+          a = 'RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/amneziawg-go .'
+          assert s.count(a) == 1
+          open("Dockerfile", "w").write(s.replace(a, r"RUN sed -i -E 's/(Queue(In|Out)boundSize +=) 1024/\1 32/' device/queueconstants_default.go && test $(grep -cE 'boundSize += 32$' device/queueconstants_default.go) = 2" + "\n" + a))
+          PY
+          git diff --stat; grep -n 'boundSize' Dockerfile
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables ufw >/dev/null
+          python -m pip install -q --target "$RUNNER_TEMP/py" pyroute2==0.9.7
+          sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall sch_netem 2>/dev/null || {
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null
+            sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall sch_netem
+          }
+          mkdir -p "$RUNNER_TEMP/bin"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage"); docker cp "$id:/out/." "$RUNNER_TEMP/bin/"; docker rm "$id" >/dev/null
+          done
+      - name: One core
+        if: matrix.cores == 1
+        run: for c in /sys/devices/system/cpu/cpu[1-9]*/online; do echo 0 | sudo tee "$c" >/dev/null; done; nproc
+      - name: The test
+        run: |
+          t0=$(date +%s); rc=0
+          sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." "$(which python)" tests/${{ matrix.what }}_e2e.py >/tmp/t.log 2>&1 || rc=$?
+          sed -E 's/([0-9]{1,3}\.){3}[0-9]{1,3}/<ip>/g' /tmp/t.log | grep -aE 'FAIL|✗|Traceback|Error|НЕ |не прошл|ok:|OK|прошло' | tail -40
+          echo "RESULT flake ${{ matrix.what }} cores=${{ matrix.cores }} n=${{ matrix.n }} rc=$rc in $(( $(date +%s) - t0 ))s"
+          sed -E 's/([0-9]{1,3}\.){3}[0-9]{1,3}/<ip>/g' /tmp/t.log | tail -30
