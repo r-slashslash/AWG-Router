@@ -881,5 +881,69 @@
 "kind": "cuts",
 "engine": "go",
 "cuts": "+new:f12:/etc/amnezia/amneziawg/awg0.conf run:y9vmfiles"
+},
+{
+"id": "utf-27-c",
+"chain": "y9utf",
+"mode": "own",
+"var": "27"
+},
+{
+"id": "utf-26-c",
+"chain": "y9utf",
+"mode": "own",
+"var": "26"
+},
+{
+"id": "utf-27-h",
+"chain": "y9utf",
+"mode": "host",
+"var": "27"
+},
+{
+"id": "apol-unless",
+"chain": "y9apol",
+"mode": "own",
+"var": "unless-stopped"
+},
+{
+"id": "apol-fail",
+"chain": "y9apol",
+"mode": "own",
+"var": "on-failure:3"
+},
+{
+"id": "apol-two",
+"chain": "y9apol",
+"mode": "own",
+"var": "two"
+},
+{
+"id": "par-h",
+"chain": "y9par",
+"mode": "host",
+"var": ""
+},
+{
+"id": "vm-eng-noble",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "btn",
+"cut": "dkms",
+"a": "y9vmeng",
+"b": "y9vmengsee"
+},
+{
+"id": "vm-eng-h13",
+"chain": "",
+"mode": "host",
+"where": "vm",
+"vm": "trixie",
+"kind": "btn",
+"cut": "dkms",
+"a": "y9vmeng",
+"b": "y9vmengsee"
 }
 ]

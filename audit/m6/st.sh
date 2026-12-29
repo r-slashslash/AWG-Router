@@ -436,6 +436,7 @@ rel_tgz() { # архив 1.26.0 из выпуска — один раз, с пр
 }
 rel_ref() { tar -xzOf "$LOGS/rel.tgz" awg-router/IMAGES 2>/dev/null | sed -n "s/^$1=//p"; }
 app_container() { # контейнер «как у приложения» — до установки панели (аргументы прежних цепочек не нужны): образ сервера
+  command -v docker >/dev/null || { apt-get update -qq >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker.io >/dev/null 2>&1; systemctl start docker; sleep 3; }   # 8б: чистая система
   # 1.26.0 под именем amnezia-awg2 — так своё имя даёт образу приложение («одно имя у двух» и у образа), конфиг —
   # app.initserver образа панели 1.26.0. Его Id — в $LOGS/app-image: имя amnezia-awg2 у образа должно остаться его
   local srv pan
@@ -469,6 +470,8 @@ install_from() { # $1 архив (файл) — новая установка; M
   mkdir -p "$DIR" && tar -xzf "$1" --strip-components=1 -C "$DIR"
   if [ "$MODE" = app ]; then
     app_container || return 1
+    [ -n "${APPPOL:-}" ] && docker update --restart "$APPPOL" amnezia-awg2 >/dev/null      # 8б: другой автозапуск, второй контейнер рядом
+    [ "${APPTWO:-0}" = 1 ] && docker run -d --name amnezia-awg --restart unless-stopped -p 41999:41999/udp --cap-add NET_ADMIN --entrypoint sh amnezia-awg2 -c 'while :; do sleep 60; done' >/dev/null
     env AWGR_MODE=container AWGR_ACCESS=ssh AWGR_ENGINE="${ENGINE:-go}" bash "$DIR/install.sh" </dev/null >"$LOGS/install.log" 2>&1
   else
     env AWGR_INSTALL="$([ "$MODE" = own ] && echo container || echo host)" AWGR_ACCESS=ssh AWGR_ENGINE="${ENGINE:-go}" AWGR_AWG_PORT=4712 \
