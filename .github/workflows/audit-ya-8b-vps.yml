@@ -1,0 +1,170 @@
+# ВРЕМЕННЫЙ стенд проверки Я, часть 8б, на тестовом VPS в России (1 vCPU, 1 ГБ): настоящие скачивания, кнопка «Обновить», перезагрузка посреди обновления
+# (audit/ya8b/vps8.sh). Слово в сообщении коммита: «vps8:container;» или «vps8:host;»; «phase8:cl» — только уборка. Образы — audit/ya8b/vps-refs.
+# Снимок системы до, уборка и сверка — audit/vps25/vps.sh. Удалить с веткой audit-tmp-ya-8b.
+name: audit-ya-8b-vps
+on:
+  push:
+    branches: [audit-tmp-ya-8b]
+permissions:
+  contents: read
+concurrency:
+  group: audit-sh3-vps
+  cancel-in-progress: false
+env:
+  VPS: sudo env PYTHONDONTWRITEBYTECODE=1 SXK=wg bash e2e-src/audit/vps25/vps.sh own
+  V8: sudo env PYTHONDONTWRITEBYTECODE=1 SXK=wg bash e2e-src/audit/ya8b/vps8.sh own
+jobs:
+  n1:
+    if: contains(github.event.head_commit.message, 'vps8:')
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 200
+    outputs:
+      free: ${{ steps.free.outcome }}
+      mode: ${{ steps.p.outputs.mode }}
+    steps:
+      - name: Which mode
+        id: p
+        env:
+          MSG: ${{ github.event.head_commit.message }}
+        run: echo "mode=$(echo "$MSG" | grep -oE 'vps8:(container|host);' | head -1 | sed 's/vps8://; s/;//')" >>"$GITHUB_OUTPUT"
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - &code
+        name: Code (archive, not git)
+        run: |
+          rm -rf e2e-src && mkdir e2e-src
+          for i in $(seq 1 20); do      # до GitHub из России соединение рвётся
+            curl -fsSL --max-time 120 -o code.tgz "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" && tar -tzf code.tgz >/dev/null && break
+            [ "$i" = 20 ] && exit 1; sleep 15
+          done
+          tar -xzf code.tgz --strip-components=1 -C e2e-src; rm -f code.tgz
+      - name: Nothing of the panel here before the stand (else nothing is installed and nothing is removed)
+        id: free
+        run: |
+          bad=""
+          for x in /opt/awg-router /opt/awgr25; do [ -e "$x" ] && bad="$bad $x"; done
+          [ -n "$(sudo ls -A /etc/amnezia/amneziawg 2>/dev/null)" ] && bad="$bad /etc/amnezia/amneziawg"
+          for x in amnezia-awg2 awg-router awg-router-net awg-router-wg awg-router-socks; do sudo docker container inspect "$x" >/dev/null 2>&1 && bad="$bad container:$x"; done
+          [ -z "$bad" ] || { echo "the VPS is not clean:$bad"; exit 1; }
+          echo "clean"
+      - name: iptables lines left by the last run
+        run: $VPS iptclean
+      - name: The system before the stand
+        run: |
+          $VPS sysnap before
+          sudo sh -c "ufw status 2>/dev/null | grep -E '^[0-9]+(/(udp|tcp))?' | awk '{print \$1}' | sort -u >/opt/awgr25/ufw-before"
+      - name: The machine, the sites from Russia
+        run: |
+          $VPS machine
+          $V8 web
+      - name: The archives
+        run: |
+          . e2e-src/audit/ya8b/vps-refs
+          $VPS branch "$BRANCH"
+          $V8 old "$OLD"
+      - name: Install 1.26.0 with the README's command
+        run: $V8 readme "${{ steps.p.outputs.mode }}"
+      - name: A client
+        run: $VPS prep
+      - name: Update to this code (numbered 1.25.9)
+        run: $V8 upd old1 old 1.25.9
+      - name: WireGuard and SOCKS5
+        run: |
+          $VPS wgprep
+          $VPS socks
+      - name: The button, the real GitHub (back to 1.26.0)
+        run: $V8 btn real 1.26.0
+      - name: Forward again, then the button to 1.27.0
+        run: |
+          $V8 upd old2 old 1.25.9
+          $V8 btn branch 1.27.0
+      - name: How long the panel stops
+        run: $V8 stop
+      - name: The same version again, the server reboots after the download
+        if: always() && steps.free.outcome == 'success'
+        run: $V8 mid "Downloading the panel ✓ Done"
+
+  w1:      # перезагрузка идёт: ждать не на VPS — задание, начатое до неё, она убила бы
+    needs: [n1]
+    if: ${{ always() && needs.n1.outputs.free == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - run: sleep 420
+
+  r1:
+    needs: [n1, w1]
+    if: ${{ always() && needs.n1.outputs.free == 'success' }}
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 90
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - *code
+      - name: After the reboot
+        run: $V8 aftermid downloaded
+      - name: Once more, the server reboots while the panel starts
+        if: always()
+        run: $V8 mid "▸ Starting"
+
+  w2:
+    needs: [n1, r1]
+    if: ${{ always() && needs.n1.outputs.free == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - run: sleep 420
+
+  r2:
+    needs: [n1, r1, w2]
+    if: ${{ always() && needs.n1.outputs.free == 'success' }}
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 90
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - *code
+      - name: After the reboot
+        run: $V8 aftermid starting
+      - name: Rollback to 1.26.0 from GitHub, forward again
+        run: |
+          $V8 upd rollback rel 1.26.0
+          $V8 upd fwd branch 1.27.0
+      - name: Clients past the exits
+        if: always()
+        run: $VPS leaks
+
+  fin:
+    if: ${{ always() && (needs.n1.outputs.free == 'success' || contains(github.event.head_commit.message, 'phase8:cl')) }}
+    needs: [n1, r1, r2]
+    runs-on: [self-hosted, russia]
+    timeout-minutes: 150
+    steps:
+      - name: Workspace owner
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - *code
+      - name: The stand is here (else nothing is removed)
+        id: here
+        run: sudo test -d /opt/awgr25
+      - name: Host mode - the panel killed, then the clean-up of the release check
+        if: always() && steps.here.outcome == 'success' && needs.n1.outputs.mode == 'host'
+        run: $V8 killed
+      - name: Uninstall - remove everything
+        if: always() && steps.here.outcome == 'success' && needs.n1.outputs.mode != 'host'
+        run: |
+          printf 'yes\n2\n2\n' | sudo timeout 900 script -qec "awg-router uninstall" /dev/null 2>&1 | sed -E 's/([0-9]{1,3}\.){3}[0-9]{1,3}/<ip>/g' | tail -n 12
+      - name: The VPS as it was - the kernel module with its source, kernel.panic
+        if: always() && steps.here.outcome == 'success'
+        run: $VPS vpsback
+      - name: Clean up the stand
+        if: always() && steps.here.outcome == 'success'
+        run: $VPS clean
+      - name: ufw rules from before the stand back
+        if: always() && steps.here.outcome == 'success'
+        run: $VPS ufwback
+      - name: The system as before the stand
+        if: always() && steps.here.outcome == 'success'
+        run: $VPS samesys
+      - name: The stand gone
+        if: always() && steps.here.outcome == 'success'
+        run: $VPS bye

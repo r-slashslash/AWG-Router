@@ -1,0 +1,2 @@
+BRANCH=ghcr.io/r-slashslash/awg-router@sha256:f360cd380c1957b95802d47098f64b8e18f7d3e36450613316675732f445ac51
+OLD=ghcr.io/r-slashslash/awg-router@sha256:2cf5d977525e45c26d74c2e051c12a0c497140f715ef719e778746f420ef883e

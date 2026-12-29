@@ -63,7 +63,7 @@ y9_flt() { # VAR = вид+как+с+по
     base; wgbase; y9_spec "n$n" "$mod" "$fn" "$n" "$how"; v0=$(date +%s); want=1.27.0
     case "$kind" in
       un) y9_un "$log"; rc=$? ;; link) c5_run "$log" env AWGR_SRC_URL="file://$LOGS/$([ $((n % 2)) = 0 ] && echo bfx || echo bft).tgz" awg-router update; rc=$? ;;
-      port) [ $((n % 2)) = 0 ] && v0=5001 || v0=5002; api PUT server "{\"port\": $v0}" >"$log" 2>&1; rc=$? ;; *) c5_run "$log" $(y9_cmd "$kind" go); rc=$? ;;
+      port) [ "$(api GET server | jqp 'd.get("port")')" = 5001 ] && v0=5002 || v0=5001; api PUT server "{\"port\": $v0}" >"$log" 2>&1; rc=$? ;; *) c5_run "$log" $(y9_cmd "$kind" go); rc=$? ;;
     esac
     y8_nc "$log" >"$LOGS/flt.txt"; res "flt $kind $how $n [$(y9_fired)]: rc=$rc says: $(grep -E '✗|!|not|Nothing|could|Trace|Error|error' "$LOGS/flt.txt" | tail -n 4 | tr '\n' '|' | cut -c1-420)"
     [ "$kind" = port ] && { sleep 20; v0=$(api GET server | jqp 'd.get("port")'); client_port "$v0" >/dev/null 2>&1; res "flt port $n: the port the panel shows now: $v0, Docker publishes: $(docker port amnezia-awg2 2>/dev/null | head -1 | sed 's/.*://')"; }

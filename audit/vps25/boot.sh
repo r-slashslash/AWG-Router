@@ -82,4 +82,6 @@ if [ -s "$P/sport" ]; then
     nohup $ns python3 "$P/sprobe.py" "$ip" "$P/sport" "p25$who" "$(cat "$P/pw-$who")" "$S1" "$S2" "$SP5" 17 1 "$DUR" >>"$L/sp-$who.log" 2>&1 &
   done
 fi
+# проверка Щ, часть 3 (3.07): выходы трёх видов и их клиенты — тоже с первых секунд загрузки, до Docker (vsx_bootprep, vsx_boot)
+[ -f "$P/mxboot-on" ] && SXK=$(cat "$P/sxk") nohup bash "$P/src/audit/vps25/vps.sh" "$(cat "$P/mode")" mxboot >"$L/mxboot.log" 2>&1 &
 echo "$(date +%s.%N) boot.sh done" >>"$L/marks.txt"

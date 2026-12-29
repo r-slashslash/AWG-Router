@@ -261,8 +261,8 @@ upd() { # $1 метка, $2 архив (file://… или адрес выпус�
   local sp=$!
   local n; for n in 1 2 3 4 5; do      # ghcr.io из России рвётся: обновление тогда честно не состоялось — ещё раз
     AWGR_SRC_URL="$2" timeout 3000 awg-router update </dev/null >"$log" 2>&1; rc=$?
-    [ "$rc" != 0 ] && grep -q 'Could not download' "$log" || break
-    res "$1: try $n: the image was not downloaded, once more"; sleep 20
+    [ "$rc" != 0 ] && grep -qE 'Could not download|did not download' "$log" || break      # проверка Щ, 1а: .sha256 выпуска из России не скачался
+    res "$1: try $n: not downloaded, once more"; sleep 20
   done
   kill "$sp" 2>/dev/null
   local t1; t1=$(date +%s.%N)
@@ -552,6 +552,16 @@ sxfwd) vsx_upd fwd "file://$P/branch.tgz" 1.27.0 before ;;
 sxbase) sx_base ;;
 sxgone) sleep 5; sx_win "uninstall: remove everything"; sx_left "uninstall: remove everything" gone ;;
 sxclean) vsx_clean ;;
+mxprep) vsx_mxprep ;;         # проверка Щ, часть 3 (3.07) — отсюда
+mxprenew) vsx_prenew "$3" ;;
+ten) vsx_ten "$3" ;;
+mxreset) vsx_reset "$3" ;;
+mxsee) mx_see "$3" "$4" "${5:-}" ;;
+mxbootprep) vsx_bootprep ;;
+mxboot) vsx_boot ;;
+mxlife) vsx_life ;;
+mxdk) mx_dk "$3"; sx_wait 120 >/dev/null; mx_see "after the Docker restarts" 200 ;;
+mxpost) vsx_post "$3" ;;
 machine)  # что на машине и откуда скачиваются образы
   res "machine: cpu $(nproc), memory $(free -m | awk '/Mem:/{print $2 " MB, available " $7 " MB"}'), swap $(free -m | awk '/Swap:/{print $2}') MB, / used $(dused) MB free $(dfree) MB, kernel $(uname -r), docker $(docker version -f '{{.Server.Version}}' 2>/dev/null) store [$(docker info -f '{{.DriverStatus}}' 2>/dev/null | cut -c1-80)], module amneziawg: $(modinfo -F version amneziawg 2>/dev/null || echo none), ufw: $(ufw status 2>/dev/null | head -1), ufw rules $(ufw status 2>/dev/null | grep -cE '^[0-9]')"
   res "machine: ghcr.io: $(curl -4 -s -o /dev/null -m 15 -w 'IPv4 v2 %{http_code} in %{time_total}s' https://ghcr.io/v2/ 2>&1); $(curl -6 -s -o /dev/null -m 10 -w 'IPv6 %{http_code}' https://ghcr.io/v2/ 2>&1 || echo 'IPv6 none'); AAAA $(getent ahostsv6 ghcr.io 2>/dev/null | grep -c STREAM)"
