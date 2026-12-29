@@ -39,7 +39,7 @@ V
   run) step "$2" "$3" ;;
   logs) timeout 600 $S "cd /root/src && env PATH=/root/wrap:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin F2_LOGS=/root/y8 $2 bash audit/m6/st.sh logs >/root/logs.out 2>&1 </dev/null; cat /root/logs.out" ;;
   boot) b=$(bid); $S 'sync; systemctl reboot' || true; up "$b" ;;
-  btn) b=$(bid); step "$2" y9vmbtn; grep -a '^CUT ' serial.log | tail -1 | sed 's/^/RESULT /'; up "$b" || exit 1; step "$2" y9vmsee ;;      # проверка Я, 8б
+  btn) b=$(bid); step "$2" "${3:-y9vmbtn}"; grep -a '^CUT ' serial.log | tail -1 | sed 's/^/RESULT /'; up "$b" || exit 1; step "$2" "${4:-y9vmsee}" ;;      # проверка Я, 8б
   cuts)
     for x in $3; do
       one=0; [ "${x:0:1}" = + ] && { one=1; x=${x:1}; }      # «+» — после обрыва не повторять: следующий обрыв в списке — уже повтор

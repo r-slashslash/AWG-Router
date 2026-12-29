@@ -71,7 +71,7 @@ jobs:
     if: needs.images.outputs.jobs != '[]'
     strategy:
       fail-fast: false
-      max-parallel: 10
+      max-parallel: 14
       matrix:
         j: ${{ fromJSON(needs.images.outputs.jobs) }}
     runs-on: ${{ matrix.j.os || 'ubuntu-24.04' }}
@@ -131,7 +131,7 @@ jobs:
         run: bash audit/ya8a/vm.sh tools; bash audit/ya8a/vm.sh run "$E FROMV=${{ matrix.j.fromv }}" ${{ matrix.j.chain }}
       - name: The button and a power cut
         if: matrix.j.kind == 'btn'
-        run: bash audit/ya8a/vm.sh tools; bash audit/ya8a/vm.sh btn "$E CUT=${{ matrix.j.cut }}"
+        run: bash audit/ya8a/vm.sh tools; bash audit/ya8a/vm.sh btn "$E CUT=${{ matrix.j.cut }}" ${{ matrix.j.a }} ${{ matrix.j.b }}
       - name: Power cuts
         if: matrix.j.kind == 'cuts'
         run: |
