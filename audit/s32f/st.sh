@@ -33,6 +33,10 @@ case "$1" in
     elif [ "$2" = old ]; then curl -fsSL --retry 5 -o "$A/from.tgz" "$REL_URL" || exit 1; inst "$A/from.tgz" from
     else inst "$A/branch.tgz" new; fi
     docker ps --format '{{.Names}} {{.Status}}' ;;
+  update)       # поставленный 1.26.0 → этот код (часть 12)
+    AWGR_SRC_URL="file://$A/branch.tgz" awg-router update </dev/null >"$A/logs/update.log" 2>&1; rc=$?
+    echo "update: rc=$rc"; [ "$rc" = 0 ] || exit 1
+    docker ps --format '{{.Names}} {{.Status}}' ;;
   logson)       # журнал панели (по умолчанию его нет): только для стенда
     sed -i 's/driver: *"\{0,1\}none"\{0,1\}/driver: json-file/' "$DIR/docker-compose.yml" && (cd "$DIR" && docker compose up -d awg-router 2>&1 | tail -2)
     docker inspect -f 'log driver: {{.HostConfig.LogConfig.Type}}' awg-router ;;

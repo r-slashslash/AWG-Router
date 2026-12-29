@@ -125,6 +125,7 @@ def lay():
     for a in (S1, S2):
         nx("ds", "ip", "addr", "add", f"{a}/24", "dev", "eth0")
     spawn("ds", f"{W}/nt12", "site", S1, S2)
+    spawn("ds", f"{W}/nt12", "sink")
     spawn("de", f"{W}/nt12", "proxy", "198.51.101.13", "1080", "dvuser", "dvpass")
 
 
@@ -189,7 +190,7 @@ def idle_():
     note(f"a client connects: {nt12(T.a.ns, 'ttfb', S1, 1, 5, 'q')}")
     idle("one AmneziaWG client")
     full()
-    api("PUT", f"clients/{q(T.a.key)}", {"outbound": f"up:{T.e1.uid}", "rules_mode": "custom", "rules": [{"lists": [T.ldom], "outbound": f"up:{T.sx}", "enabled": True}]})
+    api("PUT", f"clients/{q(T.a.key)}", rule12(T.sx, f"up:{T.e1.uid}"))
     time.sleep(12)
     idle("three exits, DNS, a rule by site")
     if not OLD:
@@ -198,6 +199,13 @@ def idle_():
 
 
 ROADS = []
+
+
+def rule12(uid, default="direct"):
+    """Своё правило клиента: сайт sy.test — в выход; список без правил панель удаляет сама — завести снова."""
+    if T.ldom not in {x["id"] for x in state()["lists"]}:
+        T.ldom = api("POST", "lists", {"kind": "domains", "source": "sy.test", "name": "sy"})["id"]
+    return {"outbound": default, "rules_mode": "custom", "rules": [{"lists": [T.ldom], "outbound": f"up:{uid}", "enabled": True}]}
 
 
 def cpu_of(fn):
@@ -215,13 +223,14 @@ def road(d, name, ip, host, pol, tag):
             break
     time.sleep(2)
     row = {}
-    for w in ("down", "up"):
+    for w in ("down",) if "by name" in name else ("down", "up"):
         for n in (1, 8, 32):
             r, c = cpu_of(lambda w=w, n=n: nt12(d.ns, w, ip, n, SEC, 2, host=host))
             row[f"{w}×{n}"] = f"{r.get('mbps', -1):.0f}@{c:.0f}%"
     tt = nt12(d.ns, "ttfb", ip, 1, 15, "q", host=host)
-    cps, c2 = cpu_of(lambda: nt12(d.ns, "cps", ip, 16, 6, host=host))
-    note(f"{tag}: {name}: Mbit/s@busy {row}; first byte ms {tt.get('p50')}/{tt.get('p90')}/{tt.get('max')}; new connections {cps.get('cps')}/s@{c2:.0f}% bad {cps.get('bad')}")
+    t = time.time()
+    cc, c2 = cpu_of(lambda: nt12(d.ns, "ttfb", ip, 32, 60, "q", host=host))
+    note(f"{tag}: {name}: Mbit/s@busy {row}; first byte ms {tt.get('p50')}/{tt.get('p90')}/{tt.get('max')}; 32 connections at once, 60 times: {(cc.get('n') or 0) / max(0.01, time.time() - t):.0f} a second@{c2:.0f}%, first byte ms {cc.get('p50')}/{cc.get('p90')}/{cc.get('max')} bad {cc.get('bad')}")
 
 
 def plain(d, tag):
@@ -253,7 +262,7 @@ def speed():
         road(d, "an exit AmneziaWG", S1, "other.test", up(T.e2.uid), tag)
         road(d, "an exit WireGuard", S1, "other.test", up(T.e1.uid), tag)
         road(d, "an exit SOCKS5", S1, "other.test", up(T.sx), tag)
-        rule = {"outbound": "direct", "rules_mode": "custom", "rules": [{"lists": [T.ldom], "outbound": f"up:{T.e1.uid}", "enabled": True}]}
+        rule = rule12(T.e1.uid)
         road(d, "a site of a rule by name, exit WireGuard", S1, "sy.test", rule, tag)
         road(d, "a site not in the rule, Direct", S2, "other.test", rule, tag)
         if not OLD and k == 0:
@@ -426,12 +435,11 @@ def loss():
     if not OLD:
         T.w = getattr(T, "w", None) or client("m12w", "wg")
         devs.append(("WireGuard", T.w))
-    rule = {"outbound": "direct", "rules_mode": "custom", "rules": [{"lists": [T.ldom], "outbound": f"up:{T.e1.uid}", "enabled": True}]}
     ups = {"Direct": ({"outbound": "direct", "rules_mode": "inherit", "rules": []}, "other.test"), "exit AmneziaWG": ({"outbound": f"up:{T.e2.uid}", "rules_mode": "inherit", "rules": []}, "other.test"),
-           "exit WireGuard": ({"outbound": f"up:{T.e1.uid}", "rules_mode": "inherit", "rules": []}, "other.test"), "exit SOCKS5": ({"outbound": f"up:{T.sx}", "rules_mode": "inherit", "rules": []}, "other.test"), "site of a rule": (rule, "sy.test")}
+           "exit WireGuard": ({"outbound": f"up:{T.e1.uid}", "rules_mode": "inherit", "rules": []}, "other.test"), "exit SOCKS5": ({"outbound": f"up:{T.sx}", "rules_mode": "inherit", "rules": []}, "other.test"), "site of a rule": (None, "sy.test")}
     for who, d in devs:
         for name, (pol, host) in ups.items():
-            api("PUT", f"clients/{q(d.key)}", pol)
+            api("PUT", f"clients/{q(d.key)}", pol or rule12(T.e1.uid))
             time.sleep(7)
             out = []
             for pct in (0, 1):
@@ -483,7 +491,7 @@ def low():
     sh("swapoff", "-a", check=False)
     T.a = getattr(T, "a", None) or client("m12a")
     b = client("m12b", outbound="block")
-    api("PUT", f"clients/{q(T.a.key)}", {"outbound": f"up:{T.e1.uid}", "rules_mode": "custom", "rules": [{"lists": [T.ldom], "outbound": f"up:{T.sx}", "enabled": True}]})
+    api("PUT", f"clients/{q(T.a.key)}", rule12(T.sx, f"up:{T.e1.uid}"))
     for d in (T.a, b):
         d.run(dv.dns_of(d.conf))
     dv.settle([T.a], dv.E1, 60)
@@ -519,6 +527,58 @@ def low():
     for d in (T.a, b):
         d.halt()
     b.down()
+
+
+def gos():
+    """{«чей туннель»: МБ} — программы amneziawg-go: сервера и выходов."""
+    out = {}
+    for p in glob.glob("/proc/[0-9]*"):
+        a = [x for x in rd(p + "/cmdline").split("\0") if x]
+        if a and a[0].split("/")[-1] == "amneziawg-go" and "/dv/" not in a[0]:
+            m = re.search(r"^VmRSS:\s+(\d+)", rd(p + "/status"), re.M)
+            out[a[-1]] = round(int(m[1]) / 1024) if m else 0
+    return out
+
+
+def gomem():
+    """Память amneziawg-go: под загрузкой и отдачей клиента и пять минут после."""
+    full()
+    d = T.a = getattr(T, "a", None) or client("m12a")
+    roads = [("exit AmneziaWG", {"outbound": f"up:{T.e2.uid}", "rules_mode": "inherit", "rules": []}), ("Direct", {"outbound": "direct", "rules_mode": "inherit", "rules": []})]
+    note(f"amneziawg-go at rest, MB: {gos()}; limit {os.environ.get('GOLIM', 'none')}")
+    for name, pol in roads:
+        api("PUT", f"clients/{q(d.key)}", pol)
+        time.sleep(8)
+        for w, n in (("down", 1), ("down", 8), ("down", 32), ("up", 1), ("up", 8), ("up", 32)):
+            top, stop = {}, threading.Event()
+
+            def look(top=top, stop=stop):
+                while not stop.wait(0.3):
+                    for k, v in gos().items():
+                        top[k] = max(top.get(k, 0), v)
+            th = threading.Thread(target=look)
+            th.start()
+            r = nt12(d.ns, w, S1, n, 15, 2)
+            stop.set()
+            th.join()
+            note(f"{name}, {w}×{n}: {r.get('mbps')} Mbit/s; amneziawg-go at most, MB {top}; available {mem_now()[0]['MemAvailable']} MB")
+        t0, row = time.time(), []
+        for s_ in (15, 30, 60, 120, 180, 240, 300):
+            time.sleep(max(0, t0 + s_ - time.time()))
+            row.append((s_, gos()))
+        note(f"{name}: after the load [s, MB]: {row}")
+
+
+def golim():
+    """Те же замеры с пределом памяти Go (GOLIM) у программ выходов: переменная — через .env панели."""
+    lim = os.environ.get("GOLIM", "48MiB")
+    os.environ["GOLIM"] = lim
+    with open(f"{DIR}/.env", "a") as f:
+        f.write(f"GOMEMLIMIT={lim}\n")
+    sh("sh", "-c", f"cd {DIR} && docker compose up -d awg-router", timeout=120)
+    time.sleep(20)
+    note(f"exits again after the restart: {healthy(T.e1.uid, T.e2.uid, T.sx)}s")
+    gomem()
 
 
 def wipe():
