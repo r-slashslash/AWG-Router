@@ -13,6 +13,7 @@ concurrency:
 env:
   VPS: sudo env PYTHONDONTWRITEBYTECODE=1 SXK=wg bash e2e-src/audit/vps25/vps.sh own
   V8: sudo env PYTHONDONTWRITEBYTECODE=1 SXK=wg bash e2e-src/audit/ya8b/vps8.sh own
+  MSG: ${{ github.event.head_commit.message }}
 jobs:
   n1:
     if: contains(github.event.head_commit.message, 'vps8:')
@@ -38,6 +39,10 @@ jobs:
             [ "$i" = 20 ] && exit 1; sleep 15
           done
           tar -xzf code.tgz --strip-components=1 -C e2e-src; rm -f code.tgz
+      - name: The reboot of the last run does not come any more
+        run: |
+          sudo systemctl stop awgr25-mid.service awgr25-mid.timer 2>/dev/null || true; sudo pkill -f awgr25/mid.sh || true; sudo systemctl reset-failed awgr25-mid.service 2>/dev/null || true
+          echo "up $(cut -d. -f1 /proc/uptime)s"
       - name: Nothing of the panel here before the stand (else nothing is installed and nothing is removed)
         id: free
         run: |
@@ -56,7 +61,7 @@ jobs:
       - name: The machine, the sites from Russia
         run: |
           $VPS machine
-          $V8 web
+          case "$MSG" in *only:mid*) ;; *) $V8 web ;; esac
       - name: The archives
         run: |
           . e2e-src/audit/ya8b/vps-refs
@@ -73,12 +78,15 @@ jobs:
           $VPS wgprep
           $VPS socks
       - name: The button, the real GitHub (back to 1.26.0)
+        if: ${{ !contains(github.event.head_commit.message, 'only:mid;') }}
         run: $V8 btn real 1.26.0
       - name: Forward again, then the button to 1.27.0
+        if: ${{ !contains(github.event.head_commit.message, 'only:mid;') }}
         run: |
           $V8 upd old2 old 1.25.9
           $V8 btn branch 1.27.0
       - name: How long the panel stops, a container without a name
+        if: ${{ !contains(github.event.head_commit.message, 'only:mid;') }}
         run: |
           $V8 stop
           $V8 dead
@@ -167,6 +175,9 @@ jobs:
       - name: The system as before the stand
         if: always() && steps.here.outcome == 'success'
         run: $VPS samesys
+      - name: No reboot left behind
+        if: always() && steps.here.outcome == 'success'
+        run: sudo systemctl stop awgr25-mid.service awgr25-mid.timer 2>/dev/null || true; sudo pkill -f awgr25/mid.sh || true
       - name: The stand gone
         if: always() && steps.here.outcome == 'success'
         run: $VPS bye

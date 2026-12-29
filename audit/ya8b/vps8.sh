@@ -71,7 +71,7 @@ for d, ds, fs in os.walk("/"):
         n += 1
         b = open(p, "rb").read()
         if p.startswith("/opt/awg-router") and (not b or not b.strip(b"\0")): z += 1; print("Z", len(b), p)
-print("N", n, z)' >"$L/zero.txt" 2>&1; res "$1: files in the image: $(tail -n 1 "$L/zero.txt" | cut -c1-160)"; }
+print("N", n, z)' >"$L/zero.txt" 2>&1; res "$1: files in the image: $(tail -n 1 "$L/zero.txt" | cut -c1-160); empty: $(grep '^Z' "$L/zero.txt" | head -5 | tr '\n' ' ' | cut -c1-240)"; }
 case "$STEP" in
 web)
   python3 - <<'PY' | noip
@@ -131,11 +131,10 @@ mid)
 export AWGR_SRC_URL=$(arch branch)
 echo "\$(date +%s.%N) mid started" >>$L/marks.txt
 setsid awg-router update </dev/null >$L/mid.log 2>&1 &
-for i in \$(seq 1 9000); do sed 's/\x1b\[[0-9;]*m//g' $L/mid.log | tr -s ' ' | tr '\n' ' ' | grep -q -- '$3' && break; sleep 0.1; done
-echo "\$(date +%s.%N) mid: reboot at $3 after \$i looks" >>$L/marks.txt
-systemctl reboot
+for i in \$(seq 1 3000); do sed 's/\x1b\[[0-9;]*m//g' $L/mid.log | tr '\n' ' ' | tr -s ' ' | grep -q -- '$3' && { echo "\$(date +%s.%N) mid: reboot at $3 after \$i looks" >>$L/marks.txt; systemctl reboot; exit; }; sleep 0.05; done
+echo "\$(date +%s.%N) mid: the words were never seen, no reboot" >>$L/marks.txt
 EOF
-  chmod 755 "$P/mid.sh"; sitecnt "$L/seg-$(date +%s).json"; systemctl enable awgr25-probe.service >/dev/null 2>&1; date +%s.%N >"$P/mid-t0"
+  chmod 755 "$P/mid.sh"; sitecnt "$L/seg-$(date +%s).json"; systemctl enable awgr25-probe.service >/dev/null 2>&1; date +%s.%N >"$P/mid-t0"; systemctl stop awgr25-mid.service awgr25-mid.timer >/dev/null 2>&1; systemctl reset-failed awgr25-mid.service >/dev/null 2>&1
   systemd-run --unit=awgr25-mid --on-active=60 --timer-property=AccuracySec=1s "$P/mid.sh" >/dev/null 2>&1 && res "mid: in 60 s an update starts, at «$3» the server reboots" ;;
 aftermid)
   while [ "$(cut -d. -f1 /proc/uptime)" -lt 120 ]; do sleep 5; done; hide_secrets "$DIR"
