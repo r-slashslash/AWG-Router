@@ -36,3 +36,39 @@ jobs:
         with: {python-version: "3.15"}
       - run: bash audit/ya13b/prep.sh
       - run: bash audit/ya13b/clock.sh
+  rest:
+    if: contains(github.event.head_commit.message, 'whole:yes;')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix: {n: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with: {python-version: "3.15"}
+      - run: bash audit/ya13b/prep.sh
+      - run: |
+          gzip -dc audit/ya13b/plan2/rest.json.gz | sudo tee /w/plan/rest.json >/dev/null
+          sudo env PATH="$PATH" YAJ=7 "$(which python)" -B audit/ya13b/drive.py rest ${{ matrix.n }} 20
+          sudo mv /w/out/rest-${{ matrix.n }}.jsonl /w/out/whole-${{ matrix.n }}.jsonl
+          gzip -dc audit/ya13b/plan2/dns2.json.gz | sudo tee /w/plan/rest.json >/dev/null
+          sudo env PATH="$PATH" YAJ=5 YASEC=6000 YAMODS=test_doh_http,test_v115,test_v122,test_v125,test_v127_dnsaddr,test_v127_p2b,test_v127_p2c,test_v125_fix "$(which python)" -B audit/ya13b/drive.py rest ${{ matrix.n }} 20
+          sudo mv /w/out/rest-${{ matrix.n }}.jsonl /w/out/dns2-${{ matrix.n }}.jsonl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        if: always()
+        with: {name: "rest-${{ matrix.n }}", path: "/w/out/*.jsonl"}
+  out3:
+    needs: rest
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'whole:yes;') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with: {pattern: "rest-*", path: "${{ runner.temp }}/all"}
+      - run: |
+          cd "$RUNNER_TEMP" && mkdir -p res && cat all/rest-*/whole-*.jsonl | gzip > res/whole.jsonl.gz; cat all/rest-*/dns2-*.jsonl | gzip > res/dns2.jsonl.gz; ls -la res
+          cd "$GITHUB_WORKSPACE"; git config user.name r-slashslash; git config user.email 349467097+r-slashslash@users.noreply.github.com
+          git checkout -q --orphan out && git rm -rqf . && cp "$RUNNER_TEMP"/res/* . && git add -A && git commit -qm "audit stand: results of run $GITHUB_RUN_ID" && git push -qf origin out:audit-tmp-ya-13b-out-whole

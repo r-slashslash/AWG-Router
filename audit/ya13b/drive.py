@@ -66,8 +66,8 @@ def copy(i):
     return d
 
 
-def runtests(root, names, limit, allof=False, env=None, pre=()):
-    f = W / "i" / (root.name + ".names")
+def runtests(root, names, limit, allof=False, env=None, pre=(), tag=""):
+    f = W / "i" / (root.name + tag + ".names")
     f.write_text("\n".join(names))
     rc, out = box(root, [*pre, PY, str(HERE / "one.py"), str(f), *(["all"] if allof else [])], limit,
                   {"PYTHONPATH": str(root), "BOX_RW": str(root), "FAKETIME_DONT_FAKE_MONOTONIC": "1", "FAKETIME_NO_CACHE": "1", **(env or {})})
@@ -297,6 +297,53 @@ def mut(n, of):
     print("итог", cnt, flush=True)
 
 
+def rest(n, of):
+    """Каждая поломка списка /w/plan/rest.json — против всех файлов тестов, до первого подтверждённого красного."""
+    M = json.loads((W / "plan/rest.json").read_text())
+    mods = sorted("tests." + p.stem for p in (W / "src/tests").glob("test_*.py"))
+    if os.environ.get("YAMODS"):
+        mods = ["tests." + x for x in os.environ["YAMODS"].split(",")]
+    hint = json.loads((HERE / "modsec.json").read_text()) if (HERE / "modsec.json").exists() else {}
+    mine = [m for k, m in enumerate(M) if k % of == n]
+    f = open(OUT / f"rest-{n}.jsonl", "a")
+    end = time.time() + float(os.environ.get("YASEC", "19000"))
+    skipt = "tests.test_v127_ch2.KernelPathTest.test_no_panel_no_names"
+    for m in mine:
+        if time.time() > end:
+            f.write(json.dumps({"id": m["id"], "v": "left"}) + "\n")
+            continue
+        d, t0 = copy("r"), time.time()
+        if not apply(d, m):
+            f.write(json.dumps({"id": m["id"], "v": "bad"}) + "\n")
+            continue
+        found, fl, lock = [], [], threading.Lock()
+        # сперва файлы, где говорят об этом коде, и быстрые
+        stem = Path(m["f"]).stem
+        order = sorted(mods, key=lambda x: hint.get(x, 5))
+
+        def one(i, x):
+            if found:
+                return
+            a = runtests(d, [x], 900, True, tag=str(i))
+            bad = [b for b in a["bad"] if b[0] != skipt]
+            if not bad:
+                return
+            names = [b[0] for b in bad if b[0].startswith("tests.")][:3]
+            for _ in range(2):
+                b = runtests(d, names or [x], 400, True, tag=str(i))
+                if not [z for z in b["bad"] if z[0] != skipt]:
+                    with lock:
+                        fl.append(bad[0][0])
+                    return
+            with lock:
+                found.append([bad[0][0], bad[0][2][-200:]])
+        pool(order, one)
+        restore(d, m)
+        f.write(json.dumps({"id": m["id"], "v": "red" if found else "green", "by": found[:1], "fl": fl, "s": round(time.time() - t0)}, ensure_ascii=False) + "\n")
+        f.flush()
+        print(time.strftime("%H:%M:%S"), m["id"], m["f"], m.get("l"), "красный " + found[0][0] if found else "ЗЕЛЁНЫЙ", round(time.time() - t0), flush=True)
+
+
 def rep(n, of, name, times):
     """Один тест много раз под нагрузкой: сколько красных и какими словами."""
     f = open(OUT / f"rep-{n}.jsonl", "a")
@@ -397,6 +444,8 @@ elif c == "mut":
     mut(int(a[0]), int(a[1]))
 elif c == "solo":
     solo(int(a[0]), int(a[1]))
+elif c == "rest":
+    rest(int(a[0]), int(a[1]))
 elif c == "rep":
     rep(int(a[0]), int(a[1]), a[2], int(a[3]))
 elif c == "flake":
