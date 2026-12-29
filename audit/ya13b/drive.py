@@ -23,7 +23,8 @@ JOBS = int(os.environ.get("YAJ", "6"))
 def box(root, cmd, limit, env=None):
     e = {"PATH": os.environ["PATH"], "HOME": "/root", "LANG": "C.UTF-8", "AWGR_PREV_SRC": str(W / "prev"), "PYTHONDONTWRITEBYTECODE": "1",
          "BOX_RW": str(W), **(env or {})}
-    p = subprocess.Popen(["unshare", "-nmp", "--fork", "--kill-child", PY, "-I", str(HERE / "box.py"), str(root), *cmd], env=e,
+    lim = ["systemd-run", "--scope", "-q", "-p", "MemoryMax=2G", "-p", "MemorySwapMax=0", "-p", "TasksMax=700"] if os.environ.get("YALIMIT") else []
+    p = subprocess.Popen([*lim, "unshare", "-nmp", "--fork", "--kill-child", PY, "-I", str(HERE / "box.py"), str(root), *cmd], env=e,
                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     try:
         out, _ = p.communicate(timeout=limit)
