@@ -880,6 +880,14 @@ def run(*a, **k):
 def rec(self):
     C.clear(); T.clear(); W.clear(); t, c = time.time(), time.thread_time(); r = _r(self)
     open("/data/pass12.txt", "a").write(json.dumps([round(time.time() - t, 3), round(time.thread_time() - c, 3), dict(C), {k: round(v, 3) for k, v in T.items()}, W.most_common(14)]) + "\n"); return r
+import re, threading
+D = collections.Counter(); _d = S.docker_api
+def dapi(method, path, *a, **k):
+    D[method + " " + re.sub(r"[0-9a-f]{12,64}", "<id>", path.split("?")[0])] += 1; return _d(method, path, *a, **k)
+def dump():
+    while True:
+        D.clear(); time.sleep(60); open("/data/dock12.txt", "a").write(json.dumps(D.most_common(20)) + "\\n")
+S.docker_api = dapi; threading.Thread(target=dump, daemon=True).start()
 A.parse = parse; S.run = run; E.Engine.reconcile = rec
 """
     open(f"{W}/cnt.py", "w").write(code)
@@ -887,8 +895,11 @@ A.parse = parse; S.run = run; E.Engine.reconcile = rec
     r = sh("docker", "exec", "awg-router", "python3", "-c", "p='/opt/awg-router/app/main.py'; s=open(p).read(); s=s if '_cnt12' in s else s.replace('def run():', 'from . import _cnt12  # noqa\\n\\n\\ndef run():', 1); open(p,'w').write(s); print('_cnt12' in s)", check=False)
     print("CNT", r.stdout, r.stderr[-300:], flush=True)
     sh("rm", "-f", f"{DIR}/data/pass12.txt")
+    sh("rm", "-f", f"{DIR}/data/dock12.txt")
     sh("docker", "restart", "awg-router", check=False, timeout=60)
-    time.sleep(75)
+    time.sleep(135)
+    dk = [json.loads(x) for x in rd(f"{DIR}/data/dock12.txt").split("\n") if x]
+    note(f"questions to Docker in a minute: {sum(n for _, n in dk[-1]) if dk else None} {dk[-1] if dk else None}")
     ls = [json.loads(x) for x in rd(f"{DIR}/data/pass12.txt").split("\n") if x][-4:]
     for x in ls:
         note(f"a pass [s, processor s, calls, seconds]: {x[:4]}")
