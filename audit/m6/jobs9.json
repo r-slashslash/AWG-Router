@@ -945,5 +945,11 @@
 "cut": "dkms",
 "a": "y9vmeng",
 "b": "y9vmengsee"
+},
+{
+"id": "many-c",
+"chain": "y9many",
+"mode": "own",
+"var": ""
 }
 ]

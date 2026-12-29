@@ -78,8 +78,10 @@ jobs:
         run: |
           $V8 upd old2 old 1.25.9
           $V8 btn branch 1.27.0
-      - name: How long the panel stops
-        run: $V8 stop
+      - name: How long the panel stops, a container without a name
+        run: |
+          $V8 stop
+          $V8 dead
       - name: The same version again, the server reboots after the download
         if: always() && steps.free.outcome == 'success'
         run: $V8 mid "Downloading the panel ✓ Done"

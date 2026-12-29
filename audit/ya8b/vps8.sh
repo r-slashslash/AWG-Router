@@ -144,6 +144,18 @@ aftermid)
   t=$(wait_site2 200) && res "aftermid $3: before anybody: the AmneziaWG client reaches SITE2 (${t}s)" || res "aftermid $3: before anybody: FAIL the AmneziaWG client does NOT reach SITE2"
   others "aftermid $3, before anybody"; zero "aftermid $3"
   u8 "again" "$(arch branch)" 1.27.0; others "aftermid $3, the same command again"; zero "aftermid $3, again" ;;
+dead)  # контейнер без имени (Dead): что о нём говорит Docker и что с ним делает код панели, когда сервер AmneziaWG не работает
+  curl -s --unix-socket /var/run/docker.sock 'http://localhost/containers/json?all=1' | python3 -c 'import json, sys
+for c in json.load(sys.stdin):
+    if not c.get("Names"): print("RESULT own dead: a container without a name: Names =", json.dumps(c.get("Names")), "State =", c.get("State"), "Image =", c.get("Image", "")[:60], "Status =", c.get("Status"))'
+  res "dead: docker ps -a: $(docker ps -a --format '{{.ID}}|{{.Names}}|{{.Status}}' | grep '||' | tr '\n' ' ')"
+  if docker container inspect awg-router >/dev/null 2>&1; then docker exec awg-router python3 -c 'from app import system
+for f in (system.docker_containers, system.find_amnezia_container, system.recover_renamed):
+    try: print("RESULT own dead:", f.__name__, "->", str(f())[:120])
+    except Exception as e: print("RESULT own dead:", f.__name__, "->", type(e).__name__, str(e)[:120])
+real = system.find_amnezia_container; system.find_amnezia_container = lambda: None
+try: print("RESULT own dead: find_amnezia_any (the server is not running) ->", system.find_amnezia_any())
+except Exception as e: print("RESULT own dead: find_amnezia_any (the server is not running) ->", type(e).__name__, str(e)[:120])' 2>&1 | tail -n 5; fi ;;
 killed)
   mark "the panel killed"; docker kill awg-router >/dev/null; docker rm -f awg-router >/dev/null; docker rmi -f awg-router:latest >/dev/null 2>&1; systemctl stop awgr25-live.service >/dev/null 2>&1
   k8() { echo "nft $(nft list tables 2>/dev/null | grep awg | awk '{print $2":"$3}' | tr '\n' ' ')| iptables $({ iptables-save; ip6tables-save; } 2>/dev/null | grep -cE 'awgr|awg0|awgw0|awgs0') | links $(ip -o link | awk -F': ' '{print $2}' | cut -d@ -f1 | grep -E '^awg' | tr '\n' ' ')| rules $(ip rule | awk -F: '$1 >= 7000 && $1 < 21000 {print $1}' | tr '\n' ' ')| files $(ls /etc/modprobe.d/awg-router* /etc/sysctl.d/90-awg-router-panic.conf /etc/modules-load.d/amneziawg.conf /etc/systemd/system/awg* 2>/dev/null | tr '\n' ' ')| containers $(docker ps -a --format '{{.Names}}' | grep -E 'awg|amnezia' | tr '\n' ' ')| images $(docker images --format '{{.Repository}}' | grep -E 'awg|amnezia' | sort -u | tr '\n' ' ')"; }
