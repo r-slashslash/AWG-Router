@@ -716,6 +716,44 @@ def put_go(v):
     time.sleep(15)
 
 
+def stand_cpu():
+    """Секунды процессора программ самого стенда: устройства, выходные серверы, сайты, приборы (W — их папка)."""
+    out, tick = {"tunnels": 0.0, "nt12": 0.0, "rest": 0.0}, os.sysconf("SC_CLK_TCK")
+    for p in glob.glob("/proc/[0-9]*"):
+        t = rd(p + "/cmdline").replace("\0", " ")
+        if f"{W}/" not in t and "m12.py" not in t:
+            continue
+        x = rd(p + "/stat").rsplit(")", 1)[-1].split()
+        if len(x) > 14:
+            k = "tunnels" if "awg-go" in t else "nt12" if "nt12" in t else "rest"
+            out[k] += sum(map(int, x[11:15])) / tick
+    return out
+
+
+def rates():
+    """Ровная скорость через выходы, загрузка и отдача: сколько процессора стоит серверу (всё занятое минус программы самого стенда)."""
+    full()
+    d = T.a = getattr(T, "a", None) or client("m12a")
+    for name, pol in (("Direct", {"outbound": "direct", "rules_mode": "inherit", "rules": []}), ("exit WireGuard", {"outbound": f"up:{T.e1.uid}", "rules_mode": "inherit", "rules": []}),
+                      ("exit AmneziaWG", {"outbound": f"up:{T.e2.uid}", "rules_mode": "inherit", "rules": []}), ("exit SOCKS5", {"outbound": f"up:{T.sx}", "rules_mode": "inherit", "rules": []})):
+        api("PUT", f"clients/{q(d.key)}", pol)
+        for _ in range(40):
+            time.sleep(1)
+            if nt12(d.ns, "ttfb", S1, 1, 1, "q", secs=10).get("n"):
+                break
+        time.sleep(3)
+        out = {}
+        for w in ("down", "up"):
+            for mb in (50, 200):
+                a, b0 = snap(), stand_cpu()
+                r = nt12(d.ns, "rate", w, S1, mb, 12)
+                b, b1 = snap(), stand_cpu()
+                dt = b["t"] - a["t"]
+                busy, mine = (b["busy"] - a["busy"]) / os.sysconf("SC_CLK_TCK") / dt * 100, {k: round((b1[k] - b0[k]) / dt * 100, 1) for k in b1}
+                out[f"{w} {mb}"] = f"got {r.get('mbps')}; busy {busy:.0f}%, of it the stand {mine}; the server {busy - sum(mine.values()):.0f}%"
+        note(f"even speed, {name}: {out}")
+
+
 def oomgo():
     """Сервер с 1 ГБ: программе достаётся столько, сколько бывает у людей (FREE МБ), движок amneziawg-go, клиент качает. Доживает ли VPN.
     Устройства и выходные серверы стенда — на сборке q64: их память мала и ни при чём."""
