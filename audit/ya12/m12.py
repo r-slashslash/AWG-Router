@@ -300,7 +300,8 @@ def roads():
     d = T.a = getattr(T, "a", None) or client("m12a")
     up = lambda u: {"outbound": f"up:{u}", "rules_mode": "inherit", "rules": []}  # noqa: E731
     med = lambda v: sorted(v)[len(v) // 2]  # noqa: E731
-    for sets in ([("one server", None, None)] if OLD else [("AWG+WG", True, False), ("AWG+WG+SOCKS", True, True), ("AWG only", False, False), ("AWG+WG again", True, False)]):
+    few = os.environ.get("FEW") == "1"          # VPS: без толпы загрузок — память стенда и раннера на 961 МБ кончается раньше, чем у людей
+    for sets in ([("one server", None, None)] if OLD else [("AWG+WG", True, False), ("AWG+WG+SOCKS", True, True), ("AWG only", False, False), ("AWG+WG again", True, False)][::2 if few else 1]):
         if not OLD:
             if sets[2] and not getattr(T, "s", None):
                 T.s = client("m12s", "socks")
@@ -317,6 +318,8 @@ def roads():
                         break
                 time.sleep(3)
                 for w, n in ((("down", 1), ("down", 8), ("down", 32)) if "name" in name else (("down", 1), ("down", 8), ("up", 1), ("up", 8))):
+                    if few and n > 1:
+                        continue
                     got[f"{name} {w}×{n}"].append(round(nt12(d.ns, w, S1, n, 7, 2, host=host).get("mbps") or 0))
                     time.sleep(1)
                 if name == "Direct":
