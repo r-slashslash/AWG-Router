@@ -51,6 +51,9 @@ jobs:
               echo "== $a" >>/tmp/t.log
               sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." timeout 2700 "$(which python)" tests/${a/+/ } >>/tmp/t.log 2>&1 || { rc=$?; echo "FAIL in $a" >>/tmp/t.log; break; }
             done
+          elif [ "$w" = rsc ] || [ "$w" = rsh ]; then
+            mode=container; [ "$w" = rsc ] || mode=host
+            sudo E2E_MODE=$mode E2E_LOGS="$RUNNER_TEMP/e2e" timeout 2400 bash tests/e2e/restart.sh >/tmp/t.log 2>&1 || rc=$?
           else
             git commit -qam x || true
             git archive --format=tar.gz --prefix=awg-router/ -o "$RUNNER_TEMP/code.tgz" HEAD
