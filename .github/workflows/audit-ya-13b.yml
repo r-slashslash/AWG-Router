@@ -1,0 +1,83 @@
+name: audit-ya-13b
+# временный стенд проверки: какие строки кода не держит ни один юнит-тест и какие тесты не краснеют никогда; удалить после проверки
+on:
+  push:
+    branches: [audit-tmp-ya-13b]
+permissions:
+  contents: read
+concurrency:
+  group: audit-ya-13b
+  cancel-in-progress: false
+jobs:
+  cov:
+    if: contains(github.event.head_commit.message, 'cov:yes;')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: {n: [0, 1, 2, 3, 4, 5, 6, 7]}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with: {python-version: "3.15"}
+      - run: bash audit/ya13b/prep.sh
+      - run: sudo env PATH="$PATH" "$(which python)" -B audit/ya13b/drive.py cov ${{ matrix.n }} 8
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        if: always()
+        with: {name: "cov-${{ matrix.n }}", path: /w/out/cov}
+  plan:
+    needs: cov
+    if: always() && contains(github.event.head_commit.message, 'cov:yes;')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with: {python-version: "3.15"}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with: {pattern: "cov-*", path: "${{ runner.temp }}/cov"}
+      - run: |
+          bash audit/ya13b/prep.sh
+          sudo env PATH="$PATH" "$(which python)" -B audit/ya13b/gen.py /w/src /w/out/m.json
+          sudo env PATH="$PATH" "$(which python)" -B audit/ya13b/drive.py plan "$RUNNER_TEMP/cov"
+          ls -la /w/out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with: {name: plan, path: /w/out}
+  mut:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(github.event.head_commit.message, 'mut:yes;') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix: {n: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with: {python-version: "3.15"}
+      - run: bash audit/ya13b/prep.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with: {name: plan, path: "${{ runner.temp }}/plan"}
+      - run: sudo cp "$RUNNER_TEMP"/plan/* /w/plan/ && sudo env PATH="$PATH" YAJ=6 "$(which python)" -B audit/ya13b/drive.py mut ${{ matrix.n }} 20
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        if: always()
+        with: {name: "mut-${{ matrix.n }}", path: "/w/out/mut-*.jsonl"}
+  out:
+    needs: [cov, plan, mut]
+    if: always() && contains(github.event.head_commit.message, 'cov:yes;')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with: {path: "${{ runner.temp }}/all"}
+      - run: |
+          cd "$RUNNER_TEMP" && mkdir -p res && cat all/mut-*/*.jsonl 2>/dev/null | gzip > res/mut.jsonl.gz || true
+          cp all/plan/plan.json.gz all/plan/nocov.txt res/ || true
+          gzip -c all/plan/m.json > res/m.json.gz || true
+          tar czf res/cov.tgz -C all $(cd all && ls -d cov-*) || true
+          ls -la res; cd "$GITHUB_WORKSPACE"
+          git config user.name r-slashslash; git config user.email 349467097+r-slashslash@users.noreply.github.com
+          git checkout -q --orphan out && git rm -rqf . && cp "$RUNNER_TEMP"/res/* . && git add -A && git commit -qm "audit stand: results of run $GITHUB_RUN_ID"
+          git push -qf origin out:audit-tmp-ya-13b-out
