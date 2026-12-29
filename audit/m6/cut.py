@@ -374,6 +374,8 @@ def cond():
         return c5_cond()
     if POINT.startswith("l:"):        # проверка Я, 8а: в журнале установщика появились слова (пробел — «+»)
         return log_has(POINT[2:].replace("+", " "))
+    if POINT.startswith("f:"):        # проверка Я, 8б: появился файл
+        return os.path.exists(POINT[2:])
     if POINT.startswith("p:"):        # …или работает программа с такими словами в команде (dpkg, dkms) — и уже 2 с
         got = [ln for ln in subprocess.run(["pgrep", "-af", POINT[2:].replace("+", " ")], capture_output=True, text=True).stdout.splitlines()
                if "cut.py" not in ln and "CUT=" not in ln]          # не сам стенд: слова шага есть и в его командах

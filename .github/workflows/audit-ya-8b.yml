@@ -1,9 +1,9 @@
-# ВРЕМЕННЫЙ стенд проверки Я, часть 8а: новые сценарии установщика. Слова в сообщении коммита: «go:<id>,…;» или «go:all;» (audit/m6/jobs8.json),
-# «mut:yes;» — поломки install.sh (audit/ya8a/mut8a.py), «sums:yes;» — суммы и подписи закреплённых версий. Удалить с веткой audit-tmp-ya-8a; метки audit-ya-8a-n* в ghcr.io — владелец.
-name: audit-ya-8a
+# ВРЕМЕННЫЙ стенд проверки Я, часть 8б: программы панели (откат, удаление, переносы, движок, «Обновить»). Слова в сообщении коммита: «go:<id>,…;» (audit/m6/jobs9.json,
+# сценарии — audit/m6/y9.sh), «mut:yes;» — поломки (audit/ya8b/mut8b.py). Удалить с веткой audit-tmp-ya-8b; метки audit-ya-8b-* в ghcr.io — владелец.
+name: audit-ya-8b
 on:
   push:
-    branches: [audit-tmp-ya-8a]
+    branches: [audit-tmp-ya-8b]
 permissions:
   contents: read
 jobs:
@@ -18,6 +18,9 @@ jobs:
       panel: ${{ steps.b.outputs.npanel }}
       panelx: ${{ steps.b.outputs.npanelx }}
       nopy: ${{ steps.b.outputs.nopy }}
+      old: ${{ steps.b.outputs.old }}
+      flt: ${{ steps.b.outputs.flt }}
+      fltx: ${{ steps.b.outputs.fltx }}
       jobs: ${{ steps.p.outputs.jobs }}
       vm: ${{ steps.p.outputs.vm }}
     steps:
@@ -29,7 +32,7 @@ jobs:
         run: |
           python3 - >>"$GITHUB_OUTPUT" <<'PY'
           import json, os, re
-          jobs = json.load(open("audit/m6/jobs8.json"))
+          jobs = json.load(open("audit/m6/jobs9.json"))
           want = re.search(r"go:([A-Za-z0-9_,-]+);", os.environ["MSG"]).group(1).split(",")
           bad = [x for x in want if x != "all" and x not in {j["id"] for j in jobs}]
           assert not bad, bad
@@ -46,14 +49,20 @@ jobs:
           set -e
           echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           r=ghcr.io/r-slashslash/awg-router
-          for i in 1 2 3; do docker build -q -t "$r:audit-ya-8a-npanel" . && break; [ $i = 3 ] && exit 1; sleep 30; done
-          printf 'FROM %s\nRUN echo another >/another\n' "$r:audit-ya-8a-npanel" | docker build -q -t "$r:audit-ya-8a-npanelx" -
+          for i in 1 2 3; do docker build -q -t "$r:audit-ya-8b-npanel" . && break; [ $i = 3 ] && exit 1; sleep 30; done
+          printf 'FROM %s\nRUN echo another >/another\n' "$r:audit-ya-8b-npanel" | docker build -q -t "$r:audit-ya-8b-npanelx" -
           # nopy: python3 в образе нет — контейнер панели не запускается вовсе («up» отвечает отказом сразу)
-          printf 'FROM %s\nRUN p=$(command -v python3); for f in $(ls -d $p $(readlink -f $p)); do mv "$f" "$f.away"; done\n' "$r:audit-ya-8a-npanel" | docker build -q -t "$r:audit-ya-8a-nopy" -
-          docker run --rm --entrypoint sh "$r:audit-ya-8a-nopy" -c 'command -v python3 || echo "no python3 in nopy, as wanted"'
-          for t in npanel npanelx nopy; do
-            for i in 1 2 3; do docker push -q "$r:audit-ya-8a-$t" >/dev/null && break; sleep 10; done
-            echo "$t=$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$r:audit-ya-8a-$t" | grep awg-router@ | head -1)" >>"$GITHUB_OUTPUT"
+          printf 'FROM %s\nRUN p=$(command -v python3); for f in $(ls -d $p $(readlink -f $p)); do mv "$f" "$f.away"; done\n' "$r:audit-ya-8b-npanel" | docker build -q -t "$r:audit-ya-8b-nopy" -
+          docker run --rm --entrypoint sh "$r:audit-ya-8b-nopy" -c 'command -v python3 || echo "no python3 in nopy, as wanted"'
+          # old — тот же код под номером 1.25.9 (для «Обновить» есть «новая» 1.26.0); flt, fltx — сбой на N-м вызове (audit/ya8b/y9fault.py)
+          printf 'FROM %s\nRUN sed -i "s/^VERSION = .*/VERSION = \\"1.25.9\\"/" app/version.py && python3 -m compileall -q app\n' "$r:audit-ya-8b-npanel" | docker build -q -t "$r:audit-ya-8b-old" -
+          docker run --rm --entrypoint python3 "$r:audit-ya-8b-old" -c 'from app.version import VERSION; assert VERSION == "1.25.9"'
+          printf 'FROM %s\nCOPY y9fault.py app/y9fault.py\nRUN printf "\\n\\nfrom . import y9fault  # noqa\\ny9fault.arm(globals())\\n" >>app/system.py && python3 -m compileall -q app && python3 -c "import app.main, app.leave"\n' "$r:audit-ya-8b-npanel" >audit/ya8b/Dockerfile.flt
+          docker build -q -t "$r:audit-ya-8b-flt" -f audit/ya8b/Dockerfile.flt audit/ya8b
+          printf 'FROM %s\nRUN echo x >/another\n' "$r:audit-ya-8b-flt" | docker build -q -t "$r:audit-ya-8b-fltx" -
+          for t in npanel npanelx nopy old flt fltx; do
+            for i in 1 2 3; do docker push -q "$r:audit-ya-8b-$t" >/dev/null && break; sleep 10; done
+            echo "$t=$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$r:audit-ya-8b-$t" | grep awg-router@ | head -1)" >>"$GITHUB_OUTPUT"
           done
           cat "$GITHUB_OUTPUT"
 
@@ -62,15 +71,15 @@ jobs:
     if: needs.images.outputs.jobs != '[]'
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 10
       matrix:
         j: ${{ fromJSON(needs.images.outputs.jobs) }}
     runs-on: ${{ matrix.j.os || 'ubuntu-24.04' }}
-    timeout-minutes: 120
+    timeout-minutes: 170
     name: ${{ matrix.j.id }}
     env:
       ST0: sudo env MODE=${{ matrix.j.mode }} CHAIN=${{ matrix.j.id }} VAR=${{ matrix.j.var }} MV=${{ matrix.j.mv || '0' }} LATE=${{ matrix.j.late }} CUT=${{ matrix.j.cut }} FIXUP=${{ matrix.j.fixup || '0' }} FROMV=${{ matrix.j.fromv }} UFW=${{ matrix.j.ufw }} ENGINE=${{ matrix.j.engine || 'go' }} F2_LOGS=/root/y8
-      REFS: PANEL_REF=${{ needs.images.outputs.panel }} PANELX_REF=${{ needs.images.outputs.panelx }} PANELNOPY_REF=${{ needs.images.outputs.nopy }}
+      REFS: PANEL_REF=${{ needs.images.outputs.panel }} PANELX_REF=${{ needs.images.outputs.panelx }} PANELNOPY_REF=${{ needs.images.outputs.nopy }} PANELO_REF=${{ needs.images.outputs.old }} PANELF_REF=${{ needs.images.outputs.flt }} PANELG2_REF=${{ needs.images.outputs.fltx }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: Machine
@@ -101,6 +110,7 @@ jobs:
     env:
       PANEL_REF: ${{ needs.images.outputs.panel }}
       PANELX_REF: ${{ needs.images.outputs.panelx }}
+      PANELO_REF: ${{ needs.images.outputs.old }}
       E: MODE=${{ matrix.j.mode }} CHAIN=${{ matrix.j.id }} ENGINE=${{ matrix.j.engine || 'go' }} FIXUP=${{ matrix.j.fixup || '0' }}
       XFS: ${{ matrix.j.xfs }}
     steps:
@@ -119,6 +129,9 @@ jobs:
       - name: One chain
         if: matrix.j.kind == 'one'
         run: bash audit/ya8a/vm.sh tools; bash audit/ya8a/vm.sh run "$E FROMV=${{ matrix.j.fromv }}" ${{ matrix.j.chain }}
+      - name: The button and a power cut
+        if: matrix.j.kind == 'btn'
+        run: bash audit/ya8a/vm.sh tools; bash audit/ya8a/vm.sh btn "$E CUT=${{ matrix.j.cut }}"
       - name: Power cuts
         if: matrix.j.kind == 'cuts'
         run: |
@@ -127,60 +140,3 @@ jobs:
       - name: Logs
         if: always()
         run: bash audit/ya8a/vm.sh logs "$E" || true
-
-  mut:
-    if: contains(github.event.head_commit.message, 'mut:yes;')
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        s: [0, 1, 2]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 350
-    name: mut-${{ matrix.s }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
-        with:
-          python-version: "3.15"
-      - name: Breakages
-        run: |
-          mkdir -p "$HOME/code" "$HOME/prev"; git archive ba4ea09 | tar -x -C "$HOME/code"; git archive v1.26.0 | tar -x -C "$HOME/prev"; chmod -R a+rX "$HOME/code" "$HOME/prev"
-          export PREV="$HOME/prev"; cp audit/ya8a/mut8a.py "$HOME/"; cd "$HOME"
-          python -I mut8a.py "$HOME/code" 4 out.tsv --places
-          python -I mut8a.py "$HOME/code" 4 out.tsv --shard=${{ matrix.s }}/3
-
-  mutrest:      # поломки, которых не заметил набор из 54 файлов, — против всех остальных файлов тестов
-    if: contains(github.event.head_commit.message, 'rest:yes;')
-    strategy:
-      fail-fast: false
-      matrix:
-        s: [0, 1, 2]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 350
-    name: mutrest-${{ matrix.s }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
-        with:
-          python-version: "3.15"
-      - name: Breakages
-        run: |
-          mkdir -p "$HOME/code" "$HOME/prev"; git archive ba4ea09 | tar -x -C "$HOME/code"; git archive v1.26.0 | tar -x -C "$HOME/prev"; chmod -R a+rX "$HOME/code" "$HOME/prev"
-          export PREV="$HOME/prev"; cp audit/ya8a/mut8a.py audit/ya8a/surv.txt "$HOME/"; cd "$HOME"
-          # shellcheck disable=SC2046
-          python -I mut8a.py "$HOME/code" 4 out.tsv --rest --shard=${{ matrix.s }}/3 $(cat surv.txt)
-
-  sums:
-    if: contains(github.event.head_commit.message, 'sums:yes;')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-      - run: bash audit/ya8a/sums.sh
-        env:
-          GH_TOKEN: ${{ github.token }}
