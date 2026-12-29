@@ -4,7 +4,7 @@
 name: audit-ya-12-vps
 on:
   push:
-    branches: [audit-tmp-ya-12]
+    branches: [audit-tmp-ya-12-vps]
 permissions:
   contents: read
 concurrency:
