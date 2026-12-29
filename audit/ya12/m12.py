@@ -178,7 +178,25 @@ def full():
 
 
 # ---------------------------------------------------------------- шаги
+SLICE = os.environ.get("SLICE") == "1"          # контейнеры и службы туннелей — в одной группе vps.slice: ей можно дать память маленького VPS
+VPSL = f"{CG}/vps.slice"
+
+
 def base0():
+    if SLICE:
+        p = "/etc/docker/daemon.json"
+        cur = json.loads(rd(p) or "{}")
+        note(f"docker's settings before: {cur}")
+        cur.pop("cgroup-parent", None)
+        cur = {**cur, "cgroup-parent": "vps.slice", "exec-opts": ["native.cgroupdriver=systemd"]}
+        with open(p, "w") as f:
+            json.dump(cur, f)
+        for u in ("awg-quick@.service", "awg-router-wg.service"):
+            os.makedirs(f"/etc/systemd/system/{u}.d", exist_ok=True)
+            with open(f"/etc/systemd/system/{u}.d/12.conf", "w") as f:
+                f.write("[Service]\nSlice=vps.slice\n")
+        sh("systemctl", "daemon-reload")
+        sh("systemctl", "restart", "docker", timeout=120)
     note(f"machine: {os.cpu_count()} core(s), kernel {os.uname().release}, docker {sh('docker', 'version', '-f', '{{.Server.Version}}', check=False).stdout.strip()}, "
          f"cpu {re.search(r'model name.*: (.*)', rd('/proc/cpuinfo'))[1]}")
     idle("nothing installed")
@@ -479,56 +497,118 @@ def crowd():
         d.down()
 
 
-HOG = """import sys,time,os
-n=int(sys.argv[1]); b=[]
-open('/proc/self/oom_score_adj','w').write('-1000')
-while n>0:
-    k=min(n,64); b.append(bytearray(os.urandom(4096))*(k*256)); n-=k
-print('held',flush=True); time.sleep(100000)"""
+def slmem():
+    """(занято без легко отдаваемого, МБ) группой vps.slice."""
+    m = dict(re.findall(r"^(\w+) (\d+)$", rd(VPSL + "/memory.stat"), re.M))
+    return (int(m.get("anon", 0)) + int(m.get("kernel", 0)) + int(m.get("shmem", 0)) + int(m.get("sock", 0))) // 2**20
 
 
 def low():
-    """Память кончается: соседняя программа держит почти всё, а сама не умирает. Кого убивает ядро, что с клиентами, кто поднялся сам."""
+    """Память кончается (SLICE=1): всем программам панели вместе — столько, сколько занято, и ещё LEFT МБ. Кого убивает ядро, что с клиентами, кто поднялся сам."""
     full()
-    sh("swapoff", "-a", check=False)
     T.a = getattr(T, "a", None) or client("m12a")
     b = client("m12b", outbound="block")
     api("PUT", f"clients/{q(T.a.key)}", rule12(T.sx, f"up:{T.e1.uid}"))
     for d in (T.a, b):
         d.run(dv.dns_of(d.conf))
     dv.settle([T.a], dv.E1, 60)
-    names = lambda: {(n, p) for n, p, _, _ in procs_of() if n not in ("containerd-shim", "dumb-init", "tail -f")}  # noqa: E731
-    boot0 = {c: sh("docker", "inspect", "-f", "{{.RestartCount}} {{.State.StartedAt}} {{.State.OOMKilled}}", c, check=False).stdout.strip() for c in ("awg-router", "awg-router-net", "amnezia-awg2")}
-    note(f"before: {mem_now()[0]['MemAvailable']} MB available; programs {sorted(n for n, _ in names())}")
-    for left in [int(x) for x in os.environ.get("LEFT", "120,60,30").split(",")]:
-        was, t0 = names(), time.time()
-        since = sh("date", "+%s").stdout.strip()
-        h = subprocess.Popen([sys.executable, "-c", HOG, str(max(1, mem_now()[0]["MemAvailable"] - left))], stdout=subprocess.PIPE, text=True)
-        h.stdout.readline()
-        lows, holes, last = [], 0, time.time()
-        while time.time() - t0 < 90:
-            time.sleep(2)
-            lows.append(mem_now()[0]["MemAvailable"])
-        try:
-            ev = [str(x.get("msg"))[:140] for x in api("GET", "state", quiet=True).get("events", [])[:6]]
-        except Exception as e:  # noqa: BLE001
-            ev = [f"the panel does not answer: {str(e)[:80]}"]
-        h.kill()
-        h.wait()
-        t1 = time.time()
-        back = dv.settle([T.a], dv.E1, 120)
-        ev2 = dv.seen.of({b.tag}, t0)
-        wrong = [e for e in dv.seen.of({T.a.tag}, t0) if e[3] not in ("E1", "SX")]
-        kills = sh("sh", "-c", f"journalctl -k --since @{since} --no-pager 2>/dev/null | grep -oE 'Killed process [0-9]+ \\([^)]*\\)|oom-kill:.*task=[^,]*' | cut -c1-120 | tail -12", check=False).stdout.strip().split("\n")
-        ar = sorted(e[0] for e in dv.seen.of({T.a.tag}, t0))
-        hole = max([y - x for x, y in zip([t0] + ar, ar + [time.time()])], default=0)
-        res(not ev2 and not wrong, f"memory left {left} MB for 90 s: Block — nothing, the client with an exit — only through it", f"least available {min(lows)} MB; killed by the kernel {[k for k in kills if k]}; new programs {sorted(n for n, _ in names() - was)}; "
-            f"gone {sorted(n for n, _ in was - names())}; the client's longest hole {hole:.0f}s, back {back}s after the memory is free; past {dv.tally(ev2 + wrong)[:200]}; events {mask(str(ev))[:700]}")
-        time.sleep(15)
-    note(f"restarts [count, started, OOMKilled]: {boot0} -> { {c: sh('docker', 'inspect', '-f', '{{.RestartCount}} {{.State.StartedAt}} {{.State.OOMKilled}}', c, check=False).stdout.strip() for c in boot0} }")
+    names = lambda: {(n, p) for n, p, _, _ in procs_of() if n not in ("containerd-shim", "dumb-init", "tail -f", "dockerd", "/usr/bin/containerd", "docker-proxy")}  # noqa: E731
+    ins = lambda c: sh("docker", "inspect", "-f", "{{.RestartCount}} {{.State.StartedAt}} {{.State.OOMKilled}}", c, check=False).stdout.strip()  # noqa: E731
+    boot0 = {c: ins(c) for c in ("awg-router", "awg-router-net", "amnezia-awg2", "awg-router-wg", "awg-router-socks")}
+    note(f"before: the programs hold {slmem()} MB (without file cache); {mem_now()[1]}")
+    for left in [int(x) for x in os.environ.get("LEFT", "150,80,40,15").split(",")]:
+        for load in (0, 8):
+            was, t0, base = names(), time.time(), slmem()
+            since = sh("date", "+%s").stdout.strip()
+            sh("systemctl", "set-property", "--runtime", "vps.slice", f"MemoryMax={base + left}M", "MemorySwapMax=0")
+            got = {}
+            if load:
+                time.sleep(3)
+                got = nt12(T.a.ns, "down", S2, load, 15, 2)
+            tops = []
+            while time.time() - t0 < 75:
+                time.sleep(1)
+                tops.append(slmem())
+            try:
+                ev = [json.dumps(x.get("msg"), ensure_ascii=False)[:120] for x in api("GET", "state", quiet=True).get("events", [])[:6]]
+            except Exception as e:  # noqa: BLE001
+                ev = [f"the panel does not answer: {str(e)[:80]}"]
+            sh("systemctl", "set-property", "--runtime", "vps.slice", "MemoryMax=infinity")
+            back = dv.settle([T.a], dv.E1, 120)
+            ev2 = dv.seen.of({b.tag}, t0)
+            wrong = [e for e in dv.seen.of({T.a.tag}, t0) if e[3] not in ("E1", "SX")]
+            kills = [k for k in sh("sh", "-c", f"journalctl -k --since @{since} --no-pager 2>/dev/null | grep -oE 'Killed process [0-9]+ .[^)]*.' | sed 's/[0-9][0-9]*//' | sort | uniq -c | head -12", check=False).stdout.strip().split("\n") if k]
+            ar = sorted(e[0] for e in dv.seen.of({T.a.tag}, t0))
+            hole = max([y - x for x, y in zip([t0] + ar, ar + [time.time()])], default=0)
+            res(not ev2 and not wrong, f"{left} MB more than the programs hold, for 75 s, {'a download by ' + str(load) if load else 'only small requests'}: Block — nothing, the client with an exit — only through it",
+                f"held {base}, at most {max(tops)} MB; the download {got.get('mbps')} Mbit/s; killed {kills}; new programs {sorted(n for n, _ in names() - was)}; gone {sorted(n for n, _ in was - names())}; "
+                f"the client's longest hole {hole:.0f}s, back {back}s after the memory is free; past {dv.tally(ev2 + wrong)[:200]}; events {mask(str(ev))[:700]}")
+            healthy(T.e1.uid, T.e2.uid, T.sx)
+            time.sleep(10)
+    note(f"restarts [count, started, OOMKilled]: {boot0} -> { {c: ins(c) for c in boot0} }")
     for d in (T.a, b):
         d.halt()
     b.down()
+
+
+KEEP = """import socket,sys,time
+ip,n,host=sys.argv[1],int(sys.argv[2]),sys.argv[3]; s=[]; ok=0
+for i in range(n):
+    try:
+        c=socket.socket(); c.settimeout(10); c.connect((ip,80)); c.sendall(f"GET / HTTP/1.1\\r\\nHost: {host}\\r\\nUser-Agent: k\\r\\n\\r\\n".encode())
+        s.append(c)
+    except OSError: pass
+for c in s:
+    try: ok+=bool(c.recv(100))
+    except OSError: pass
+print(ok,flush=True); time.sleep(100000)"""
+
+
+def socks_in(pid):
+    """(очередь приёма МБ, очередь отправки МБ, соединений) TCP в сети программы pid."""
+    o = sh("nsenter", "-t", str(pid), "-n", "ss", "-tnH", "state", "established", check=False).stdout
+    r = [ln.split()[:2] for ln in o.split("\n") if ln.strip()]
+    return round(sum(int(x[0]) for x in r) / 2**20, 1), round(sum(int(x[1]) for x in r) / 2**20, 1), len(r)
+
+
+def unread():
+    """Начатые и недочитанные загрузки (телефон убрал приложение, видео на паузе) через посредника, выход SOCKS5 и напрямую: память и сосед."""
+    full()
+    d = T.a = getattr(T, "a", None) or client("m12a")
+    up = lambda u: {"outbound": f"up:{u}", "rules_mode": "inherit", "rules": []}  # noqa: E731
+    for name, pol, host in (("a site of a rule, exit WireGuard", rule12(T.e1.uid), "sy.test"), ("an exit SOCKS5", up(T.sx), "other.test"), ("Direct", {"outbound": "direct", "rules_mode": "inherit", "rules": []}, "other.test")):
+        api("PUT", f"clients/{q(d.key)}", pol)
+        for _ in range(40):
+            time.sleep(1)
+            if nt12(d.ns, "ttfb", S1, 1, 1, "q", host=host, secs=10).get("n"):
+                break
+        time.sleep(2)
+        rows, m0 = [], int(re.search(r"MemAvailable:\s+(\d+)", rd("/proc/meminfo"))[1]) // 1024
+        for n in (0, *[int(x) for x in os.environ.get("KEEP", "60,300,1500").split(",")]):
+            h, ok = None, 0
+            if n:
+                h = subprocess.Popen(["ip", "netns", "exec", d.ns, sys.executable, "-c", KEEP, S1, str(n), host], stdout=subprocess.PIPE, text=True)
+                ok = h.stdout.readline().strip()
+                time.sleep(12)
+            ps = {k: (p, m) for k, p, m, _ in procs_of() if k in ("sniproxy.py", "socksout.py")}
+            pid = ps.get("sniproxy.py", ps.get("socksout.py", (1, 0)))[0]
+            c0 = snap()
+            time.sleep(5)
+            c1 = snap()
+            q3 = socks_in(pid)
+            sm = re.search(r"TCP:.* mem (\d+)", rd("/proc/net/sockstat"))
+            r = nt12(d.ns, "down", S1, 1, 8, 2, host=host)
+            tt = nt12(d.ns, "ttfb", S1, 1, 10, "q", host=host)
+            rows.append({"n": n, "open": ok, "programs MB": {k: round(m / 1024) for k, (_, m) in ps.items()}, "queues in/out MB, conns": q3, "TCP memory of the machine MB": int(sm[1]) * 4 // 1024 if sm else None,
+                         "available MB": int(re.search(r"MemAvailable:\s+(\d+)", rd("/proc/meminfo"))[1]) // 1024 - m0, "busy %": round(100 * (c1["busy"] - c0["busy"]) / max(1, c1["all"] - c0["all"]), 1),
+                         "neighbour Mbit/s": r.get("mbps"), "first byte ms": tt.get("p50")})
+            if h:
+                h.kill()
+                h.wait()
+                time.sleep(6)
+        note(f"unread downloads, {name}: {rows}; tcp_mem {rd('/proc/sys/net/ipv4/tcp_mem').split()}")
+        time.sleep(5)
+        note(f"afterwards, {name}: { {k: round(m / 1024) for k, _, m, _ in procs_of() if k in ('sniproxy.py', 'socksout.py')} }")
 
 
 def gos():
