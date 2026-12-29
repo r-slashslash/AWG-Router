@@ -771,10 +771,12 @@ def wgup():
     """Отдача одним соединением издалека (40 мс): клиенты AmneziaWG и WireGuard, линия без предела и линия 300 и 100 Мбит/с, как бывает у людей."""
     full()
     T.a = getattr(T, "a", None) or client("m12a")
-    T.w = getattr(T, "w", None) or client("m12w", "wg")
+    T.w = T.a if OLD else getattr(T, "w", None) or client("m12w", "wg")
     sh("modprobe", "sch_netem", check=False)
-    for who, d in (("AmneziaWG", T.a), ("WireGuard", T.w)):
-        for pn, pol in (("Direct", {"outbound": "direct", "rules_mode": "inherit", "rules": []}), ("exit WireGuard", {"outbound": f"up:{T.e1.uid}", "rules_mode": "inherit", "rules": []})):
+    for who, d in (("AmneziaWG", T.a), ("WireGuard", T.w))[:1 if OLD else 2]:
+        for pn, pol in (("Direct", {"outbound": "direct", "rules_mode": "inherit", "rules": []}), ("exit WireGuard", {"outbound": f"up:{T.e1.uid}", "rules_mode": "inherit", "rules": []}), ("exit SOCKS5", {"outbound": f"up:{T.sx}", "rules_mode": "inherit", "rules": []})):
+            if os.environ.get("ONLYP") and os.environ["ONLYP"] not in pn:
+                continue
             api("PUT", f"clients/{q(d.key)}", pol)
             time.sleep(8)
             for line in ("", "300mbit", "100mbit"):
@@ -783,7 +785,7 @@ def wgup():
                 sh("ip", "netns", "exec", d.ns, "tc", "qdisc", "replace", "dev", "eth0", "root", "netem", "delay", "20ms", "limit", "100000", *lim)
                 time.sleep(1)
                 a = drops(d)
-                got = [nt12(d.ns, "up", S1, 1, 12, 2).get("mbps") for _ in range(3)]
+                got = [nt12(d.ns, "up", S1, 1, 12, 2).get("mbps") for _ in range(int(os.environ.get("UPS", "3")))]
                 dn = [nt12(d.ns, "down", S1, 1, 12, 2).get("mbps") for _ in range(2)]
                 b = drops(d)
                 df = {k: [y - x for x, y in zip(a[k], b[k])] for k in b if k in a and a[k] != b[k]}
