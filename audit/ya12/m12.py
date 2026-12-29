@@ -294,19 +294,35 @@ def speed():
 
 
 def roads():
-    """Только туннели, по кругу: «Напрямую», выход AmneziaWG, выход WireGuard — ROUNDS раз; 1.27.0 — ещё раз с выключенным сервером WireGuard."""
+    """Туннели по кругу, ROUNDS раз: «Напрямую», выход AmneziaWG, выход WireGuard, сайт из правила; мелкие пакеты. 1.27.0 — с разными включёнными серверами
+    (после обновления — AmneziaWG и WireGuard; все три; один AmneziaWG; снова как после обновления)."""
     full()
     d = T.a = getattr(T, "a", None) or client("m12a")
     up = lambda u: {"outbound": f"up:{u}", "rules_mode": "inherit", "rules": []}  # noqa: E731
-    for off in ([False] if OLD else [False, True, False]):
+    med = lambda v: sorted(v)[len(v) // 2]  # noqa: E731
+    for sets in ([("one server", None, None)] if OLD else [("AWG+WG", True, False), ("AWG+WG+SOCKS", True, True), ("AWG only", False, False), ("AWG+WG again", True, False)]):
         if not OLD:
-            dv.setp("wg", not off)
-            time.sleep(12)
-        for k in range(int(os.environ.get("ROUNDS", "3"))):
-            tag = f"round {k + 1}" + (" WG off" if off else "")
-            for name, pol in (("Direct", {"outbound": "direct", "rules_mode": "inherit", "rules": []}), ("an exit AmneziaWG", up(T.e2.uid)), ("an exit WireGuard", up(T.e1.uid))):
-                road(d, name, S1, "other.test", pol, tag)
-        note(f"memory: {mem_now()[0]['MemAvailable']} MB available, protos on {state().get('protos_on')}")
+            if sets[2] and not getattr(T, "s", None):
+                T.s = client("m12s", "socks")
+            dv.setp("wg", sets[1])
+            dv.setp("socks", sets[2])
+            time.sleep(15)
+        got = collections.defaultdict(list)
+        for k in range(int(os.environ.get("ROUNDS", "5"))):
+            for name, pol, host in (("Direct", {"outbound": "direct", "rules_mode": "inherit", "rules": []}, "other.test"), ("exit AWG", up(T.e2.uid), "other.test"), ("exit WG", up(T.e1.uid), "other.test"), ("site by name, exit WG", rule12(T.e1.uid), "sy.test")):
+                api("PUT", f"clients/{q(d.key)}", pol, tries=5)
+                for _ in range(40):
+                    time.sleep(1)
+                    if nt12(d.ns, "ttfb", S1, 1, 1, "q", host=host, secs=10).get("n"):
+                        break
+                time.sleep(3)
+                for w, n in ((("down", 1), ("down", 8), ("down", 32)) if "name" in name else (("down", 1), ("down", 8), ("up", 1), ("up", 8))):
+                    got[f"{name} {w}×{n}"].append(round(nt12(d.ns, w, S1, n, 7, 2, host=host).get("mbps") or 0))
+                    time.sleep(1)
+                if name == "Direct":
+                    got["UDP echo 200 bytes, a second"].append(nt12(d.ns, "udp", S1, 4, 0, 200, 5).get("pps"))
+        note(f"roads, {sets[0]}, protos on {state().get('protos_on')}: medians { {k: med(v) for k, v in got.items()} }")
+        note(f"roads, {sets[0]}: all {dict(got)}; available {mem_now()[0]['MemAvailable']} MB")
 
 
 def dips():
