@@ -140,3 +140,49 @@ jobs:
       - name: Logs
         if: always()
         run: bash audit/ya8a/vm.sh logs "$E" || true
+
+  mut:
+    if: contains(github.event.head_commit.message, 'mut:yes;')
+    strategy:
+      fail-fast: false
+      matrix:
+        s: [0, 1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    name: mut-${{ matrix.s }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Breakages
+        run: |
+          mkdir -p "$HOME/code" "$HOME/prev"; git archive ba4ea09 | tar -x -C "$HOME/code"; git archive v1.26.0 | tar -x -C "$HOME/prev"; chmod -R a+rX "$HOME/code" "$HOME/prev"
+          export PREV="$HOME/prev"; cp audit/ya8b/mut8b.py "$HOME/"; cd "$HOME"
+          python -I mut8b.py "$HOME/code" 4 out.tsv --places
+          python -I mut8b.py "$HOME/code" 4 out.tsv --shard=${{ matrix.s }}/4
+
+  mutrest:      # не замеченные первым набором — против всех остальных файлов тестов
+    if: contains(github.event.head_commit.message, 'rest:yes;')
+    strategy:
+      fail-fast: false
+      matrix:
+        s: [0, 1, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    name: mutrest-${{ matrix.s }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - name: Breakages
+        run: |
+          mkdir -p "$HOME/code" "$HOME/prev"; git archive ba4ea09 | tar -x -C "$HOME/code"; git archive v1.26.0 | tar -x -C "$HOME/prev"; chmod -R a+rX "$HOME/code" "$HOME/prev"
+          export PREV="$HOME/prev"; cp audit/ya8b/mut8b.py audit/ya8b/surv.txt "$HOME/"; cd "$HOME"
+          # shellcheck disable=SC2046
+          python -I mut8b.py "$HOME/code" 4 out.tsv --rest --shard=${{ matrix.s }}/3 $(cat surv.txt)
