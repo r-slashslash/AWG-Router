@@ -85,8 +85,9 @@ jobs:
           q=device/queueconstants_default.go
           mk() { docker run --rm -v /tmp/src:/s -v /tmp/awgv:/o -w /s -e CGO_ENABLED=0 golang:1.27-alpine go build -trimpath -buildvcs=false -ldflags "-s -w" -o "/o/$1" . ; sudo chown "$(id -u)" "/tmp/awgv/$1"; }
           mk orig
-          for n in 128 64; do git checkout -q -- . ; sed -i -E "s/(QueueOutboundSize +=) 1024/\1 $n/; s/(QueueInboundSize +=) 1024/\1 $n/" $q; git diff --stat | tail -1; mk q$n; done
+          for n in 128 64 32 16; do git checkout -q -- . ; sed -i -E "s/(QueueOutboundSize +=) 1024/\1 $n/; s/(QueueInboundSize +=) 1024/\1 $n/" $q; git diff --stat | tail -1; mk q$n; done
           git checkout -q -- . ; sed -i -E 's/(PreallocatedBuffersPerPool =) 0/\1 4096/' $q; git diff --stat | tail -1; mk p4096
+          for n in 1024 2048; do git checkout -q -- . ; sed -i -E "s/(QueueOutboundSize +=) 1024/\1 32/; s/(QueueInboundSize +=) 1024/\1 32/; s/(PreallocatedBuffersPerPool =) 0/\1 $n/" $q; git diff --stat | tail -1; mk q32p$n; done
           ls -la /tmp/awgv
       - name: One core, as on an ordinary VPS
         run: |
