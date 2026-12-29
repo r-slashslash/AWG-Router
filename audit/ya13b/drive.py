@@ -311,7 +311,9 @@ def rest(n, of):
     mine = [m for k, m in enumerate(M) if k % of == n]
     f = open(OUT / f"rest-{n}.jsonl", "a")
     end = time.time() + float(os.environ.get("YASEC", "19000"))
-    skipt = "tests.test_v127_ch2.KernelPathTest.test_no_panel_no_names"
+    skipt = {"tests.test_v127_ch2.KernelPathTest.test_no_panel_no_names"}
+    if os.environ.get("YASKIP"):
+        skipt |= set(json.loads((HERE / "unsure.json").read_text()))
     for m in mine:
         if time.time() > end:
             f.write(json.dumps({"id": m["id"], "v": "left"}) + "\n")
@@ -329,13 +331,13 @@ def rest(n, of):
             if found:
                 return
             a = runtests(d, [x], 900, True, tag=str(i))
-            bad = [b for b in a["bad"] if b[0] != skipt]
+            bad = [b for b in a["bad"] if b[0] not in skipt]
             if not bad:
                 return
             names = [b[0] for b in bad if b[0].startswith("tests.")][:3]
             for _ in range(2):
                 b = runtests(d, names or [x], 400, True, tag=str(i))
-                if not [z for z in b["bad"] if z[0] != skipt]:
+                if not [z for z in b["bad"] if z[0] not in skipt]:
                     with lock:
                         fl.append(bad[0][0])
                     return

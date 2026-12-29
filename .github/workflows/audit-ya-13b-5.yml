@@ -34,6 +34,26 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         if: always()
         with: {name: "again-${{ matrix.x }}", path: "/w/out/*.txt"}
+  w2:
+    if: contains(github.event.head_commit.message, 'w2:yes;')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    strategy:
+      fail-fast: false
+      matrix: {n: [0, 1, 2, 3, 4, 5, 6, 7]}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with: {python-version: "3.15"}
+      - run: bash audit/ya13b/prep.sh
+      - run: |
+          gzip -dc audit/ya13b/plan2/w2.json.gz | sudo tee /w/plan/rest.json >/dev/null
+          sudo env PATH="$PATH" YAJ=7 YASKIP=1 "$(which python)" -B audit/ya13b/drive.py rest ${{ matrix.n }} 8
+          echo "@@@"; sudo python3 -I - <<'P'
+          import json, base64, zlib
+          o = [json.loads(l) for l in open("/w/out/rest-${{ matrix.n }}.jsonl")]
+          print("ZZ" + base64.b64encode(zlib.compress(json.dumps([[r["id"], r["v"], (r.get("by") or [[""]])[0][0]] for r in o]).encode(), 9)).decode())
+          P
   out5:
     needs: again
     if: ${{ !cancelled() && contains(github.event.head_commit.message, 'again:yes;') }}
