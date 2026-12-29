@@ -581,6 +581,45 @@ def golim():
     gomem()
 
 
+def prof():
+    """На что уходит процессор панели: выборочный профиль Python 3.15 изнутри её контейнера, 60 с (проходы как есть, раз в 10 с)."""
+    pid = next((p for n, p, _, _ in procs_of() if n == "app.main"), None)
+    r = sh("docker", "exec", "awg-router", "python3", "-m", "profiling.sampling", "attach", "-a", "-r", "200", "-d", "60", "--pstats", "--sort", "cumtime", "-l", "70", "--no-color", str(pid), check=False, timeout=200)
+    if r.returncode:
+        r = sh("docker", "exec", "awg-router", "python3", "-m", "profiling.sampling", "attach", "-a", "-d", "60", "--pstats", str(pid), check=False, timeout=200)
+    print(f"PROF rc {r.returncode}\n" + "\n".join("PROF " + mask(x)[:190] for x in (r.stdout + r.stderr).split("\n")[:110]), flush=True)
+
+
+def counts():
+    """Сколько раз за проход панель читает конфиг сервера и запускает программы: счётчики, поставленные в код внутри контейнера."""
+    code = r"""
+import app.awgserver as A, app.system as S, app.engine as E, time, collections, json, traceback, subprocess
+C = collections.Counter(); T = collections.Counter(); W = collections.Counter()
+_p, _r, _x = A.parse, E.Engine.reconcile, S.run
+def parse(*a, **k):
+    t = time.thread_time(); r = _p(*a, **k); C["parse"] += 1; T["parse"] += time.thread_time() - t
+    f = [x for x in traceback.extract_stack(limit=7)[:-1] if "awgserver" not in x.filename][-3:]; W[" < ".join(f"{x.name}:{x.lineno}" for x in reversed(f))] += 1; return r
+def run(*a, **k):
+    t = time.time(); r = _x(*a, **k); C["run"] += 1; T["run"] += time.time() - t; return r
+def rec(self):
+    C.clear(); T.clear(); W.clear(); t, c = time.time(), time.thread_time(); r = _r(self)
+    open("/data/pass12.txt", "a").write(json.dumps([round(time.time() - t, 3), round(time.thread_time() - c, 3), dict(C), {k: round(v, 3) for k, v in T.items()}, W.most_common(14)]) + "\n"); return r
+A.parse = parse; S.run = run; E.Engine.reconcile = rec
+"""
+    open(f"{W}/cnt.py", "w").write(code)
+    sh("docker", "cp", f"{W}/cnt.py", "awg-router:/opt/awg-router/app/_cnt12.py")
+    r = sh("docker", "exec", "awg-router", "python3", "-c", "p='/opt/awg-router/app/main.py'; s=open(p).read(); s=s if '_cnt12' in s else s.replace('def run():', 'from . import _cnt12  # noqa\\n\\n\\ndef run():', 1); open(p,'w').write(s); print('_cnt12' in s)", check=False)
+    print("CNT", r.stdout, r.stderr[-300:], flush=True)
+    sh("rm", "-f", f"{DIR}/data/pass12.txt")
+    sh("docker", "restart", "awg-router", check=False, timeout=60)
+    time.sleep(75)
+    ls = [json.loads(x) for x in rd(f"{DIR}/data/pass12.txt").split("\n") if x][-4:]
+    for x in ls:
+        note(f"a pass [s, processor s, calls, seconds]: {x[:4]}")
+    if ls:
+        note(f"who reads the server's config in the last pass: {ls[-1][4]}")
+
+
 def wipe():
     """Прибрать за собой в панели (перед обновлением на другой выпуск)."""
     api("PUT", "routing", {"default": "direct", "rules": []})
