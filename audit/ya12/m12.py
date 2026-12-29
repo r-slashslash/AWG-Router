@@ -754,6 +754,44 @@ def rates():
         note(f"even speed, {name}: {out}")
 
 
+def drops(d):
+    """{где: потеряно пакетов} — интерфейсы туннелей сервера, сокеты UDP, повторы TCP у клиента."""
+    out = {}
+    pid = next((p for n, p, _, _ in procs_of() if n in ("router.sh",)), 1)
+    for ns, pre in (("server", ["nsenter", "-t", str(pid), "-n"]), ("host", []), ("client", ["ip", "netns", "exec", d.ns])):
+        for ln in sh(*pre, "sh", "-c", "for i in /sys/class/net/*; do echo ${i##*/} $(cat $i/statistics/rx_dropped $i/statistics/tx_dropped $i/statistics/rx_errors); done; "
+                     "awk '/^Udp:/{n++; if(n==2) print \"udp\", $4, $6, $7} ' /proc/net/snmp; awk '/^Tcp:/{n++; if(n==2) print \"tcp\", $13, 0, 0}' /proc/net/snmp", check=False).stdout.split("\n"):
+            x = ln.split()
+            if len(x) == 4 and (x[0] in ("udp", "tcp", "eth0") or x[0].startswith(("awg", "d"))):
+                out[f"{ns}:{x[0]}"] = [int(v) for v in x[1:]]
+    return out
+
+
+def wgup():
+    """Отдача одним соединением издалека (40 мс): клиенты AmneziaWG и WireGuard, линия без предела и линия 300 и 100 Мбит/с, как бывает у людей."""
+    full()
+    T.a = getattr(T, "a", None) or client("m12a")
+    T.w = getattr(T, "w", None) or client("m12w", "wg")
+    sh("modprobe", "sch_netem", check=False)
+    for who, d in (("AmneziaWG", T.a), ("WireGuard", T.w)):
+        for pn, pol in (("Direct", {"outbound": "direct", "rules_mode": "inherit", "rules": []}), ("exit WireGuard", {"outbound": f"up:{T.e1.uid}", "rules_mode": "inherit", "rules": []})):
+            api("PUT", f"clients/{q(d.key)}", pol)
+            time.sleep(8)
+            for line in ("", "300mbit", "100mbit"):
+                lim = ["rate", line] if line else []
+                sh("tc", "qdisc", "replace", "dev", f"dch{d.n}", "root", "netem", "delay", "20ms", "limit", "100000", *lim)
+                sh("ip", "netns", "exec", d.ns, "tc", "qdisc", "replace", "dev", "eth0", "root", "netem", "delay", "20ms", "limit", "100000", *lim)
+                time.sleep(1)
+                a = drops(d)
+                got = [nt12(d.ns, "up", S1, 1, 12, 2).get("mbps") for _ in range(3)]
+                dn = [nt12(d.ns, "down", S1, 1, 12, 2).get("mbps") for _ in range(2)]
+                b = drops(d)
+                df = {k: [y - x for x, y in zip(a[k], b[k])] for k in b if k in a and a[k] != b[k]}
+                note(f"40 ms, {who} client, {pn}, the line {line or 'without a limit'}: one upload Mbit/s {got}, one download {dn}; dropped [rx, tx, errors; tcp — retransmits; udp — no port, rcvbuf, sndbuf] {df}")
+            for c in (["tc", "qdisc", "del", "dev", f"dch{d.n}", "root"], ["ip", "netns", "exec", d.ns, "tc", "qdisc", "del", "dev", "eth0", "root"]):
+                sh(*c, check=False)
+
+
 def oomgo():
     """Сервер с 1 ГБ: программе достаётся столько, сколько бывает у людей (FREE МБ), движок amneziawg-go, клиент качает. Доживает ли VPN.
     Устройства и выходные серверы стенда — на сборке q64: их память мала и ни при чём."""
