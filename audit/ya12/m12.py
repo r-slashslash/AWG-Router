@@ -886,7 +886,7 @@ def dapi(method, path, *a, **k):
     D[method + " " + re.sub(r"[0-9a-f]{12,64}", "<id>", path.split("?")[0])] += 1; return _d(method, path, *a, **k)
 def dump():
     while True:
-        D.clear(); time.sleep(60); open("/data/dock12.txt", "a").write(json.dumps(D.most_common(20)) + "\\n")
+        D.clear(); time.sleep(60); open("/data/dock12.txt", "a").write(json.dumps(D.most_common(20)) + "\n")
 S.docker_api = dapi; threading.Thread(target=dump, daemon=True).start()
 A.parse = parse; S.run = run; E.Engine.reconcile = rec
 """
