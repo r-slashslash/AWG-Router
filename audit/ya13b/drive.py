@@ -210,7 +210,13 @@ def load():
 def apply(d, m):
     p, o = d / m["f"], W / "src" / m["f"]
     raw = o.read_bytes()
-    p.write_bytes(raw[:m["a"]] + m["new"].encode() + raw[m["b"]:])
+    new = raw[:m["a"]] + m["new"].encode() + raw[m["b"]:]
+    try:
+        compile(new, m["f"], "exec", dont_inherit=True)
+    except (SyntaxError, ValueError):
+        return False
+    p.write_bytes(new)
+    return True
 
 
 def restore(d, m):
@@ -247,7 +253,10 @@ def mut(n, of):
                 continue
             s += dur[x]
             names.append(T[x])
-        apply(d, m)
+        if not apply(d, m):
+            with lock:
+                f.write(json.dumps({"id": m["id"], "v": "bad"}) + "\n")
+            return
         fl = []
         try:
             while True:
@@ -313,8 +322,9 @@ def solo(n, of):
         for _, mid in order:
             if time.time() - t0 > LIM:
                 break
+            if not apply(d, M[mid]):
+                continue
             tried += 1
-            apply(d, M[mid])
             try:
                 a = runtests(d, [T[x]], 40 + dur[x] * 4)
             finally:

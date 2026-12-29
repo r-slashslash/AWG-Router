@@ -3,7 +3,16 @@ import json
 import os
 import sys
 import time
+
+_MONO = time.monotonic
 import unittest
+
+
+
+def tid(t):
+    """Имя теста: у некоторых тестов поле id перекрыто строкой."""
+    return unittest.TestCase.id(t) if isinstance(t, unittest.TestCase) else t.id()
+
 
 S = getattr(sys, "_ya_cov", None) or {"cur": set(), "main": 0, "ctx": ""}
 S["main"] = os.getpid()
@@ -19,15 +28,15 @@ class R(unittest.TextTestResult):
     def startTest(self, t):
         pre, S["cur"] = S["cur"], set()
         CLS.setdefault(type(t).__module__ + "." + type(t).__qualname__, set()).update(pre)
-        S["ctx"] = os.environ["COV_CTX"] = t.id()
-        self.t0 = time.monotonic()
+        S["ctx"] = os.environ["COV_CTX"] = tid(t)
+        self.t0 = _MONO()
         restart()
         super().startTest(t)
 
     def note(self, t, what, msg=""):
-        RES.setdefault(t.id(), {})["r"] = what
+        RES.setdefault(tid(t), {})["r"] = what
         if msg:
-            RES[t.id()]["msg"] = msg[-600:]
+            RES[tid(t)]["msg"] = msg[-600:]
 
     def addSuccess(self, t): self.note(t, "ok"); super().addSuccess(t)
     def addSkip(self, t, why): self.note(t, "skip", why); super().addSkip(t, why)
@@ -41,9 +50,9 @@ class R(unittest.TextTestResult):
 
     def stopTest(self, t):
         cur, S["cur"] = S["cur"], set()
-        d = RES.setdefault(t.id(), {})
+        d = RES.setdefault(tid(t), {})
         d.setdefault("r", "ok")
-        d["s"] = round(time.monotonic() - self.t0, 3)
+        d["s"] = round(_MONO() - self.t0, 3)
         by = {}
         for f, l in cur:
             by.setdefault(f, []).append(l)
