@@ -66,10 +66,11 @@ def copy(i):
     return d
 
 
-def runtests(root, names, limit, allof=False):
+def runtests(root, names, limit, allof=False, env=None, pre=()):
     f = W / "i" / (root.name + ".names")
     f.write_text("\n".join(names))
-    rc, out = box(root, [PY, str(HERE / "one.py"), str(f), *(["all"] if allof else [])], limit, {"PYTHONPATH": str(root), "BOX_RW": str(root)})
+    rc, out = box(root, [*pre, PY, str(HERE / "one.py"), str(f), *(["all"] if allof else [])], limit,
+                  {"PYTHONPATH": str(root), "BOX_RW": str(root), "FAKETIME_DONT_FAKE_MONOTONIC": "1", "FAKETIME_NO_CACHE": "1", **(env or {})})
     k = out.rfind("\n@@")
     if k < 0:
         return {"bad": [["<срок>" if rc == 124 else "<конец без ответа>", "HANG", f"rc={rc} " + out[-300:]]], "n": 0, "s": limit, "hang": 1}
@@ -211,10 +212,11 @@ def apply(d, m):
     p, o = d / m["f"], W / "src" / m["f"]
     raw = o.read_bytes()
     new = raw[:m["a"]] + m["new"].encode() + raw[m["b"]:]
-    try:
-        compile(new, m["f"], "exec", dont_inherit=True)
-    except (SyntaxError, ValueError):
-        return False
+    if m["f"].endswith(".py"):
+        try:
+            compile(new, m["f"], "exec", dont_inherit=True)
+        except (SyntaxError, ValueError):
+            return False
     p.write_bytes(new)
     return True
 
@@ -295,6 +297,21 @@ def mut(n, of):
     print("итог", cnt, flush=True)
 
 
+def rep(n, of, name, times):
+    """Один тест много раз под нагрузкой: сколько красных и какими словами."""
+    f = open(OUT / f"rep-{n}.jsonl", "a")
+    lock = threading.Lock()
+
+    def one(i, k):
+        a = runtests(copy(i), [name], 300, True)
+        with lock:
+            f.write(json.dumps({"t": name, "bad": a["bad"], "s": a["s"]}, ensure_ascii=False) + "\n")
+            f.flush()
+            if a["bad"]:
+                print(a["bad"][0][0], a["bad"][0][2][-600:].replace("\n", " | "), flush=True)
+    pool(range(times), one)
+
+
 def solo(n, of):
     """Тесты, которые ещё ни одной поломки не поймали: каждому — его собственные поломки (сперва те, что видит меньше тестов)."""
     P, M = load()
@@ -339,18 +356,32 @@ def solo(n, of):
     print("тестов", len(mine), flush=True)
 
 
+COND = {
+    "load": ({}, []),
+    "one": ({}, ["taskset", "-c", "0"]),
+    "tz-in": ({"TZ": "Asia/Kolkata"}, []), "tz-us": ({"TZ": "America/New_York"}, []), "tz-sg": ({"TZ": "Asia/Singapore"}, []),
+    # часы: последняя минута суток, месяца и года; 29 февраля; перевод часов; понедельник
+    "day": ({}, ["faketime", "-f", "@2026-12-30 23:59:50"]), "year": ({}, ["faketime", "-f", "@2026-12-31 23:59:50"]),
+    "leap": ({}, ["faketime", "-f", "@2028-02-29 12:00:00"]), "jan31": ({}, ["faketime", "-f", "@2027-01-31 12:00:00"]),
+    "dst": ({"TZ": "Europe/Berlin"}, ["faketime", "-f", "@2027-03-28 01:59:50"]), "far": ({}, ["faketime", "-f", "@2031-06-15 12:00:00"]),
+    "c": ({"LANG": "C", "LC_ALL": "C"}, []), "home": ({"HOME": "/nonexistent"}, []),
+}
+
+
 def flake(n, of, times):
     mods = sorted(p.stem for p in (W / "src/tests").glob("test_*.py"))
     f = open(OUT / f"flake-{n}.jsonl", "a")
     lock = threading.Lock()
-    jobs = [(m, k) for k in range(times) for m in mods]
+    what = os.environ.get("YACOND", "load").split(",")
+    jobs = [(m, k, c) for c in what for k in range(times) for m in mods]
     mine = [j for k, j in enumerate(jobs) if k % of == n]
 
     def one(i, j):
         d = copy(i)
-        a = runtests(d, ["tests." + j[0]], 1500, True)
+        env, pre = COND[j[2]]
+        a = runtests(d, ["tests." + j[0]], 1500, True, env, pre)
         with lock:
-            f.write(json.dumps({"m": j[0], "k": j[1], "bad": a["bad"], "n": a["n"], "s": a["s"]}, ensure_ascii=False) + "\n")
+            f.write(json.dumps({"m": j[0], "k": j[1], "c": j[2], "bad": a["bad"], "n": a["n"], "s": a["s"]}, ensure_ascii=False) + "\n")
             f.flush()
             if a["bad"]:
                 print(j, [b[0] for b in a["bad"]], a["bad"][0][2][-300:].replace("\n", " | "), flush=True)
@@ -366,5 +397,7 @@ elif c == "mut":
     mut(int(a[0]), int(a[1]))
 elif c == "solo":
     solo(int(a[0]), int(a[1]))
+elif c == "rep":
+    rep(int(a[0]), int(a[1]), a[2], int(a[3]))
 elif c == "flake":
     flake(int(a[0]), int(a[1]), int(a[2]))

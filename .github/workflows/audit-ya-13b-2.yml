@@ -1,0 +1,87 @@
+name: audit-ya-13b-2
+# временный стенд проверки: поломки страниц и установщика, тесты без улова, срывы под нагрузкой и на краях календаря; удалить после проверки
+on:
+  push:
+    branches: [audit-tmp-ya-13b]
+permissions:
+  contents: read
+concurrency:
+  group: audit-ya-13b-2
+  cancel-in-progress: false
+jobs:
+  scr:
+    if: contains(github.event.head_commit.message, 'pages:yes;')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix: {n: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with: {python-version: "3.15"}
+      - run: bash audit/ya13b/prep.sh
+      - run: |
+          gzip -dc audit/ya13b/plan2/m.json.gz | sudo tee /w/plan/m.json >/dev/null; sudo cp audit/ya13b/plan2/plan.json.gz /w/plan/
+          sudo env PATH="$PATH" YAJ=7 YACAP=700 "$(which python)" -B audit/ya13b/drive.py mut ${{ matrix.n }} 20
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        if: always()
+        with: {name: "scr-${{ matrix.n }}", path: "/w/out/mut-*.jsonl"}
+  solo:
+    if: contains(github.event.head_commit.message, 'alone:yes;')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix: {n: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with: {python-version: "3.15"}
+      - run: bash audit/ya13b/prep.sh
+      - run: |
+          git fetch -q --depth 1 origin audit-tmp-ya-13b-out && git show FETCH_HEAD:plan.json.gz | sudo tee /w/plan/plan.json.gz >/dev/null
+          git show FETCH_HEAD:m.json.gz | gzip -dc | sudo tee /w/plan/m.json >/dev/null
+          sudo cp audit/ya13b/killers.json /w/plan/
+          sudo env PATH="$PATH" YAJ=6 "$(which python)" -B audit/ya13b/drive.py solo ${{ matrix.n }} 12
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        if: always()
+        with: {name: "solo-${{ matrix.n }}", path: "/w/out/solo-*.jsonl"}
+  flake:
+    if: contains(github.event.head_commit.message, 'shaky:yes;')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    strategy:
+      fail-fast: false
+      matrix: {n: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with: {python-version: "3.15"}
+      - run: bash audit/ya13b/prep.sh && sudo apt-get install -y -qq faketime >/dev/null
+      - run: |
+          D="$(which python) -B audit/ya13b/drive.py"
+          sudo env PATH="$PATH" YAJ=4 YACOND=load $D flake ${{ matrix.n }} 16 12
+          sudo env PATH="$PATH" YAJ=12 YACOND=load $D flake ${{ matrix.n }} 16 20
+          sudo env PATH="$PATH" YAJ=3 YACOND=one,tz-in,tz-us,tz-sg,day,year,leap,jan31,dst,far,c,home $D flake ${{ matrix.n }} 16 3
+          sudo env PATH="$PATH" YAJ=16 $D rep ${{ matrix.n }} 16 tests.test_v127_ch4.PullTest.test_ctrl_c_in_a_terminal 400
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        if: always()
+        with: {name: "flake-${{ matrix.n }}", path: "/w/out/*.jsonl"}
+  out2:
+    needs: [scr, solo, flake]
+    if: ${{ !cancelled() && (contains(github.event.head_commit.message, 'pages:yes;') || contains(github.event.head_commit.message, 'alone:yes;') || contains(github.event.head_commit.message, 'shaky:yes;')) }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with: {path: "${{ runner.temp }}/all"}
+      - run: |
+          cd "$RUNNER_TEMP" && mkdir -p res
+          for k in scr solo flake; do ls -d all/$k-* >/dev/null 2>&1 && cat $(find all/$k-* -name '*.jsonl') | gzip > res/$k.jsonl.gz; done || true
+          ls -la res; cd "$GITHUB_WORKSPACE"
+          git config user.name r-slashslash; git config user.email 349467097+r-slashslash@users.noreply.github.com
+          git checkout -q --orphan out && git rm -rqf . && cp "$RUNNER_TEMP"/res/* . && git add -A && git commit -qm "audit stand: results of run $GITHUB_RUN_ID"
+          git push -qf origin "out:audit-tmp-ya-13b-out$GITHUB_RUN_NUMBER"
