@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   ask:
-    if: contains(github.event.head_commit.message, 'ask:')
+    if: contains(github.event.head_commit.message, 'ask:nopanel;')
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -16,3 +16,23 @@ jobs:
         with: {python-version: "3.15"}
       - run: bash audit/ya13b/prep.sh
       - run: sudo env PATH="$PATH" "$(which python)" -B audit/ya13b/nopanel.py /w/src
+  touch:
+    if: contains(github.event.head_commit.message, 'touch:yes;')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with: {python-version: "3.15"}
+      - run: bash audit/ya13b/prep.sh
+      - run: sudo env PATH="$PATH" "$(which python)" -B audit/ya13b/touch.py /w/src /w/prev 5 | tee /tmp/touch.txt | cut -c1-1800; grep -c МЕНЯЕТ /tmp/touch.txt
+  clock:
+    if: contains(github.event.head_commit.message, 'clock:yes;')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with: {python-version: "3.15"}
+      - run: bash audit/ya13b/prep.sh
+      - run: bash audit/ya13b/clock.sh
