@@ -18,7 +18,7 @@ mkarch() { # архив кода с IMAGES на образ ветки
 }
 inst() { # $1 архив, $2 имя журнала
   mkdir -p "$DIR" && tar -xzf "$1" --strip-components=1 -C "$DIR" || exit 1
-  AWGR_INSTALL="$MODE" AWGR_ACCESS=ssh AWGR_ENGINE=go bash "$DIR/install.sh" </dev/null >"$A/logs/$2.log" 2>&1; local rc=$?
+  AWGR_INSTALL="$MODE" AWGR_ACCESS=ssh AWGR_ENGINE="${ENGINE:-go}" bash "$DIR/install.sh" </dev/null >"$A/logs/$2.log" 2>&1; local rc=$?
   hide_secrets "$DIR"; echo "install $2 ($MODE): rc=$rc"; [ "$rc" = 0 ] || exit 1
 }
 case "$1" in

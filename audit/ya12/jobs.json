@@ -1,0 +1,10 @@
+[
+{"id": "co", "mode": "container", "inst": "old", "old": 1, "m": "idle,rows,speed,many,polls,edits,lists"},
+{"id": "cn", "mode": "container", "inst": "new", "old": 0, "m": "idle,rows,speed,many,polls,edits,lists"},
+{"id": "ho", "mode": "host", "inst": "old", "old": 1, "m": "idle,rows,speed,many,polls,edits,lists"},
+{"id": "hn", "mode": "host", "inst": "new", "old": 0, "m": "idle,rows,speed,many,polls,edits,lists"},
+{"id": "cok", "mode": "container", "inst": "old", "old": 1, "mod": 1, "m": "idle,speed"},
+{"id": "cnk", "mode": "container", "inst": "new", "old": 0, "mod": 1, "m": "idle,speed"},
+{"id": "hok", "mode": "host", "inst": "old", "old": 1, "mod": 1, "m": "idle,speed"},
+{"id": "hnk", "mode": "host", "inst": "new", "old": 0, "mod": 1, "m": "idle,speed"}
+]

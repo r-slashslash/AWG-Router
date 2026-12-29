@@ -1,0 +1,447 @@
+"""ВРЕМЕННЫЙ стенд проверки Я, часть 12 (оптимизация): сколько ест панель и с какой скоростью ходит клиент — 1.26.0 и 1.27.0 одним и тем же прибором.
+Root, одноразовая машина GitHub (одно ядро) или тестовый VPS.  OLD=1 — стоит 1.26.0.  MODE=container|host
+   python3 m12.py <шаг>[,<шаг>…]     шаги: base0 (до установки), idle, speed, many, polls, lists, edits, low, rows, clean
+Строки итога — «RESULT …» (адреса закрыты: mask)."""
+import glob
+import os
+import sys
+
+HERE12 = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, f"{HERE12}/../s32f")
+os.environ.setdefault("CLI_KERNEL", "0")
+import dv  # noqa: E402
+from dv import *  # noqa: E402,F403
+from dv import T, api, q, sh, nx, note, res, say, W, SITE, DNS, DIR, MODE, Dev, Exit, spawn, state, mask, env, Api  # noqa: E402
+
+OLD = os.environ.get("OLD") == "1"
+S1, S2 = "198.51.100.86", "198.51.100.87"           # сайты nt12: порт 80, имя — в заголовке Host
+CG = "/sys/fs/cgroup"
+IDLE = int(os.environ.get("IDLE", "120"))
+SEC = os.environ.get("SECS", "8")
+
+
+def rd(p):
+    try:
+        with open(p) as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def groups():
+    """{имя: папка cgroup} — контейнеры, Docker, службы туннелей, всё остальное вычитанием."""
+    out = {}
+    for ln in sh("docker", "ps", "--no-trunc", "--format", "{{.ID}} {{.Names}}", check=False).stdout.split("\n"):
+        if " " in ln:
+            i, n = ln.split()
+            d = next(iter(glob.glob(f"{CG}/**/docker-{i}.scope", recursive=True) or glob.glob(f"{CG}/docker/{i}")), None)
+            if d:
+                out[n] = d
+    for n in ("docker.service", "containerd.service", "awg-quick@awg0.service", "awg-router-wg.service"):
+        d = next(iter(glob.glob(f"{CG}/system.slice/**/{n}", recursive=True)), None)
+        if d:
+            out[n] = d
+    return out
+
+
+def usage(d):
+    m = re.search(r"usage_usec (\d+)", rd(d + "/cpu.stat"))
+    return int(m[1]) if m else 0
+
+
+def procs_of():
+    """Живые программы панели: [(имя, pid, PSS КБ, мкс процессора со смертью детей)]."""
+    out = []
+    tick = os.sysconf("SC_CLK_TCK")
+    for p in glob.glob("/proc/[0-9]*"):
+        a = rd(p + "/cmdline").split("\0")
+        t = " ".join(a)
+        if "nsenter" in a[0] or "m12.py" in t or "/dv/" in t or "/awgr25/" in t:
+            continue
+        n = next((x for x in ("app.main", "sniproxy.py", "dnsproxy.py", "socksout.py", "app.socksinput", "app.socksstart", "hev-socks5-tunnel", "amneziawg-go", "dockerd",
+                              "containerd-shim", "docker-proxy", "/usr/bin/containerd", "router.sh", "start.sh", "dumb-init", "tail -f") if x in t), None)
+        if not n:
+            continue
+        m = re.search(r"^Pss:\s+(\d+)", rd(p + "/smaps_rollup"), re.M)
+        s = rd(p + "/stat").rsplit(")", 1)[-1].split()
+        if m and len(s) > 14:
+            out.append((n, int(p[6:]), int(m[1]), sum(map(int, s[11:15])) * 1000000 // tick))
+    return out
+
+
+def snap():
+    st = rd("/proc/stat")
+    cpu = [int(x) for x in st.split("\n")[0].split()[1:9]]
+    disk = sum(int(ln.split()[9]) for ln in rd("/proc/diskstats").split("\n") if re.search(r" (sd[a-z]|vd[a-z]|nvme\d+n\d+) ", ln))
+    return {"t": time.time(), "busy": sum(cpu) - cpu[3] - cpu[4], "all": sum(cpu), "forks": int(re.search(r"processes (\d+)", st)[1]),
+            "ctx": int(re.search(r"ctxt (\d+)", st)[1]), "cg": {n: usage(d) for n, d in groups().items()}, "disk": disk * 512,
+            "io": {n: sum(int(x) for x in re.findall(r"wbytes=(\d+)", rd(d + "/io.stat"))) for n, d in groups().items()}}
+
+
+def mem_now():
+    mi = {k: int(v) // 1024 for k, v in re.findall(r"^(\w+):\s+(\d+) kB", rd("/proc/meminfo"), re.M)}
+    by = {}
+    for n, _, pss, _ in procs_of():
+        by[n] = by.get(n, 0) + pss
+    cg = {}
+    for n, d in groups().items():
+        ms = dict(re.findall(r"^(\w+) (\d+)$", rd(d + "/memory.stat"), re.M))
+        cg[n] = [round(int(rd(d + "/memory.current") or 0) / 2**20, 1), round(int(ms.get("anon", 0)) / 2**20, 1), round((int(ms.get("kernel", 0)) or int(ms.get("slab", 0))) / 2**20, 1)]
+    return mi, {k: round(v / 1024, 1) for k, v in sorted(by.items(), key=lambda x: -x[1])}, cg
+
+
+def idle(tag, secs=None):
+    """Покой: процессор по контейнерам и всего, рождённые процессы, запись на диск, память."""
+    secs = secs or IDLE
+    time.sleep(12)
+    a = snap()
+    time.sleep(secs)
+    b = snap()
+    dt = b["t"] - a["t"]
+    cpu = {n: round((b["cg"][n] - a["cg"][n]) / dt / 1e4, 2) for n in b["cg"] if n in a["cg"]}
+    mi, pss, cg = mem_now()
+    note(f"{tag}: idle {dt:.0f}s: busy {100 * (b['busy'] - a['busy']) / max(1, b['all'] - a['all']):.2f}% of {os.cpu_count()} core(s); % of one core by group {cpu}; "
+         f"processes born {60 * (b['forks'] - a['forks']) / dt:.0f} a minute; switches {(b['ctx'] - a['ctx']) / dt:.0f}/s; disk written {(b['disk'] - a['disk']) / dt * 60 / 1024:.0f} KB a minute"
+         f" {({n: round((v - a['io'].get(n, 0)) / dt * 60 / 1024) for n, v in b['io'].items() if v - a['io'].get(n, 0) > 0})}")
+    note(f"{tag}: memory: used {mi['MemTotal'] - mi['MemAvailable']} of {mi['MemTotal']} MB, available {mi['MemAvailable']}, slab {mi['Slab']}, page tables {mi.get('PageTables')}; PSS, MB {pss} together {round(sum(pss.values()), 1)}; "
+         f"containers [all, anon, kernel], MB {cg}")
+
+
+# ---------------------------------------------------------------- состав
+def nt12(ns, *a, host="other.test", secs=60):
+    try:
+        return json.loads(nx(ns, "env", f"HOSTHDR={host}", f"{W}/nt12", *map(str, a), check=False, timeout=secs).stdout.strip().split("\n")[-1] or "{}")
+    except (ValueError, subprocess.TimeoutExpired):
+        return {}
+
+
+def lay():
+    if getattr(T, "laid", False):
+        return
+    T.devs, T.iv, T.bo, T.ve, T.gl, T.pe, T.laid = {}, [], [], [], [], [], True
+    dv.lay_net()
+    shutil.copy(f"{HERE12}/nt12", f"{W}/nt12")
+    os.chmod(f"{W}/nt12", 0o755)
+    for a in (S1, S2):
+        nx("ds", "ip", "addr", "add", f"{a}/24", "dev", "eth0")
+    spawn("ds", f"{W}/nt12", "site", S1, S2)
+    spawn("de", f"{W}/nt12", "proxy", "198.51.101.13", "1080", "dvuser", "dvpass")
+
+
+def healthy(*uids, secs=90):
+    t = time.time()
+    while time.time() - t < secs:
+        h = {u["id"]: (u.get("health") or {}).get("healthy") for u in state()["upstreams"]}
+        if all(h.get(i) for i in uids):
+            return round(time.time() - t, 1)
+        time.sleep(1)
+    return None
+
+
+def client(tag, proto="awg", **pol):
+    body = {"name": tag} if OLD or proto == "awg" else {"name": tag, "proto": proto}
+    if not OLD:
+        off = [p for p in (proto,) if p not in state()["protos_on"]]
+        if off:
+            body["turn_on"] = off
+    r = api("POST", "users", body)
+    if pol:
+        api("PUT", f"clients/{q(r['public_key'])}", pol)
+    d = Dev(tag, proto)
+    d.key = r["public_key"]
+    c = api("GET", f"users/{q(d.key)}/config", tries=5)
+    if proto == "socks":
+        d.sk = (d.host, c["port"], c["login"], c["password"])
+    else:
+        for _ in range(3):
+            d.configure(c["conf"])
+            for _ in range(20):
+                if nt12(d.ns, "ttfb", S1, 1, 1, "q", secs=10).get("n") or d.hs():
+                    return d
+                time.sleep(1)
+    return d
+
+
+def full():
+    """Три выхода, DNS панели, правило по сайтам."""
+    if getattr(T, "full", False):
+        return
+    lay()
+    T.e1, T.e2 = Exit(1, False).add("block"), Exit(2, True).add("block")
+    T.sx = api("POST", "upstreams", {"name": "dv-sox", "config": "socks5://dvuser:dvpass@198.51.101.13:1080", "fallback": "block"})["id"]
+    api("PUT", "server", {"client_dns": [DNS], "panel_dns": True, "panel_dns_enc": "plain", "confirm": True}, quiet=True)
+    T.ldom = api("POST", "lists", {"kind": "domains", "source": "sy.test", "name": "sy"})["id"]
+    note(f"the exits work in {healthy(T.e1.uid, T.e2.uid, T.sx)}s; engine {json.dumps(state().get('awg_engine'))[:300]}")
+    T.full = True
+
+
+# ---------------------------------------------------------------- шаги
+def base0():
+    note(f"machine: {os.cpu_count()} core(s), kernel {os.uname().release}, docker {sh('docker', 'version', '-f', '{{.Server.Version}}', check=False).stdout.strip()}, "
+         f"cpu {re.search(r'model name.*: (.*)', rd('/proc/cpuinfo'))[1]}")
+    idle("nothing installed")
+
+
+def idle_():
+    idle("fresh install, no clients")
+    lay()
+    T.a = client("m12a")
+    note(f"a client connects: {nt12(T.a.ns, 'ttfb', S1, 1, 5, 'q')}")
+    idle("one AmneziaWG client")
+    full()
+    api("PUT", f"clients/{q(T.a.key)}", {"outbound": f"up:{T.e1.uid}", "rules_mode": "custom", "rules": [{"lists": [T.ldom], "outbound": f"up:{T.sx}", "enabled": True}]})
+    time.sleep(12)
+    idle("three exits, DNS, a rule by site")
+    if not OLD:
+        T.w, T.s = client("m12w", "wg"), client("m12s", "socks")
+        idle("and the servers WireGuard and SOCKS5")
+
+
+ROADS = []
+
+
+def cpu_of(fn):
+    a = snap()
+    r = fn()
+    b = snap()
+    return r, 100 * (b["busy"] - a["busy"]) / max(1, b["all"] - a["all"])
+
+
+def road(d, name, ip, host, pol, tag):
+    api("PUT", f"clients/{q(d.key)}", pol)
+    for _ in range(40):
+        time.sleep(1)
+        if nt12(d.ns, "ttfb", ip, 1, 1, "q", host=host, secs=10).get("n"):
+            break
+    time.sleep(2)
+    row = {}
+    for w in ("down", "up"):
+        for n in (1, 8, 32):
+            r, c = cpu_of(lambda w=w, n=n: nt12(d.ns, w, ip, n, SEC, 2, host=host))
+            row[f"{w}×{n}"] = f"{r.get('mbps', -1):.0f}@{c:.0f}%"
+    tt = nt12(d.ns, "ttfb", ip, 1, 15, "q", host=host)
+    cps, c2 = cpu_of(lambda: nt12(d.ns, "cps", ip, 16, 6, host=host))
+    note(f"{tag}: {name}: Mbit/s@busy {row}; first byte ms {tt.get('p50')}/{tt.get('p90')}/{tt.get('max')}; new connections {cps.get('cps')}/s@{c2:.0f}% bad {cps.get('bad')}")
+
+
+def plain(d, tag):
+    """Звонки и игры: задержка в покое, под загрузкой соседних потоков, поток мелких пакетов."""
+    api("PUT", f"clients/{q(d.key)}", {"outbound": "direct"})
+    time.sleep(8)
+    calm = nt12(d.ns, "ping", S1, 6, 20)
+    box = {}
+    th = threading.Thread(target=lambda: box.update(nt12(d.ns, "down", S1, 4, 9, 2)))
+    th.start()
+    time.sleep(2)
+    busy = nt12(d.ns, "ping", S1, 5, 20)
+    th.join()
+    u = nt12(d.ns, "udp", S1, 4, 0, 200, 6)
+    un = nt12(d.ns, "udpnew", S1, 2000, 6)
+    note(f"{tag}: Direct: ping ms calm {calm.get('p50')}/{calm.get('p95')}/{calm.get('max')}, under a download of {box.get('mbps')} Mbit/s {busy.get('p50')}/{busy.get('p95')}/{busy.get('max')}; "
+         f"UDP echo of 200 bytes, a window of 64: {u.get('pps')} a second, loss {u.get('loss')}; each datagram a new flow, 2000/s: {un.get('pps')} back, loss {un.get('loss')}")
+
+
+def speed():
+    full()
+    d = getattr(T, "a", None) or client("m12a")
+    T.a = d
+    up = lambda u: {"outbound": f"up:{u}", "rules_mode": "inherit", "rules": []}  # noqa: E731
+    for k in range(int(os.environ.get("ROUNDS", "2"))):
+        tag = f"round {k + 1}"
+        plain(d, tag)
+        road(d, "Direct", S1, "other.test", {"outbound": "direct", "rules_mode": "inherit", "rules": []}, tag)
+        road(d, "an exit AmneziaWG", S1, "other.test", up(T.e2.uid), tag)
+        road(d, "an exit WireGuard", S1, "other.test", up(T.e1.uid), tag)
+        road(d, "an exit SOCKS5", S1, "other.test", up(T.sx), tag)
+        rule = {"outbound": "direct", "rules_mode": "custom", "rules": [{"lists": [T.ldom], "outbound": f"up:{T.e1.uid}", "enabled": True}]}
+        road(d, "a site of a rule by name, exit WireGuard", S1, "sy.test", rule, tag)
+        road(d, "a site not in the rule, Direct", S2, "other.test", rule, tag)
+        if not OLD and k == 0:
+            w = getattr(T, "w", None) or client("m12w", "wg")
+            T.w = w
+            plain(w, tag + " WireGuard client")
+            road(w, "WireGuard client: Direct", S1, "other.test", {"outbound": "direct", "rules_mode": "inherit", "rules": []}, tag)
+            road(w, "WireGuard client: an exit WireGuard", S1, "other.test", up(T.e1.uid), tag)
+    note(f"after the speed: {mem_now()[1]}")
+
+
+KEYS = []
+
+
+def many():
+    """1000 клиентов в файле сервера: покой, проход, правка."""
+    full()
+    import base64
+    n = int(os.environ.get("MANY", "1000"))
+    path = dv.cfile("awg") if hasattr(dv, "cfile") else None
+    text = rd(path).rstrip("\n")
+    net = re.search(r"^Address *= *(\d+\.\d+)\.", text, re.M)[1]
+    text = re.sub(r"^(Address *= *[\d.]+)/\d+", r"\1/16", text, count=1, flags=re.M)
+    KEYS[:] = [base64.b64encode(os.urandom(31) + bytes([4 * 7])).decode() for _ in range(n)]
+    text += "".join(f"\n\n[Peer]\nPublicKey = {k}\nPresharedKey = {base64.b64encode(os.urandom(32)).decode()}\nAllowedIPs = {net}.{100 + i // 250}.{1 + i % 250}/32" for i, k in enumerate(KEYS)) + "\n"
+    st = os.stat(path)
+    with open(path, "w") as f:
+        f.write(text)
+    os.chmod(path, st.st_mode & 0o777)
+    t0 = time.time()
+    dv.bounce("awg")
+    for _ in range(120):
+        time.sleep(1)
+        if len(state()["clients"]) >= n and nt12(T.a.ns, "ttfb", S1, 1, 1, "q", secs=10).get("n"):
+            break
+    note(f"{n} clients: the server restarted, the old client is back in {time.time() - t0:.0f}s; {len(state()['clients'])} in the list")
+    note(f"{n} clients: forced passes, s: {dv.pass_lens(6)}")
+    idle(f"{n} clients")
+
+
+def polls():
+    """Открытые вкладки: 1, 5, 20 раз в 5 секунд, с отпечатком, как браузер."""
+    base = f"http://127.0.0.1:{env('PANEL_PORT')}{env('PANEL_BASE_PATH')}/api/state"
+    a = Api()
+    a("GET", "state")
+    ck = next(iter(h.cookiejar for h in a.op.handlers if hasattr(h, "cookiejar")))
+    cookie = "; ".join(f"{c.name}={c.value}" for c in ck)
+    for tabs in (0, 1, 5, 20):
+        stop, got = threading.Event(), []
+
+        def tab(i, stop=stop, got=got):
+            tag = ""
+            stop.wait(5 * i / max(1, tabs))
+            while not stop.is_set():
+                t = time.time()
+                r = urllib.request.Request(base, headers={"Cookie": cookie, "Accept-Encoding": "gzip", "X-State-Tag": tag, "X-Speeds": "1"})
+                try:
+                    with urllib.request.urlopen(r, timeout=60) as f:
+                        b = f.read()
+                    import gzip
+                    d = json.loads(gzip.decompress(b) if f.headers.get("Content-Encoding") == "gzip" else b)
+                    got.append((time.time() - t, len(b), bool(d.get("same"))))
+                    tag = d["tag"]
+                except OSError as e:
+                    got.append((time.time() - t, 0, str(e)[:40]))
+                stop.wait(max(0.0, 5 - (time.time() - t)))
+        th = [threading.Thread(target=tab, args=(i,), daemon=True) for i in range(tabs)]
+        [x.start() for x in th]
+        time.sleep(6)
+        s0 = snap()
+        n0 = len(got)
+        time.sleep(60)
+        s1 = snap()
+        stop.set()
+        [x.join(10) for x in th]
+        g = got[n0:]
+        ts = sorted(x[0] for x in g)
+        note(f"{tabs} open tabs, {len(state()['clients'])} clients: panel {(s1['cg'].get('awg-router', 0) - s0['cg'].get('awg-router', 0)) / (s1['t'] - s0['t']) / 1e4:.1f}% of a core; "
+             + (f"answer s {ts[len(ts) // 2]:.2f}, worst {ts[-1]:.2f}; «same» {sum(x[2] is True for x in g)} of {len(g)}; bytes {sorted(x[1] for x in g)[-1]}; errors {[x[2] for x in g if isinstance(x[2], str)][:3]}" if ts else ""))
+
+
+def lists():
+    """Большие списки: Россия и Китай настоящие, потом много своих сетей."""
+    import random
+    rnd = random.Random(5)
+    ids = []
+    for cc in ("ru", "cn"):
+        r = api("POST", "lists", {"kind": "country", "source": cc}, quiet=True)
+        if r:
+            ids.append(r["id"])
+    for _ in range(60):
+        ls = {x["id"]: x.get("count") for x in state()["lists"]}
+        if all(ls.get(i) for i in ids):
+            break
+        time.sleep(2)
+    note(f"country lists: { {i: ls.get(i) for i in ids} }")
+    for size in [0] + [int(x) for x in os.environ.get("NETS", "50000").split(",") if x]:
+        if size:
+            nets = set()
+            while len(nets) < size:
+                nets.add(f"{rnd.randrange(11, 223)}.{rnd.randrange(256)}.{rnd.randrange(256)}.0/24")
+            t = time.time()
+            r = api("POST", "lists", {"kind": "manual", "source": "\n".join(sorted(nets)), "name": f"n{size}"}, quiet=True)
+            if not r:
+                note(f"{size} nets: not accepted in one list")
+                continue
+            ids.append(r["id"])
+            note(f"{size} nets saved in {time.time() - t:.1f}s")
+        t = time.time()
+        api("PUT", "routing", {"default": "direct", "rules": [{"lists": [i], "outbound": f"up:{T.e1.uid}", "enabled": True} for i in ids]})
+        time.sleep(3)
+        note(f"rules by {len(ids)} lists, {size} own nets: forced passes, s: {dv.pass_lens(4)}; last_error {mask(str(state()['engine']['last_error']))[:200]}; ruleset {state()['engine']['ruleset_size'] // 1024} KB")
+        idle(f"rules by {len(ids)} lists, {size} own nets", 60)
+    api("PUT", "routing", {"default": "direct", "rules": []})
+    for i in ids:
+        api("DELETE", f"lists/{i}", quiet=True)
+
+
+def edits():
+    """Правка → действует: выключить, включить, сменить выход — по журналу сайта."""
+    d = T.a
+    d.run(dv.dns_of(d.conf))
+    api("PUT", f"clients/{q(d.key)}", {"outbound": "direct", "rules_mode": "inherit", "rules": []})
+    dv.settle([d], dv.D, 60)
+    rows = []
+    for k in range(4):
+        for name, pol, w in (("exit", {"outbound": f"up:{T.e1.uid}"}, dv.E1), ("Direct", {"outbound": "direct"}, dv.D), ("Block", {"outbound": "block"}, dv.NONE), ("Direct again", {"outbound": "direct"}, dv.D)):
+            t = time.time()
+            api("PUT", f"clients/{q(d.key)}", {**pol, "rules_mode": "inherit", "rules": []})
+            a = time.time() - t
+            time.sleep(4)
+            ev = dv.seen.of({d.tag}, t)
+            ok = w["*"]
+            last = max([e[0] - t for e in ev if e[3] not in ok], default=0)
+            rows.append((name, round(a, 2), round(last, 2)))
+    note(f"edits with {len(state()['clients'])} clients [what, answer s, the old way seen until s]: {rows}")
+    d.halt()
+
+
+def rows():
+    """Что панель делает за один проход: какие программы запускает (по exec, 60 с)."""
+    r = sh("sh", "-c", "command -v bpftrace perf strace", check=False).stdout.split()
+    note(f"tools: {r}")
+    pid = next((p for n, p, _, _ in procs_of() if n == "app.main"), None)
+    if not pid or not shutil.which("strace"):
+        return
+    p = subprocess.Popen(["strace", "-f", "-qq", "-e", "trace=execve", "-e", "signal=none", "-o", f"{W}/ex.txt", "-p", str(pid)], stderr=subprocess.DEVNULL)
+    time.sleep(61)
+    p.send_signal(signal.SIGINT)
+    p.wait()
+    c = collections.Counter()
+    for ln in rd(f"{W}/ex.txt").split("\n"):
+        m = re.search(r'execve\("[^"]*", \[(.*?)\]', ln)
+        if m and " = 0" in ln:
+            a = re.findall(r'"([^"]*)"', m[1])
+            if a and a[0].endswith("nsenter"):
+                a = a[a.index("--") + 1:] if "--" in a else [x for x in a[1:] if not x.startswith("-")]
+                a = ["ns:" + (a[0] if a else "?")] + a[1:]
+            c[mask(" ".join(a[:5]))[:80]] += 1
+    note(f"programs the panel starts in 60 s ({sum(c.values())}): {dict(c.most_common(45))}")
+
+
+def main12():
+    try:
+        for x in sys.argv[1].split(","):
+            say("=====", x)
+            t = time.time()
+            try:
+                {"idle": idle_}.get(x, globals().get(x))()
+            except Exception as e:  # noqa: BLE001
+                import traceback
+                traceback.print_exc()
+                res(False, f"{x}: {type(e).__name__}", mask(str(e))[:400])
+                try:
+                    dv.kernel_log()
+                except Exception as e2:  # noqa: BLE001
+                    print("log:", e2)
+            say(f"===== {x} took {time.time() - t:.0f}s")
+            try:
+                if x != "base0" and (err := state()["engine"]["last_error"]):
+                    note(f"after {x} the panel reports: {mask(str(err))[:300]}")
+            except Exception as e:  # noqa: BLE001
+                note(f"state: {mask(str(e))[:200]}")
+    finally:
+        T.devs = {d.tag: d for d in (getattr(T, k, None) for k in ("a", "w", "s")) if d}
+        dv.clean()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main12())
