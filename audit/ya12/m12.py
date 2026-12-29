@@ -309,8 +309,8 @@ def roads():
             time.sleep(15)
         got = collections.defaultdict(list)
         for k in range(int(os.environ.get("ROUNDS", "5"))):
-            for name, pol, host in (("Direct", {"outbound": "direct", "rules_mode": "inherit", "rules": []}, "other.test"), ("exit AWG", up(T.e2.uid), "other.test"), ("exit WG", up(T.e1.uid), "other.test"), ("site by name, exit WG", rule12(T.e1.uid), "sy.test")):
-                api("PUT", f"clients/{q(d.key)}", pol, tries=5)
+            for name, pol, host in (("Direct", {"outbound": "direct", "rules_mode": "inherit", "rules": []}, "other.test"), ("exit AWG", up(T.e2.uid), "other.test"), ("exit WG", up(T.e1.uid), "other.test"), ("site by name, exit WG", None, "sy.test")):
+                api("PUT", f"clients/{q(d.key)}", pol or rule12(T.e1.uid), tries=5)
                 for _ in range(40):
                     time.sleep(1)
                     if nt12(d.ns, "ttfb", S1, 1, 1, "q", host=host, secs=10).get("n"):
