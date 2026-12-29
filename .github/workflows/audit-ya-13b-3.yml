@@ -1,0 +1,18 @@
+name: audit-ya-13b-3
+# временный стенд проверки: мелкие вопросы к машине GitHub; удалить после проверки
+on:
+  push:
+    branches: [audit-tmp-ya-13b]
+permissions:
+  contents: read
+jobs:
+  ask:
+    if: contains(github.event.head_commit.message, 'ask:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with: {python-version: "3.15"}
+      - run: bash audit/ya13b/prep.sh
+      - run: sudo env PATH="$PATH" "$(which python)" -B audit/ya13b/nopanel.py /w/src
