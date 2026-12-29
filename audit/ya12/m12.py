@@ -275,6 +275,7 @@ def many():
     n = int(os.environ.get("MANY", "1000"))
     path = dv.cfile("awg") if hasattr(dv, "cfile") else None
     text = rd(path).rstrip("\n")
+    T.conf0 = getattr(T, "conf0", None) or text + "\n"
     net = re.search(r"^Address *= *(\d+\.\d+)\.", text, re.M)[1]
     text = re.sub(r"^(Address *= *[\d.]+)/\d+", r"\1/16", text, count=1, flags=re.M)
     KEYS[:] = [base64.b64encode(os.urandom(31) + bytes([4 * 7])).decode() for _ in range(n)]
@@ -414,6 +415,129 @@ def rows():
                 a = ["ns:" + (a[0] if a else "?")] + a[1:]
             c[mask(" ".join(a[:5]))[:80]] += 1
     note(f"programs the panel starts in 60 s ({sum(c.values())}): {dict(c.most_common(45))}")
+
+
+def loss():
+    """Дальний клиент: 40 мс туда-обратно, потеря 0 и 1 %."""
+    full()
+    T.a = getattr(T, "a", None) or client("m12a")
+    sh("modprobe", "sch_netem", check=False)
+    devs = [("AmneziaWG", T.a)]
+    if not OLD:
+        T.w = getattr(T, "w", None) or client("m12w", "wg")
+        devs.append(("WireGuard", T.w))
+    rule = {"outbound": "direct", "rules_mode": "custom", "rules": [{"lists": [T.ldom], "outbound": f"up:{T.e1.uid}", "enabled": True}]}
+    ups = {"Direct": ({"outbound": "direct", "rules_mode": "inherit", "rules": []}, "other.test"), "exit AmneziaWG": ({"outbound": f"up:{T.e2.uid}", "rules_mode": "inherit", "rules": []}, "other.test"),
+           "exit WireGuard": ({"outbound": f"up:{T.e1.uid}", "rules_mode": "inherit", "rules": []}, "other.test"), "exit SOCKS5": ({"outbound": f"up:{T.sx}", "rules_mode": "inherit", "rules": []}, "other.test"), "site of a rule": (rule, "sy.test")}
+    for who, d in devs:
+        for name, (pol, host) in ups.items():
+            api("PUT", f"clients/{q(d.key)}", pol)
+            time.sleep(7)
+            out = []
+            for pct in (0, 1):
+                for c in (["tc", "qdisc", "replace", "dev", f"dch{d.n}", "root", "netem", "delay", "20ms", "loss", f"{pct}%", "limit", "100000"],
+                          ["ip", "netns", "exec", d.ns, "tc", "qdisc", "replace", "dev", "eth0", "root", "netem", "delay", "20ms", "loss", f"{pct}%", "limit", "100000"]):
+                    sh(*c)
+                time.sleep(1)
+                out.append((f"{pct}%", *[nt12(d.ns, w, S1, n, SEC, 2, host=host).get("mbps") for w, n in (("down", 1), ("down", 8), ("up", 1), ("up", 8))], nt12(d.ns, "ttfb", S1, 1, 15, "q", host=host).get("p50")))
+            for c in (["tc", "qdisc", "del", "dev", f"dch{d.n}", "root"], ["ip", "netns", "exec", d.ns, "tc", "qdisc", "del", "dev", "eth0", "root"]):
+                sh(*c, check=False)
+            note(f"40 ms, {who} client, {name} [loss, down×1, down×8, up×1, up×8 Mbit/s, first byte ms]: {out}")
+
+
+def crowd():
+    """Тридцать клиентов сразу: каждый просит 3 Мбит/с, рядом один звонит."""
+    full()
+    ds = [client(f"cr{i}") for i in range(int(os.environ.get("CROWD", "30")))]
+    for name, pol in (("Direct", {"outbound": "direct"}), ("an exit WireGuard", {"outbound": f"up:{T.e1.uid}"}), ("an exit SOCKS5", {"outbound": f"up:{T.sx}"})):
+        for d in ds:
+            api("PUT", f"clients/{q(d.key)}", pol)
+        time.sleep(8)
+        got, box = [], {}
+        th = [threading.Thread(target=lambda d=d: got.append(nt12(d.ns, "rate", "down", S1, 3, 20).get("mbps", 0))) for d in ds[1:]]
+        s0 = snap()
+        [x.start() for x in th]
+        time.sleep(4)
+        box = nt12(ds[0].ns, "ping", S1, 10, 20)
+        [x.join() for x in th]
+        s1 = snap()
+        g = sorted(got)
+        note(f"{len(ds) - 1} clients ask 3 Mbit/s each, {name}: got least {g[0]:.1f}, median {g[len(g) // 2]:.1f}, in all {sum(g):.0f}; a neighbour's ping ms {box.get('p50')}/{box.get('p95')}/{box.get('max')}; busy {100 * (s1['busy'] - s0['busy']) / max(1, s1['all'] - s0['all']):.0f}%")
+    note(f"crowd: {mem_now()[1]}")
+    for d in ds:
+        api("DELETE", f"users/{q(d.key)}", quiet=True)
+        d.down()
+
+
+HOG = """import sys,time,os
+n=int(sys.argv[1]); b=[]
+open('/proc/self/oom_score_adj','w').write('-1000')
+while n>0:
+    k=min(n,64); b.append(bytearray(os.urandom(4096))*(k*256)); n-=k
+print('held',flush=True); time.sleep(100000)"""
+
+
+def low():
+    """Память кончается: соседняя программа держит почти всё, а сама не умирает. Кого убивает ядро, что с клиентами, кто поднялся сам."""
+    full()
+    sh("swapoff", "-a", check=False)
+    T.a = getattr(T, "a", None) or client("m12a")
+    b = client("m12b", outbound="block")
+    api("PUT", f"clients/{q(T.a.key)}", {"outbound": f"up:{T.e1.uid}", "rules_mode": "custom", "rules": [{"lists": [T.ldom], "outbound": f"up:{T.sx}", "enabled": True}]})
+    for d in (T.a, b):
+        d.run(dv.dns_of(d.conf))
+    dv.settle([T.a], dv.E1, 60)
+    names = lambda: {(n, p) for n, p, _, _ in procs_of() if n not in ("containerd-shim", "dumb-init", "tail -f")}  # noqa: E731
+    boot0 = {c: sh("docker", "inspect", "-f", "{{.RestartCount}} {{.State.StartedAt}} {{.State.OOMKilled}}", c, check=False).stdout.strip() for c in ("awg-router", "awg-router-net", "amnezia-awg2")}
+    note(f"before: {mem_now()[0]['MemAvailable']} MB available; programs {sorted(n for n, _ in names())}")
+    for left in [int(x) for x in os.environ.get("LEFT", "120,60,30").split(",")]:
+        was, t0 = names(), time.time()
+        since = sh("date", "+%s").stdout.strip()
+        h = subprocess.Popen([sys.executable, "-c", HOG, str(max(1, mem_now()[0]["MemAvailable"] - left))], stdout=subprocess.PIPE, text=True)
+        h.stdout.readline()
+        lows, holes, last = [], 0, time.time()
+        while time.time() - t0 < 90:
+            time.sleep(2)
+            lows.append(mem_now()[0]["MemAvailable"])
+        try:
+            ev = [str(x.get("msg"))[:140] for x in api("GET", "state", quiet=True).get("events", [])[:6]]
+        except Exception as e:  # noqa: BLE001
+            ev = [f"the panel does not answer: {str(e)[:80]}"]
+        h.kill()
+        h.wait()
+        t1 = time.time()
+        back = dv.settle([T.a], dv.E1, 120)
+        ev2 = dv.seen.of({b.tag}, t0)
+        wrong = [e for e in dv.seen.of({T.a.tag}, t0) if e[3] not in ("E1", "SX")]
+        kills = sh("sh", "-c", f"journalctl -k --since @{since} --no-pager 2>/dev/null | grep -oE 'Killed process [0-9]+ \\([^)]*\\)|oom-kill:.*task=[^,]*' | cut -c1-120 | tail -12", check=False).stdout.strip().split("\n")
+        ar = sorted(e[0] for e in dv.seen.of({T.a.tag}, t0))
+        hole = max([y - x for x, y in zip([t0] + ar, ar + [time.time()])], default=0)
+        res(not ev2 and not wrong, f"memory left {left} MB for 90 s: Block — nothing, the client with an exit — only through it", f"least available {min(lows)} MB; killed by the kernel {[k for k in kills if k]}; new programs {sorted(n for n, _ in names() - was)}; "
+            f"gone {sorted(n for n, _ in was - names())}; the client's longest hole {hole:.0f}s, back {back}s after the memory is free; past {dv.tally(ev2 + wrong)[:200]}; events {mask(str(ev))[:700]}")
+        time.sleep(15)
+    note(f"restarts [count, started, OOMKilled]: {boot0} -> { {c: sh('docker', 'inspect', '-f', '{{.RestartCount}} {{.State.StartedAt}} {{.State.OOMKilled}}', c, check=False).stdout.strip() for c in boot0} }")
+    for d in (T.a, b):
+        d.halt()
+    b.down()
+
+
+def wipe():
+    """Прибрать за собой в панели (перед обновлением на другой выпуск)."""
+    api("PUT", "routing", {"default": "direct", "rules": []})
+    if getattr(T, "conf0", None):
+        with open(dv.cfile("awg"), "w") as f:
+            f.write(T.conf0)
+        dv.bounce("awg")
+        time.sleep(15)
+    s = state()
+    for c in s["clients"]:
+        api("DELETE", f"users/{q(c['public_key'])}", quiet=True)
+    for u in s["upstreams"]:
+        api("DELETE", f"upstreams/{u['id']}", {"replace": "direct"}, quiet=True)
+    for x in s["lists"]:
+        api("DELETE", f"lists/{x['id']}", quiet=True)
+    s = state()
+    note(f"wiped: clients {len(s['clients'])}, exits {len(s['upstreams'])}, lists {len(s['lists'])}")
 
 
 def main12():

@@ -1,7 +1,7 @@
 """Держит ли тест: по одной поломке на защиту части 12 (что обходится дорого и чего нельзя делать каждый раз). python3 -I mut12.py <код> <потоков> <файл итога> [имена…] [--all] [--rest]"""
 import collections, concurrent.futures as cf, os, shutil, subprocess, sys, tempfile
 CODE, J, OUT = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-SHARD = next((tuple(map(int, a[8:].split("/"))) for a in sys.argv if a.startswith("--shard=")), (0, 1)); REST = [a for a in sys.argv[4:] if a != "--all" and not a.startswith("--shard=")]; ALL = "--all" in sys.argv
+SHARD = next((tuple(map(int, a[8:].split("/"))) for a in sys.argv if a.startswith("--shard=")), (0, 1)); REST = [a for a in sys.argv[4:] if a != "--all" and not a.startswith("--shard=")]; ALL = "--all" in sys.argv; ONLY = set(REST) - {"--rest", "--places", "--apply"}
 ST,W,E,TR,CO,H,TU,R,SP,B,CR,SV,IN="app/api/state.py","app/web.py","app/engine/__init__.py","app/traffic.py","app/engine/common.py","app/hostnet.py","app/engine/tunnels.py","app/engine/routes.py","app/engine/speed.py","app/balance.py","app/static/js/core.js","app/engine/server.py","app/engine/inports.py"
 M=[
  ("КОНТРОЛЬ",CO,'LOG_MAX, LOG_KEEP = 5 * 2**20, 2**20','LOG_MAX, LOG_KEEP  = 5 * 2**20, 2**20'),
