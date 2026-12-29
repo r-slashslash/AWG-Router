@@ -24,7 +24,7 @@ FIX = "fix" in sys.argv
 
 def seen(fd, tag):''')
 i = new.rindex("print(")
-new = new[:i] + 'out["PKS"] = PKS\n' + new[i:]
+new = new[:i] + 'out["PKS"] = PKS\n    ' + new[i:]
 p = src.with_name("zz_nopanel.py")
 p.write_text(new, encoding="utf-8")
 for pre in ("", "sysctl -qw net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1; "):
