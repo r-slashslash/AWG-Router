@@ -1,0 +1,13 @@
+name: audit-ya-13a
+on:
+  push:
+    branches: [audit-tmp-ya-13a]
+permissions:
+  contents: read
+jobs:
+  oldnft:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: bash audit/ya13/oldnft.sh
