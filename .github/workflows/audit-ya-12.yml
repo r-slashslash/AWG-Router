@@ -31,7 +31,7 @@ jobs:
           msg = os.environ["MSG"]
           jobs = json.load(open("audit/ya12/jobs.json"))
           want = re.search(r"go:([A-Za-z0-9_,-]+);", msg).group(1).split(",")
-          m, e = re.search(r" m:([a-z0-9,]+);", msg), re.search(r"env:([A-Z0-9_=, ]+);", msg)
+          m, e = re.search(r" m:([a-z0-9,]+);", msg), re.search(r"env:([A-Za-z0-9_=, ]+);", msg)
           assert not [x for x in want if x != "all" and x not in {j["id"] for j in jobs}], want
           jobs = [j for j in jobs if "all" in want or j["id"] in want]
           for j in jobs:
