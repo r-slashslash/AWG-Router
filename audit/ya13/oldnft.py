@@ -8,3 +8,5 @@ d=sys.argv[1]; os.makedirs(d,exist_ok=True)
 a,b=gen(set()),gen({2}); c=re.sub(r"(set rc_\d+ \{\n\t\t)type ipv4_addr",r"\1typeof ip saddr",b)
 assert "rc_2" not in a and "type ipv4_addr" in b and "type ipv4_addr" not in c.split("rc_2",1)[1][:60]
 for n,t in (("plain",a),("shared",b),("fixed",c)): open(f"{d}/{n}.nft","w").write(t)
+hold=nftgen.generate(["awg0"],{"a":["1.1.1.0/24"]},[sox,awg],{"rules":[],"default":1},{},host_nft=True,hold=True)
+open(f"{d}/hold.nft","w").write(hold)
