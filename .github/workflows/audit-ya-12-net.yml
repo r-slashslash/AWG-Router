@@ -1,0 +1,30 @@
+# ВРЕМЕННЫЙ стенд проверки Я, часть 12: поломки защит «дорого» («brk:yes», имена — «names:a,b;»). Удалить с веткой audit-tmp-ya-12.
+name: audit-ya-12-net
+on:
+  push:
+    branches: [audit-tmp-ya-12]
+permissions:
+  contents: read
+jobs:
+  brk:
+    if: contains(github.event.head_commit.message, 'brk:yes')
+    strategy:
+      fail-fast: false
+      matrix:
+        s: [0, 1, 2, 3, 4]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    name: brk-${{ matrix.s }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq nftables >/dev/null
+          sudo modprobe -a nft_tproxy nft_socket tcp_bbr sch_netem 2>/dev/null || { sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null; sudo modprobe -a nft_tproxy nft_socket tcp_bbr sch_netem; }
+          git fetch -q --depth 1 origin tag v1.26.0; mkdir -p /tmp/prev && git archive v1.26.0 | tar -x -C /tmp/prev; chmod -R a+rX /tmp/prev
+          mkdir -p /tmp/code && git archive HEAD | tar -x -C /tmp/code && rm -rf /tmp/code/audit /tmp/code/.github/workflows/audit-ya-12*.yml; cp audit/ya12/mut12.py /tmp/mut12.py; chmod -R a+rX /tmp/ 2>/dev/null || true
+          sed -i 's/def test_no_panel_no_names/def off_no_panel_no_names/' /tmp/code/tests/test_v127_ch2.py
+          NAMES=$(git log -1 --format=%B | grep -oE 'names:[a-z0-9,-]+;' | sed 's/names://; s/;//; s/,/ /g')
+          sudo env PATH="$PATH" PREV=/tmp/prev setsid -w "$(which python3)" -I /tmp/mut12.py /tmp/code 3 /tmp/mut.tsv --all --shard=${{ matrix.s }}/5 $NAMES </dev/null 2>&1 | cut -c1-600
