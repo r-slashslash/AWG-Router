@@ -234,6 +234,7 @@ def mut(n, of):
     T, dur = P["T"], P["dur"]
     CAP = float(os.environ.get("YACAP", "150"))
     only = os.environ.get("YAONLY")
+    away = set(json.loads((HERE / "unsure.json").read_text())) if os.environ.get("YASKIP") else set()       # красные сами по себе
     ids = [r for r in P["m"] if r["t"]]
     if only:
         want = set(json.loads(Path(only).read_text()))
@@ -251,6 +252,8 @@ def mut(n, of):
         d, m = copy(i), M[r["id"]]
         names, s, cut = [], 0.0, 0
         for x in r["t"]:
+            if T[x] in away:
+                continue
             if s + dur[x] > CAP and names:
                 cut += 1
                 continue
@@ -443,6 +446,17 @@ elif c == "plan":
     plan(a[0])
 elif c == "mut":
     mut(int(a[0]), int(a[1]))
+elif c == "self":
+    names = [x for k, x in enumerate(json.loads((W / "plan/self.json").read_text())) if k % int(a[1]) == int(a[0])]
+    f, lock = open(OUT / f"self-{a[0]}.jsonl", "a"), threading.Lock()
+
+    def alone(i, x):
+        """Тест, поймавший поломку, — отдельно на целом коде: красный — его «поймано» ничего не стоит."""
+        r = runtests(copy(i), [x], 200)
+        with lock:
+            f.write(json.dumps({"t": x, "bad": r["bad"][:1], "n": r["n"]}, ensure_ascii=False) + "\n")
+            f.flush()
+    pool(names, alone)
 elif c == "solo":
     solo(int(a[0]), int(a[1]))
 elif c == "rest":

@@ -1,0 +1,50 @@
+name: audit-ya-13b-5
+# временный стенд проверки: повтор без тестов, которые красны сами по себе; сценарии контейнеров — на всех файлах, где они названы; удалить после проверки
+on:
+  push:
+    branches: [audit-tmp-ya-13b]
+permissions:
+  contents: read
+jobs:
+  again:
+    if: contains(github.event.head_commit.message, 'again:yes;')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix: {x: [scr-0, scr-1, scr-2, scr-3, scr-4, scr-5, scr-6, scr-7, scr-8, scr-9, mut-0, mut-1, sh-0, sh-1, sh-2, sh-3]}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with: {python-version: "3.15"}
+      - run: bash audit/ya13b/prep.sh
+      - env: {X: "${{ matrix.x }}"}
+        run: |
+          w=${X%-*} n=${X#*-}; D="$(which python) -B audit/ya13b/drive.py"
+          case $w in
+            scr) gzip -dc audit/ya13b/plan2/m.json.gz | sudo tee /w/plan/m.json >/dev/null; sudo cp audit/ya13b/plan2/plan.json.gz /w/plan/
+                 sudo env PATH="$PATH" YAJ=7 YACAP=700 YASKIP=1 YAONLY="$PWD/audit/ya13b/again_scr.json" $D mut "$n" 10 ;;
+            mut) git fetch -q --depth 1 origin audit-tmp-ya-13b-out; git show FETCH_HEAD:plan.json.gz | sudo tee /w/plan/plan.json.gz >/dev/null
+                 git show FETCH_HEAD:m.json.gz | gzip -dc | sudo tee /w/plan/m.json >/dev/null
+                 sudo env PATH="$PATH" YAJ=6 YACAP=400 YASKIP=1 YAONLY="$PWD/audit/ya13b/again_mut.json" $D mut "$n" 2 ;;
+            sh)  gzip -dc audit/ya13b/plan2/shell.json.gz | sudo tee /w/plan/rest.json >/dev/null
+                 sudo env PATH="$PATH" YAJ=6 YAMODS="$(grep -l 'start\.sh\|router\.sh\|awg-server' /w/src/tests/test_*.py | xargs -n1 basename | sed 's/\.py$//' | paste -sd,)" $D rest "$n" 4 ;;
+          esac
+          sudo sh -c "cat /w/out/*.jsonl > /w/out/$X.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        if: always()
+        with: {name: "again-${{ matrix.x }}", path: "/w/out/*.txt"}
+  out5:
+    needs: again
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, 'again:yes;') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with: {pattern: "again-*", path: "${{ runner.temp }}/all"}
+      - run: |
+          cd "$RUNNER_TEMP" && mkdir -p res && for k in scr mut sh; do cat all/again-$k-*/*.txt | gzip > res/again-$k.jsonl.gz; done; ls -la res
+          cd "$GITHUB_WORKSPACE"; git config user.name r-slashslash; git config user.email 349467097+r-slashslash@users.noreply.github.com
+          git checkout -q --orphan out && git rm -rqf . && cp "$RUNNER_TEMP"/res/* . && git add -A && git commit -qm "audit stand: results of run $GITHUB_RUN_ID" && git push -qf origin out:audit-tmp-ya-13b-out-again
