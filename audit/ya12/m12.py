@@ -637,7 +637,7 @@ def put_go(v):
 
 
 def oomgo():
-    """Сервер с 1 ГБ: свободно столько, сколько бывает у людей (FREE МБ), движок amneziawg-go, клиент качает. Доживает ли VPN.
+    """Сервер с 1 ГБ: программе достаётся столько, сколько бывает у людей (FREE МБ), движок amneziawg-go, клиент качает. Доживает ли VPN.
     Устройства и выходные серверы стенда — на сборке q64: их память мала и ни при чём."""
     os.makedirs(W, exist_ok=True)
     shutil.copy("/tmp/awgv/q64", f"{W}/awg-go")
@@ -655,8 +655,11 @@ def oomgo():
                     if nt12(d.ns, "ttfb", S1, 1, 1, "q", secs=10).get("n"):
                         break
                     time.sleep(1)
-                h = subprocess.Popen([sys.executable, "-c", HOG, str(max(1, mem_now()[0]["MemAvailable"] - free))], stdout=subprocess.PIPE, text=True)
-                h.stdout.readline()
+                # вся машина в нехватке теряет связь с GitHub — предел памяти даётся самим контейнерам (службе): убивает то же ядро и того же
+                for b in ["awg-router"] + ([] if MODE == "host" else ["amnezia-awg2"]):
+                    sh("docker", "update", "--memory", f"{free}m", "--memory-swap", f"{free}m", b, check=False)
+                if MODE == "host":
+                    sh("systemctl", "set-property", "--runtime", "awg-quick@awg0", f"MemoryMax={free}M", check=False)
                 since, was = sh("date", "+%s").stdout.strip(), {k: v2 for k, v2 in gos().items()}
                 top, low_, stop = {}, [9 ** 9], threading.Event()
 
@@ -679,10 +682,8 @@ def oomgo():
                     runs.append((f"down×{n}", r.get("mbps"), f"works again after {up}s"))
                 stop.set()
                 th.join()
-                h.kill()
-                h.wait()
                 kills = sh("sh", "-c", f"journalctl -k --since @{since} --no-pager 2>/dev/null | grep -oE 'Killed process [0-9]+ .[^)]*.' | sort | uniq -c | head -12", check=False).stdout.strip().split("\n")
-                res(not [k for k in kills if k], f"{v}: {free} MB free, amneziawg-go, a client downloads, {name}: nothing is killed", f"runs {runs}; MB at rest {was}, at most {top}; least available {low_[0]} MB; killed {kills}")
+                res(not [k for k in kills if k], f"{v}: {free} MB for the server's program, amneziawg-go, a client downloads, {name}: nothing is killed", f"runs {runs}; MB at rest {was}, at most {top}; least available {low_[0]} MB; killed {kills}")
                 time.sleep(20)
 
 
