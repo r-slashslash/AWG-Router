@@ -1,0 +1,57 @@
+name: audit-ya-13b-4
+# временный стенд проверки: опасные поломки, которых не видят юнит-тесты, — на сетевых тестах, что держат выпуск; удалить после проверки
+on:
+  push:
+    branches: [audit-tmp-ya-13b]
+permissions:
+  contents: read
+jobs:
+  list:
+    if: contains(github.event.head_commit.message, 'nets9:yes;')
+    runs-on: ubuntu-24.04
+    outputs: {m: "${{ steps.l.outputs.m }}"}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - id: l
+        run: echo "m=$(python3 -c 'import json;print(json.dumps([str(x["id"])+":"+x["run"] for x in json.load(open("audit/ya13b/nets.json"))]))')" >> "$GITHUB_OUTPUT"
+  one:
+    needs: list
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    name: "${{ matrix.x }}"
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix: {x: "${{ fromJson(needs.list.outputs.m) }}"}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with: {python-version: "3.15"}
+      - name: run
+        env: {X: "${{ matrix.x }}", GHT: "${{ github.token }}"}
+        run: |
+          git config user.name r-slashslash; git config user.email 349467097+r-slashslash@users.noreply.github.com
+          sudo apt-get update -qq; sudo apt-get install -y -qq nftables ufw >/dev/null
+          sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall sch_netem 2>/dev/null || { sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null; sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall sch_netem; }
+          python3 - <<'P'
+          import json, os
+          i = int(os.environ["X"].split(":")[0])
+          if i:
+              m = next(x for x in json.load(open("audit/ya13b/nets.json")) if x["id"] == i)
+              r = open(m["f"], "rb").read(); open(m["f"], "wb").write(r[:m["a"]] + m["new"].encode() + r[m["b"]:])
+          P
+          git diff --stat | tail -1
+          w=${X#*:}; t0=$SECONDS; rc=0
+          if [ "$w" = cont ] || [ "$w" = host ]; then
+            mkdir -p "$RUNNER_TEMP/bin"
+            for stage in awg-go awg-tools wg-tools; do docker build -q --target "$stage" -t "e2e-$stage" . >/dev/null; id=$(docker create "e2e-$stage"); docker cp "$id:/out/." "$RUNNER_TEMP/bin/"; docker rm "$id" >/dev/null; done
+            a="tests/container_e2e.py router"; [ "$w" = cont ] || a="tests/host_e2e.py"
+            sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. timeout 2700 "$(which python)" $a >/tmp/t.log 2>&1 || rc=$?
+          else
+            git commit -qam x || true
+            git archive --format=tar.gz --prefix=awg-router/ -o "$RUNNER_TEMP/code.tgz" HEAD
+            ver=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' app/version.py); mode=container; [ "$w" = upc ] || mode=host
+            sudo E2E_MODE=$mode E2E_BACK=1 E2E_TO_SRC="file://$RUNNER_TEMP/code.tgz" E2E_TO_VERSION="$ver" E2E_LOGS="$RUNNER_TEMP/e2e" E2E_GH_TOKEN="$GHT" timeout 2700 bash tests/e2e/upgrade.sh >/tmp/t.log 2>&1 || rc=$?
+          fi
+          echo "RESULT $X rc=$rc $((SECONDS - t0))s"
+          sed -E 's/([0-9]{1,3}\.){3}[0-9]{1,3}/<ip>/g; s/([0-9a-f]{1,4}:){3,}[0-9a-f:]*/<ip6>/g; s#[A-Za-z0-9+/]{42,44}=#<key>#g' /tmp/t.log | grep -aE 'FAIL|✗|Traceback|Error' | head -5 | cut -c1-300 | sed 's/^/RESULT   /'
