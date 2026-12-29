@@ -309,6 +309,106 @@ def roads():
         note(f"memory: {mem_now()[0]['MemAvailable']} MB available, protos on {state().get('protos_on')}")
 
 
+def dips():
+    """Замирает ли загрузка: четыре соединения, байты клиента раз в 0,1 с — в покое, при правках чужого клиента, при «Применить заново», с большим списком."""
+    import random
+    full()
+    d = T.a = getattr(T, "a", None) or client("m12a")
+    b = client("m12d", outbound="direct")
+    rnd = random.Random(7)
+    api("PUT", f"clients/{q(d.key)}", {"outbound": f"up:{T.e1.uid}", "rules_mode": "inherit", "rules": []})
+    time.sleep(8)
+    for big in (False, True):
+        if big:
+            nets = set()
+            while len(nets) < 50000:
+                nets.add(f"{rnd.randrange(11, 172)}.{rnd.randrange(256)}.{rnd.randrange(256)}.0/24")
+            r = api("POST", "lists", {"kind": "manual", "source": "\n".join(sorted(nets)), "name": "nbig"})
+            api("PUT", "routing", {"default": "direct", "rules": [{"lists": [r["id"]], "outbound": f"up:{T.e2.uid}", "enabled": True}]})
+            time.sleep(15)
+        for name, act in (("calm", None), ("another client edited every 2 s", lambda k: api("PUT", f"clients/{q(b.key)}", {"outbound": ("direct", "block", f"up:{T.e2.uid}")[k % 3]})),
+                          ("rules applied anew every 2 s", lambda k: api("POST", "reapply", {})), ("five tabs open", None)):
+            stop, got = threading.Event(), []
+            fd = os.open(f"/proc/{sh('sh', '-c', f'ip netns pids {d.ns} | head -1').stdout.strip()}/net/dev", os.O_RDONLY)
+
+            def look(stop=stop, got=got, fd=fd):
+                last = None
+                while not stop.wait(0.1):
+                    m = re.search(rf"{d.dev}:\s*(\d+)", os.pread(fd, 65536, 0).decode())
+                    v = int(m[1]) if m else 0
+                    if last is not None:
+                        got.append((time.time(), v - last))
+                    last = v
+            tabs = []
+            if name == "five tabs open":
+                def tab(stop=stop):
+                    a, tag = Api(), ""
+                    while not stop.wait(3):
+                        tag = (a("GET", "state", quiet=True) or {}).get("tag", tag)
+                tabs = [threading.Thread(target=tab) for _ in range(5)]
+            box = {}
+            th = threading.Thread(target=lambda box=box: box.update(nt12(d.ns, "down", S1, 4, 26, 2, secs=60)))
+            lk = threading.Thread(target=look)
+            th.start()
+            lk.start()
+            [x.start() for x in tabs]
+            time.sleep(4)
+            t0 = time.time()
+            k = 0
+            while time.time() - t0 < 20:
+                if act:
+                    act(k)
+                    k += 1
+                time.sleep(2)
+            t1 = time.time()
+            th.join()
+            stop.set()
+            lk.join()
+            os.close(fd)
+            v = [x for t, x in got if t0 <= t <= t1]
+            med = sorted(v)[len(v) // 2]
+            run = worst = 0
+            for x in v:
+                run = run + 1 if x < med * 0.2 else 0
+                worst = max(worst, run)
+            note(f"{'a list of 50 000 networks, ' if big else ''}{name}: {box.get('mbps')} Mbit/s; per 0.1 s: median {med * 80 / 1e6:.0f} Mbit/s, least {min(v) * 80 / 1e6:.0f}; below a fifth {sum(x < med * 0.2 for x in v)} of {len(v)}, the longest stop {worst / 10:.1f}s")
+    api("PUT", "routing", {"default": "direct", "rules": []})
+    b.down()
+
+
+def small():
+    """Мелкие пакеты и MTU 1280 (телефон), клиент с ограничением скорости — на одном ядре."""
+    full()
+    d = T.a = getattr(T, "a", None) or client("m12a")
+    for name, pol in (("Direct", {"outbound": "direct", "rules_mode": "inherit", "rules": []}), ("exit WireGuard", {"outbound": f"up:{T.e1.uid}", "rules_mode": "inherit", "rules": []}), ("exit SOCKS5", {"outbound": f"up:{T.sx}", "rules_mode": "inherit", "rules": []})):
+        api("PUT", f"clients/{q(d.key)}", pol)
+        time.sleep(8)
+        u = [nt12(d.ns, "udp", S1, 8, 0, 100, 6) for _ in range(2)]
+        nx(d.ns, "ip", "link", "set", d.dev, "mtu", "1280")
+        r = {w: nt12(d.ns, w, S1, 4, SEC, 2).get("mbps") for w in ("down", "up")}
+        nx(d.ns, "ip", "link", "set", d.dev, "mtu", "1420")
+        note(f"{name}: UDP of 100 bytes there and back {[(x.get('pps'), x.get('loss')) for x in u]}; MTU 1280 at the client, four connections {r}")
+    api("PUT", f"clients/{q(d.key)}", {"outbound": "direct", "rules_mode": "inherit", "rules": []})
+    lk = d.key
+    api("PUT", f"limits/{q(lk)}", {"rate_down": "50", "rate_up": "20"})
+    time.sleep(8)
+    for n in (1, 8):
+        a = snap()
+        x, y = nt12(d.ns, "down", S1, n, 10, 2).get("mbps"), nt12(d.ns, "up", S1, n, 10, 2).get("mbps")
+        b = snap()
+        note(f"a client limited to 50/20 Mbit/s, {n} connections: down {x}, up {y}; busy {100 * (b['busy'] - a['busy']) / max(1, b['all'] - a['all']):.0f}%")
+    p = {}
+    th = threading.Thread(target=lambda: p.update(nt12(d.ns, "ping", S1, 6, 20)))
+    dl = threading.Thread(target=lambda: nt12(d.ns, "down", S1, 8, 9, 2))
+    dl.start()
+    time.sleep(2)
+    th.start()
+    th.join()
+    dl.join()
+    note(f"the limited client's own ping under its download, ms: {p.get('p50')}/{p.get('p95')}/{p.get('max')}")
+    api("PUT", f"limits/{q(lk)}", {"rate_down": "", "rate_up": ""}, quiet=True)
+
+
 KEYS = []
 
 
