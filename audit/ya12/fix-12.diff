@@ -1,0 +1,55 @@
+--- a/app/awgserver.py	2026-12-29 10:36:17.420665270 +0800
++++ b/app/awgserver.py	2026-12-29 12:15:01.040632748 +0800
+@@ -12,6 +12,7 @@
+ import base64
+ import ipaddress
+ import json
++import functools
+ import re
+ import secrets
+ import struct
+@@ -787,3 +788,10 @@
+     if host_mode and net:
+         up, down = nat_hooks(str(net.network))
+         sc.iface += [("PostUp", up), ("PostDown", down)]
++
++
++@functools.lru_cache(maxsize=8)
++def network_of(text: str) -> str | None:
++    """Подсеть клиентов по тексту конфига сервера: проход спрашивает её два десятка раз, а разбор тысячи клиентов — миллисекунды."""
++    net = parse(text).network
++    return str(net.network) if net else None
+--- a/app/system.py	2026-12-29 10:36:17.440665269 +0800
++++ b/app/system.py	2026-12-29 12:15:01.041538892 +0800
+@@ -1721,9 +1721,7 @@
+ 
+     def client_net(self) -> str | None:
+         """Подсеть клиентов сервера (Address его конфига) — маршрут к ней через адрес входа."""
+-        sc = awgserver.parse(self._server.read_file(self._server.conf_path) or "")
+-        net = sc.network
+-        return str(net.network) if net else None
++        return awgserver.network_of(self._server.read_file(self._server.conf_path) or "")
+ 
+ 
+ def input_nets(t) -> list[tuple[str, str]]:
+@@ -2989,8 +2987,7 @@
+ 
+ def _client_net(srv: Target) -> str | None:
+     try:
+-        net = awgserver.parse(srv.read_file(srv.conf_path) or "").network
+-        return str(net.network) if net else None
++        return awgserver.network_of(srv.read_file(srv.conf_path) or "")
+     except Exception:  # noqa: BLE001
+         return None
+ 
+--- a/app/engine/routes.py	2026-12-29 10:36:17.424665269 +0800
++++ b/app/engine/routes.py	2026-12-29 10:46:15.937439795 +0800
+@@ -289,7 +289,7 @@
+             b.feed_clients({(b.assign.get(k), k): d for (rid, k), d in recent.items() if rid == r["id"]}, now)
+             members = self.rule_members(st, r)
+             plans[g] = self._spread(b.plan(members, list(who), now, self.pending_exits(st, r["balance"])), who)
+-            news[g] = b.pick(members)
++            news[g] = None if mine else b.pick(members)
+             nums |= {m["num"] for m in members}
+             if self.led:                                # ещё не прочитаны — saved не потерять
+                 self.rbal[g] = b

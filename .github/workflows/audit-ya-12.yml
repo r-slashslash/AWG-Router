@@ -45,10 +45,12 @@ jobs:
         id: b
         env:
           TOKEN: ${{ github.token }}
+          MSG: ${{ github.event.head_commit.message }}
         run: |
           set -e
           echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           r=ghcr.io/r-slashslash/awg-router
+          case "$MSG" in *"fix:yes;"*) git apply audit/ya12/fix-12.diff && git diff --stat;; esac
           for i in 1 2 3 4; do docker build -q -t "$r:audit-ya-12" . && break; [ $i = 4 ] && exit 1; sleep 40; done
           for i in 1 2 3; do docker push -q "$r:audit-ya-12" >/dev/null && break; sleep 15; done
           echo "panel=$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$r:audit-ya-12" | grep awg-router@ | head -1)" >>"$GITHUB_OUTPUT"
