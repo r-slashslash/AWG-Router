@@ -632,9 +632,9 @@ def router_mode(results, sc_priv) -> None:
         def roads():
             """Маршруты маршрутизатора к клиентам и какими они должны быть: с размером туннеля каждого входа (Я1а.10)."""
             r = in_ns(config.ROUTER_NAME, "ip", "-4", "route")
-            want = [f"via {lay[p]} dev {t.iface} mtu lock {sh('docker', 'exec', c, 'cat', f'/sys/class/net/{w}/mtu').stdout.strip()}"
+            want = [f"via {lay[p]} dev \\S+ mtu lock {sh('docker', 'exec', c, 'cat', f'/sys/class/net/{w}/mtu').stdout.strip()}"
                     for p, c, w in (("awg", NAME, "awg0"), ("wg", config.WG_NAME, "awgw0"))]
-            return all(x in (r.stdout if r else "") for x in want), (want, r and r.stdout)
+            return all(re.search(x, r.stdout if r else "") for x in want), (want, r and r.stdout)      # имена eth* меняются (П34)
         results.append(("Я1а.10: маршруты к клиентам — с размером туннеля их входа", *roads()))
         hold = f"/proc/{(ri.get('State') or {}).get('Pid')}/root{routernet.ROUTER_HOLD}"
         results.append(("1.27.0: у маршрутизатора файл правил «до панели»", os.path.exists(hold), hold))

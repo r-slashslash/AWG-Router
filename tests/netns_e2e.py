@@ -802,7 +802,7 @@ def past_the_rules():
 
     def came():
         a = seen()
-        sh("up1", sys.executable, "-c", f"import socket\ns=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)\ns.bind(('8.8.4.4',0))\n"
+        sh("up1", sys.executable, "-c", f"import socket\ns=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)\ns.bind(('8.8.8.8',0))\n"
                                         f"for _ in range(3): s.sendto(b'x',('{away}',9))", check=True)
         time.sleep(0.3)
         return seen() - a

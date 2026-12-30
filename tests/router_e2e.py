@@ -1196,12 +1196,18 @@ def c2c_scenario():
         guard(False)
         got = go("g_a", "10.8.1.6", "10.8.1.5")
         check(f"«Клиенты видят друг друга» выключено: клиент → клиент — отказ → {got}", got.startswith("FAIL"), got)
+        # из связи: клиент другого протокола приходит со своим адресом — отказ; сам маршрутизатор — можно (Я4б.15: выход SOCKS5 — прокси
+        # на устройстве клиента)
+        sh("g_r", "ip", "addr", "add", "10.8.2.2/32", "dev", "lo", check=True)
+        sh("g_i", "ip", "route", "add", "10.8.2.0/24", "via", LAY["router"], check=True)
         for c2c in (True, False):
             guard(c2c)
-            got = go("g_r", "10.8.1.5", LAY["router"])
+            got = go("g_r", "10.8.1.5", "10.8.2.2")
             check(f"из связи к клиенту новое соединение — отказ (c2c={c2c}) → {got}", got.startswith("FAIL"), got)
+            got = go("g_r", "10.8.1.5", LAY["router"])
+            check(f"…а сам маршрутизатор — можно (c2c={c2c}) → {got}", got.startswith("CLIENT-A from"), got)
         sh("g_i", "nft", "delete", "table", "ip", routernet.GUARD_TABLE)
-        got = go("g_r", "10.8.1.5", LAY["router"])
+        got = go("g_r", "10.8.1.5", "10.8.2.2")
         check(f"без стража из связи до клиента дошло бы (тест видит дорогу) → {got}", got.startswith("CLIENT-A from"), got)
     finally:
         for p in procs:
