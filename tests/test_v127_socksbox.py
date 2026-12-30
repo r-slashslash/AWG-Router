@@ -513,6 +513,9 @@ class FakeSocks(system.SocksTarget):
         self.tables, self.local, self.rule, self.way = set(), False, False, False
         self.guard = ""                 # что в таблице стража сейчас (Щ4.08)
 
+    def gone(self):
+        return False
+
     def ns(self, cmd, **kw):
         self.calls.append(list(cmd))
         if cmd[:3] == ["ip", "-j", "-4"]:

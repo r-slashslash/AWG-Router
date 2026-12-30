@@ -62,6 +62,9 @@ class FakeSocks(system.SocksTarget):
     def __init__(self, hd="/x", pid=4321):
         super().__init__(config.SOCKS_NAME, pid, hd, "t0")
 
+    def gone(self):
+        return False
+
 
 def patched(test, *ps):
     es = contextlib.ExitStack()
