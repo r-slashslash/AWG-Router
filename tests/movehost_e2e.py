@@ -75,6 +75,20 @@ def hold_checks():
         t = sh("nft", "list", "table", "ip", config.NFT_TABLE, check=False)
         out.append(("таблица есть — перезапуск службы её не заменяет", "e2e_marker" in t.stdout and active == "active",
                     (active, t.stdout[-200:])))
+        # файл не встал (Я1б.04): сервер ждёт панель — без неё клиенты шли бы напрямую; правила панели стоят — запускается
+        with open(hold, "w") as f:
+            f.write("delete table ip awgr_e2e_no_such\n")
+        sh("nft", "delete", "table", "ip", config.NFT_TABLE, check=False)
+        r = sh("systemctl", "restart", "awg-quick@awg0", check=False)
+        up = os.path.exists("/sys/class/net/awg0")
+        said = "waits for the panel" in sh("journalctl", "-u", "awg-quick@awg0", "-n", "40", "--no-pager", check=False).stdout
+        out.append(("правила «до панели» не встали — служба не запускает сервер и говорит почему", r.returncode and not up and said,
+                    (r.returncode, up, said)))
+        open(system.RULES_MARK, "w").close()
+        sh("systemctl", "restart", "awg-quick@awg0", check=False)
+        active = sh("systemctl", "is-active", "awg-quick@awg0", check=False).stdout.strip()
+        out.append(("панель поставила правила сама (её отметка) — служба запускает сервер", active == "active", active))
+        os.unlink(system.RULES_MARK)
         os.unlink(hold)
         sh("nft", "delete", "table", "ip", config.NFT_TABLE, check=False)
         sh("systemctl", "restart", "awg-quick@awg0", check=False)
@@ -82,8 +96,9 @@ def hold_checks():
         t = sh("nft", "list", "table", "ip", config.NFT_TABLE, check=False)
         out.append(("без файла правил служба просто поднимает сервер", active == "active" and t.returncode != 0, active))
     finally:
-        if os.path.exists(hold):
-            os.unlink(hold)
+        for p in (hold, system.RULES_MARK):
+            if os.path.exists(p):
+                os.unlink(p)
         sh("nft", "delete", "table", "ip", config.NFT_TABLE, check=False)
     return out
 
