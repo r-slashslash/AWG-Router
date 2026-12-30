@@ -75,9 +75,10 @@ WantedBy=multi-user.target
 
 
 class SysError(MsgError, RuntimeError):
-    """Ошибка с сообщением для интерфейса (Msg) или технической строкой."""
+    """Ошибка с сообщением для интерфейса (Msg) или технической строкой. docker — код отказа Docker (docker_api), 0 — не от него."""
 
-    def __init__(self, msg):
+    def __init__(self, msg, docker: int = 0):
+        self.docker = docker
         if isinstance(msg, Msg):
             super().__init__(msg)
         else:
@@ -145,7 +146,7 @@ def docker_api(method: str, path: str, timeout: int = 10, body: dict | bytes | N
         if r.status == 404:
             return None
         if r.status >= 300:
-            raise SysError(_docker_error(method, path, r.status, body))
+            raise SysError(_docker_error(method, path, r.status, body), docker=r.status)
         return json.loads(body) if body.strip() else {}
     finally:
         conn.close()
@@ -1720,6 +1721,7 @@ class RouterTarget(Target):
         # контейнера AmneziaWG и его файлов нет (или он не запускается, Ш3.10, и файлов не прочитать) — не «не прочитался»:
         # маршрутизатор с WireGuard и SOCKS5 работает (Ч2а2.01)
         self.exists = server.exists or bool(getattr(server, "missing", False)) or getattr(server, "down", None) is not None
+        self.link_refused = None         # почему Docker не подключил вход AmneziaWG к связи (router_target, Я1б.09)
         # вход WireGuard (этап 2.2; Engine._sync_wg_input): wg — работающий контейнер (WgTarget) или None; wg_net — подсеть его
         # клиентов из конфига на диске, пока WireGuard включён, — и когда контейнер перезапускается: правила маршрутизатора
         # не пересобираются из-за его перезапуска (со списком России это секунды на 1 vCPU); wg_files — его файлы на диске
@@ -3001,7 +3003,7 @@ def router_target(srv: Target) -> RouterTarget:
         old = (docker_get(f"/containers/{urllib.parse.quote(config.ROUTER_NAME)}/json") or {}).get("State") or {}
         routernet.drop_veth([old.get("Pid") if old.get("Running") else None, srv.pid])
     info = routernet.ensure_router(lay)
-    st = info.get("State") or {}
+    st, refused = info.get("State") or {}, None
     if not st.get("Running") or not st.get("Pid"):
         raise SysError(Msg("sys.container_stopped", name=config.ROUTER_NAME))
     pid = int(st["Pid"])
@@ -3016,12 +3018,19 @@ def router_target(srv: Target) -> RouterTarget:
         # входа WireGuard — Engine._sync_wg_input, когда он запущен
         routernet.ensure_veth(lay, pid, srv.pid, "awg")
     else:
-        routernet.connect(srv.name, lay["awg"])
+        try:
+            routernet.connect(srv.name, lay["awg"])
+        except SysError as e:
+            # Docker отказал одному входу (его адрес в связи занят): без интернета только его клиенты, его страж закрыт, причину скажет
+            # Engine._link_lost, а проход идёт дальше — раньше выходы вставали у клиентов всех трёх серверов (Я1б.09)
+            refused = msg_of(e)
     p = run(["nsenter", "-t", str(pid), "-n", "--", "ip", "-j", "-4", "addr"], check=False, timeout=10)
     iface = routernet.iface_of(p.stdout, lay["router"])
     if not iface:
         raise SysError(Msg("sys.router_no_link", name=config.ROUTER_NAME, ip=lay["router"]))
-    return RouterTarget(config.ROUTER_NAME, pid, iface, st.get("StartedAt", ""), srv, lay)
+    t = RouterTarget(config.ROUTER_NAME, pid, iface, st.get("StartedAt", ""), srv, lay)
+    t.link_refused = refused
+    return t
 
 
 def _wg_subnet() -> str | None:

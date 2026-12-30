@@ -857,7 +857,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
                 if j in shared:
                     out += ["\t" + _limit_object(f"rs_{j}_{d}", bps), f"\tcounter rp_{j}_{d} {{\n\t}}", f"\tcounter rd_{j}_{d} {{\n\t}}"]
         if j in shared and any(pair):
-            out.append(f"\tset rc_{j} {{\n\t\ttype ipv4_addr\n\t\tsize 4096\n\t\tflags dynamic,timeout\n\t\ttimeout {SHARE_SEEN}s\n\t}}")
+            out.append(f"\tset rc_{j} {{\n\t\t{key}\n\t\tsize 4096\n\t\tflags dynamic,timeout\n\t\ttimeout {SHARE_SEEN}s\n\t}}")
 
     if not host_nft:
         to_policy = "\t\tip saddr vmap @clients\n"

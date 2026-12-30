@@ -79,7 +79,7 @@ class ServerMixin:
             self._srv_up = True
             self._srv_down, self._srv_tries, self._srv_next = None, 0, 0.0
             return False
-        now = time.time()
+        now = clock()
         t = system.server_of(t)         # режим контейнера (1.27.0): сервер — вход, а не маршрутизатор
         self._srv_up = t.is_up()
         if self._srv_up:
@@ -243,7 +243,7 @@ class ServerMixin:
                     finally:
                         if not off:
                             system.server_of(t).start()
-                    self._settle = ("engine", time.time())   # до первого удачного прохода — «Смена движка…»
+                    self._settle = ("engine", clock())   # до первого удачного прохода — «Смена движка…»
                 kernelmod.update(choice="go", seen=None, lost=None, disabled=None)
                 self.kernel_fallback = None
                 self._srv_down, self._srv_tries, self._srv_next = None, 0, 0.0
@@ -794,7 +794,7 @@ class ServerMixin:
         also = tuple(sorted(p for p in getattr(self, "_socks_prog_ports", ()) if p != port))
         old = tuple(sorted(p for p in getattr(self, "_socks_prog_udp", None) or () if p != port and p not in (*also, *extra)))
         key = (port, acc["internet"], acc["local"], also, extra, old)
-        stood, now = getattr(self, "_socks_fw_key", None), time.time()
+        stood, now = getattr(self, "_socks_fw_key", None), clock()
         try:
             if key == stood and now < getattr(self, "_socks_fw_at", 0) and socksbox.fw_nft_ok(port, acc):
                 return True
@@ -990,14 +990,14 @@ class ServerMixin:
         """Страж входа SOCKS5 не встал: закрытый (из входа — ничего) и вслух один раз; порт программе не передаётся."""
         self._socks_guarded = None
         self._guard_key_socks = None
+        if self._input_gone(srv, "socks"):
+            return
         try:
             if srv.ns(["nft", "list", "table", "inet", routernet.SOCKS_GUARD_TABLE], check=False).returncode != 0:
                 srv.ns(["nft", "-f", "-"], input=routernet.socks_closed_ruleset(), timeout=30)
         except Exception as e:  # noqa: BLE001
             log.warning("input %s: could not close it: %s", srv.name, e)
-        if getattr(self, "_guard_fail_socks", None) != srv.key:
-            self._guard_fail_socks = srv.key
-            self.event("error", Msg("ev.guard_closed_socks", name=srv.name, error=why))
+        self._guard_said(srv, why, "socks")
 
     @staticmethod
     def _socks_guard_gone(srv: system.Target, lin: str | None, subnet: str, lay: dict, file_text: str) -> str | None:
@@ -1314,7 +1314,7 @@ class ServerMixin:
             return
         if config.WG_IFACE not in getattr(self, "_applied_ifaces", ()):
             return                          # правила с awgw0 ещё не стоят: не раньше них
-        now = time.time()
+        now = clock()
         if now < getattr(self, "_wg_retry", 0.0):
             return
         srv, quiet = pend
@@ -1415,7 +1415,7 @@ class ServerMixin:
             return
         if t.iface not in getattr(self, "_applied_ifaces", ()) or t.iface in getattr(self, "_applied_closed", ()):
             return                          # правила с открытым awg0 ещё не стоят: не раньше них
-        now = time.time()
+        now = clock()
         if now < getattr(self, "_awg_retry", 0.0):
             return
         try:
@@ -1451,7 +1451,7 @@ class ServerMixin:
         с растущими паузами (SERVER_PAUSES); перезапуск — start.sh ставит стража раньше сервера, ворота не нужны. Свои
         отметки — у сервера AmneziaWG свои: пропажа одного не сбивает паузы другого. → перезапускала ли (прежний процесс
         входа в этом проходе уже не тот: его не трогать — страж, клиенты, «работает» в API)."""
-        now = time.time()
+        now = clock()
         if srv.is_up():
             self._wg_down, self._wg_tries, self._wg_next = None, 0, 0.0
             return False
@@ -1596,6 +1596,9 @@ class ServerMixin:
                                             nat_direct=nat_direct)
         p = srv.ns(["ip", "-j", "-4", "addr"], check=False)
         lin, idx = routernet.link_of(p.stdout, me)
+        if not lin and self._input_gone(srv, proto):
+            return
+        self._link_lost(srv, proto, not lin, getattr(t, "link_refused", None) if proto == "awg" else None, me)
         # номер интерфейса связи — в ключе: пару veth (запасной способ) панель кладёт заново с тем же именем, а маршруты
         # стража на прежнем интерфейсе пропали вместе с ним
         key = (srv.key, file_text, lin, idx)
@@ -1643,7 +1646,8 @@ class ServerMixin:
             return
         new_input = (getattr(self, "_guard_key" + sfx, None) or (None,))[0] != srv.key
         setattr(self, "_guard_key" + sfx, key)
-        setattr(self, "_guard_fail" + sfx, None)
+        if lin:
+            setattr(self, "_guard_fail" + sfx, None)        # без связи страж стоит, но закрыт: «не работает» не снимать (_link_lost)
         # первый страж этого входа у этой панели — и ворота, которые закрыла не она: прежняя панель упала сразу после запуска
         # входа (Ч2а3.03), откат — его перенос умер, установщик запустил панель снова (Х1-07); страж стоит — порт открыть
         # можно. Только свои порты: ворота другого входа держат его клиентов до его стража (этап 2.2)
@@ -1678,13 +1682,40 @@ class ServerMixin:
     def _guard_closed(self, srv: system.Target, why, proto: str = "awg") -> None:
         """Страж не встал (нет подсети клиентов, ошибка применения): вход закрыт — VPN нет ни у кого из его клиентов, пока
         это держится. Событие и уведомление — один раз на вход, пока страж снова не встанет: иначе панель «зелёная», а
-        причина — только в журнале (проверка Х, Х1-06)."""
+        причина — только в журнале (проверка Х, Х1-06). Вход перезапустился, пока проход им занимался, — ничего не закрыто (_input_gone)."""
+        if self._input_gone(srv, proto):
+            return
         routernet.close_input(srv)
+        self._guard_said(srv, why, proto)
+
+    def _guard_said(self, srv: system.Target, why, proto: str) -> None:
+        """Вход закрыт: событие (и Telegram) — один раз на вход, «не работает» в шапке и на «Сервере» (servers_now) — пока так."""
         attr = "_guard_fail" + ("" if proto == "awg" else "_" + proto)
         if getattr(self, attr, None) != srv.key:
             setattr(self, attr, srv.key)
-            self.event("error", Msg("ev.guard_closed" if proto == "awg" else "ev.guard_closed_wg", name=srv.name,
-                                    error=why))
+            key = {"awg": "ev.guard_closed", "wg": "ev.guard_closed_wg", "socks": "ev.guard_closed_socks"}[proto]
+            self.event("error", Msg(key, name=srv.name, error=why))
+
+    def _input_gone(self, srv: system.Target, proto: str) -> bool:
+        """Процесса входа, с которым работал проход, уже нет: контейнер упал или перезапустился посреди прохода. Стража не поставить —
+        некуда, а новому его ставит start.sh или следующий проход: тревога «VPN закрыт» была бы ложной, и «снова открыт» за ней не
+        приходит (Я1б.07). Проход — сразу, но один на этот процесс: Docker может ещё долго называть мёртвый."""
+        if not srv.gone():
+            return False
+        setattr(self, "_guard_key" + ("" if proto == "awg" else "_" + proto), None)
+        if getattr(self, "_gone_key", None) != srv.key:
+            self._gone_key = srv.key
+            self.wake.set()
+        return True
+
+    def _link_lost(self, srv: system.Target, proto: str, lost: bool, why, ip: str) -> None:
+        """Вход работает, а в сети связи его нет (lost): Docker отказал подключить (why — чем), интерфейс убрали. Страж тогда закрыт, и у
+        клиентов входа нет ничего, а панель была зелёной (Я1б.09). Сказать — со второго прохода подряд: первый мог застать само
+        подключение."""
+        attr = "_linkless" + ("" if proto == "awg" else "_" + proto)
+        if lost and getattr(self, attr, None) == srv.key:
+            self._guard_said(srv, why or Msg("sys.router_no_link", name=srv.name, ip=ip), proto)
+        setattr(self, attr, srv.key if lost else None)
 
     def _guard_gone(self, srv: system.Target, file_text: str | None, lin: str | None, ready: str, c2c: bool = False,
                     direct=()) -> str | None:
@@ -1899,9 +1930,9 @@ class ServerMixin:
                 raise system.SysError(s.off_msg())
             if s.kind == "host" and not config.DRY_RUN:
                 s.native(["systemctl", "enable", f"awg-quick@{s.iface}"], check=False, timeout=30)
-            self.server_restart_at = time.time()
+            self.server_restart_at = clock()
             s.restart()
-            self._settle = (why, time.time())
+            self._settle = (why, clock())
             self._srv_down, self._srv_tries, self._srv_next = None, 0, 0.0
             self.kernel_fallback = None     # на хосте Target.key не меняется: модуль пробуем снова здесь
         self.trigger()

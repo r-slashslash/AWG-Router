@@ -364,7 +364,7 @@ class LinkProbeTest(unittest.TestCase):
             self.assertTrue(routernet.macvlan_ok())
 
     def test_working_link_network_stays(self):
-        info = {"Driver": "macvlan", "Internal": True, "Containers": {"r": {}, "i": {}},
+        info = {"Driver": "macvlan", "Internal": True, "Labels": {"awg-router": "link"}, "Containers": {"r": {}, "i": {}},
                 "IPAM": {"Config": [{"Subnet": "10.255.255.240/28", "AuxiliaryAddresses": {"ready": "10.255.255.254"}}]}}
         api = mock.Mock(return_value={})
         data = tempfile.mkdtemp()

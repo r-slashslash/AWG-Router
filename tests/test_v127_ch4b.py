@@ -417,7 +417,7 @@ class ReplaceOnTheHostTest(p6._HostBase):
         self.container_is_back()
 
     def recover(self, **env):
-        return self.run_sh(self.vars() + "IMAGE=awg-router:latest\n" + p5.UFW + sh_fn("conf_port") + sh_fn("has_1270") + sh_fn("recover_move")
+        return self.run_sh(self.vars() + "IMAGE=awg-router:latest\n" + p5.UFW + sh_fn("conf_port") + sh_fn("link_mine") + sh_fn("has_1270") + sh_fn("recover_move")
                            + sh_fn("host_server_back") + p6.RECOVER + 'echo "MODE=$AWG_MODE PREV=$PREV_AWG_MODE"\n', **env)
 
     def test_cut_at_every_step(self):

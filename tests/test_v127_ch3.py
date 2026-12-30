@@ -67,7 +67,7 @@ class RecoverMoveTest(p6._HostBase):
             json.dump({"mode": "container", "name": name, "own": True, "policy": "always"}, f)
 
     def recover(self, **env):
-        return self.run_sh(self.vars() + "IMAGE=awg-router:latest\n" + p5.UFW + sh_fn("conf_port") + sh_fn("has_1270")
+        return self.run_sh(self.vars() + "IMAGE=awg-router:latest\n" + p5.UFW + sh_fn("conf_port") + sh_fn("link_mine") + sh_fn("has_1270")
                            + sh_fn("recover_move") + p6.RECOVER
                            + 'echo "MOVED=$HOST_MOVED MODE=$AWG_MODE PREV=$PREV_AWG_MODE"\n', **env)
 

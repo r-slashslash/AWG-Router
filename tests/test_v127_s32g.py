@@ -418,7 +418,7 @@ class SwitchedOnForRealTest(unittest.TestCase):
         """Не поднялся, выключили и включили снова: не ждать паузу между попытками (WG_HOST_RETRY)."""
         e = tr.eng()
         e.wake, e._off_files, e._off_server = mock.Mock(), mock.Mock(), mock.Mock()
-        far = e._wg_retry = e._awg_retry = time.time() + 60
+        far = e._wg_retry = e._awg_retry = time.monotonic() + 60
         t = wg3.host_target()
         with mock.patch.object(wginput, "stop_host", return_value=False):
             e._sync_wg_host(t, tw.st(wg={"on": False}))

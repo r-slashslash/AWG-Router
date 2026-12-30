@@ -41,7 +41,7 @@ class HostServiceStopFailsTest(Base):
     встанет), строка человеку, код 1. Раньше файл уходил молча, а служба работала дальше и поднималась после перезагрузки."""
 
     def body(self, tail):
-        return f'DIR="{self.tmp}" WG_DATA="{self.wgd}"\n' + HEAD + sh_fn("socks_down") + sh_fn("host_unit_off") + sh_fn("wg_host_down") + sh_fn("exits_down") + sh_fn("router_down") + tail
+        return f'DIR="{self.tmp}" WG_DATA="{self.wgd}"\n' + HEAD + sh_fn("socks_down") + sh_fn("host_unit_off") + sh_fn("wg_host_down") + sh_fn("exits_down") + sh_fn("link_mine") + sh_fn("router_down") + tail
 
     def test_refused(self):
         open(self.unit, "w").close()
@@ -80,7 +80,7 @@ class HostServiceStopFailsTest(Base):
 
     def badpanel(self, **env):
         body = (f'DIR="{self.tmp}" WG_DATA="{self.wgd}"\n' + HEAD + sh_fn("last_line") + sh_fn("old_panel_router")
-                + sh_fn("has_1270") + sh_fn("socks_down") + sh_fn("host_unit_off") + sh_fn("wg_host_down") + sh_fn("exits_down") + sh_fn("router_down")
+                + sh_fn("link_mine") + sh_fn("has_1270") + sh_fn("socks_down") + sh_fn("host_unit_off") + sh_fn("wg_host_down") + sh_fn("exits_down") + sh_fn("router_down")
                 + sh_fn("guard_down") + block('if [ ! -f "$DIR/data/status.json" ]; then'))
         return self.run_sh(body, **env)
 
@@ -113,7 +113,7 @@ class Has1270Test(Base):
     """Каждый признак 1.27.0 по отдельности — «есть»; служба хоста — только без «router» (в режиме хоста она своя)."""
 
     def has(self, *args, **env):
-        r, _ = self.run_sh(sh_fn("has_1270") + f'has_1270 "{self.tmp}" {" ".join(args)}; echo "rc=$?"\n', **env)
+        r, _ = self.run_sh(sh_fn("link_mine") + sh_fn("has_1270") + f'has_1270 "{self.tmp}" {" ".join(args)}; echo "rc=$?"\n', **env)
         return "rc=0" in r.stdout
 
     def test_each_sign(self):
@@ -133,7 +133,7 @@ class Has1270Test(Base):
     def host_block(self, **env):
         body = (f'DIR="{self.tmp}" WG_DATA="{self.wgd}" SRV_DATA="{self.tmp}/srv" AWG_MODE=host\n' + HEAD
                 + 'router_down() { echo "docker ROUTER_DOWN" >> "$DOCKER_LOG"; }\napp_autostart_back() { :; }\n'
-                + sh_fn("last_line") + sh_fn("has_1270") + block("# Host mode (a move to the host, --reconfigure)"))
+                + sh_fn("last_line") + sh_fn("link_mine") + sh_fn("has_1270") + block("# Host mode (a move to the host, --reconfigure)"))
         return self.run_sh(body, **env)
 
     def test_host_mode_sees_the_wg_container_alone(self):
@@ -158,7 +158,7 @@ class Has1270Test(Base):
         """Признаки 1.27.0 перечислены в одном месте — новый вход (SOCKS5, этап 2.4) дописывается туда один раз; три места,
         которые убирают 1.27.0, зовут его."""
         for sign in ("docker container inspect awg-router-net", "docker container inspect awg-router-wg",
-                     "docker network inspect awgr-link", '[ -f "$1/data/link.json" ]'):
+                     "|| link_mine ", '[ -f "$1/data/link.json" ]'):
             self.assertEqual(SH.count(sign), 1, sign)
             self.assertIn(sign, sh_fn("has_1270"))
         for x in ('docker container inspect "$ROUTER"', 'docker network inspect "$LINK_NET" >/dev/null'):

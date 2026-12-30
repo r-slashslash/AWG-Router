@@ -337,7 +337,8 @@ class ServerWatchTest(unittest.TestCase):
         self.now = [1_000_000.0]
         self.patches = [mock.patch.object(self.e, "event", side_effect=lambda lvl, m: self.ev.append(m.key)),
                         mock.patch.object(config, "DRY_RUN", False),
-                        mock.patch.object(time, "time", side_effect=lambda: self.now[0])]
+                        mock.patch.object(time, "time", side_effect=lambda: self.now[0]),
+                        mock.patch.object(engine.server, "clock", side_effect=lambda: self.now[0])]
         for p in self.patches:
             p.start()
         self.e._srv_down, self.e._srv_tries, self.e._srv_next = None, 0, 0.0

@@ -258,14 +258,14 @@ class ShellWgTest(unittest.TestCase):
 
     def test_router_down_removes_the_wg_input_first(self):
         import test_v127_installer as ti
-        body = f'DIR="{self.t.tmp}"\n' + ti.sh_fn(self.t.sh, "socks_down") + ti.sh_fn(self.t.sh, "host_unit_off") + ti.sh_fn(self.t.sh, "wg_host_down") + ti.sh_fn(self.t.sh, "router_down") + "router_down\n"
+        body = f'DIR="{self.t.tmp}"\n' + ti.sh_fn(self.t.sh, "socks_down") + ti.sh_fn(self.t.sh, "host_unit_off") + ti.sh_fn(self.t.sh, "wg_host_down") + ti.sh_fn(self.t.sh, "link_mine") + ti.sh_fn(self.t.sh, "router_down") + "router_down\n"
         r, log = self.t.run_sh(body)
         self.assertLess(log.index("docker rm -f awg-router-wg"), log.index("docker rm -f awg-router-net"))
         self.assertEqual(os.listdir(self.wgd), [f"{config.WG_IFACE}.conf"])     # ключ и клиенты — на месте
 
     def test_rollback_with_only_the_wg_input(self):
         import test_v127_installer as ti
-        fns = "".join(ti.sh_fn(self.t.sh, n) for n in ("ver_ge", "image_ref", "docker_arch", "pull_image", "old_images", "docker_up", "start_daemon", "has_1270",
+        fns = "".join(ti.sh_fn(self.t.sh, n) for n in ("ver_ge", "image_ref", "docker_arch", "pull_image", "old_images", "docker_up", "start_daemon", "link_mine", "has_1270",
                                                          "leave_router"))
         r, log = self.t.run_sh(fns + f'leave_router "{self.t.tmp}"\necho "rc=$?"\n', ROUTER_THERE="0", WG_THERE="1")
         self.assertIn("python3 -m app.leave", log)
@@ -421,7 +421,7 @@ class WatchWgTest(unittest.TestCase):
         self.w.is_up = lambda: self.w.up
         self.w.restart = mock.Mock()
         self.now = 1000.0
-        p = mock.patch.object(engine_server.time, "time", side_effect=lambda: self.now)
+        p = mock.patch.object(engine_server, "clock", side_effect=lambda: self.now)
         p.start()
         self.addCleanup(p.stop)
 

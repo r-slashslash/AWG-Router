@@ -38,17 +38,24 @@ class SniMixin:
         while not self.stop_ev.wait(SNI_WATCH_EVERY):
             if config.DRY_RUN:
                 continue
-            for name, d, hung in (("sniproxy", self.sni, self._sni_hung),
-                                  ("dnsproxy", getattr(self, "dns", None), getattr(self, "_dns_hung", None)),
-                                  ("socksout", self.sox, self._sox_hung)):
-                if not d or d.proc.poll() is None and not hung():
-                    continue
-                if d.proc.poll() is None:
-                    log.warning("%s: no heartbeat, killing", name)
-                    d.proc.kill()
-                self.wake.set()
-            if self._sox_due():
-                self.wake.set()
+            try:
+                self._look_helpers()
+            except Exception:  # noqa: BLE001 — читает живое без замка: проход мог сменить его под рукой. Без перехвата поток кончался
+                log.exception("watch of the helper programs")       # навсегда, и упавшая программа ждала прохода до 10 с (Я13а.03)
+
+    def _look_helpers(self) -> None:
+        """Один взгляд _watch_sni: упала, зависла или пора увести клиентов на резерв — разбудить проход."""
+        for name, d, hung in (("sniproxy", self.sni, self._sni_hung),
+                              ("dnsproxy", getattr(self, "dns", None), getattr(self, "_dns_hung", None)),
+                              ("socksout", self.sox, self._sox_hung)):
+            if not d or d.proc.poll() is None and not hung():
+                continue
+            if d.proc.poll() is None:
+                log.warning("%s: no heartbeat, killing", name)
+                d.proc.kill()
+            self.wake.set()
+        if self._sox_due():
+            self.wake.set()
 
     def sni_stats(self) -> dict:
         """Счётчики sniproxy.py текущего процесса ({} — нет или чужие)."""

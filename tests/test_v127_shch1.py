@@ -257,7 +257,7 @@ class BadPanelTest(unittest.TestCase):
     def go(self, mode="container", amn="amnezia-awg2", own=True, **env):
         a = s3.SH.index(BLOCK)
         blk = s3.SH[a:s3.SH.index("\nfi\n", a) + 4]
-        fns = "".join(sh_fn(n) for n in ("last_line", "old_panel_router", "has_1270", "socks_down", "host_unit_off", "wg_host_down", "exits_down",
+        fns = "".join(sh_fn(n) for n in ("last_line", "old_panel_router", "link_mine", "has_1270", "socks_down", "host_unit_off", "wg_host_down", "exits_down",
                                          "router_down", "our_container", "closed_table", "closed_table6", "guard_down"))
         head = f'AWG_MODE={mode} AMN={amn} SRV_DATA="{self.srv}"\n'
         return s3.ShellTest.run_sh(self, head + fns + blk, **{**({"MOUNT": self.srv} if own else {}), **env})
@@ -629,7 +629,7 @@ class ForeignRuleShellTest(unittest.TestCase):
 
     def test_installer(self):
         """has_1270: чужое — не след 1.27.0; exits_down своё убирает, чужое — нет, и не крутится на нём вечно."""
-        has = sh_fn("has_1270") + f'has_1270 "{self.d}"; echo "rc=$?"\n'
+        has = sh_fn("link_mine") + sh_fn("has_1270") + f'has_1270 "{self.d}"; echo "rc=$?"\n'
         self.put("rules", self.THEIRS)
         self.assertIn("rc=1", self.sh(has).stdout)
         self.put("rules", self.THEIRS + "19990:\tfrom all to 10.8.2.0/24 lookup main\n")

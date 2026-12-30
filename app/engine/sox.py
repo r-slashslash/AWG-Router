@@ -405,8 +405,8 @@ class SoxMixin:
 
     def _sox_due(self) -> bool:
         """Присмотр раз в секунду: у какого-то выхода срок SOX_GRACE только что вышел — нужен проход."""
-        due = {uid for uid, r in self.sox_runs().items() if getattr(r, "sox_lost", None) is not None
-               and clock() - r.sox_lost >= SOX_GRACE and (self.health.get(uid) or {}).get("healthy")}
+        due = {uid for uid, r in self.sox_runs().items() if (lost := getattr(r, "sox_lost", None)) is not None      # один раз: проход ставит None
+               and clock() - lost >= SOX_GRACE and (self.health.get(uid) or {}).get("healthy")}
         return bool(due)
 
     # ------------------------------------------------------------ смена пути

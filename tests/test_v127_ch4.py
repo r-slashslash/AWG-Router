@@ -635,7 +635,7 @@ class HostLeftoverTest(p5.Shell):
         blk = SH[b:SH.index("\nfi\n", b) + 4]
         self.labels()
         r, ls = self.run_sh(f'AWG_MODE={mode}\nrouter_down() {{ echo DOWN; }}\napp_autostart_back() {{ :; }}\n'
-                            + sh_fn("has_1270") + blk + 'echo END\n')
+                            + sh_fn("link_mine") + sh_fn("has_1270") + blk + 'echo END\n')
         self.assertIn("END", r.stdout, r.stderr)
         return "DOWN" in r.stdout, ls
 
@@ -658,11 +658,11 @@ class HostLeftoverTest(p5.Shell):
         for arg in ("", " router"):
             self.set_state({"awg-router-socks": {"status": "running", "labels": {"awg-router.socks-mode": "host"}}})
             self.labels()
-            r, _ = self.run_sh(sh_fn("has_1270") + f'has_1270 "$DIR"{arg} && echo YES\n')
+            r, _ = self.run_sh(sh_fn("link_mine") + sh_fn("has_1270") + f'has_1270 "$DIR"{arg} && echo YES\n')
             self.assertIn("YES", r.stdout, arg)
         self.set_state({})
         write(os.path.join(self.data, "awg-off.json"), "{}")
-        r, _ = self.run_sh(sh_fn("has_1270") + 'has_1270 "$DIR" container && echo YES\nhas_1270 "$DIR" && echo ANY\n')
+        r, _ = self.run_sh(sh_fn("link_mine") + sh_fn("has_1270") + 'has_1270 "$DIR" container && echo YES\nhas_1270 "$DIR" && echo ANY\n')
         self.assertEqual(r.stdout, "ANY\n")                      # запись выключателя — не остаток режима контейнера
 
 
@@ -670,7 +670,7 @@ class HostUpdateLooksForNoContainerTest(p5.Shell):
     """Ч6.15: сервер на хосте и остаётся там — контейнер AmneziaWG рядом не ищется, не запускается и не мешает обновлению."""
 
     PIECE = (sh_fn("find_amnezia") + sh_fn("amn_status") + sh_fn("our_container") + sh_fn("foreign_yes") + sh_fn("awg_off_name")
-             + sh_fn("has_1270") + 'choose() { CHOICE=1; echo "ASK $1"; }\nAMN_STOPPED=""\n'
+             + sh_fn("link_mine") + sh_fn("has_1270") + 'choose() { CHOICE=1; echo "ASK $1"; }\nAMN_STOPPED=""\n'
              + between('AMN=""; _look=1', "retire_broken() {") + 'echo "AMN=$AMN BROKEN=$BROKEN"\n')
 
     def go(self, c, conf=True, pre="AWG_MODE=host; RECONF=0", **env):
@@ -1013,7 +1013,7 @@ class WordsTest(unittest.TestCase):
 
     def test_everything_the_block_needs_is_above_it(self):
         a = SH.index("# Started from a pipe (curl | bash)")
-        for n in ("ver_ge", "put_code", "docker_up", "start_daemon", "has_1270", "leave_router", "pull_image", "hide_stopped"):
+        for n in ("ver_ge", "put_code", "docker_up", "start_daemon", "link_mine", "has_1270", "leave_router", "pull_image", "hide_stopped"):
             self.assertLess(SH.index(f"\n{n}() {{"), a, n)
             self.assertEqual(len(re.findall(rf"^{n}\(\) ", SH, re.M)), 1, n)
 

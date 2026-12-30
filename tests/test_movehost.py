@@ -170,6 +170,7 @@ case "$1" in
   cp)      exit "${CP_RC:-0}" ;;
   rm)      rm -f "$STATE/all/$3" "$STATE/run/$3" ;;
   image)   [ -z "${NO_IMAGE:-}" ]; exit $? ;;
+  network) [ "$2" = inspect ] && echo link ;;            # сеть связи есть, и она панели
   compose) shift; case "$1" in
              run) for a in "$@"; do last="$a"; done
                   # Compose 5.x печатает в stderr строки о контейнере, который создаёт для run (этап 2.3, часть 6в2)

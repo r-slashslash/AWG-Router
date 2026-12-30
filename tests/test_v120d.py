@@ -354,7 +354,7 @@ class EngineWatchTest(unittest.TestCase):
         t = mock.Mock(kind="host", iface="awg0")                       # на хосте — без SERVER_GRACE
         t.is_up = lambda: False
         now = [1000.0]
-        with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(engine.time, "time", lambda: now[0]), \
+        with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(engine.server, "clock", lambda: now[0]), \
                 mock.patch.object(kernelmod, "block", return_value=None) as blk:
             for _ in range(5):
                 now[0] += 4000                         # дольше любой паузы SERVER_PAUSES
