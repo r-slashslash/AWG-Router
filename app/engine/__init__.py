@@ -432,7 +432,7 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
         После смены движка и перезапуска сервера из панели (_settle) — engine / server_restart до первого удачного
         прохода с поднятым интерфейсом, но не дольше SETTLE_SECS: проходы, пока сервер поднимается на новом
         движке, могут падать (около 30 с «Ошибки» в шапке, владелец 2026-11-19), а это не поломка."""
-        now = time.time()
+        now = clock()
         settle = getattr(self, "_settle", None)
         if settle and now - settle[1] >= SETTLE_SECS:
             settle = None                 # так и не заработал — дальше шапка показывает то, что есть (ошибку)
@@ -495,7 +495,7 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
         только после сброса всех правил, Л1.05). Docker ставит пересылке DROP: клиенты обоих серверов без интернета — и
         «Напрямую», и через выходы, — пока службы не перезапустят (этап 2.2, часть 3б, сетевая проверка). Раз в
         HOST_NAT_EVERY — та же проверка `-C` у поднятых серверов (не пока служба запускается: её PostUp ещё идёт, У3)."""
-        now = time.time()
+        now = clock()
         if now < getattr(self, "_nat_watch_at", 0.0):
             return
         self._nat_watch_at = now + HOST_NAT_EVERY
@@ -679,7 +679,10 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                 self.clients = self.srv.list_clients(t)
                 listed = True
             except Exception as e:  # noqa: BLE001
-                self.event("warn", Msg("ev.clients_failed", error=msg_of(e)))
+                if system.server_of(t).gone():
+                    log.info("clients: %s — its container was restarted meanwhile", e)      # список прежний, проход — снова (_input_gone)
+                else:
+                    self.event("warn", Msg("ev.clients_failed", error=msg_of(e)))
                 try:
                     # личные настройки клиентов (свой выход, «Блокировать», сроки и лимиты) — по конфигу сервера, без
                     # имён: с пустым списком после перезапуска панели клиент со своим выходом шёл бы напрямую (Л10.07)
@@ -873,7 +876,7 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                 if t.kind == "host" and not system.awg_is_off(t) and \
                         (flushed or (fresh and t.is_up() and not getattr(t, "starting", bool)())):
                     self._host_nat_back(t)          # выключенному AmneziaWG — нет: его PostUp поставит включение
-                    self._nat_watch_at = time.time() + HOST_NAT_EVERY
+                    self._nat_watch_at = clock() + HOST_NAT_EVERY
                 # сервер WireGuard на хосте (этап 2.2, часть 3): его PostUp — тоже (Л1.05). Его служба уже поднята — у
                 # только что запущенной PostUp ещё идёт: проверка сама поставила бы правила дважды (У3)
                 w = getattr(t, "wg", None)
@@ -961,13 +964,20 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
     def _docker_silent(self, e: BaseException) -> bool:
         """Режим контейнера: Docker не ответил, а маршрутизатор прежней цели жив (Ч6.11) — выходы, правила и серверы работают и без
         Docker: проход кончается, ничего не трогая. До 1.27.0 один ответ позже 10 с значил «сервера нет» — панель останавливала
-        все выходы, и у клиентов с выходом не было интернета, пока Docker не ответит. Сказать — один раз на молчание."""
-        if not isinstance(e, (OSError, http.client.HTTPException)) or not self._router_lives():
+        все выходы, и у клиентов с выходом не было интернета, пока Docker не ответит. Ответ «ошибка» (5xx: Docker перегружен) и команда,
+        не ответившая за срок, — то же молчание (Я1б.03). Отказ по делу (4xx: адрес маршрутизатора в связи занят) — выходы тоже не
+        трогать, но VPN, может быть, и не работает: причина — в шапку и событием «сервер недоступен». Сказать — один раз."""
+        code = getattr(e, "docker", 0)
+        if not (code or isinstance(e, (OSError, http.client.HTTPException, subprocess.TimeoutExpired))) or not self._router_lives():
             return False
-        self.target_error = Msg("ev.docker_silent", error=str(e)[:200])
+        refused = 0 < code < 500
+        self.target_error = msg_of(e) if refused else Msg("ev.docker_silent", error=msg_of(e)[:200])
         if not getattr(self, "_docker_quiet", False):
             self._docker_quiet = True
-            self.event("warn", self.target_error)
+            if refused:
+                self.event("error", Msg("ev.target_lost", error=self.target_error))
+            else:
+                self.event("warn", self.target_error)
         return True
 
     def _router_lives(self) -> bool:

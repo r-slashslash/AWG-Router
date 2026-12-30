@@ -679,6 +679,16 @@ class HostNftTest(unittest.TestCase):
                 self.assertEqual(got, want.get(ip, "p_global"), (n, ip))
                 self.assertLess(steps, 30)
 
+    def test_a_limit_shared_with_the_program(self):
+        """Предел правила делят ядро и программа выходов SOCKS5: набор её адресов — тоже без `type` (Я13а.05). С ним nft самой системы
+        (Debian 11 и 12) падал на любой команде: службы серверов и fail2ban не запускались."""
+        for host_nft, key in ((True, "typeof ip saddr"), (False, "type ipv4_addr")):
+            text = nftgen.generate("awg0", {"n1": ["1.1.1.1/32"]}, [{"num": 1, "snat": "10.9.0.2", "mtu": 1280}], {"rules": [], "default": "direct"},
+                                   self.clients(3), host_nft=host_nft, labels=True, limits={2: (1000, 0)}, shared={2})
+            self.assertIn(f"\tset rc_2 {{\n\t\t{key}\n", text)
+            if host_nft:
+                self.assertNotRegex(text, r"vmap|verdict|\ttype ipv4_addr\n")
+
     def test_where(self):
         with mock.patch.object(system, "closed_ifaces", lambda t: []), mock.patch.object(system, "client_ifaces", lambda t: ["awg0"]), \
                 mock.patch.object(system, "client_groups", lambda t, strict=False: [("awg", "iface", "awg0")]), \

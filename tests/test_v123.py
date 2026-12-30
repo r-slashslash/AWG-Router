@@ -26,17 +26,17 @@ class EngineSettleTest(unittest.TestCase):
 
     def test_phase_waits_for_a_good_pass(self):
         e = self.e
-        e._settle = ("engine", time.time())
+        e._settle = ("engine", time.monotonic())
         e.last_error = "boom"                    # проход упал, пока сервер поднимается на новом движке
         self.assertEqual(e.phase(), "engine")
-        e._settle = ("server_restart", time.time())
+        e._settle = ("server_restart", time.monotonic())
         self.assertEqual(e.phase(), "server_restart")
-        e._settle = ("engine", time.time() - engine_mod.SETTLE_SECS - 1)
+        e._settle = ("engine", time.monotonic() - engine_mod.SETTLE_SECS - 1)
         self.assertIsNone(e.phase())             # так и не заработал — дальше видна ошибка
 
     def test_good_pass_ends_the_wait_only_with_the_interface_up(self):
         e = self.e
-        e._settle, e._srv_up = ("engine", time.time()), False
+        e._settle, e._srv_up = ("engine", time.monotonic()), False
         e._pass_done()
         self.assertEqual(e.phase(), "engine")    # интерфейса ещё нет — ждём дальше
         e._srv_up = True

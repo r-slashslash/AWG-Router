@@ -304,7 +304,7 @@ class RulesBeforeTheServerTest(PassCase):
 
     def test_the_button_is_forgotten_when_the_server_is_up(self):
         """Нажали «Перезапустить», сервер поднялся — через десять минут шапка не должна говорить «не поднимается»."""
-        self.e.applied_hash, self.e.server_restart_at = "h", time.time() - 660
+        self.e.applied_hash, self.e.server_restart_at = "h", time.monotonic() - 660
         t = mock.Mock(kind="host", iface="awg0")
         t.is_up.return_value = True
         with mock.patch.object(system, "awg_is_off", return_value=False), mock.patch.object(system, "awg_off_load", return_value={}), \

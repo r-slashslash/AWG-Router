@@ -440,11 +440,14 @@ rollback to 1.26.0 takes away is at the end.
   until the server is up, then every change of its state, without touching what you are typing. "The exit stopped
   working" in Telegram says where its clients went — through which exit, directly, or that they have no internet
   because the fallback is Block; a server that doesn't start comes with the reason, once, not every 10 seconds.
-- **Exits no longer stop when Docker doesn't answer.** In container mode one silent Docker request (10 seconds) made
-  the panel take the server for gone and stop the tunnels of every exit, and clients with an exit had no internet
-  until Docker was back. The tunnels and rules now stay as they are, and a program of DNS on the server or of the
-  domain rules that dies meanwhile is started again without Docker. When Docker is updated without stopping the
-  containers, the panel finds it again by itself.
+- **Exits no longer stop when Docker doesn't answer.** In container mode one silent Docker request (10 seconds), or one
+  that Docker answered with an error, made the panel take the server for gone and stop the tunnels of every exit, and
+  clients with an exit had no internet until Docker was back. The tunnels and rules now stay as they are, and a
+  program of DNS on the server or of the domain rules that dies meanwhile is started again without Docker. When Docker
+  is updated without stopping the containers, the panel finds it again by itself.
+- **A fallen server is started in time when the server's clock is set back.** A VPS may boot with its clock hours ahead
+  and correct it a minute later. An AmneziaWG server that fell after that was started again as many hours late, and in
+  host mode its forwarding and NAT weren't checked for as long.
 - **Less waiting after a stop or a failure.** With **Send everything direct** — and on a server kept by uninstall —
   calls and other VPNs (UDP) that went through an exit go on at once; they used to stay silent until the app itself
   paused, for over a minute. When the panel restarts while a site of a domain rule is still sending, the kernel's

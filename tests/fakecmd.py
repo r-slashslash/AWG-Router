@@ -282,16 +282,22 @@ class Machine:
 class Docker:
     """Docker по сокету. cs — контейнеры по порядку; у каждого name, id, pid (0 — стоит), policy, ports, mounts, image, files
     {путь: текст}, comes — что сервер в нём делает после запуска: «up» — интерфейс есть, «down» — не поднялся, «falls» — поднялся
-    и упал. fail — [(метод, конец пути до «?», код)]: отказать нужному запросу. log — запросы и коды: [(метод, путь, код)]."""
+    и упал. fail — [(метод, конец пути до «?», код)]: отказать нужному запросу. log — запросы и коды: [(метод, путь, код)].
+    networks — сети {имя: тело создания}; у контейнера nets — в каких записан, want — {сеть: заказанный адрес}, ip — {сеть: выданный}. Ответы
+    сверены с настоящими 20.10, 24.0, 27.5, 28.5 и 29.10 (2026-12-31): адрес занят — 403, и заказ остаётся записан (до 29-й); отключить
+    записанный, но не подключённый работающий контейнер — 500 «is not connected», а подключить такой снова — можно."""
 
     next_comes = "up"               # что будет с сервером в контейнере, который создадут
+    remembers = True                # отказав в подключении, запоминает заказ (Docker до 29)
 
     def __init__(self, machine=None):
         self.machine, self.cs, self.fail, self.log, self.images, self.pids = machine or Machine(), [], [], [], {}, 100
+        self.networks = {}
 
     def add(self, name, comes="up", running=True, files=None, ports=(), policy="always", mounts=(), iface="awg0"):
         c = {"name": name, "id": f"id-{len(self.log)}-{len(self.cs)}-{name}", "pid": 0, "policy": policy, "ports": list(ports),
-             "mounts": list(mounts), "image": "sha256:0", "files": dict(files or {}), "comes": comes, "iface": iface, "status": "created", "nets": ["bridge"]}
+             "mounts": list(mounts), "image": "sha256:0", "files": dict(files or {}), "comes": comes, "iface": iface, "status": "created", "nets": ["bridge"],
+             "want": {}, "ip": {}}
         self.cs.append(c)
         if running:
             self.start(c)
@@ -307,9 +313,22 @@ class Docker:
     def start(self, c):
         self.pids += 1
         c.update(pid=self.pids, status="running")
-        net = self.machine.nets[c["pid"]] = Net({"eth0": ["172.17.0.5/16"]})
+        net = self.machine.nets[c["pid"]] = Net()
+        for n in c["nets"]:
+            self.join(c, n)
         if c["comes"] != "down":
             net.links[c["iface"]] = ["10.8.1.0/24"]
+
+    def join(self, c, n):
+        """Работающий контейнер — в сеть n: адрес и интерфейс (имена eth* — первые свободные)."""
+        c["ip"][n] = c["want"].get(n) or "172.17.0.5"
+        net = self.machine.nets[c["pid"]]
+        name = next(f"eth{i}" for i in range(99) if f"eth{i}" not in net.links)
+        net.links[name] = [c["ip"][n] + ("/28" if n in c["want"] else "/16")]
+
+    def taken(self, c, n):
+        """Заказанный контейнером адрес в сети n — у другого работающего."""
+        return c["want"].get(n) and any(x["ip"].get(n) == c["want"][n] for x in self.cs if x is not c and x["pid"])
 
     def fall(self):
         """Прошла секунда-другая: сервер, который «поднялся и упал», упал."""
@@ -319,7 +338,7 @@ class Docker:
 
     def stop(self, c):
         self.machine.nets.pop(c["pid"], None)
-        c.update(pid=0, status="exited")
+        c.update(pid=0, status="exited", ip={})
 
     def info(self, c):
         return {"Id": c["id"], "Name": "/" + c["name"], "Image": c["image"], "Mounts": c["mounts"], "Config": {"Image": c["image"]},
@@ -327,7 +346,8 @@ class Docker:
                           "FinishedAt": "0001-01-01T00:00:00Z" if c["pid"] else "2026-12-30T02:00:00.5Z"},
                 "HostConfig": {"RestartPolicy": {"Name": c["policy"]}, "NetworkMode": "bridge",
                                "PortBindings": {f"{p}/udp": [{"HostIp": "", "HostPort": str(p)}] for p in c["ports"]}},
-                "NetworkSettings": {"Networks": {n: {} for n in c["nets"]}}}
+                "NetworkSettings": {"Networks": {n: {"IPAddress": c["ip"].get(n, ""), "IPAMConfig": {"IPv4Address": c["want"][n]} if n in c["want"] else None}
+                                                 for n in c["nets"]}}}
 
     # ------------------------------------------------------------- запросы
     def ask(self, method, url, body=b""):
@@ -340,9 +360,25 @@ class Docker:
 
     def reply(self, method, p, q, body):
         if (method, p) == ("GET", ["containers", "json"]):
-            return 200, [{"Id": c["id"], "Names": ["/" + c["name"]]} for c in self.cs if c["pid"] or q.get("all") == "1"]
+            only = json.loads(q.get("filters") or "{}").get("network")
+            return 200, [{"Id": c["id"], "Names": ["/" + c["name"]]} for c in self.cs if (c["pid"] or q.get("all") == "1")
+                         and (only is None or set(only) & set(c["nets"]))]
         if (method, p) == ("GET", ["networks"]):
-            return 200, []
+            return 200, list(self.networks.values())
+        if (method, p) == ("POST", ["networks", "create"]):
+            b = json.loads(body)
+            self.networks[b["Name"]] = b
+            return 201, {"Id": "n-" + b["Name"]}
+        if p[0] == "networks" and len(p) == 2 and p[1] in self.networks:
+            ins = [c for c in self.cs if p[1] in c["ip"]]
+            if method == "GET":
+                return 200, {**self.networks[p[1]], "Id": "n-" + p[1], "Containers": {c["id"]: {} for c in ins}}
+            if ins:
+                return 403, {"message": "network has active endpoints"}
+            del self.networks[p[1]]
+            return 204, None
+        if method == "GET" and p[0] == "images" and p[-1] == "json":
+            return (200, {"Id": "sha256:0"}) if urllib.parse.unquote("/".join(p[1:-1])) in self.images else (404, {})
         if (method, p) == ("POST", ["commit"]):
             c = self.get(q["container"])
             if c is None:
@@ -359,16 +395,41 @@ class Docker:
             c = self.add(q["name"], self.next_comes, running=False, ports=ports, files=self.images.get(b.get("Image")))
             c.update(image=b.get("Image"), policy=((b.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name") or "no")
             return 201, {"Id": c["id"]}
-        if method == "POST" and p[0] == "networks" and p[2:] == ["connect"]:
+        if method == "POST" and p[0] == "networks" and p[2:] in (["connect"], ["disconnect"]):
             c = self.get(json.loads(body)["Container"])
-            if c is None or p[1] in c["nets"]:
-                return (404 if c is None else 403), {"message": "No such container, or it is there already"}
-            c["nets"].append(p[1])
-            return 200, None
+            return (404, {"message": "No such container"}) if c is None else getattr(self, p[2])(c, p[1], json.loads(body))
         c = self.get(p[1]) if p[0] == "containers" and len(p) > 1 else None
         if c is None:
             return 404, {"message": "No such container"}
         return self.one(method, c, p[2] if len(p) > 2 else "", q, body)
+
+    def connect(self, c, n, body):
+        if n in c["ip"]:
+            return 403, {"message": f"endpoint with name {c['name']} already exists in network {n}"}
+        want = ((body.get("EndpointConfig") or {}).get("IPAMConfig") or {}).get("IPv4Address")
+        if want and n in self.networks and not self.networks[n]["IPAM"].get("Config"):
+            return 400, {"message": "user specified IP address is supported only when connecting to networks with user configured subnets"}
+        new = {**c["want"], **({n: want} if want else {})}
+        busy = c["pid"] and self.taken({**c, "want": new}, n)
+        if not busy or self.remembers:
+            c["want"] = new
+            c["nets"] = [x for x in c["nets"] if x != n] + [n]
+        if busy:
+            return 403, {"message": "Address already in use"}
+        if c["pid"]:
+            self.join(c, n)
+        return 200, None
+
+    def disconnect(self, c, n, body):
+        if n not in (c["ip"] if c["pid"] else c["nets"]):
+            return 500, {"message": f"container {c['id']} is not connected to network {n}"}
+        c["nets"].remove(n)
+        c["want"].pop(n, None)
+        ip = c["ip"].pop(n, None)
+        links = self.machine.nets[c["pid"]].links if c["pid"] else {}
+        for name in [x for x, ads in links.items() if any(a.split("/")[0] == ip for a in ads)]:
+            del links[name]
+        return 200, None
 
     def one(self, method, c, act, q, body):
         if (method, act) == ("GET", "json"):
@@ -399,6 +460,8 @@ class Docker:
                 self.stop(c)
             if any(set(c["ports"]) & set(x["ports"]) for x in self.cs if x is not c and x["pid"]):
                 return 500, {"message": "driver failed: port is already allocated"}
+            if any(self.taken(c, n) for n in c["nets"]):
+                return 500, {"message": "Address already in use"}
             self.start(c)
             return 204, None
         if act == "archive":

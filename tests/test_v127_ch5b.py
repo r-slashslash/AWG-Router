@@ -743,7 +743,7 @@ class FwSaidTest(PassBase):
         self.fw()
         self.fw()
         self.assertEqual(self.sync.call_count, 1)
-        with mock.patch.object(engine_server.time, "time", return_value=time.time() + engine.HOST_NAT_EVERY + 1):
+        with mock.patch.object(engine_server, "clock", return_value=time.monotonic() + engine.HOST_NAT_EVERY + 1):
             self.fw()
         self.assertEqual(self.sync.call_count, 2)
 

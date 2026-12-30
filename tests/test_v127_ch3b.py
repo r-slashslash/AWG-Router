@@ -305,7 +305,7 @@ class RecoverMoveWithoutTheContainerTest(p6._HostBase):
         with open(self.mode_from, "w") as f:
             f.write(f"container\n{NAME} always\n")
         self.set_state({})
-        r, ls = self.run_sh(self.vars() + "IMAGE=awg-router:latest\n" + p5.UFW + sh_fn("conf_port") + sh_fn("has_1270")
+        r, ls = self.run_sh(self.vars() + "IMAGE=awg-router:latest\n" + p5.UFW + sh_fn("conf_port") + sh_fn("link_mine") + sh_fn("has_1270")
                             + sh_fn("recover_move") + p6.RECOVER + 'echo "MODE=$AWG_MODE PREV=$PREV_AWG_MODE"\n')
         self.assertIn("MODE=host PREV=host", r.stdout, r.stdout + r.stderr)
         self.assertIn("it is finished now\n", r.stdout)

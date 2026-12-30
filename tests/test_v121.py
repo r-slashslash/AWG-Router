@@ -335,12 +335,12 @@ class HeaderPhaseTest(unittest.TestCase):
         e.last_error = "boom"                               # первый проход упал — это ошибка, не «Запуск…»
         self.assertIsNone(e.phase())
         e.last_error, e.last_reconcile = None, time.time()
-        e.server_restart_at = time.time()
+        e.server_restart_at = time.monotonic()
         self.assertEqual(e.phase(), "server_restart")
         e.server_restart_at = None
-        e._srv_down = time.time() - 5                       # интерфейс пропал, панель ждёт и поднимет
+        e._srv_down = time.monotonic() - 5                       # интерфейс пропал, панель ждёт и поднимет
         self.assertEqual(e.phase(), "server_restart")
-        e._srv_down = time.time() - engine_mod.SERVER_DOWN_AFTER - 1
+        e._srv_down = time.monotonic() - engine_mod.SERVER_DOWN_AFTER - 1
         self.assertEqual(e.phase(), "server_down")
         e.switching = True
         self.assertEqual(e.phase(), "engine")

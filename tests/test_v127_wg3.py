@@ -957,7 +957,7 @@ class ShellHostTest(unittest.TestCase):
             open(os.path.join(self.wgd, n), "w").close()
 
     def test_rollback_with_only_the_host_service(self):
-        fns = "".join(self.ti.sh_fn(self.t.sh, n) for n in ("ver_ge", "image_ref", "docker_arch", "pull_image", "old_images", "docker_up", "start_daemon", "has_1270",
+        fns = "".join(self.ti.sh_fn(self.t.sh, n) for n in ("ver_ge", "image_ref", "docker_arch", "pull_image", "old_images", "docker_up", "start_daemon", "link_mine", "has_1270",
                                                               "leave_router"))
         r, log = self.t.run_sh(fns + f'leave_router "{self.t.tmp}"\necho "rc=$?"\n', ROUTER_THERE="0", WG_THERE="0",
                                WG_UNIT_FILE=self.unit)
@@ -970,7 +970,7 @@ class ShellHostTest(unittest.TestCase):
         self.assertNotIn("python3 -m app.leave", log)
 
     def test_router_down_removes_the_service(self):
-        body = f'DIR="{self.t.tmp}"\n' + self.ti.sh_fn(self.t.sh, "socks_down") + self.ti.sh_fn(self.t.sh, "host_unit_off") + self.ti.sh_fn(self.t.sh, "wg_host_down") + self.ti.sh_fn(self.t.sh, "router_down") + "router_down\n"
+        body = f'DIR="{self.t.tmp}"\n' + self.ti.sh_fn(self.t.sh, "socks_down") + self.ti.sh_fn(self.t.sh, "host_unit_off") + self.ti.sh_fn(self.t.sh, "wg_host_down") + self.ti.sh_fn(self.t.sh, "link_mine") + self.ti.sh_fn(self.t.sh, "router_down") + "router_down\n"
         r, log = self.t.run_sh(body, WG_UNIT_FILE=self.unit)
         self.assertIn("systemctl disable --now awg-router-wg", log)
         self.assertLess(log.index("systemctl disable --now awg-router-wg"), log.index("systemctl daemon-reload"))

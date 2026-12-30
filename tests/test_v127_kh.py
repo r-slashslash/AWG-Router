@@ -309,7 +309,7 @@ class HangupTest(unittest.TestCase):
                     "MOD_SLOW": self.slow, "MOD_STARTED": self.started}
         self.head = (f'DIR="{self.tmp}"\nIMAGE=awg-router\nSRV_DATA="{self.tmp}/srv"\nHOSTCONF="{self.tmp}/awg0.conf"\n'
                      f'ROUTER=awg-router-net\nLINK_NET=awgr-link\nAWG_MODE=host\nOLD_IMAGE_ID=old\n' + STUBS + own_session()
-                     + sh_fn("has_1270"))
+                     + sh_fn("link_mine") + sh_fn("has_1270"))
 
     def hang_up(self, body):
         """Тело — в своей группе процессов; когда модуль запущен — SIGHUP всей группе. → вывод и router.log."""

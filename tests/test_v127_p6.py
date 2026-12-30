@@ -85,7 +85,7 @@ class _HostBase(Shell):
 
 
 MOVE = (sh_fn("host_server_files") + sh_fn("host_server_aside") + sh_fn("host_unit_off") + sh_fn("hooks_note") + sh_fn("own_log") + sh_fn("move_host") + sh_fn("run_server_container") + sh_fn("router_up") + sh_fn("dns_nets_of")
-        + sh_fn("has_1270") + sh_fn("awg_off_mode") + sh_fn("awg_off_to_container") + sh_fn("router_made_go")
+        + sh_fn("link_mine") + sh_fn("has_1270") + sh_fn("awg_off_mode") + sh_fn("awg_off_to_container") + sh_fn("router_made_go")
         + sh_fn("port_busy") + sh_fn("udp_busy") + 'link_input_ip() { echo 10.255.255.243; }\n')
 
 
@@ -233,7 +233,7 @@ class MoveAppCheckOwnTest(Shell):
 
 # ============================================================ обрыв: следующий запуск доводит или возвращает
 RECOVER = (sh_fn("our_container") + sh_fn("envget") + sh_fn("awg_off_mode") + sh_fn("awg_off_to_container")
-           + sh_fn("router_made_go") + sh_fn("host_server_files") + sh_fn("host_server_aside") + sh_fn("host_unit_off") + sh_fn("recover_cut")
+           + sh_fn("link_mine") + sh_fn("router_made_go") + sh_fn("host_server_files") + sh_fn("host_server_aside") + sh_fn("host_unit_off") + sh_fn("recover_cut")
            + between("# A move or a switch of the mode cut off midway — put right before", 'AMN_STOPPED=""'))
 
 

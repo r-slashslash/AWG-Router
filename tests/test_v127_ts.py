@@ -130,7 +130,7 @@ class ContainerRestartTest(Base):
         self.st = state()
 
     def pass_with_restart(self):
-        self.e._wg_down, self.e._wg_tries, self.e._wg_next = time.time() - eserver.SERVER_GRACE - 1, 0, 0.0
+        self.e._wg_down, self.e._wg_tries, self.e._wg_next = time.monotonic() - eserver.SERVER_GRACE - 1, 0, 0.0
         with mock.patch.object(wginput, "ensure", return_value=(self.w, tw.WG_NET, [])):
             self.e._sync_wg_input(self.t, self.st)
 

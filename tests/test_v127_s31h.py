@@ -156,7 +156,7 @@ case "$op" in -C) [ -n "$n" ] ;; -D) [ -n "$n" ] && sed -i "${n}d" "$ST/input" ;
             "32766:\tfrom all lookup main\n")
 
     def has(self, arg=""):
-        return "rc=0" in self.sh(sh_fn("has_1270") + f'has_1270 "{self.d}" {arg}; echo "rc=$?"\n').stdout
+        return "rc=0" in self.sh(sh_fn("link_mine") + sh_fn("has_1270") + f'has_1270 "{self.d}" {arg}; echo "rc=$?"\n').stdout
 
     def test_seen_alone(self):
         self.assertFalse(self.has())
@@ -169,7 +169,7 @@ case "$op" in -C) [ -n "$n" ] ;; -D) [ -n "$n" ] && sed -i "${n}d" "$ST/input" ;
 
     def test_rollback_with_nothing_else(self):
         """WireGuard и SOCKS5 выключены, есть выход SOCKS5: откат убирает его дорогу и говорит, что делает."""
-        fns = "".join(sh_fn(n) for n in ("docker_up", "start_daemon", "has_1270", "leave_router")) + "old_images() { :; }\n"
+        fns = "".join(sh_fn(n) for n in ("docker_up", "start_daemon", "link_mine", "has_1270", "leave_router")) + "old_images() { :; }\n"
         self.put("rules", self.ROAD)
         r = self.sh(fns + f'leave_router "{self.d}" 1.26.0; echo "rc=$?"\n')
         self.assertIn("rc=0", r.stdout, r.stderr)

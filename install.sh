@@ -320,6 +320,9 @@ start_daemon() { # → 1: it does not start (the end of its log is shown)
   return 1
 }
 
+link_mine() { # 0: the link network is there and it is the panel's — by its label, not by its name (Я1б.14; app/routernet.py, link_ours)
+  [ "$(docker network inspect -f '{{index .Labels "awg-router"}}' awgr-link 2>/dev/null)" = link ]
+}
 # Is anything of 1.27.0 here that only a 1.27.0 panel looks after? The router container, its link network, the panel's mark
 # of a veth link (data/link.json), the WireGuard server's container (an input of the router) and, unless $2 is "router",
 # the WireGuard server's service on the host (host mode). Every check of the installer that must take 1.27.0 away asks
@@ -339,7 +342,7 @@ start_daemon() { # → 1: it does not start (the end of its log is shown)
 # with the same priority, and it went with a rollback and an uninstall (Щ3.04; routernet.near_rule)
 has_1270() { # $1 the panel's folder, $2 "router" — the router and its inputs only, "container" — of container mode → 0: there is
   local near='^19990:[[:space:]]+from all to ([0-9][0-9./]*) lookup main[[:space:]]*$'       # the same in exits_down
-  if docker container inspect awg-router-net >/dev/null 2>&1 || docker network inspect awgr-link >/dev/null 2>&1 \
+  if docker container inspect awg-router-net >/dev/null 2>&1 || link_mine \
       || [ -f "$1/data/link.json" ] || docker container inspect awg-router-wg >/dev/null 2>&1; then
     return 0
   fi
@@ -1214,7 +1217,8 @@ os.replace(p + ".tmp", p)' "$DIR/data/awg-off.json" "$1" "${2:-}"
 # mode has no use for them. Only these pieces: not router_down, which takes the WireGuard service of host mode away too
 router_made_go() {
   docker rm -f "$ROUTER" >/dev/null 2>&1; docker volume rm awgr-router >/dev/null 2>&1
-  docker network rm "$LINK_NET" >/dev/null 2>&1; rm -f "$DIR/data/link.json"
+  link_mine && docker network rm "$LINK_NET" >/dev/null 2>&1
+  rm -f "$DIR/data/link.json"
 }
 # A move of the host's AmneziaWG server into our container (move_host, below; stage 2.3, part 6b, Н5) cut off midway — a
 # power loss, a killed installer — is put right before anything is decided. The host's folder still in place (the point of
@@ -1492,10 +1496,14 @@ router_down() {
   docker volume rm awgr-router >/dev/null 2>&1
   # stopped containers too (-a): Docker lists only running ones in the network itself, and a stopped container left joined
   # to the removed network never starts again — "network … not found" (check F, F2-02)
-  for c in $(docker ps -aq --filter network=awgr-link 2>/dev/null); do
-    docker network disconnect -f awgr-link "$c" >/dev/null 2>&1
-  done
-  docker network rm awgr-link >/dev/null 2>&1
+  # A network of the same name that isn't the panel's stays, with its containers: it was removed too, and the person's container was left
+  # without any network (Я1б.14)
+  if link_mine; then
+    for c in $(docker ps -aq --filter network=awgr-link 2>/dev/null); do
+      docker network disconnect -f awgr-link "$c" >/dev/null 2>&1
+    done
+    docker network rm awgr-link >/dev/null 2>&1
+  fi
   rm -f "$DIR/data/link.json"
   # the host's table of the router (no client's own address out of its networks, app/routernet.py): no router — no use
   command -v nft >/dev/null 2>&1 && nft delete table inet awgr_out >/dev/null 2>&1

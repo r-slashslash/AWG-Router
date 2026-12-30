@@ -90,6 +90,9 @@ class FakeSrv(system.ContainerTarget):
 
     native = ns
 
+    def gone(self):
+        return False
+
     def read_file(self, p):
         return self.files.get(p)
 
@@ -171,10 +174,14 @@ class LinkNetworkTest(unittest.TestCase):
         self.assertEqual(routernet.pick_subnet(["10.8.1.0/24"]), "10.255.255.240/28")
 
     def test_foreign_network_of_the_same_name(self):
-        self.assertIsNone(routernet.link_from_info({"IPAM": {"Config": [{"Subnet": "10.255.255.240/28",
-                                                                       "AuxiliaryAddresses": {"ready": "1.2.3.4"}}]}}))
-        got = routernet.link_from_info({"Driver": "macvlan", "Internal": True, "IPAM": {"Config": [
-            {"Subnet": "10.255.255.240/28", "AuxiliaryAddresses": {"ready": "10.255.255.254"}}]}})
+        """Своя — по метке: такую же, но без неё, панель не берёт и не трогает (Я1б.14)."""
+        self.assertIsNone(routernet.link_from_info({"Labels": {"awg-router": "link"}, "IPAM": {"Config": [{
+            "Subnet": "10.255.255.240/28", "AuxiliaryAddresses": {"ready": "1.2.3.4"}}]}}))
+        net = {"Driver": "macvlan", "Internal": True, "IPAM": {"Config": [
+            {"Subnet": "10.255.255.240/28", "AuxiliaryAddresses": {"ready": "10.255.255.254"}}]}}
+        for labels in ({}, None, {"awg-router": "router"}):
+            self.assertIsNone(routernet.link_from_info({**net, "Labels": labels}))
+        got = routernet.link_from_info({**net, "Labels": {"awg-router": "link"}})
         self.assertEqual(got["router"], "10.255.255.242")
 
     def test_router_container(self):
@@ -389,7 +396,7 @@ class LinkFallbackTest(unittest.TestCase):
     def test_old_macvlan_network_is_removed(self):
         """Контейнер, подключённый к сети, которую ядро сделать не может, Docker не запустит: сеть связи прочь."""
         # работающих в ней нет (их и не запустить): иначе сама сеть — доказательство, что macvlan есть (Ф1б-01, ниже)
-        info = {"Driver": "macvlan", "Internal": True, "Containers": {},
+        info = {"Driver": "macvlan", "Internal": True, "Containers": {}, "Labels": {"awg-router": "link"},
                 "IPAM": {"Config": [{"Subnet": "10.255.255.240/28", "AuxiliaryAddresses": {"ready": "10.255.255.254"}}]}}
         api = mock.Mock(return_value={})
         with mock.patch.object(routernet, "macvlan_ok", return_value=False), \
@@ -402,17 +409,18 @@ class LinkFallbackTest(unittest.TestCase):
         self.assertEqual(paths[-1], ("DELETE", f"/networks/{config.LINK_NAME}"))
 
     def test_foreign_network_is_left(self):
+        """Запасному способу сеть Docker не нужна: чужая с тем же именем ему не мешает (Я1б.14)."""
         with mock.patch.object(routernet, "macvlan_ok", return_value=False), \
                 mock.patch.object(system, "docker_get", return_value={"Driver": "bridge", "IPAM": {"Config": [
                     {"Subnet": "10.1.0.0/16", "AuxiliaryAddresses": {"ready": "1.2.3.4"}}]}}), \
                 mock.patch.object(system, "docker_api") as api, \
                 mock.patch.object(system, "docker_nets", return_value=([], [])):
-            self.assertRaises(system.SysError, routernet.ensure_link)
+            self.assertEqual(routernet.ensure_link()["driver"], "veth")
         api.assert_not_called()
 
     def test_back_to_macvlan_is_noted(self):
         routernet._save_mark("veth", "10.255.255.240/28")
-        info = {"Driver": "macvlan", "Internal": True, "IPAM": {"Config": [
+        info = {"Driver": "macvlan", "Internal": True, "Labels": {"awg-router": "link"}, "IPAM": {"Config": [
             {"Subnet": "10.255.255.240/28", "AuxiliaryAddresses": {"ready": "10.255.255.254"}}]}}
         with mock.patch.object(routernet, "macvlan_ok", return_value=True), \
                 mock.patch.object(system, "docker_get", return_value=info), \
@@ -423,7 +431,7 @@ class LinkFallbackTest(unittest.TestCase):
 
     def test_router_not_connected_to_docker_link_in_veth_mode(self):
         lay = {**LAY, "driver": "veth"}
-        info = {"State": {"Running": True, "Pid": 21}, "NetworkSettings": {"Networks": {}}}
+        info = {"State": {"Running": True, "Pid": 21}, "NetworkSettings": {"Networks": {"bridge": {}}}}
         with mock.patch.object(system, "docker_get", return_value=info), \
                 mock.patch.object(system, "docker_api") as api:
             routernet.ensure_router(lay)
@@ -682,13 +690,13 @@ class DiscoverTest(unittest.TestCase):
                 return nets["n"]
             if path == f"/containers/{config.ROUTER_NAME}/json":
                 return {"State": {"Running": True, "Pid": 21, "StartedAt": "r1"},
-                        "NetworkSettings": {"Networks": {config.LINK_NAME: {"IPAMConfig": {"IPv4Address": LAY["router"]}}}}}
+                        "NetworkSettings": {"Networks": {"bridge": {}, config.LINK_NAME: {"IPAddress": LAY["router"]}}}}
             if path == "/containers/amnezia-awg2/json":
                 return {"NetworkSettings": {"Networks": {"amnezia-dns-net": {}}}}
             return None
 
         def created_net(*a, **k):
-            nets["n"] = {"Driver": "macvlan", "Internal": True, "IPAM": {"Config": [
+            nets["n"] = {"Driver": "macvlan", "Internal": True, "Labels": {"awg-router": "link"}, "IPAM": {"Config": [
                 {"Subnet": "10.255.255.240/28", "AuxiliaryAddresses": {"ready": "10.255.255.254"}}]}}
             return {}
         with mock.patch.object(system, "docker_get", side_effect=get), \

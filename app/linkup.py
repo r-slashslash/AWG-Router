@@ -18,7 +18,8 @@ import os
 import signal
 import sys
 
-from . import awgserver, config, routernet, system
+from . import awgserver, config, routernet, system, uitext
+from .i18n import msg_of
 
 
 def _subnet(text: str | None) -> str | None:
@@ -65,6 +66,15 @@ def write_guard(folder: str, sub: str, lay: dict, iface: str = "awg0") -> None:
 
 def main(argv=None) -> int:
     signal.signal(signal.SIGHUP, signal.SIG_IGN)     # обрыв SSH не обрывает шаг на полпути (проверка Ф, Ф2-04)
+    try:
+        return link_up(argv)
+    except system.SysError as e:
+        # текст, а не ключ и не разбор ошибки: последнюю строку журнала печатает установщик (чужая сеть с именем связи, Я1б.14)
+        print(uitext.text("en", msg_of(e)))
+        return 1
+
+
+def link_up(argv) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--refresh", action="store_true")
     ap.add_argument("--input")

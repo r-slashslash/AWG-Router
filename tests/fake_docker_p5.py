@@ -355,7 +355,10 @@ elif cmd == "exec":
 elif cmd == "network":
     sub = args[1]
     if sub == "inspect":
-        sys.exit(0 if os.environ.get("NET_THERE") == "1" else 1)
+        if os.environ.get("NET_THERE") != "1":
+            sys.exit(1)
+        out("link\n")
+        sys.exit(0)
     name = args[-1]
     net = args[-2]
     if name not in C:

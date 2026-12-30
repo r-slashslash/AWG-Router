@@ -334,7 +334,7 @@ case "$1" in
                awg-router-wg) [ "${WG_THERE:-0}" = 1 ]; exit $? ;;
                awg-router-socks) [ "${SOCKS_THERE:-0}" = 1 ]; exit $? ;;
              esac; exit 1 ;;
-  network) [ "$2" = inspect ] && { [ "${NET_THERE:-0}" = 1 ]; exit $?; }; exit 0 ;;
+  network) [ "$2" = inspect ] && { [ "${NET_THERE:-0}" = 1 ] || exit 1; echo link; }; exit 0 ;;
   image) [ "$2" = inspect ] && { echo "sha256:new"; exit 0; }; exit 0 ;;
   run) exit "${RUN_RC:-0}" ;;
   compose) case "$*" in *app.leave*) echo "left the router"; exit "${LEAVE_RC:-0}" ;; esac; exit 0 ;;
@@ -375,7 +375,7 @@ class ShellTest(unittest.TestCase):
             return r, f.read().splitlines()
 
     def has(self, *args, **env):
-        r, _ = self.run_sh(sh_fn("has_1270") + f'has_1270 "{self.tmp}" {" ".join(args)}; echo "rc=$?"\n', **env)
+        r, _ = self.run_sh(sh_fn("link_mine") + sh_fn("has_1270") + f'has_1270 "{self.tmp}" {" ".join(args)}; echo "rc=$?"\n', **env)
         return "rc=0" in r.stdout
 
     def test_has_1270_sees_the_socks_input_alone(self):
@@ -394,7 +394,7 @@ class ShellTest(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.sd)), ["clientsTable", "run", "socks.conf"])   # пользователи — на месте
 
     def test_rollback_with_only_the_socks_input(self):
-        fns = "".join(sh_fn(n) for n in ("ver_ge", "image_ref", "docker_arch", "pull_image", "old_images", "docker_up", "start_daemon", "has_1270",
+        fns = "".join(sh_fn(n) for n in ("ver_ge", "image_ref", "docker_arch", "pull_image", "old_images", "docker_up", "start_daemon", "link_mine", "has_1270",
                                           "leave_router"))
         r, ls = self.run_sh(fns + f'leave_router "{self.tmp}"\necho "rc=$?"\n', SOCKS_THERE="1")
         self.assertTrue(any("python3 -m app.leave" in x for x in ls), ls)
@@ -404,7 +404,7 @@ class ShellTest(unittest.TestCase):
     def badpanel(self, **env):
         a = SH.index('if [ ! -f "$DIR/data/status.json" ]; then')
         blk = SH[a:SH.index("\n  die \"The panel did not start\"\nfi\n", a)] + '\n  die "The panel did not start"\nfi\n'
-        body = (sh_fn("last_line") + sh_fn("old_panel_router") + sh_fn("has_1270") + sh_fn("socks_down")
+        body = (sh_fn("last_line") + sh_fn("old_panel_router") + sh_fn("link_mine") + sh_fn("has_1270") + sh_fn("socks_down")
                 + sh_fn("host_unit_off") + sh_fn("wg_host_down") + sh_fn("exits_down") + sh_fn("router_down")
                 + sh_fn("our_container") + sh_fn("closed_table") + sh_fn("closed_table6") + sh_fn("guard_down") + blk)
         return self.run_sh(body, **env)
@@ -426,7 +426,7 @@ class ShellTest(unittest.TestCase):
         b = SH.index("if [ \"$AWG_MODE\" = host ] && has_1270", a)
         blk = SH[b:SH.index("\nfi\n", b) + 4]
         body = (f'AWG_MODE=host SRV_DATA="{self.tmp}/srv"\n' + 'router_down() { echo "docker ROUTER_DOWN" >> "$DOCKER_LOG"; }\n'
-                + 'app_autostart_back() { :; }\n' + sh_fn("last_line") + sh_fn("has_1270") + blk)
+                + 'app_autostart_back() { :; }\n' + sh_fn("last_line") + sh_fn("link_mine") + sh_fn("has_1270") + blk)
         r, ls = self.run_sh(body, SOCKS_THERE="1")
         self.assertTrue(any("app.leave --free" in x for x in ls), ls)
         self.assertIn("docker ROUTER_DOWN", ls)

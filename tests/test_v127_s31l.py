@@ -608,9 +608,9 @@ export -f iptables ip6tables awg wg ip
         self.assertNotIn("eth9", log)
 
     def test_has_1270(self):
-        p, _ = self.run_fn("has_1270", "docker() { return 1; }; has_1270 /nonexistent && echo HAS || echo NO\n")
+        p, _ = self.run_fn("has_1270", "docker() { return 1; }; link_mine() { return 1; }; has_1270 /nonexistent && echo HAS || echo NO\n")
         self.assertEqual(p.stdout.strip(), "HAS")
-        p, _ = self.run_fn("has_1270", "docker() { return 1; }; has_1270 /nonexistent router && echo HAS || echo NO\n")
+        p, _ = self.run_fn("has_1270", "docker() { return 1; }; link_mine() { return 1; }; has_1270 /nonexistent router && echo HAS || echo NO\n")
         self.assertEqual(p.stdout.strip(), "NO")
 
 

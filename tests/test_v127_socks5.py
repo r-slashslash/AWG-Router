@@ -593,7 +593,7 @@ class ShellDownTest(unittest.TestCase):
 class UsersTest(Base):
     def setUp(self):
         super().setUp()
-        self.srv = system.SocksTarget(config.SOCKS_NAME, 41, self.hd, "s1")
+        self.srv = system.SocksTarget(config.SOCKS_NAME, os.getpid(), self.hd, "s1")       # живой процесс
         self.t.socks, self.t.socks_files = self.srv, socksbox.files(self.hd)
         users.server_of.side_effect = lambda t, p="awg": self.srv if p == "socks" else t
         p = mock.patch.object(socksbox, "control", return_value={"ok": True})
