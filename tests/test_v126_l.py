@@ -145,7 +145,9 @@ class SocksRetryTest(unittest.TestCase):
         self.sleeps = []
         for p in (mock.patch.object(config, "DRY_RUN", False),
                   mock.patch.object(tunnels.threading, "Thread", _NowThread),
-                  mock.patch.object(tunnels.time, "sleep", self.sleeps.append),
+                  # только у tunnels, а не у всего процесса: сторож соединений прежних тестов (web._reap) с такой паузой крутился без остановки,
+                  # набивал список миллионами строк, и сверка с ним вешала прогон (2026-12-31)
+                  mock.patch.object(tunnels, "time", SimpleNamespace(**{**vars(time), "sleep": self.sleeps.append})),
                   mock.patch.object(socks, "check_in", lambda t, conf, ip: self.answers.pop(0))):
             p.start()
             self.addCleanup(p.stop)

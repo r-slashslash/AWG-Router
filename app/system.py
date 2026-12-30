@@ -851,6 +851,9 @@ class SocksTarget(Target):
     def host_path(self, p: str) -> str:
         return config.HOST_ROOT + p
 
+    def gone(self) -> bool:
+        return not os.path.isdir(f"/proc/{self.pid}/root/")      # не по host_path: файлы входа — на хосте, они есть и у мёртвого
+
     def dump(self) -> dict:
         return {}
 

@@ -531,6 +531,15 @@ class MidPassTest(Quiet):
             self.assertFalse(self.e.wake.is_set(), proto)                           # Docker всё называет мёртвый — не крутиться
         self.gate.assert_not_called()
 
+    def test_the_process_itself_is_asked(self):
+        """Не подделка: у входа SOCKS5 файлы — на хосте, и по ним мёртвый процесс выглядел живым (стенд: 10 ложных тревог из 24)."""
+        p = subprocess.Popen(["true"])
+        p.wait()
+        for pid, dead in ((p.pid, True), (os.getpid(), False)):
+            for t in (system.ContainerTarget(AWG, pid, "awg0", "/x/awg0.conf", "s"), system.WgTarget(config.WG_NAME, pid, config.WG_IFACE, wginput.CONF, "s"),
+                      system.SocksTarget(config.SOCKS_NAME, pid, "/opt/awg-router/awg-server/socks", "s")):
+                self.assertEqual(t.gone(), dead, t.name)
+
     def test_config_not_read(self):
         """Подсеть не прочиталась потому, что процесса уже нет."""
         self.srv.files = {}
