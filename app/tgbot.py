@@ -100,7 +100,7 @@ TEXTS = {
         "co_now_own": "Сейчас: {out} (свой)", "co_now_bal": "{out} (балансировка)",
         "co_rules": "Свои правила клиента ({n}) не меняются",
         "o_block_at": "🚫 Блокировать", "o_bal": "⚖️ Балансировка",
-        "drops": "{done}, открытые соединения оборвутся", "stale": "Кнопка устарела — откройте экран заново.",
+        "stale": "Кнопка устарела — откройте экран заново.",
         "ago_m": "{n} мин", "ago_h": "{n} ч", "ago_d": "{n} дн.",
         "u_mb": "МБ", "u_gb": "ГБ", "u_tb": "ТБ",
         "ok_on": "▶️ «{name}» включён", "ok_off": "⏸ «{name}» выключен",
@@ -258,7 +258,7 @@ TEXTS = {
         "co_now_own": "Now: {out} (own)", "co_now_bal": "{out} (load balancing)",
         "co_rules": "The client's own rules ({n}) don't change",
         "o_block_at": "🚫 Block", "o_bal": "⚖️ Load balancing",
-        "drops": "{done}, open connections drop", "stale": "This button is out of date — open the screen again.",
+        "stale": "This button is out of date — open the screen again.",
         "ago_m": "{n} min", "ago_h": "{n} h", "ago_d": "{n} d",
         "u_mb": "MB", "u_gb": "GB", "u_tb": "TB",
         "ok_on": "▶️ “{name}” is on", "ok_off": "⏸ “{name}” is off",
@@ -414,7 +414,7 @@ TEXTS = {
         "co_now_own": "当前：{out}（专用）", "co_now_bal": "{out}（负载均衡）",
         "co_rules": "客户端自己的规则（{n} 条）不变",
         "o_block_at": "🚫 阻止", "o_bal": "⚖️ 负载均衡",
-        "drops": "{done}，已打开的连接会断开", "stale": "此按钮已过期——请重新打开该界面。",
+        "stale": "此按钮已过期——请重新打开该界面。",
         "ago_m": "{n} 分钟", "ago_h": "{n} 小时", "ago_d": "{n} 天",
         "u_mb": "MB", "u_gb": "GB", "u_tb": "TB",
         "ok_on": "▶️ 「{name}」已启用", "ok_off": "⏸ 「{name}」已停用",
@@ -569,7 +569,7 @@ TEXTS = {
         "co_now_own": "اکنون: {out} (اختصاصی)", "co_now_bal": "{out} (توزیع بار)",
         "co_rules": "قانون‌های خود کلاینت ({n}) تغییر نمی‌کنند",
         "o_block_at": "🚫 مسدود", "o_bal": "⚖️ توزیع بار",
-        "drops": "{done}، اتصال‌های باز قطع می‌شوند", "stale": "این دکمه قدیمی است — صفحه را دوباره باز کنید.",
+        "stale": "این دکمه قدیمی است — صفحه را دوباره باز کنید.",
         "ago_m": "{n} دقیقه", "ago_h": "{n} ساعت", "ago_d": "{n} روز",
         "u_mb": "مگابایت", "u_gb": "گیگابایت", "u_tb": "ترابایت",
         "ok_on": "▶️ «{name}» فعال شد", "ok_off": "⏸ «{name}» غیرفعال شد",
@@ -2574,10 +2574,6 @@ class Bot:
             text = tr(L, "pr_fail", name=name, error=self._err(err, L) if isinstance(err, Msg) else (err or "?"))
         return text.replace("  ", " ")
 
-    def _done(self, c: dict, done: str, changed: bool) -> str:
-        """Итог действия всплывающей подсказкой; у кого-то сменился путь — сказать об обрыве, как панель (toast.reconnect)."""
-        return tr(c["lang"], "drops", False, done=done) if changed else done
-
     def _who(self, st: dict, ps: list[str]) -> str:
         """Имена протоколов для журнала панели; протокол в работе один — пусто: слов о нём нет."""
         return ", ".join(protos.TITLE[p] for p in ps) if len(self.ops.protos_on(st)) > 1 else ""
@@ -2590,24 +2586,23 @@ class Bot:
         if who != "all" and who not in ps:          # протокол успели выключить — или данные кнопки не наши
             raise BotError("stale")
         ps = ps if who == "all" else [who]
-        changed = self.ops.set_default(out, ps)
+        self.ops.set_default(out, ps)
         # в журнал панели — сообщением: его переводит браузер на язык панели, а не бота
         key, names = "tg.act_default" if name else "tg.act_default_direct", self._who(st, ps)
         self.ops.audit(Msg(key + "_p", protos=names, **({"name": name} if name else {})) if names else
                        Msg(key, **({"name": name} if name else {})))
         label = self._out_dot(c, out, st)
-        done = tr(c["lang"], "mk_ok", False, out=label) if not names else "⭐ " + tr(c["lang"], "mk_now_p", False, proto=names, out=label)
-        return self._done(c, done, changed)
+        return tr(c["lang"], "mk_ok", False, out=label) if not names else "⭐ " + tr(c["lang"], "mk_now_p", False, proto=names, out=label)
 
     def do_balance_back(self, c: dict, p: str) -> str:
         """«Вернуть балансировку»: те же выходы и то же «Если все выходы недоступны», что были, когда её выключили."""
         st = self.ops.snapshot()
         if p not in self.ops.protos_on(st) or not self.ops.can_balance_back(st, p):
             raise BotError("stale")                 # её уже включили, выходов не осталось — или данные кнопки не наши
-        changed = self.ops.balance_back(p)
+        self.ops.balance_back(p)
         names = self._who(st, [p])
         self.ops.audit(Msg("tg.act_bal_back_p", protos=names) if names else Msg("tg.act_bal_back"))
-        return self._done(c, tr(c["lang"], "bal_ok", False), changed)
+        return tr(c["lang"], "bal_ok", False)
 
     def do_client_out(self, c: dict, pk: str, out: str) -> str:
         """Выход одного клиента — запись та же, что у окна клиента. «Блокировать» и «Напрямую — с адреса» из бота не выбирают: такое
@@ -2619,11 +2614,11 @@ class Bot:
         if u is None and out not in ("inherit", "direct"):
             raise BotError("gone_exit" if out.startswith("up:") else "stale")
         to = "up:" + u["id"] if u else out
-        changed = self.ops.set_client_out(pk, to)
+        self.ops.set_client_out(pk, to)
         self.ops.audit(Msg("tg.act_client_out", name=x["name"], out=u["name"]) if u
                        else Msg("tg.act_client_out_" + out, name=x["name"]))      # inherit | direct
         label = tr(L, "o_inherit", False) if out == "inherit" else self._out_dot(c, to, st)
-        return self._done(c, tr(L, "co_ok", False, name=x["name"], out=label), changed)
+        return tr(L, "co_ok", False, name=x["name"], out=label)
 
     def do_route(self, c: dict, text: str) -> None:
         L = c["lang"]
@@ -2644,9 +2639,9 @@ class Bot:
                  else tr(L, "rt_res", target=target, ip=ip, out=out)]
         steps = r.get("steps") or []
         match = next((s for s in steps if isinstance(s, Msg) and s.key == "tr.match"), None)
-        cloud = next((s for s in steps if isinstance(s, Msg) and s.key == "tr.cloud_meta"), None)
-        if cloud:                              # служебный адрес облака: закрыт всегда, не «по умолчанию» (П50)
-            lines.append(uitext.text(L, cloud))
+        shut = next((s for s in steps if isinstance(s, Msg) and s.key in ("tr.cloud_meta", "rt.strict_now")), None)
+        if shut:        # закрыто не правилом и не «по умолчанию»: служебный адрес облака (П50), правила по доменам не работают (Я1а.08)
+            lines.append(uitext.text(L, shut))
         elif any(isinstance(s, Msg) and s.key == "tr.local" for s in steps):
             lines = [tr(L, "rt_res_ip", ip=ip, out=tr(L, "o_direct")), tr(L, "rt_local")]
         elif match:

@@ -245,7 +245,7 @@ class DropQueueTest(unittest.TestCase):
         e.paths = lambda s, down=frozenset(): {ip: {"rules": [], "drules": [], "default": str(s[ip])} for ip in s}
         self.t = mock.Mock()
         self.t.ns = lambda cmd, input=None, **k: (self.flushed.append(sorted(json.loads(input)["clients"])),
-                                                  types.SimpleNamespace(stdout="", stderr=""))[1]
+                                                  types.SimpleNamespace(stdout='{"seen": 0, "deleted": 0}', stderr=""))[1]
         patch(self, mock.patch.object(config, "DRY_RUN", False))
 
     def save(self, ip):
@@ -528,7 +528,7 @@ class LimitTest(td.Base):
         self.assertEqual((d["clients"], d["exits"]), ({}, ["de"]))
         jobs = []
         t = mock.Mock()
-        t.ns = lambda cmd, input=None, **k: (jobs.append(json.loads(input)), types.SimpleNamespace(stdout="", stderr=""))[1]
+        t.ns = lambda cmd, input=None, **k: (jobs.append(json.loads(input)), types.SimpleNamespace(stdout='{"seen": 0, "deleted": 0}', stderr=""))[1]
         with mock.patch.object(self.e, "_cut_socks"):
             self.e._run_drops(t, st)
             self.e._run_drops(t, st)

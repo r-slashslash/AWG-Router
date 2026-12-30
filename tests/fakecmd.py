@@ -65,8 +65,10 @@ class Net:
         elif cmd[:2] == ["systemctl", "is-active"]:
             state = self.units.get(cmd[2], "inactive")
             rc, out = (0 if state == "active" else 3), state + "\n"
-        elif cmd[0] == "sysctl" or cmd[-1].endswith("ctflush.py"):
+        elif cmd[0] == "sysctl":
             rc, out = 0, ""
+        elif cmd[-1].endswith("ctflush.py"):
+            rc, out = 0, '{"seen": 0, "deleted": 0}\n'      # молчание — «не ответил»: панель спросила бы снова
         else:
             raise Unknown(flat)
         return answer(cmd, rc, out, f"Error: Could not process rule: {err}" if err else "", check=check)

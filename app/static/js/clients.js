@@ -771,12 +771,12 @@ function editClient(id, section = null, dev = null, bal = false) {
           rate_down: rd || null, rate_up: ru || null });
         if (r.enabled) toast(t("toast.client_enabled"));
       }
-      const rr = await api("PUT", "clients/" + encodeURIComponent(c.id), {
+      await api("PUT", "clients/" + encodeURIComponent(c.id), {
         who: c.id,
         ...way, rules_mode: draft.rules_mode,
         rules: draft.rules_mode === "custom" ? draft.rules : [], note: $("#c-note").value.trim() });
       newLists.length = 0;                       // сохранены вместе с правилами клиента
-      closeModal(); toast(t("toast.saved_applying")); reconnectToast(rr);
+      closeModal(); toast(t("toast.saved_applying"));
       await refresh();
       if (calls.length) editClient(c.id, "connect", (calls.find(shown) || calls[0]).public_key);     // клиенту нужен новый конфиг — вот он
     } catch (e) { toast(e.message, true); markField(e, document.querySelector("dialog[open]")); }

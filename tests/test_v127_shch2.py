@@ -81,7 +81,7 @@ class ListsMovedTest(unittest.TestCase):
         self.way = {CLIENT: way(rules=[(["n1", "n2"], "up:u2")], drules=[(["yt"], "up:u2")]), "10.8.1.3": way()}
         e.paths = lambda st, down=frozenset(): copy.deepcopy(self.way)
         self.t = mock.Mock()
-        self.t.ns = lambda cmd, input=None, **k: self.jobs.append(json.loads(input)) or types.SimpleNamespace(stdout="", stderr="")
+        self.t.ns = lambda cmd, input=None, **k: self.jobs.append(json.loads(input)) or types.SimpleNamespace(stdout='{"seen": 0, "deleted": 0}', stderr="")
         p = mock.patch.object(config, "DRY_RUN", False)
         p.start()
         self.addCleanup(p.stop)

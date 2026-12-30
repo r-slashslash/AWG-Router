@@ -36,7 +36,7 @@ class Req:
         return self.body
 
 
-RULES = f"table ip {config.NFT_TABLE}\ndelete table ip {config.NFT_TABLE}\ntable ip {config.NFT_TABLE} {{\n\tchain c_prerouting {{\n\t}}\n}}\n"
+RULES = f"table ip {config.NFT_TABLE}\ndelete table ip {config.NFT_TABLE}\ntable ip {config.NFT_TABLE} {{\n\tchain c_prerouting {{\n\t\tgoto p_global\n\t}}\n}}\n"
 
 # ------------------------------------------------------------------------------------------------------ Я13б.13: проход
 # **Единственное место порядка прохода.** Верная правка порядка краснеет здесь — тогда меняется эта таблица, а с ней стоит
@@ -170,8 +170,17 @@ class PassTest(unittest.TestCase):
     def test_hold_rules_of_the_service_are_not_ours(self):
         """Служба сервера загрузила свой файл «до панели»: таблица есть, а выходы в ней — в блок."""
         self.go(tr.FakeRouter(tr.FakeSrv()))
-        self.t.net.tables["ip " + config.NFT_TABLE] = "\tchain c_prerouting {\n\t\t" + nftgen.HOLD_MARK + "\n\t}\n"
+        self.t.net.tables["ip " + config.NFT_TABLE] = "\tchain c_prerouting {\n\t\t" + nftgen.HOLD_MARK + "\n\t\tgoto p_global\n\t}\n"
         self.assertEqual(self.go(), expected("put", "router"))
+
+    def test_lines_are_gone_the_chains_stay(self):
+        """`nft flush table ip awgr`: цепочка есть, строк нет (Я1а.14) — все клиенты, и «Блокировать», шли прямо с сервера, пока кто-нибудь
+        не нажмёт кнопку. Как и после сброса целиком — в следующем же проходе свой набор."""
+        self.go(tr.FakeRouter(tr.FakeSrv()))
+        self.t.net.tables["ip " + config.NFT_TABLE] = "\tchain c_prerouting {\n\t\ttype filter hook prerouting priority mangle + 10; policy accept;\n\t}\n"
+        self.assertEqual(self.go(), expected("put", "router"))
+        self.assertIn("goto p_global", self.t.net.tables["ip " + config.NFT_TABLE])
+        self.assertEqual(self.go(), expected("router"))
 
     def test_quic_queue_is_remembered(self):
         self.quic = True
@@ -782,7 +791,7 @@ class FallbackChainTest(unittest.TestCase):
         return e, {"settings": {}, "routing": {"default": "up:u1", "rules": []}, "upstreams": ups}
 
     def test_chain(self):
-        for n in (2, 3, 7):                     # восемь — с исправлением Я1а.07
+        for n in (2, 3, 7, 8, 40):              # из восьми, где работает последний, выходил «Блокировать» (Я1а.07)
             e, st = self.chain(n)
             self.assertEqual(e.resolve("up:u1", st), n)
             e, st = self.chain(n, last="error")

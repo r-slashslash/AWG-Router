@@ -1721,9 +1721,7 @@ class RouterTarget(Target):
 
     def client_net(self) -> str | None:
         """Подсеть клиентов сервера (Address его конфига) — маршрут к ней через адрес входа."""
-        sc = awgserver.parse(self._server.read_file(self._server.conf_path) or "")
-        net = sc.network
-        return str(net.network) if net else None
+        return awgserver.network_of(self._server.read_file(self._server.conf_path) or "")
 
 
 def input_nets(t) -> list[tuple[str, str]]:
@@ -2989,8 +2987,7 @@ def _wg_subnet() -> str | None:
 
 def _client_net(srv: Target) -> str | None:
     try:
-        net = awgserver.parse(srv.read_file(srv.conf_path) or "").network
-        return str(net.network) if net else None
+        return awgserver.network_of(srv.read_file(srv.conf_path) or "")
     except Exception:  # noqa: BLE001
         return None
 

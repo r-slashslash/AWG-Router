@@ -2,7 +2,7 @@
 
 Запускается в сети сервера AWG: `nsenter -t PID -n -- python3 ctflush.py`, задание — JSON на stdin:
     {"clients": {IP клиента: {"old": путь, "new": путь}}, "lists": {id списка: [сети]}, "skip": [сети],
-     "quic": [IP клиентов, у которых поменялись правила по доменам], "marks": [метки выходов], "who": [IP клиентов]}
+     "quic": [IP клиентов, у которых поменялись правила по доменам], "marks": [метки выходов], "who": [IP клиентов], "tell": [IP]}
 или {"subnets": [сети]} — все записи отправителей из этих сетей (1.27.0: вход AmneziaWG сменил устройство — страж
 маршрутизатора встал или снят, и прежняя подмена адреса в записях соединений клиентов уже неверна); с "nonat": true —
 только записи без подмены адреса (новый маршрутизатор: пересылал без правил, Ф1-02); с "dport": порт — только записи
@@ -20,7 +20,10 @@
 адресу, для которого первое совпавшее правило (или «По умолчанию») ведёт теперь в другое место, удаляется: следующий
 пакет соединения идёт новым путём уже без прежней подмены адреса, сайт отвечает сбросом, и приложение подключается
 заново. Остальные соединения клиента не трогаются. Решения QUIC по имени сайта (ct mark с QUIC_CT_BIT) у клиентов из
-"quic" удаляются все: по адресу не видно, к какому правилу по доменам они относились. У клиентов из "who" — записи, чья
+"quic" удаляются все: по адресу не видно, к какому правилу по доменам они относились. "names" в новом пути — куда ведут его правила по
+доменам, когда они сменились (Я1а.04): веб-соединение мимо посредника (TCP 80 и 443, адрес сайта не подменён), начатое до первого такого
+правила, шло бы прежним путём, пока не кончится, — и оно удаляется, если хоть одно из них ведёт не туда, куда оно шло; об удалённых TCP
+клиентов "tell" — в ответе, "gone". У клиентов из "who" — записи, чья
 метка соединения — выход из "marks" (его месячный лимит кончился, Ш2.11): балансировка и QUIC по имени держат выход у самого
 соединения.
 
@@ -47,6 +50,7 @@ CTA_IP_V4_SRC, CTA_IP_V4_DST = 1, 2
 KEEP, DIRECT, VIA, BALANCED = "-", "direct", "=", "bal="       # дорога в задании "ways" (strayed)
 CTA_PROTO_NUM, CTA_PROTO_SRC_PORT, CTA_PROTO_DST_PORT = 1, 2, 3
 QUIC_CT_BIT = 0x40000000
+WEB = (80, 443)                 # порты, которые правила по доменам ведут к посреднику
 
 
 def attrs(data: bytes) -> dict[int, bytes]:
@@ -208,8 +212,14 @@ def changed(job: dict, entries: list[dict]) -> list[dict]:
         if e["src"] in quic and e["proto"] == socket.IPPROTO_UDP and e["dport"] == 443 and e["mark"] & QUIC_CT_BIT:
             out.append(e)
             continue
-        if c is not None and path_of(c["old"], nets, ip) != path_of(c["new"], nets, ip):
+        if c is None:
+            continue
+        was = path_of(c["old"], nets, ip)
+        if was != path_of(c["new"], nets, ip):
             out.append(e)
+        elif e["proto"] == socket.IPPROTO_TCP and e.get("dport") in WEB and e.get("rsrc") == e["dst"] and \
+                any(x != was for x in c["new"].get("names") or ()):
+            out.append(e)               # первое правило по сайту: чей это сайт, по записи не видно, а посредник о нём не знает
     return out
 
 
@@ -319,7 +329,7 @@ def main() -> None:
         else:
             mine = dump(s, frozenset(job.get("clients") or {}).union(job.get("quic") or (), job.get("who") or ()))
             todo = changed(job, mine)
-        tell = set((job.get("ways") or {}).get("tell") or ())
+        tell = set((job.get("ways") or job).get("tell") or ())
         gone = sorted({(e["src"], e["dst"]) for e in todo if e["src"] in tell and e["proto"] == socket.IPPROTO_TCP})
         print(json.dumps({"seen": len(mine), "deleted": delete(s, todo), **({"gone": gone} if tell else {})}))
 

@@ -636,7 +636,7 @@ class HoldRulesInPlaceTest(unittest.TestCase):
         o = test_v121f.ReconcileOrderTest("test_pass_sets_ip_rules")
         o.setUp()
         self.addCleanup(o.doCleanups)
-        listing = {"text": ""}
+        listing = {"text": "\t\tgoto p_global\n"}
         base = o.ns
 
         def ns(cmd, **kw):
@@ -649,7 +649,7 @@ class HoldRulesInPlaceTest(unittest.TestCase):
         n = len([x for x in o.log if x[0] == "nft"])
         o.reconcile(o.t)                                    # тот же текст, набор панели на месте — не ставится
         self.assertEqual(len([x for x in o.log if x[0] == "nft"]), n)
-        listing["text"] = f'\t\tiifname != "awg0" return comment "{nftgen.HOLD_MARK}"\n'
+        listing["text"] = f'\t\tiifname != "awg0" return comment "{nftgen.HOLD_MARK}"\n\t\tgoto p_global\n'
         o.reconcile(o.t)                                    # в ядре — правила «до панели»: свой набор снова
         self.assertGreater(len([x for x in o.log if x[0] == "nft"]), n)
 

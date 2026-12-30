@@ -399,7 +399,6 @@ async function editUpstream(id) {
     try {
       const r = u ? await api("PUT", "upstreams/" + u.id, body) : await api("POST", "upstreams", body);
       closeModal(); toast(t(u ? "toast.exit_saved" : "toast.exit_added"));
-      reconnectToast(r);
       if (r.unread) toast(unreadText(r), true);
       refresh();
     } catch (e) { toast(e.message, true); markField(e, $("#modal")); }
