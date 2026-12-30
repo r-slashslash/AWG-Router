@@ -111,6 +111,7 @@ jobs:
           for c in awg-router awg-router-net amnezia-awg2 awg-router-wg awg-router-socks; do echo "== $c"; sudo docker inspect -f "{{.State.Status}} {{.RestartCount}}" $c || true; done
 
   oldnft:
+    if: contains(github.event.head_commit.message, 'nft:yes')
     needs: images
     runs-on: ubuntu-24.04
     timeout-minutes: 60

@@ -664,3 +664,37 @@ def netd():
         time.sleep(3)
         v = bad(T.iv, E1, t0) + bad(T.gl, GL, t0) + bad(T.bo, NONE, t0)
         res(ok is not None and not v, what + ": nothing past, back by itself", f"rc {r.returncode} {r.stderr.strip()[:100]}; ip rules and routes {a} → {b}; {ok}s; past {len(v)} over {round((max(e[0] for e in v) - t0) if v else 0, 1)}s: {tally(v)[:300]}")
+
+
+def adddom2():
+    """Я1а.04 после исправления: у приложения маленький запас (64 КБ), поэтому видно, когда оборвано соединение, а не когда кончился запас. Контроль — та же
+    правка без строки исправления в ctflush.py."""
+    code = ("import socket,sys,time\ns=socket.socket(); s.setsockopt(1,8,65536); s.settimeout(6); s.connect((sys.argv[1],80))\n"
+            "s.sendall(b'GET /down HTTP/1.1\\r\\nHost: rule.t.test\\r\\n\\r\\n'); n=0; t0=time.time(); how='alive'\n"
+            "try:\n while time.time()-t0<22:\n  d=s.recv(30000)\n  if not d: how='end'; break\n  n+=len(d); time.sleep(0.1)\n"
+            "except OSError as e: how=type(e).__name__\nprint(how, time.time(), n)\n")
+    P = ["docker", "exec", "awg-router", "sh", "-c"]
+    path = sh(*P, "find / -name ctflush.py -not -path '/proc/*' 2>/dev/null | head -1").stdout.strip()
+    rule = lambda out: api("PUT", "routing", {"default": "direct", "rules": [{"lists": [T.ldom], "outbound": out, "enabled": True}] if out else []})  # noqa: E731
+    for p in (T.pe[0], T.iv[0]):
+        for old in (True, False):
+            if old:
+                sh(*P, f"cp {path} /tmp/ct.py && sed -i 's/for x in c\\[\"new\"\\].get(\"names\") or ()/for x in ()/' {path} && ! cmp -s {path} /tmp/ct.py")
+            else:
+                sh(*P, f"cat /tmp/ct.py > {path}")
+            c = in_ns(p, code, RNAME)
+            time.sleep(4)
+            if p is T.pe[0] and not old:
+                rule("direct")                              # туда же, куда и шло: не рвётся
+                time.sleep(4)
+            t0 = time.time()
+            r = rule(T.up2 if p is T.pe[0] else T.up1)      # Иван и так идёт через E1: правило ведёт туда же
+            time.sleep(1)
+            how, at, n = c.communicate(timeout=60)[0].split()
+            took = round(float(at) - t0, 1)
+            same = p is not T.pe[0]
+            good = how == "alive" if old or same else how != "alive" and 0 < took < 8
+            res(good, f"a rule by site added while a download from it runs, {p.tag}{', the way is the same' if same else ''}{', without the fix (control)' if old else ''}",
+                f"{how} {took}s after, {int(n) // 1000} KB; reconnect {r.get('reconnect', False)}")
+            rule(None)
+            time.sleep(4)

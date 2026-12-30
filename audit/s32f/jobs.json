@@ -1,59 +1,22 @@
 [
  {
-  "id": "fc1",
+  "id": "fd1",
   "mode": "container",
   "inst": "new",
-  "dv": "basic,stray,stray2,icmp"
+  "dv": "basic,adddom2"
  },
  {
-  "id": "fh1",
+  "id": "fd2",
   "mode": "host",
   "inst": "new",
-  "dv": "basic,stray,stray2,icmp"
+  "dv": "basic,adddom2"
  },
  {
-  "id": "fc2",
+  "id": "fd3",
   "mode": "container",
   "inst": "new",
-  "dv": "basic,adddom,flusht"
- },
- {
-  "id": "fh2",
-  "mode": "host",
-  "inst": "new",
-  "dv": "basic,adddom,flusht"
- },
- {
-  "id": "fc3",
-  "mode": "container",
-  "inst": "new",
-  "dv": "basic,pmtu,pmtu2,pclient"
- },
- {
-  "id": "fh3",
-  "mode": "host",
-  "inst": "new",
-  "dv": "basic,pmtu,pmtu2,pclient"
- },
- {
-  "id": "fc4",
-  "mode": "container",
-  "inst": "upd",
   "os": "ubuntu-22.04",
   "docker": "20.10",
-  "dv": "basic,stray2,icmp,adddom,pmtu,pclient"
- },
- {
-  "id": "fc5",
-  "mode": "container",
-  "inst": "new",
-  "veth": 1,
-  "dv": "basic,stray2,icmp,pmtu,pclient"
- },
- {
-  "id": "fc6",
-  "mode": "container",
-  "inst": "new",
-  "dv": "basic,strictk"
+  "dv": "basic,adddom2"
  }
 ]
