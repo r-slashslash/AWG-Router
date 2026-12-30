@@ -44,13 +44,13 @@ RULES = f"table ip {config.NFT_TABLE}\ndelete table ip {config.NFT_TABLE}\ntable
 # что не было (сеть без правил), put — набор ставится (цели не было или правила сбросили), host и router — только этот режим; через
 # «+» — всё сразу.
 STEPS = """
-_watch_resources; discover; install_host_runtime new+host
+_watch_resources; _watch_forwarding; discover; install_host_runtime new+host
 _sync_awg_switch; _sync_wg_input; _sync_socks_input; _watch_server; _watch_engine; _watch_module; target_ok
 _stop_all fresh; _stop_sni fresh; _stop_dns fresh; _sysctl fresh; upgrade_masking new; list_clients
 _hold_rules fresh; _router_ready fresh; _router_new fresh; _sync_v6 fresh; _sync_guard; _sync_outguard; _probe_labels new
 traffic.update; _account; _account_rules; _sni_account; _exit_quotas; _rule_quotas; _monthly_report; enforce; first_seen; sync_dials
 balancer.feed; _addr_pass; _sync_upstreams; _sync_rexit_fw; _sync_rules(add_only=True); _update_health; _spare_note; _balance
-_sync_sox; _sync_sni; _sync_dns; _dns_gate; build_ruleset; _put_rules put; _drop_old_dom put; _dns_moved put
+_sync_sox; _sync_sni; _sync_dns; _dns_gate; build_ruleset; _put_rules put; _rules_note put; _drop_old_dom put; _dns_moved put
 _host_nat_back(awg) put+host; _host_nat_back(wg) put+host; _save_hold; _router_ready; _socks_host_up; _sync_socks_port
 _wg_host_up; _awg_host_up; _sync_in; _input_rules_follow; _host_nat_watch host; _app_autostart; _sync_rules
 _run_drops; _road_drops; _sox_drops; sync_devices; sync_live; _addr_pass(add_only=False); _sync_v6; _sync_shaping; _pass_done
@@ -162,9 +162,10 @@ class PassTest(unittest.TestCase):
         self.assertEqual(self.e._applied_ifaces, ("awg0", config.WG_IFACE))
         self.assertEqual(self.go(FakeHost()), expected("put", "host"))      # цель та же, таблицы нет: её сбросили
         self.assertIs(self.e.target, self.t)                                # цель — этого прохода (_follow_host): клиенты, конфиг, порт
-        self.e._socks_hooks_key = "h"
+        self.e._socks_hooks_key, self.e._input_ifs = "h", ("awg0",)
         self.go(FakeHost())
         self.assertIsNone(self.e._socks_hooks_key)                          # и пересылка прокси на хосте — заново
+        self.assertIsNone(self.e._input_ifs)                                # и разрешения во входящих: тот же сброс стёр и их (Я1б.13)
         self.assertEqual(self.go(), expected("host"))
 
     def test_hold_rules_of_the_service_are_not_ours(self):
@@ -248,7 +249,7 @@ class PassTest(unittest.TestCase):
         self.t = FakeHost()
         self.t.exists = False
         self.patch(self.e, "_others_wanted", lambda st: False)
-        self.assertEqual(self.go(), ["_watch_resources", "discover"])
+        self.assertEqual(self.go(), ["_watch_resources", "_watch_forwarding", "discover"])
         self.assertEqual((self.e.target_error.key, self.e.clients), ("sys.host_no_server", []))
         self.patch(self.e, "_others_wanted", lambda st: True)               # WireGuard или прокси есть: проход идёт с ними
         self.assertIn("awg_off_host", self.go())
@@ -272,8 +273,8 @@ class PassTest(unittest.TestCase):
         self.go(tr.FakeRouter(tr.FakeSrv()))
         self.boom = {"discover": system.SysError("no container")}
         self.t = None
-        self.assertEqual(self.go(), ["_watch_resources", "discover", "_stop_all"])
-        self.assertEqual(self.go(), ["_watch_resources", "discover", "_stop_all"])
+        self.assertEqual(self.go(), ["_watch_resources", "_watch_forwarding", "discover", "_stop_all"])
+        self.assertEqual(self.go(), ["_watch_resources", "_watch_forwarding", "discover", "_stop_all"])
         self.assertEqual(self.said().count("ev.target_lost"), 1)
         self.assertIsNone(self.e.target)
         self.assertIn("no container", str(self.e.target_error))

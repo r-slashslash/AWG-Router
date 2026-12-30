@@ -27,12 +27,14 @@ os.environ.setdefault("DRY_RUN", "1")
 os.environ.setdefault("PANEL_PASSWORD", "test-password")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-from app import (awgconf, awgserver, checks, config, cps, dnsproxy, domains, engine, lists, movehost, nftgen,  # noqa: E402
+from app import (awgconf, awgserver, checks, config, cps, dnsproxy, domains, engine, hostnet, lists, movehost, nftgen,  # noqa: E402
                  notify, panel, quic, sniproxy, store, system, tgbot, totp, traffic, users, web)
 from app import api  # noqa: E402,F401  — импорт app.api регистрирует все адреса
 from app.api import auth, backup  # noqa: E402
 from app.engine.common import UpRT  # noqa: E402
 from app.web import HTTPError  # noqa: E402
+
+hostnet.FORWARD = os.devnull           # проход не меняет net.ipv4.ip_forward машины, на которой идут тесты
 
 UP = ("[Interface]\nAddress = 10.9.0.2/32\nPrivateKey = yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=\n\n"
       "[Peer]\nPublicKey = HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=\nAllowedIPs = 0.0.0.0/0\n"

@@ -894,10 +894,10 @@ class RecoverCutMoveTest(unittest.TestCase):
         got, calls = self.run_recover(["awg-router", "amnezia-dns", "amnezia-awg2-app-20261209-023746"])
         self.assertEqual(got, "amnezia-awg2")
         self.assertEqual([c[:2] for c in calls],
-                         [("POST", "/containers/amnezia-awg2-app-20261209-023746/rename"),
-                          ("POST", "/containers/amnezia-awg2/update"), ("GATE", "amnezia-awg2"),
-                          ("POST", "/containers/amnezia-awg2/start")])
-        self.assertIn("name=amnezia-awg2", calls[0][2])
+                         [("GATE", "amnezia-awg2"),                       # порт не закрылся — имя и автозапуск не тронуты (Я1б.12)
+                          ("POST", "/containers/amnezia-awg2-app-20261209-023746/rename"),
+                          ("POST", "/containers/amnezia-awg2/update"), ("POST", "/containers/amnezia-awg2/start")])
+        self.assertIn("name=amnezia-awg2", calls[1][2])
 
     def test_moved_one_left_alone(self):
         got, calls = self.run_recover(["awg-router", "amnezia-awg2", "amnezia-awg2-app-20261209-023746"])

@@ -243,12 +243,12 @@ class SniMixin:
             except Exception:  # noqa: BLE001
                 log.exception("sni traffic")
 
-    def _input_rule(self, t: system.Target, op: str, ports=None) -> None:
+    def _input_rule(self, t: system.Target, op: str, ports=None) -> int:
         """Перенаправленные соединения клиентов и запросы к DNS панели — входящие для сервера
         (а не транзитные). Файрвол на iptables (ufw и т. п.) их бы отбросил: разрешаем порт на
         интерфейсе клиентов. op: "add" | "del"; ports — [(протокол, порт)], по умолчанию порт
         sniproxy.py. Нет iptables — ничего не делаем. Интерфейсы клиентов — все (режим хоста: и сервер WireGuard, этап 2.2,
-        часть 3); снимается — и с интерфейса WireGuard, даже когда его уже нет в правилах (выключили)."""
+        часть 3); снимается — и с интерфейса WireGuard, даже когда его уже нет в правилах (выключили). → сколько поставлено."""
         names = system.client_ifaces(t) + (system.closed_ifaces(t) if op == "del" else [])
         if op == "del" and getattr(t, "kind", None) == "host" and config.SOCKS_IFACE not in names:
             names.append(config.SOCKS_IFACE)    # и кабель входа SOCKS5, уже выключенного (этап 2.4, часть 3в2)
@@ -257,29 +257,33 @@ class SniMixin:
             for ifn in names:
                 rule = f"INPUT -i {ifn} -p {proto} --dport {int(port)} -j ACCEPT"
                 if op == "add":
-                    cmds.append(f"{{ iptables -C {rule} 2>/dev/null || iptables -I {rule}; }}")
+                    cmds.append(f"{{ iptables -C {rule} 2>/dev/null || {{ iptables -I {rule} && echo AWGR_BACK; }}; }}")
                 else:
                     cmds.append(f"while iptables -C {rule} 2>/dev/null; do iptables -D {rule}; done")
         try:
-            t.native(["sh", "-c", "command -v iptables >/dev/null 2>&1 || exit 0; " + "; ".join(cmds)],
-                     check=False, timeout=30)
+            p = t.native(["sh", "-c", "command -v iptables >/dev/null 2>&1 || exit 0; " + "; ".join(cmds)],
+                         check=False, timeout=30)
+            return str(getattr(p, "stdout", "") or "").count("AWGR_BACK")
         except Exception as e:  # noqa: BLE001
             log.info("input rule: %s", e)
+            return 0
 
-    def _input_rules_follow(self, t: system.Target) -> None:
+    def _input_rules_follow(self, t: system.Target, again: bool = False) -> int:
         """Набор интерфейсов клиентов сменился (режим хоста: сервер WireGuard включили или выключили, этап 2.2, часть 3) —
         входящие к работающим посреднику и DNS на сервере разрешить и с нового: правило ставится при их запуске, а они
-        уже работают."""
+        уже работают. again — раз в минуту и без смены: их мог стереть чужой сброс (_host_nat_watch, Я1б.13). → сколько поставлено."""
         ifs = tuple(system.client_ifaces(t))
-        if ifs == getattr(self, "_input_ifs", None):
-            return
+        if ifs == getattr(self, "_input_ifs", None) and not again:
+            return 0
+        n = 0
         if self.sni is not None:
-            self._input_rule(t, "add")
+            n += self._input_rule(t, "add") or 0
         if getattr(self, "dns", None) is not None:
-            self._input_rule(t, "add", [("udp", 53), ("tcp", 53)])
+            n += self._input_rule(t, "add", [("udp", 53), ("tcp", 53)]) or 0
         if self.sox is not None:
-            self._sox_input(t, "add")
+            n += self._sox_input(t, "add") or 0
         self._input_ifs = ifs
+        return n
 
     def _sni_hung(self) -> bool:
         """Посредник жив, но его цикл событий стоит (HelperRT.hung)."""

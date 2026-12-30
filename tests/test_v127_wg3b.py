@@ -142,7 +142,7 @@ class AfterIptablesFlushTest(unittest.TestCase):
             def read_file(self, p):
                 return "[Interface]\nAddress = 10.8.1.1/24\nPostUp = " + awgserver.nat_hooks("10.8.1.0/24")[0] + "\n"
         e = Engine.__new__(Engine)
-        e.event = mock.Mock()
+        e.event, e.sni, e.sox = mock.Mock(), None, None
         e._host_nat_watch(T())
         with open(os.path.join(d, "rules")) as f:
             rules = f.read()

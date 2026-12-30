@@ -16,6 +16,10 @@ os.environ.setdefault("PANEL_PASSWORD", "test-password")
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 
+from app import hostnet  # noqa: E402
+
+hostnet.FORWARD = os.devnull           # проход не меняет net.ipv4.ip_forward машины, на которой идут тесты
+
 
 def read(*path):
     with open(os.path.join(ROOT, *path), encoding="utf-8") as f:

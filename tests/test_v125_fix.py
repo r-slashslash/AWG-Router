@@ -20,8 +20,9 @@ os.environ.setdefault("PANEL_PASSWORD", "test-password")
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 
-from app import sniproxy  # noqa: E402
+from app import hostnet, sniproxy  # noqa: E402
 
+hostnet.FORWARD = os.devnull           # проход не меняет net.ipv4.ip_forward машины, на которой идут тесты
 A = "198.51.100.7"
 
 
@@ -721,7 +722,7 @@ class HoldFilesTest(unittest.TestCase):
 
     def test_unit_has_separate_ipv6_command(self):
         from app import system
-        pre = [ln for ln in system.UNIT_TEXT.splitlines() if ln.startswith("ExecStartPre=-")]
+        pre = [ln for ln in system.UNIT_TEXT.splitlines() if ln.startswith("ExecStartPre=")]
         self.assertEqual(len(pre), 2)
         self.assertIn("awgr-hold-%i.nft", pre[0])
         self.assertIn("awgr-hold6-%i.nft", pre[1])

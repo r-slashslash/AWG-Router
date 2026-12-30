@@ -23,9 +23,11 @@ os.environ.setdefault("PANEL_PASSWORD", "test-password")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # соседние файлы тестов (test_api и др.)
 
-from app import awgserver, checks, config, engine, main, system, tlsconf, tlsmgr, web, webfront  # noqa: E402
+from app import awgserver, checks, config, engine, hostnet, main, system, tlsconf, tlsmgr, web, webfront  # noqa: E402
 from app import panel  # noqa: E402
 from app.api import backup, exits, server, state  # noqa: E402
+
+hostnet.FORWARD = os.devnull           # проход не меняет net.ipv4.ip_forward машины, на которой идут тесты
 
 
 class SelfTestPathTest(unittest.TestCase):
@@ -373,7 +375,8 @@ class ServerWatchTest(unittest.TestCase):
 
     def test_host_restarts_at_once(self):
         t = self.target("host", [False])
-        self.e._watch_server(t)
+        with mock.patch.object(self.e, "applied_hash", "h"):         # правила стоят; без них — сначала они (Я1б.04, test_v127_ya1c)
+            self.e._watch_server(t)
         self.assertEqual(t.restart.call_count, 1)
         self.assertEqual(t.native.call_args[0][0][:2], ["systemctl", "enable"])
 

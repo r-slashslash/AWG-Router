@@ -86,8 +86,15 @@ class ServerMixin:
             self._srv_down, self._srv_tries, self._srv_next = None, 0, 0.0
             self.server_restart_at = None
             return False
-        if self._srv_down is None:
+        first = self._srv_down is None
+        if first:
             self._srv_down = now
+        if t.kind == "host" and not self.applied_hash:
+            # служба на хосте без правил не запускается (system.UNIT_TEXT, Я1б.04): сперва правила этого прохода, потом сервер —
+            # следующим, сразу. Раньше первая попытка шла до них, вторая — через минуту
+            if first:
+                self.wake.set()
+            return False
         grace = SERVER_GRACE if t.kind == "container" else 0
         if now - self._srv_down < grace or now < self._srv_next:
             return False
@@ -131,6 +138,7 @@ class ServerMixin:
             else:
                 tail = "" if p == "awg" else "_" + p
                 shut = s is None or get("_guard_fail" + tail) == s.key       # страж не встал: вход закрыт
+                shut = shut or get("_no_forward")         # пересылка пакетов на сервере выключена, и включить её нельзя (Я1б.05)
                 bad = {"awg": get("_awg_fail") or get("_srv_up") is False,
                        "wg": get("_wg_fail") or get("_wg_down") is not None,
                        "socks": get("_socks_fail") or get("_socks_port_fail") or get("_socks_mute")}.get(p)
@@ -1762,8 +1770,11 @@ class ServerMixin:
         if config.DRY_RUN:
             return
         restore = st["settings"].get("on_stop") == "restore"
-        # strict меняет эти правила, даже когда посредник работает и применённые правила те же
-        key = (self.applied_hash, restore, t.key, self.strict(st), str(getattr(self, "_road_mtu", None)))   # и размеры туннелей (маршруты)
+        # strict меняет эти правила, даже когда посредник работает и применённые правила те же. И любая правка настроек (_st_rev): файл
+        # считается не как набор в силе — выбрали вместо «Напрямую» выход, который сейчас лежит с резервом «Напрямую», и набор тот же,
+        # а после перезагрузки прежний файл пустил бы клиента напрямую, хотя выходы до панели закрыты (Я1б.01)
+        key = (self.applied_hash, restore, t.key, self.strict(st), str(getattr(self, "_road_mtu", None)),   # и размеры туннелей (маршруты)
+               getattr(self, "_st_rev", None))
         if key == self._hold_key:
             return
         try:

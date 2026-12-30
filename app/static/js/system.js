@@ -365,7 +365,10 @@ function bindUpdate() {
     // «Вернуть всё напрямую» с «DNS на сервере»: трафик идёт, а имён без панели нет — сказать до обновления
     const stop = (S.settings.on_stop || "keep") !== "restore" ? "sy.update_confirm_keep"
       : S.settings.panel_dns ? "sy.update_confirm_restore_dns" : "sy.update_confirm_restore";
-    if (!await ask(t(stop, { version: v.latest || "?", setting: t("sy.on_stop") }), { from: b, warn: true })) return;
+    // и те, кому интернет закрыт: «Вернуть всё напрямую» о «Блокировать» не помнит (Я1б.08) — сказать, только когда такие есть
+    const open = S.settings.on_stop === "restore" && S.clients.some((c) => c.enabled && c.effective === "block");
+    const text = t(stop, { version: v.latest || "?", setting: t("sy.on_stop") }) + (open ? " " + t("sy.update_confirm_block") : "");
+    if (!await ask(text, { from: b, warn: true })) return;
     b.disabled = true;
     try {
       const r = await api("POST", "update/run", {});

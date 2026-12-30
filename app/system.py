@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -42,9 +43,14 @@ WG_BIN_DIR = f"{WG_BIN_ROOT}/bin"
 HOST_UNIT = "/etc/systemd/system/awg-quick@.service"
 # Правила панели «до её запуска» (engine.HOLD_FILE): после перезагрузки хоста таблицы панели нет, и пока
 # панель не запустилась, клиенты шли бы мимо выходов напрямую. Служба ставит их перед подъёмом сервера —
-# только если таблицы ещё нет (при перезапуске службы действуют настоящие правила панели). Ошибка не
-# мешает запуску сервера: «-» и exit 0.
+# только если таблицы ещё нет (при перезапуске службы действуют настоящие правила панели). Не встали — сервер не запускается
+# (Я1б.04; до 1.27.0 ошибка запуску не мешала, и до панели все, и с «Блокировать», шли напрямую): панель, придя, ставит свои
+# правила и поднимает его сама (Engine._watch_server). Файла нет — нет и панели, или выбрано «Вернуть всё напрямую»: запускается.
 HOLD_NAME = "awgr-hold-{iface}.nft"
+# «Правила панели на хосте стоят» — её слово для службы (Engine._rules_note): nft хоста может не быть вовсе или не работать, и
+# спросить его о таблице нельзя, а панель ставит правила своим. Работает и таблицы не видит — отметка устарела (`nft flush ruleset`
+# при остановленной панели): ей не верить. /run после перезагрузки пуст, как и таблицы ядра
+RULES_MARK = "/run/awgr-rules"
 # IPv6 клиентов «до панели» (1.25.0, П11) — отдельным файлом и отдельной командой: на ядре с ipv6.disable=1 таблица ip6
 # не встанет, а в одном файле с правилами IPv4 её отказ уронил бы и их
 HOLD6_NAME = "awgr-hold6-{iface}.nft"
@@ -56,7 +62,7 @@ Wants=network-online.target nss-lookup.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStartPre=-/bin/sh -c 'f={config.HOST_AWG_DIR}/{HOLD_NAME.format(iface="%i")}; [ -f "$$f" ] && command -v nft >/dev/null && ! nft list table ip {config.NFT_TABLE} >/dev/null 2>&1 && nft -f "$$f"; exit 0'
+ExecStartPre=/bin/sh -c 'f={config.HOST_AWG_DIR}/{HOLD_NAME.format(iface="%i")}; [ -f "$$f" ] || exit 0; if command -v nft >/dev/null 2>&1; then nft list table ip {config.NFT_TABLE} >/dev/null 2>&1 && exit 0; nft -f "$$f" && exit 0; t=$$(nft list tables 2>/dev/null) && {{ echo "$$t" | grep -qx "table ip {config.NFT_TABLE}" && exit 0; no=1; }}; fi; [ -z "$$no" ] && [ -f {RULES_MARK} ] && exit 0; echo "AWG Router: no rules of the panel - the AmneziaWG server waits for the panel" >&2; exit 1'
 ExecStartPre=-/bin/sh -c 'f={config.HOST_AWG_DIR}/{HOLD6_NAME.format(iface="%i")}; [ -f "$$f" ] && command -v nft >/dev/null && nft -f "$$f"; exit 0'
 ExecStart=/usr/local/bin/awg-quick up %i
 ExecStop=/usr/local/bin/awg-quick down %i
@@ -497,7 +503,7 @@ class ContainerTarget(Target):
             except (SysError, OSError):
                 info = {}
             ports = _udp_ports(info)
-            gate_close(ports)
+            gate_need(ports)
         try:
             docker_api("POST", f"/containers/{urllib.parse.quote(self.name)}/{action}", timeout=40)
         except SysError:
@@ -636,13 +642,27 @@ class HostTarget(Target):
 UNIT_STOP_SECS = 10         # сколько ждать systemd, пока он останавливает службу сервера на хосте (unit_off)
 
 
+DROP_MAX = 200              # копий одного правила _drop_rules снимает за раз: проверка, которая отвечает «есть» всегда, — не вечный цикл
+
+
+def rule_cmd(cmd: str) -> str:
+    """Команда из PostUp человека — своей оболочкой внутри сценария панели: непонятный кусок (лишняя скобка) роняет только себя, а не
+    все строки ниже (Я1б.15). pipefail — чтобы за `iptables -C … | logger` отвечала iptables, а не logger (Т5, Я14.07)."""
+    return f"bash -o pipefail -c {shlex.quote(cmd)} >/dev/null 2>&1"
+
+
 def _drop_rules(native, rules: list[tuple[str, str]]) -> None:
     """Правила iptables из PostUp сервера (awgserver.hook_rules) — прочь, по факту и сколько бы их ни было: их PostDown не
-    выполнился."""
-    if rules:
+    выполнился. Не вышло или не успело — в журнал, и дальше: лишнее разрешающее правило не мешает ни запустить сервер, ни
+    остановить, а отказ здесь не давал ни того, ни другого (Я14.07)."""
+    if not rules:
+        return
+    try:
         native(["bash", "-c", "\n".join(
-            f"while {{ {chk} ; }} >/dev/null 2>&1; do {{ {chk.replace(' -C ', ' -D ', 1)} ; }} >/dev/null 2>&1 || break; done"
+            f"n=0; while [ $((n += 1)) -le {DROP_MAX} ] && {rule_cmd(chk)}; do {rule_cmd(chk.replace(' -C ', ' -D ', 1))} || break; done"
             for _, chk in rules)], check=False, timeout=15)
+    except (OSError, subprocess.SubprocessError) as e:
+        log.warning("the server's own firewall rules: %s", msg_of(e))
 
 
 def unit_off(native, unit: str, iface: str, sc: awgserver.ServerConf | None = None, quick: str | None = None) -> bool:
@@ -1071,7 +1091,8 @@ def awg_down(ready=None, live: bool = False) -> AwgOff | bool | None:
     why = _fallen["error"] or str(st.get("Error") or "") or f"exit code {st.get('ExitCode')}"
     ports = _udp_ports(info)
     srv = awg_off_container(name)
-    srv.down = Msg("srv.port_busy", port=ports[0]) if ports and PORT_BUSY.search(why) else why[:300]
+    srv.down = Msg("sys.gate_failed", error=_gate["why"]) if ports and _gate.get("why") else \
+        Msg("srv.port_busy", port=ports[0]) if ports and PORT_BUSY.search(why) else why[:300]
     return srv
 
 
@@ -1085,13 +1106,14 @@ def _awg_start_again(name: str, info: dict, ready) -> bool:
         return False
     if ready is not None:
         ready()
-    ports = [] if own else _udp_ports(info)
-    gate_close(ports)
+    ports, shut = [] if own else _udp_ports(info), False
     try:
+        gate_need(ports)
+        shut = True
         docker_api("POST", f"/containers/{urllib.parse.quote(name)}/start", timeout=40)
     except (SysError, OSError) as e:
         if "HTTP 304" not in str(e):
-            if isinstance(e, SysError):
+            if isinstance(e, SysError) and shut:
                 gate_open(ports=ports)
             if _fallen["error"] != str(e):
                 log.warning("AmneziaWG: container %s doesn't start: %s", name, e)
@@ -1468,13 +1490,13 @@ def awg_switch_on_container(ready=None) -> str | None:
                 log.warning("AmneziaWG: on with the new port %s failed — the previous settings are back: %s", cur.port, e)
                 back = True
                 if not ((docker_get(f"/containers/{q}/json") or {}).get("State") or {}).get("Running"):
-                    gate_close([] if own else _udp_ports(info))
+                    gate_need([] if own else _udp_ports(info))
                     docker_api("POST", f"/containers/{q}/start", timeout=40)
             policy_back()                           # новый (или вернувшийся) контейнер — с политикой «no» выключенного
         else:
             policy_back()
             ports = [] if own else _udp_ports(info)
-            gate_close(ports)
+            gate_need(ports)
             try:
                 docker_api("POST", f"/containers/{q}/start", timeout=40)
             except SysError:                        # отказ; не ответил за срок — может запуститься и позже: закрыто
@@ -2001,6 +2023,15 @@ def recreate_with_port(name: str, conf_dir: str, iface: str, old_port: int, new_
             _quiet("PUT", f"/containers/{q(name)}/archive?path={q(conf_dir)}",
                    body=_tar_one(f"{iface}.conf", old_conf), timeout=30)
         raise SysError(Msg("srv.port_mark", error=err[:200]))
+    was = _udp_ports(info) if gate else []
+    if gate_close(was) is False:
+        # ворота нынешнего порта — раньше первой остановки: не закрылись — смены нет, контейнер не трогали (Я1б.12); закрылись —
+        # и вернуться прежнему контейнеру есть куда: возврат ниже запускает его, даже если nft тогда уже не ответит
+        if old_conf is not None:
+            _quiet("PUT", f"/containers/{q(name)}/archive?path={q(conf_dir)}",
+                   body=_tar_one(f"{iface}.conf", old_conf), timeout=30)
+        _port_mark(None)
+        raise SysError(Msg("sys.gate_failed", error=_gate.get("why") or ""))
     try:
         docker_api("POST", f"/containers/{q(name)}/update", body={"RestartPolicy": {"Name": "no"}})
         _docker_stop(name)                      # освобождает порт; выключенный (часть 1г) уже стоит — не ошибка
@@ -2015,8 +2046,8 @@ def recreate_with_port(name: str, conf_dir: str, iface: str, old_port: int, new_
                            body=recreate_body(info, image, old_port, new_port)) or {}).get("Id")
         for net, ep in extra_networks(info).items():
             docker_api("POST", f"/networks/{q(net)}/connect", body={"Container": made, "EndpointConfig": ep})
-        if gate:
-            gate_close(_udp_ports(docker_get(f"/containers/{q(name)}/json") or {}))
+        new = _udp_ports(docker_get(f"/containers/{q(name)}/json") or {}) if gate else []
+        gate_need(new)
         docker_api("POST", f"/containers/{q(name)}/start", timeout=40)
         if not _wait_iface(name, iface):
             raise SysError(f"{iface} did not come up in {PORT_UP_SECS} s")
@@ -2032,13 +2063,13 @@ def recreate_with_port(name: str, conf_dir: str, iface: str, old_port: int, new_
         if renamed:
             _quiet("POST", f"/containers/{q(old)}/rename?name={q(name)}")
         _quiet("POST", f"/containers/{q(name)}/update", body={"RestartPolicy": policy})
-        if gate:
-            gate_close(_udp_ports(info))
+        gate_close(was)
         _quiet("POST", f"/containers/{q(name)}/restart?t=3", timeout=40)
         _port_mark(None)
         raise SysError(f"new port {new_port}: {e}") from None
     _port_mark(None)
     _quiet("DELETE", f"/containers/{q(old)}?force=1", timeout=40)
+    gate_open(ports=[p for p in was if p not in new])       # прежний порт больше ничей: занять его может любая программа (Ч6.24)
     prev = (info.get("Config") or {}).get("Image") or ""
     if not on_disk and prev.startswith(PORT_IMAGE + ":"):
         _quiet("DELETE", f"/images/{q(prev)}", timeout=40)   # образ прошлой смены порта больше не нужен
@@ -2299,6 +2330,8 @@ def recover_renamed(start: bool = True) -> str | None:
             return None
         if old == name and ((info.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name") != "no":
             return None                              # выключен руками, а не сменой порта: автозапуск у него остался
+        if start:
+            _gate_app(name, info)                    # раньше всех изменений: не закрылись — следующий проход начнёт с того же места
         if by_mark and isinstance(mark.get("conf"), str) and mark.get("dir") and mark.get("iface"):
             # в нём уже конфиг с новым портом, а Docker открывает прежний: без возврата конфига VPN бы не заработал
             docker_api("PUT", f"/containers/{q(old)}/archive?path={q(mark['dir'])}",
@@ -2313,7 +2346,6 @@ def recover_renamed(start: bool = True) -> str | None:
                 _port_mark(None)
             return name
         docker_api("POST", f"/containers/{q(name)}/update", body={"RestartPolicy": {"Name": "always"}})
-        _gate_app(name, info)
         docker_api("POST", f"/containers/{q(name)}/start", timeout=40)
     except (SysError, OSError) as e:
         log.warning("container %s left off, could not bring it back: %s", old, e)
@@ -2338,7 +2370,7 @@ def _gate_app(name: str, info: dict) -> None:
     """Контейнер приложения (его запускает панель, app-autostart.json) после оборванной смены порта поднимается при
     запуске панели — через ворота порта, как любой её запуск такого контейнера (У7). Свой контейнер ставит правила сам."""
     if name in _app_saved():
-        gate_close(_udp_ports(info))
+        gate_need(_udp_ports(info))
 
 
 def _own_mount(info: dict) -> bool:
@@ -2370,8 +2402,8 @@ def _start_created(name: str, own_only: bool = False) -> str | None:
             return None
         if own_only and not _own_mount(info):
             return None
-        docker_api("POST", f"/containers/{q(name)}/update", body={"RestartPolicy": {"Name": "always"}})
         _gate_app(name, info)
+        docker_api("POST", f"/containers/{q(name)}/update", body={"RestartPolicy": {"Name": "always"}})
         docker_api("POST", f"/containers/{q(name)}/start", timeout=40)
     except (SysError, OSError) as e:
         log.warning("container %s was created and not started, could not start it: %s", name, e)
@@ -2496,9 +2528,10 @@ def start_app_container(ready=None) -> str | None:
         if ready is not None:
             ready()                     # без маршрутизатора — не запускать: стража не поставить, и ворота не откроются
         ports = _udp_ports(info)
+        if gate_close(ports) is False:
+            continue                    # порт открыт — не запускать: клиенты прошли бы его NAT мимо выходов и «Блокировать» (Я1б.12); следующий проход — снова
         try:
             _app_kicked[name] = time.time()
-            gate_close(ports)
             docker_api("POST", f"/containers/{q(name)}/start", timeout=40)
         except (SysError, OSError) as e:
             log.warning("container %s: could not start it: %s", name, e)
@@ -2668,7 +2701,7 @@ def docker_log(path: str) -> list[dict]:
 # Только пакеты на сам этот сервер (fib daddr type local), как публикация порта в Docker: соединения других контейнеров
 # к чужим серверам на тот же порт проходят (мелочь А10 проверки У).
 GATE_TABLE = "awgr_gate"
-_gate = {"on": False, "ports": set(), "pairs": False}
+_gate = {"on": False, "ports": set(), "pairs": False, "why": ""}      # why — почему не закрылись в последний раз
 
 
 def _udp_ports(info: dict) -> list[int]:
@@ -2682,19 +2715,34 @@ def _udp_ports(info: dict) -> list[int]:
     return sorted(out)
 
 
-def gate_close(ports: list[int]) -> None:
+def gate_close(ports: list[int]) -> bool:
     """Закрыть порты (без срока — выше). Таблица — заново, одной транзакцией: элемент со сроком от прежнего выпуска повторное
     добавление не меняет на ядре 6.8 (подводный камень 20), а на 6.18 и 7.0 — меняет; уже закрытые порты остаются — и
-    закрытые прежней панелью (упала сразу после запуска входа): их откроет страж своего входа."""
+    закрытые прежней панелью (упала сразу после запуска входа): их откроет страж своего входа. → закрыты ли (портов нет — да):
+    False — за ними запускать нельзя (gate_need, Я1б.12)."""
     if not ports:
-        return
+        return True
     was = set(_gate.get("ports") or ()) or gate_ports()
     try:
         _gate_put(was | set(ports))
         _gate["on"] = True
         _gate["ports"] = set(_gate.get("ports") or ()) | set(ports)     # свои: чужие (was) — по факту, в ядре
+        _gate["why"] = ""
+        return True
     except (SysError, OSError, subprocess.TimeoutExpired) as e:
-        log.warning("closing the VPN port while the rules go in: %s", e)       # запуск — как без ворот
+        why = str(msg_of(e))[:200]
+        if why != _gate.get("why"):
+            log.warning("closing the VPN port while the rules go in: %s", e)
+        _gate["why"] = why
+        return False
+
+
+def gate_need(ports: list[int]) -> None:
+    """Ворота перед запуском контейнера, который правил панели сам не ставит: не закрылись — SysError, и запускать нельзя. До 1.27.0
+    (Я1б.12) панель писала строку в журнал и запускала всё равно: на перегруженном сервере, где nft не ответил за срок, клиенты
+    первые секунды шли NAT контейнера мимо выходов и «Блокировать» — ровно там, где ворота нужнее всего."""
+    if gate_close(ports) is False:
+        raise SysError(Msg("sys.gate_failed", error=_gate.get("why") or ""))
 
 
 def _gate_put(ports) -> None:
@@ -3024,7 +3072,8 @@ def install_host_runtime(t: HostTarget) -> bool:
             changed = True
     unit = t.host_path(HOST_UNIT)
     try:
-        current = open(unit).read()
+        with open(unit) as f:
+            current = f.read()
     except OSError:
         current = None
     if current != UNIT_TEXT:

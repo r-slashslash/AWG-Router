@@ -157,7 +157,11 @@ On a new target (the container restarted, so its network is empty) a pass puts i
 starts any tunnel, with every exit that has no tunnel yet treated as down (`Engine._hold_rules`); the usual
 apply at the end of the pass replaces it. The panel hears about a container start from Docker's event stream at
 once, and the same "no tunnels yet" rule set is kept next to the server's config so that the panel's own AWG
-container and the host service apply it themselves before the server comes up (`Engine._save_hold`). AWG exits wait while the 3.x module is loaded and the server's
+container and the host service apply it themselves before the server comes up (`Engine._save_hold`). It is written again after
+every change of the settings: two of them can give the same rules in force and different ones there. Neither starts a server
+without rules: the container puts in a closed guard, the host service (`system.UNIT_TEXT`) fails, and the panel, once its own
+rules are in, starts it (`Engine._watch_server`) — `/run/awgr-rules` tells the service so where the host has no working `nft`.
+A container the panel didn't make is started only behind its closed port (`system.gate_need`): no gate, no start. AWG exits wait while the 3.x module is loaded and the server's
 interface is not up yet (`Engine.engine_pending`), so they don't start on `amneziawg-go` first. If
 `awg syncconf` fails, the server's files are put back (`users._put_back`), so the files always match the
 interface.

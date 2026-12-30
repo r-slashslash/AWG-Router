@@ -115,6 +115,7 @@ TEXTS = {
         "guard_closed_socks": "⚠️ Сервер SOCKS5 закрыт: пользователей не удалось направить через маршрутизатор.",
         "wg_iface_gone": "⚠️ Интерфейс {iface} сервера WireGuard пропал — панель перезапускает сервер.",
         "server_iface_gone": "⚠️ Интерфейс {iface} сервера AmneziaWG пропал — панель перезапускает сервер.",
+        "forward_off": "⚠️ На сервере выключена пересылка пакетов (net.ipv4.ip_forward), и панель не может её включить: VPN не работает.",
         "mem_high": "⚠️ Память сервера занята на {pct}% уже {min} мин.",
         "mem_ok": "✅ Память сервера снова в норме: занято {pct}%.",
         "cpu_high": "⚠️ Процессор сервера загружен на {pct}% уже {min} мин.",
@@ -201,6 +202,7 @@ TEXTS = {
         "guard_closed_socks": "⚠️ The SOCKS5 server is closed: the users couldn't be routed through the router.",
         "wg_iface_gone": "⚠️ The WireGuard server's {iface} interface is gone — the panel is restarting the server.",
         "server_iface_gone": "⚠️ The AmneziaWG server's {iface} interface is gone — the panel is restarting the server.",
+        "forward_off": "⚠️ Packet forwarding (net.ipv4.ip_forward) is off on the server, and the panel can't switch it on: VPN doesn't work.",
         "mem_high": "⚠️ Server memory has been {pct}% full for {min} min.",
         "mem_ok": "✅ Server memory is back to normal: {pct}% in use.",
         "cpu_high": "⚠️ Server CPU has been at {pct}% for {min} min.",
@@ -287,6 +289,7 @@ TEXTS = {
         "guard_closed_socks": "⚠️ SOCKS5 服务器已关闭：无法让用户经由路由器转发。",
         "wg_iface_gone": "⚠️ WireGuard 服务器的 {iface} 接口消失了——面板正在重启服务器。",
         "server_iface_gone": "⚠️ AmneziaWG 服务器的 {iface} 接口消失了——面板正在重启服务器。",
+        "forward_off": "⚠️ 服务器的数据包转发（net.ipv4.ip_forward）已关闭，面板无法开启：VPN 无法工作。",
         "mem_high": "⚠️ 服务器内存占用已达 {pct}%，持续 {min} 分钟。",
         "mem_ok": "✅ 服务器内存已恢复正常：已用 {pct}%。",
         "cpu_high": "⚠️ 服务器 CPU 负载已达 {pct}%，持续 {min} 分钟。",
@@ -373,6 +376,7 @@ TEXTS = {
         "guard_closed_socks": "⚠️ سرور SOCKS5 بسته است: کاربران از مسیریاب عبور داده نشدند.",
         "wg_iface_gone": "⚠️ رابط {iface} سرور WireGuard از بین رفت — پنل سرور را دوباره راه‌اندازی می‌کند.",
         "server_iface_gone": "⚠️ رابط {iface} سرور AmneziaWG از بین رفت — پنل سرور را دوباره راه‌اندازی می‌کند.",
+        "forward_off": "⚠️ هدایت بسته‌ها (net.ipv4.ip_forward) روی سرور خاموش است و پنل نمی‌تواند آن را روشن کند: VPN کار نمی‌کند.",
         "mem_high": "⚠️ حافظهٔ سرور {min} دقیقه است که {pct}٪ پر است.",
         "mem_ok": "✅ حافظهٔ سرور دوباره عادی است: {pct}٪ در حال استفاده.",
         "cpu_high": "⚠️ پردازندهٔ سرور {min} دقیقه است که روی {pct}٪ است.",
@@ -451,6 +455,7 @@ ENGINE_EVENTS = {
     "ev.socks_fw_failed": ("server", "socks_fw_failed"),        # файрвол порта не встал (решения Ч, Ч6.20)
     "ev.guard_closed_socks": ("server", "guard_closed_socks"),
     "ev.in_port": ("server", "in_port"),                      # свой порт входящего адреса (этап 4)
+    "ev.forward_off": ("server", "forward_off"),              # пересылка пакетов на сервере выключена, и включить её нельзя (Я1б.05)
     "ev.server_iface_gone": ("server", "server_iface_gone"),
     "ev.wg_iface_gone": ("server", "wg_iface_gone"),          # то же у входа WireGuard (этап 2.2)
     "ev.mem_high": ("system", "mem_high"),

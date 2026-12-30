@@ -538,7 +538,7 @@ class FirewallTest(UnitCase):
         cmd = self.t.log[0][0][-1]
         for i in ("awg0", "awgw0"):
             rule = f"INPUT -i {i} -m mark --mark 0x2000/0xffffff00 -m addrtype ! --dst-type LOCAL -j ACCEPT"
-            self.assertIn(f"iptables -C {rule} 2>/dev/null || iptables -I {rule}", cmd)
+            self.assertIn(f"iptables -C {rule} 2>/dev/null || {{ iptables -I {rule} && echo AWGR_BACK; }}", cmd)
 
     def test_all_of_it_is_taken_away(self):
         self.t.kind = "host"

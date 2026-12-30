@@ -626,7 +626,7 @@ class NatWatchTest(unittest.TestCase):
         t.socks = FakeSocks()
         t.wg = None
         t.is_up = lambda: False
-        e._socks_hooks_key = ("k",)
+        e._socks_hooks_key, e.sni, e.sox = ("k",), None, None
         with mock.patch.object(socksbox, "hooks_on", return_value=2) as ho:
             e._host_nat_watch(t)
         ho.assert_called_once_with(t.native, NET)

@@ -728,7 +728,8 @@ def retarget_nat(sc: ServerConf, old_cidr: str, new_cidr: str) -> bool:
 
 def _shell_parts(text: str) -> list[str]:
     """Команды строки оболочки: по «;», «&&», «||» и переводу строки — вне кавычек и вне $( … ) (awk '{…; exit}' внутри
-    подстановки адреса WAN — не граница)."""
+    подстановки адреса WAN — не граница). Скобки ( … ) вокруг нескольких команд — тоже граница, а не часть первой и последней из
+    них (Я1б.15): `(iptables …; iptables …) 2>&1 | logger` — две команды, что за скобкой — отдельно."""
     out, cur, q, depth, i = [], [], "", 0, 0
     while i < len(text):
         c = text[i]
@@ -742,9 +743,9 @@ def _shell_parts(text: str) -> list[str]:
             cur.append("$(")
             i += 2
             continue
-        elif c == ")" and depth:
-            depth -= 1
-        elif depth == 0 and (c in ";\n" or text.startswith("&&", i) or text.startswith("||", i)):
+        elif depth and c in "()":
+            depth += 1 if c == "(" else -1
+        elif depth == 0 and (c in ";\n()" or text.startswith("&&", i) or text.startswith("||", i)):
             out.append("".join(cur).strip())
             cur = []
             i += 2 if c in "&|" else 1
@@ -768,6 +769,7 @@ def hook_rules(sc: "ServerConf", iface: str) -> list[tuple[str, str]]:
     # строкой, и NAT обычно не в первой (Т5); ServerConf.get дал бы только первую
     up = " ; ".join(v for k, v in sc.iface if k == "PostUp")
     for part in _shell_parts(up.replace("%i", iface)):
+        part = re.sub(r"^(?:\{\s+)+", "", part)          # { …; …; } — те же команды подряд
         m = _HOOK_ADD.match(part)
         if m:
             out.append((part, part[:m.start(2)] + "-C" + m.group(3) + part[m.end():]))

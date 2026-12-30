@@ -18,10 +18,11 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import fakecmd  # noqa: E402
-from app import config, nftgen, routernet, system, users  # noqa: E402
+from app import config, hostnet, nftgen, routernet, system, users  # noqa: E402
 from app.engine import Engine  # noqa: E402
 from app.engine import common as engine_common  # noqa: E402
 
+hostnet.FORWARD = os.devnull           # проход не меняет net.ipv4.ip_forward машины, на которой идут тесты
 LAY = routernet.layout("10.255.255.240/28")
 GUARD = "ip " + routernet.GUARD_TABLE
 CONF = "[Interface]\nAddress = 10.8.1.0/24\nListenPort = 51820\nPrivateKey = x\n"

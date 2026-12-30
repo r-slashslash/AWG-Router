@@ -861,11 +861,11 @@ class HoldRulesTest(unittest.TestCase):
 
     def test_unit_text(self):
         u = system.UNIT_TEXT
-        line = next(ln for ln in u.splitlines() if ln.startswith("ExecStartPre=-"))
+        line = next(ln for ln in u.splitlines() if ln.startswith("ExecStartPre="))
         self.assertIn("awgr-hold-%i.nft", line)
-        self.assertIn("! nft list table ip awgr", line)
+        self.assertIn("nft list table ip awgr", line)
         self.assertIn('"$$f"', line)                        # $ для systemd — $$
-        self.assertTrue(line.rstrip().endswith("exit 0'"))
+        self.assertTrue(line.startswith("ExecStartPre=/bin/sh"))     # правил нет — сервер ждёт панель (Я1б.04); как — test_v127_ya1c
 
     def test_start_sh(self):
         d = os.path.join(os.path.dirname(__file__), "..", "awg-server")

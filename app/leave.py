@@ -67,7 +67,9 @@ def start_input(name: str):
         except system.SysError as e:
             print(f"AmneziaWG container {name} runs, but its server can't be read: {_say(e)}")
             return None
-    system.gate_close(system._udp_ports(info))          # без срока (Х1-07): панель остановлена, снимет dismantle
+    if system.gate_close(system._udp_ports(info)) is False:         # без срока (Х1-07): панель остановлена, снимет dismantle
+        print(f"AmneziaWG container {name} is not started: its port could not be closed ({system._gate.get('why')})")
+        return None                     # за открытым портом не запускать (Я1б.12); как стоял, так и стоит
     try:
         system.docker_api("POST", f"/containers/{q}/start", timeout=40)
         end = time.monotonic() + START_SECS
