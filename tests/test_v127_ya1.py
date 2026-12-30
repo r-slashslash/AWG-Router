@@ -335,6 +335,7 @@ class LoopsTest(unittest.TestCase):
         with mock.patch("time.sleep"), mock.patch.object(e, "_rebuild_empty_texts", side_effect=OSError("x")) as again, \
                 mock.patch.object(e, "refresh_lists", side_effect=lambda **kw: ref.call_count > 1 and e.stop_ev.set() or 1 / 0) as ref, \
                 mock.patch.object(e.stop_ev, "wait") as wait:
+            wait.side_effect = lambda secs: wait.call_count > 5 and e.stop_ev.set()     # списков не спросили — не крутиться вечно
             e._lists_loop()
         again.assert_called_once_with()
         self.assertEqual(ref.call_args_list, [mock.call(only_due=True)] * 2)
