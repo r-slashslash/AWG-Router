@@ -706,7 +706,8 @@ if op == "D": have.remove(line)
 if op in "AI": have.append(line)
 if op != "C": open("{self.rules}", "w").write("".join(x + "\\n" for x in have))
 """)
-        for n, text in (("ip", "echo 'default via 192.0.2.1 dev eth0'"), ("logger", "cat >/dev/null")):
+        for n, text in (("ip", "echo 'default via 192.0.2.1 dev eth0'"), ("logger", "cat >/dev/null"),
+                        ("sysctl", ":")):                                   # PostUp панели включает пересылку — не на машине тестов
             with open(os.path.join(b, n), "w") as f:
                 f.write(f"#!/bin/sh\n{text}\n")
         for n in os.listdir(b):
