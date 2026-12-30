@@ -373,6 +373,14 @@ class Mark:
         return site_counts()[2] - self.base[2]
 
 
+def nothing_past(m: Mark, label: str, wait=0) -> None:
+    """«Мимо — 0» чего-то стоит, только если после отметки к этим адресам ходили (Я13б.10): клиенты обоих протоколов — к сайту за
+    выходом (через него) и к закрытому (отказ)."""
+    got = [(wait_probe(ns, ok_from(EXIT_OUT), "tcp", S_EXIT, "8080", secs=wait or 30), probe(ns, "tcp", S_BLOCK, "8080"))
+           for ns in (WC_NS, AC_NS)]
+    check(label, all(ok_from(EXIT_OUT)(a) and failed(b) for a, b in got) and m.leaks() == (0, 0), (got, m.leaks()))
+
+
 def exit_up() -> str:
     """Выход — сервер WireGuard на amneziawg-go в своей сети (не модулем: модуль wireguard этот тест выгружает): к сайту —
     со своего адреса EXIT_OUT. → конфиг выхода для панели."""
@@ -1043,6 +1051,7 @@ def by_proto_host(eng, st, passes, wip, wip2, aip):
     gw, ga = get(WC_NS, ok_from(wip)), get(AC_NS, ok_from(aip))
     check("3.1: вернули — оба «Напрямую» со своих адресов, как было", ok_from(wip)(gw) and ok_from(aip)(ga), (gw, ga))
     check("3.1: к адресу выхода мимо него — 0 пакетов", m.leaks()[1] == 0, m.leaks())
+    nothing_past(Mark(), "3.1: вернули — к выходу через него, к закрытому — отказ, мимо — 0")
 
 
 def socks_exit_host(eng, st, passes, wip, aip, procs):
@@ -1815,7 +1824,7 @@ def dns_by_proto_host(eng, passes, wpk, apk):
     got = probe(WC_NS, "dns", S_DNS2, "plain.test")
     check("…сервер DNS из конфига отвечает клиенту напрямую", plain(S_EXIT)(got), got)
     tab = table()
-    check("…в правилах перехвата нет", "dnat to" not in tab.split("chain c_dns")[-1].split("chain ")[0], tab[-900:])
+    check("…в правилах перехвата нет", "dnat to" not in tab.split("chain c_dns {")[-1].split("chain ")[0], tab[-900:])
     got = probe(AC_NS, "dns", S_DNS2, CANARY)
     check("…use-application-dns.net — адрес от сервера «в интернете» (тест видит дорогу без перехвата)",
           plain(S_DIRECT)(got), got)
@@ -1839,7 +1848,7 @@ def dns_by_proto_host(eng, passes, wpk, apk):
     check("…перехват — с каждого интерфейса к адресу его сервера, 853 — обоим",
           'iifname "awg0" udp dport 53 dnat to' in tab and f'iifname "{config.WG_IFACE}" udp dport 53 dnat to' in tab
           and f'iifname {{ "awg0", "{config.WG_IFACE}" }} tcp dport 853' in tab, tab[-900:])
-    check("мимо выхода и в «Блокировать» — 0", m.leaks() == (0, 0), m.leaks())
+    nothing_past(m, "мимо выхода и в «Блокировать» — 0")
 
 
 def long_conn(passes, wip):
@@ -2013,7 +2022,7 @@ def awg_off_changes_host(eng, passes, apk, aip):
               and "ev.awg_on_back" in keys and system.awg_off_load() == {} and ok_from(aip)(got)
               and f"{busyp}/udp" not in ufw and awg_unit()[0] == "active",
               (lp, view.get("port"), keys, system.awg_off_load(), got, awg_unit()))
-        check("…мимо — 0", m.leaks() == (0, 0), m.leaks())
+        nothing_past(m, "…мимо — 0")
     finally:
         if blocker is not None:
             blocker.close()

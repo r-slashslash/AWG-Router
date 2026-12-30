@@ -546,7 +546,8 @@ class PullTest(unittest.TestCase):
             self.assertEqual(self.pull(), ("rc=0", 1))
             with open(os.path.join(self.t, "to")) as f:
                 got = [x for x in f.read().splitlines() if "docker pull" in x]
-            self.assertEqual(got, [f"timeout {'--foreground ' if known else ''}600 docker pull {self.REF}"])
+            # срок считается целыми секундами часов bash: сменилась секунда до команды — остаток 599 (Я0.08)
+            self.assertIn(got, [[f"timeout {'--foreground ' if known else ''}{n} docker pull {self.REF}"] for n in (600, 599)])
 
     def test_the_installer_is_gone(self):
         """Ctrl+C при обновлении: установщика нет, а скачивание шло в фоне — без повторов, и образ под имя панели не встаёт (иначе

@@ -802,7 +802,7 @@ class OffWindowTest(unittest.TestCase):
         """Включили, а сервер так и не поднялся — сказать, а не молча оставить «Включить» без него."""
         srv = 'if (u === "server") { STATE.protos_on = ["awg", "wg"]; STATE.servers = { awg: "on", wg: "down" }; return {}; } ' + CONF + "return {};"
         got = page('''const st = setTimeout; globalThis.setTimeout = (f, n) => st(f, n / 200); editClient("Kc"); await press('#c-devs [data-dv="2"]'); await wait(2000);
-          await $("#c-turn").click(); await wait(2000); return TOASTS();''', ivan(on=("awg",)), srv=srv)
+          await $("#c-turn").click(); for (let i = 0; i < 500 && !TOASTS().length; i++) await wait(2000); return TOASTS();''', ivan(on=("awg",)), srv=srv)
         self.assertEqual(got, ["Сервер WireGuard не работает"])
 
     def test_the_protocol_is_on(self):

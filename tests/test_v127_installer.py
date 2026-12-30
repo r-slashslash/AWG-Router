@@ -284,7 +284,8 @@ class LeaveTest(unittest.TestCase):
         store = mock.Mock()
         store.snapshot.return_value = {"settings": {"on_stop": on_stop} if on_stop else {}}
         eng = mock.Mock()
-        eng.hold_ruleset.return_value = "HOLD"
+        # чьи правила в файле «до панели»: личные «Блокировать» и выходы — по списку клиентов, прочитанному до них (Я13б.29)
+        eng.hold_ruleset.side_effect = lambda *a: "HOLD" if eng.clients is eng.srv.list_clients.return_value else "HOLD without clients"
         out = io.StringIO()
         with mock.patch.object(routernet, "present", return_value=present), \
                 mock.patch.object(routernet, "dismantle", return_value=["done"]) as dis, \
