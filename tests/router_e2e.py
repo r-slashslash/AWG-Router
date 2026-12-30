@@ -432,7 +432,7 @@ def wexpect(label, dst, want, src="10.8.2.2", **kw):
 def no_leak(label):
     time.sleep(0.2)
     n = leaks()
-    return check(f"{label}: мимо маршрутизатора — 0 пакетов (свои сети входов {n})", not any(n[1:]), n)
+    return check(f"{label}: мимо маршрутизатора — 0 пакетов (свои сети входов {n})", len(n) == 6 and not any(n[1:]), n)
 
 
 def scenario(kind):
@@ -470,6 +470,8 @@ def scenario(kind):
               probe("8.8.8.8").startswith("DIRECT from 172.21.0.2"))
         check("без стража IPv6 клиента уходит своей сетью входа (тест видит утечку)",
               probe("fd21::1", src="-").startswith("V6 from"))
+        n = leaks()
+        check("…и счётчики обеих дорог входа AmneziaWG её видят", n[1] > 0 and n[4] > 0, n)
         reset_leaks()
 
         # 1. «перезагрузка»: свой контейнер — страж из файла рядом с конфигом (start.sh), маршрутизатор — router.sh. Свой
@@ -735,7 +737,7 @@ def wg_scenario(kind, e, t, p_wg, p_rt, rl, il, hold):
           got.startswith("DIRECT from 10.8.2.2") and n[2] > 0, (got, n))
     got = probe("fd21::1", src="-", ns="wcl")
     n = leaks()
-    check(f"без стража IPv6 клиента WireGuard уходит своей сетью входа (тест видит утечку) → {got} {n}", n[4] > 0, (got, n))
+    check(f"без стража IPv6 клиента WireGuard уходит своей сетью входа (тест видит утечку) → {got} {n}", n[5] > 0, (got, n))
     reset_leaks()
 
     # 1. «перезагрузка»: файл стража рядом с конфигом — его ставит start.sh до сервера
