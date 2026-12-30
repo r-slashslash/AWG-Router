@@ -133,6 +133,7 @@ def _gate_steps(ivp, W1, kill_in):
     t0 = time.time()
     kill_in()
     ran = 0
+    time.sleep(1)                               # сразу после kill Docker ещё показывает прежнюю программу
     while time.time() - t0 < 75:
         ran += bool(pid_of(IN_AWG))
         time.sleep(0.25)

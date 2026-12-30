@@ -244,6 +244,7 @@ def restart_servers():
         sh("systemctl", "stop", "awg-quick@awg0", "awg-router-wg", timeout=120)
         for x in ("ip awgr", "ip6 awgr6", "inet awgr_out"):
             sh("nft", "delete", "table", *x.split(), check=False)
+        sh("rm", "-f", "/run/awgr-rules")
         sh("systemctl", "start", "awg-quick@awg0", "awg-router-wg", timeout=120, check=False)
 
 
@@ -665,6 +666,7 @@ def holdboth():
                 open(f, "w", encoding="utf-8").write(x.replace("policy accept;", "policy accept; newword;", 1))
         else:
             os.rename(nft, nft + ".ya")
+            sh("rm", "-f", "/run/awgr-rules")            # после перезагрузки /run пуст; в первом случае отметка осталась — ей не верить
         t0 = time.time()
         sh("systemctl", "start", "awg-quick@awg0", "awg-router-wg", timeout=120, check=False)
         time.sleep(12)
