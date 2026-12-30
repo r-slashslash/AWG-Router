@@ -8,5 +8,9 @@
  {"id": "vg", "mode": "host", "inst": "upd", "os": "ubuntu-22.04", "docker": "20.10", "dv": "basic,restarts,nonft,ownx"},
  {"id": "ka", "mode": "container", "inst": "new", "dv": "basic,gatex,liex"},
  {"id": "kb", "mode": "host", "inst": "new", "dv": "basic,liex,nonft,ownx"},
- {"id": "kc", "mode": "host", "inst": "upd", "dv": "basic,nathost,ufwb"}
+ {"id": "kc", "mode": "host", "inst": "upd", "dv": "basic,nathost,ufwb"},
+ {"id": "wa", "mode": "container", "inst": "new", "dv": "basic,gatex"},
+ {"id": "wc", "mode": "host", "inst": "new", "dv": "basic,nonft,holdboth,liex"},
+ {"id": "wd", "mode": "host", "inst": "upd", "dv": "basic,ufwb"},
+ {"id": "kd", "mode": "host", "inst": "upd", "dv": "basic,ufwb,holdboth"}
 ]
