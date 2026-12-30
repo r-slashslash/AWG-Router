@@ -407,9 +407,12 @@ class ForeignLinkTest(DockerCase):
         self.patch(wginput, "remove", lambda: [])
         self.patch(system, "gate_open", mock.Mock())
         self.patch(routernet, "outguard_drop", lambda: None)
+        self.d.connect(self.awg, LINK, {})                                          # и сам сервер AmneziaWG человек в неё подключил
         self.assertFalse(routernet.present())
         routernet.dismantle(AWG)
         self.assertIn(LINK, self.d.networks)
+        self.assertIn(LINK, self.awg["ip"])
+        self.d.disconnect(self.awg, LINK, {})
         self.assertIn(LINK, self.his["ip"])                                         # контейнер человека — со своей сетью
         self.d.disconnect(self.his, LINK, {})
         del self.d.networks[LINK]
