@@ -12,5 +12,10 @@
  {"id": "wa", "mode": "container", "inst": "new", "dv": "basic,gatex"},
  {"id": "wc", "mode": "host", "inst": "new", "dv": "basic,nonft,holdboth,liex"},
  {"id": "wd", "mode": "host", "inst": "upd", "dv": "basic,ufwb"},
- {"id": "kd", "mode": "host", "inst": "upd", "dv": "basic,ufwb,holdboth"}
+ {"id": "kd", "mode": "host", "inst": "upd", "dv": "basic,ufwb,holdboth"},
+ {"id": "b1", "mode": "container", "inst": "upd", "dv": "basic,back"},
+ {"id": "b2", "mode": "container", "inst": "upd", "dv": "basic,back"},
+ {"id": "b3", "mode": "container", "inst": "upd", "dv": "basic,back"},
+ {"id": "b4", "mode": "container", "inst": "upd", "dv": "basic,back"},
+ {"id": "b5", "mode": "container", "inst": "upd", "dv": "basic,back"}
 ]
