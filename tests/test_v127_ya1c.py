@@ -234,6 +234,47 @@ class HostRuntimeTest(Quiet):
                 self.assertEqual(len(asked), 1)
 
 
+class UnitOffTest(Quiet):
+    """Сервер на хосте останавливается, что бы ни ответил systemd. Команды отвечают, как настоящие: без check=False отказ — ошибка."""
+
+    def host(self, up, refused=False, active="inactive", enabled="enabled"):
+        self.up, self.asked = up, []
+
+        def native(cmd, check=True, **kw):
+            self.asked.append(" ".join(cmd))
+            rc, out = 0, ""
+            if cmd[:3] == ["ip", "link", "show"]:
+                rc = 0 if self.up else 1
+            elif cmd[:3] == ["ip", "link", "del"]:
+                self.up = False
+            elif cmd[:2] == ["systemctl", "disable"]:
+                rc = 1 if refused else 0
+                self.up = self.up and refused
+            elif cmd[:2] == ["systemctl", "is-active"]:
+                rc, out = 0 if active == "active" else 3, active
+            elif cmd[:2] == ["systemctl", "is-enabled"]:
+                rc, out = 0 if enabled == "enabled" else 1, enabled
+            if rc and check:
+                raise system.SysError(f"{cmd}: {rc}")
+            return subprocess.CompletedProcess(cmd, rc, out, "Access denied" if rc else "")
+        return native
+
+    def test_systemd_refused(self):
+        self.assertFalse(system.unit_off(self.host(True, refused=True), "awg-quick@awg0", "awg0"))
+        self.assertIn("ip link del awg0", self.asked)                       # сервер снят всё равно: порт не остался открыт
+        self.assertTrue(system.unit_off(self.host(True), "awg-quick@awg0", "awg0"))
+        self.assertNotIn("ip link del awg0", self.asked)
+
+    def test_off_and_still_enabled(self):
+        """Не работает, а в автозапуске остался: после перезагрузки выключенный поднялся бы сам."""
+        t = system.HostTarget("awg0")
+        for enabled, times in (("enabled", 1), ("disabled", 0)):
+            t.native = self.host(False, enabled=enabled)
+            with mock.patch.object(system, "awg_off_load", return_value={"mode": "host"}), mock.patch.object(system, "_host_conf", return_value=None):
+                self.assertFalse(system.awg_switch_off_host(t))
+            self.assertEqual(self.asked.count("systemctl disable --now awg-quick@awg0"), times)
+
+
 class RulesBeforeTheServerTest(PassCase):
     """Режим хоста, панель запустилась, а сервер лежит: сперва правила, потом сервер — службе без правил всё равно не подняться."""
 
@@ -260,6 +301,16 @@ class RulesBeforeTheServerTest(PassCase):
         self.assertTrue(got)
         t.restart.assert_called_once_with()
         self.assertEqual(self.o.said(), ["ev.server_iface_gone"])
+
+    def test_the_button_is_forgotten_when_the_server_is_up(self):
+        """Нажали «Перезапустить», сервер поднялся — через десять минут шапка не должна говорить «не поднимается»."""
+        self.e.applied_hash, self.e.server_restart_at = "h", time.time() - 660
+        t = mock.Mock(kind="host", iface="awg0")
+        t.is_up.return_value = True
+        with mock.patch.object(system, "awg_is_off", return_value=False), mock.patch.object(system, "awg_off_load", return_value={}), \
+                mock.patch.object(system, "server_of", side_effect=lambda t, p="awg": t):
+            self.assertFalse(Engine._watch_server(self.e, t))
+        self.assertIsNone(self.e.server_restart_at)
 
     def test_a_container_keeps_its_own_way(self):
         got, t = self.watch("container")
@@ -412,6 +463,17 @@ class GateShutTest(ya1.DockerFixture):
             self.assertEqual(awgserver.parse(self.c["files"][CONF]).port, 4242)
             drop.assert_called_once_with()
 
+    def test_switched_on_while_it_already_runs(self):
+        """Прошлый запуск удался, а Docker ответил поздно: второй раз не запускать (он отказал бы — и так каждый проход), автозапуск вернуть."""
+        for own, policy in ((True, "always"), (False, "no")):
+            self.c["policy"] = "no"
+            self.d.log.clear()
+            with mock.patch.object(system, "awg_off_load", return_value={"mode": "container", "name": NAME, "own": own, "policy": "always"}), \
+                    mock.patch.object(system, "awg_off_drop") as drop:
+                self.assertEqual(system.awg_switch_on_container(), NAME)
+            drop.assert_called_once_with()
+            self.assertEqual((self.starts(), self.c["policy"]), (["update"] if own else [], policy))
+
     def test_port_change(self):
         was = self.c["id"]
         with self.assertRaises(system.SysError) as x:
@@ -443,11 +505,12 @@ class GateShutTest(ya1.DockerFixture):
         self.d.stop(self.c)
         self.c.update(name=old, policy="no")
         system._port_mark({"old": old, "dir": DIR, "iface": "awg0", "conf": "OLD", "id": self.c["id"], "policy": {"Name": "no"}})
-        with mock.patch.object(system.time, "time", return_value=time.time() + 10 ** 8):
+        with mock.patch.object(system.time, "time", return_value=time.time() + 10 ** 8), mock.patch.object(system, "_host_move_undo") as undo:
             self.assertIsNone(system.recover_renamed())
             self.assertEqual((self.c["name"], self.c["policy"], self.starts()), (old, "no", []))
             self.nft.dead = False
             self.assertEqual(system.recover_renamed(), NAME)
+        undo.assert_not_called()                                            # переноса на хост не было — awg0.conf хоста не наш
         self.assertEqual((self.c["name"], self.closed(), bool(self.c["pid"])), (NAME, {4242}, True))
         system.recovered.clear()
         self.nft.dead = True
@@ -459,6 +522,64 @@ class GateShutTest(ya1.DockerFixture):
             self.assertIsNone(system._start_created(NAME))
         self.assertEqual((self.c["policy"], self.c["pid"]), ("no", 0))
 
+    def test_docker_refused_and_the_other_input_stays_closed(self):
+        """Контейнер не запустился — открыть только его порт: у второго входа правил ещё нет."""
+        self.nft.dead = False
+        self.d.fail = [("POST", "/start", 500)]
+        self.saved()
+        for how in ("app", "again"):
+            self.d.stop(self.c)
+            self.d.log.clear()
+            system._app_kicked.clear()
+            system.gate_close([5353])
+            self.c["policy"] = "no" if how == "app" else "always"
+            if how == "app":
+                with mock.patch.object(system, "_stopped_by_hand", return_value=False):
+                    self.assertIsNone(system.start_app_container())
+            else:
+                os.unlink(system.APP_AUTOSTART)                             # такой ведёт не «запускает панель», а его политика
+                self.assertFalse(system._awg_start_again(NAME, system.docker_get(f"/containers/{NAME}/json"), None))
+            self.assertIn("start", self.starts())
+            self.assertEqual(self.closed(), {5353}, how)
+
+    def test_open_takes_the_own_ports_of_addresses_too(self):
+        """Панель перезапустилась при закрытых воротах: в памяти пусто, а цепочка своего порта адреса (203.0.113.7:443) стоит."""
+        self.nft.dead, asked = False, []
+        with mock.patch.object(system, "run", side_effect=lambda cmd, **kw: (asked.append(cmd[5:]), self.nft(cmd, **kw))[1]):
+            system.gate_open(ports=[4242], always=True)
+        self.assertIn(["nft", "delete", "chain", "inet", system.GATE_TABLE, "p4242"], asked)
+
+    def test_whom_to_bring_back(self):
+        """Рядом лежат отложенные: вернуть последний, а чужой с похожим именем — не наш и проход не роняет."""
+        self.nft.dead = False
+        self.d.cs.clear()
+        self.d.add("nextcloud-app-1", running=False)
+        with mock.patch.object(system.time, "time", return_value=time.time() + 10 ** 8):
+            self.assertIsNone(system.recover_renamed())
+            old = self.d.add("amnezia-awg2-prev-20260115-101010", running=False)
+            new = self.d.add("amnezia-awg-prev-20261215-101010", running=False)
+            for c in (old, new):
+                c["status"] = "exited"
+            self.assertEqual(system.recover_renamed(), "amnezia-awg")
+        system.recovered.clear()
+        self.assertEqual((old["name"], bool(old["pid"]), new["name"], bool(new["pid"])),
+                         ("amnezia-awg2-prev-20260115-101010", False, "amnezia-awg", True))
+
+    def test_port_change_leaves_nothing_to_docker(self):
+        """Автозапуск снят раньше остановки: перезагрузка посреди смены порта не поднимет прежний контейнер под чужим именем. И имя
+        общего образа панели не снимается — из него создают остальные контейнеры."""
+        self.nft.dead, at, stop = False, [], self.d.stop
+        for on_disk in (False, True):
+            self.d.cs.clear()
+            c = self.d.add(NAME, ports=[4242], files={CONF: "NEW"}, mounts=[{"Destination": DIR, "Type": "bind", "Source": "/x"}] if on_disk else ())
+            c["image"] = "awg-router-net:latest"
+            self.d.images["awg-router-net:latest"] = {}
+            at.clear()
+            with mock.patch.object(self.d, "stop", side_effect=lambda x: (at.append(x["policy"]), stop(x))):
+                system.recreate_with_port(NAME, DIR, "awg0", 4242, 4343, "OLD", gate=True)
+            self.assertEqual(at[0], "no")
+            self.assertIn("awg-router-net:latest", self.d.images)
+
     def test_rollback(self):
         self.d.stop(self.c)
         out = io.StringIO()
@@ -466,6 +587,29 @@ class GateShutTest(ya1.DockerFixture):
             self.assertIsNone(leave.start_input(NAME))
         self.assertEqual(self.starts(), [])
         self.assertIn("its port could not be closed", out.getvalue())
+
+    def test_rollback_waits_for_the_server(self):
+        """Откат запускает остановленный вход: серверу в нём нужны секунды, а упавшего и того, что не поднимется, — не ждать вечно."""
+        self.nft.dead, tries = False, []
+
+        def target(name, falls=False, comes=0):
+            tries.append(self.now[0])
+            assert len(tries) < 100, "ждёт вечно"                           # цикл обязан кончиться и с поломкой
+            if falls:
+                self.d.stop(self.c)
+            if comes and len(tries) >= comes:
+                return "the server"
+            raise system.SysError("no awg0 yet")
+        for kw, got, waits in (({"comes": 3}, "the server", 2), ({"falls": True}, None, 0), ({}, None, leave.START_SECS)):
+            self.d.stop(self.c)
+            tries.clear()
+            out = io.StringIO()
+            with mock.patch.object(system, "_container_target", functools.partial(target, **kw)), contextlib.redirect_stdout(out):
+                self.assertEqual(leave.start_input(NAME), got, kw)
+            self.assertEqual(round(tries[-1] - tries[0]), waits, kw)
+            self.assertEqual((bool(self.c["pid"]), self.closed()), (bool(got), {4242} if got else set()), kw)     # не вышло — как был
+            self.assertEqual("status: exited" in out.getvalue(), "falls" in kw)
+            system.gate_open(always=True)
 
     def test_what_a_person_sees(self):
         """Настройки сервера: контейнер не трогали — файлы прежние, а ответ говорит о порте, а не «настройки не приняты»."""
