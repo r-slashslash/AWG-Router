@@ -57,7 +57,7 @@ WG_DIR = os.path.join(TMP, "wg")
 RTR_FS = os.path.join(TMP, "rtrfs")
 
 # TCP 80/443/853 и UDP 443/853 на каждом адресе: «<имя> from <адрес спросившего>»; TCP 9000 — поток (замер скорости), TCP
-# 9001 — приёмник (замер отдачи: «байт секунд» после закрытия клиентом);
+# 9001 — приёмник (замер отдачи: «байт секунд» после закрытия клиентом); UDP 9002 — ответ 1400 байт одним пакетом, без дробления;
 # DNS (UDP и TCP 53; «адрес:порт» — на своём порту) на адресах из argv[3] — тоже «<имя> from <адрес>»
 SERVER = r"""
 import socket,sys,threading,time
@@ -73,7 +73,9 @@ def tcp(addr, port):
 def udp(addr, port):
     s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind((addr,port))
     while True:
-        d,a=s.recvfrom(4096); s.sendto((name+" from "+a[0]).encode(),a)
+        d,a=s.recvfrom(4096)
+        try: s.sendto(b"x"*1400 if port == 9002 else (name+" from "+a[0]).encode(),a)
+        except OSError: pass
 def stream(addr):
     s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind((addr,9000)); s.listen(8)
     buf=b"x"*65536
@@ -98,7 +100,7 @@ def sink(addr):
 for a in addrs:
     for p in (80, 443, 853):
         threading.Thread(target=tcp,args=(a,p),daemon=True).start()
-    for p in (443, 853):
+    for p in (443, 853, 9002):
         threading.Thread(target=udp,args=(a,p),daemon=True).start()
     threading.Thread(target=stream,args=(a,),daemon=True).start()
     threading.Thread(target=sink,args=(a,),daemon=True).start()
@@ -603,6 +605,7 @@ def scenario(kind):
         e._router_ready(t)
         expect("адрес готовности вернулся (панель): снова через выход", "foreign", "UP1")
         no_leak("адрес готовности")
+        small_tunnel(e, t, st)
 
         # 4. DNS на сервере: страж перенаправляет порт 53 к DNS на сервере в маршрутизаторе; DoT и DoQ — отказ
         dnsp = bg("rtr", sys.executable, "-c", SERVER, "DNS-PANEL", "", LAY["router"])
@@ -718,6 +721,39 @@ def scenario(kind):
         shutil.rmtree(RTR_FS, ignore_errors=True)
 
 
+def small_tunnel(e, t, st):
+    """3а. Туннель клиентов уже сети (1280), а у устройства за роутером-клиентом обычная карта (1500), и у входа есть своя дорога в
+    интернет (проверка Я: Я4б.14, Я4б.15, Я1а.10)."""
+    router_rules(t, {"rules": [], "default": "direct"})
+    for k in ("ip link set awg0 mtu 1280", "sysctl -qw net.ipv4.icmp_ratelimit=0"):
+        sh("inp", *k.split(), check=True)
+    reset_leaks()
+    v = speed()
+    check(f"устройство за роутером-клиентом (карта 1500, туннель 1280): загрузка идёт — {v} Мбит/с", v > 5, v)
+    got = [probe("8.8.8.8", port=9002, kind="udp") for _ in range(2)]
+    check("большой ответ UDP не влез в туннель, размера маршрутизатор не знает — его нет", all(x.startswith("FAIL") for x in got), got)
+    no_leak("…и «пакет велик» вход в свою сеть Docker не шлёт")
+    sh("inp", "nft", "flush", "chain", "ip", routernet.GUARD_TABLE, "g_out", check=True)
+    probe("8.8.8.8", port=9002, kind="udp")
+    check("без g_out — шлёт: счётчик его видит", leaks()[1] > 0, leaks())
+    e._guard_key = None
+    e._sync_guard(t, st)
+    reset_leaks()
+    e._road_mtu = {LAY["awg"]: 1280}        # у панели — из /sys входа; здесь /sys — самой машины (на Docker — container_e2e.py)
+    e._router_ready(t)
+    rt = sh("rtr", "ip", "route", "show", SUBNET).stdout
+    check("маршрут к клиентам знает размер туннеля", "mtu lock 1280" in rt, rt)
+    got = [probe("8.8.8.8", port=9002, kind="udp") for _ in range(3)][-1]
+    check("сайт узнал размер от маршрутизатора: большой ответ доходит", got.startswith("xxx"), got)
+    got = sh("rtr", sys.executable, "-c", CLIENT, "10.8.1.2", "-", "80", "tcp", timeout=15).stdout.strip()
+    check(f"маршрутизатор — к прокси на устройстве клиента → {got}", got == f"AWG-CLIENT from {LAY['router']}", got)
+    no_leak("узкий туннель")
+    sh("inp", "ip", "link", "set", "awg0", "mtu", "1500", check=True)
+    e._road_mtu = {}
+    e._router_ready(t)
+    router_rules(t, {"rules": [(["ru"], "direct")], "default": 1})
+
+
 def wg_start(env_extra=None):
     """Настоящий awg-server/start.sh входа WireGuard (AWGR_PROTO=wg): страж до сервера. Конфига сервера в папке нет —
     сервер не поднимается (awgw0 здесь — veth), проверяется только страж."""
@@ -776,6 +812,8 @@ def wg_scenario(kind, e, t, p_wg, p_rt, rl, il, hold):
     wexpect("WireGuard: маршрутизатор различает клиентов (.3 — напрямую)", "foreign", "DIRECT from 172.20.0.2",
             src="10.8.2.3")
     expect("и клиент AmneziaWG — по-прежнему через выход", "foreign", "UP1")
+    got = sh("rtr", sys.executable, "-c", CLIENT, "10.8.2.2", "-", "80", "tcp", timeout=15).stdout.strip()
+    check(f"маршрутизатор — к прокси на устройстве клиента WireGuard → {got}", got == f"WG-CLIENT from {LAY['router']}", got)
     # «Клиенты видят контейнеры Docker» — у каждого протокола своя галочка (этап 2.3, С10): в маршрутизаторе закрыто
     # только подсети протокола без неё. «Сеть Docker» здесь — сеть сайта RU (дорогу к ней тест видит строкой выше)
     dock = {"nets": LISTS["ru"], "dns": []}
@@ -1158,12 +1196,18 @@ def c2c_scenario():
         guard(False)
         got = go("g_a", "10.8.1.6", "10.8.1.5")
         check(f"«Клиенты видят друг друга» выключено: клиент → клиент — отказ → {got}", got.startswith("FAIL"), got)
+        # из связи: клиент другого протокола приходит со своим адресом — отказ; сам маршрутизатор — можно (Я4б.15: выход SOCKS5 — прокси
+        # на устройстве клиента)
+        sh("g_r", "ip", "addr", "add", "10.8.2.2/32", "dev", "lo", check=True)
+        sh("g_i", "ip", "route", "add", "10.8.2.0/24", "via", LAY["router"], check=True)
         for c2c in (True, False):
             guard(c2c)
-            got = go("g_r", "10.8.1.5", LAY["router"])
+            got = go("g_r", "10.8.1.5", "10.8.2.2")
             check(f"из связи к клиенту новое соединение — отказ (c2c={c2c}) → {got}", got.startswith("FAIL"), got)
+            got = go("g_r", "10.8.1.5", LAY["router"])
+            check(f"…а сам маршрутизатор — можно (c2c={c2c}) → {got}", got.startswith("CLIENT-A from"), got)
         sh("g_i", "nft", "delete", "table", "ip", routernet.GUARD_TABLE)
-        got = go("g_r", "10.8.1.5", LAY["router"])
+        got = go("g_r", "10.8.1.5", "10.8.2.2")
         check(f"без стража из связи до клиента дошло бы (тест видит дорогу) → {got}", got.startswith("CLIENT-A from"), got)
     finally:
         for p in procs:

@@ -629,6 +629,13 @@ def router_mode(results, sc_priv) -> None:
                         f"rt ip nexthop {lay['ready']}" in g.stdout, g.stderr or g.stdout[-300:]))
         results.append(("1.27.0: свой вход — файл стража рядом с конфигом (его поставит start.sh после перезагрузки)",
                         os.path.exists(os.path.join(data, routernet.GUARD_NAME.format(iface="awg0"))), os.listdir(data)))
+        def roads():
+            """Маршруты маршрутизатора к клиентам и какими они должны быть: с размером туннеля каждого входа (Я1а.10)."""
+            r = in_ns(config.ROUTER_NAME, "ip", "-4", "route")
+            want = [f"via {lay[p]} dev \\S+ mtu lock {sh('docker', 'exec', c, 'cat', f'/sys/class/net/{w}/mtu').stdout.strip()}"
+                    for p, c, w in (("awg", NAME, "awg0"), ("wg", config.WG_NAME, "awgw0"))]
+            return all(re.search(x, r.stdout if r else "") for x in want), (want, r and r.stdout)      # имена eth* меняются (П34)
+        results.append(("Я1а.10: маршруты к клиентам — с размером туннеля их входа", *roads()))
         hold = f"/proc/{(ri.get('State') or {}).get('Pid')}/root{routernet.ROUTER_HOLD}"
         results.append(("1.27.0: у маршрутизатора файл правил «до панели»", os.path.exists(hold), hold))
         reset_counts()
@@ -741,6 +748,12 @@ def router_mode(results, sc_priv) -> None:
             tab = in_ns(config.ROUTER_NAME, "nft", "list", "table", "ip", "awgr")
             results.append(("1.27.0: router.sh после перезапуска: правила «до панели» стоят",
                             tab is not None and "chain c_link" in tab.stdout, ""))
+            sh("docker", "restart", "-t", "1", config.ROUTER_NAME)              # без проходов: маршруты кладёт сам router.sh
+            for _ in range(20):
+                time.sleep(0.5)
+                if (good := roads())[0]:
+                    break
+            results.append(("Я1а.10: router.sh после перезапуска: размер туннелей — из файла", *good))
         # перезапуск одного входа: его клиенты возвращаются (macvlan — сами, veth — с панелью), клиенты другого входа не
         # замечают ничего (у каждого своя пара к мосту маршрутизатора)
         restart_case("перезапуск входа", lambda: sh("docker", "restart", "-t", "1", NAME), 60, nss=[CLI_NS],
