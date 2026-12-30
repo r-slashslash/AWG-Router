@@ -29,6 +29,18 @@ rollback to 1.26.0 takes away is at the end.
   when the panel stopped at that very moment the container's clients went straight to the internet, past the exits and
   Block (since 1.26.0). Now only the panel's rules open it — on every way the panel starts, restarts or moves such a
   container. The price: while the panel doesn't come back, this container's clients have no VPN.
+- **Out of an exit's tunnel, only the clients can be reached.** When an exit was changed, **Block** was chosen or a
+  device was switched off, the site kept sending for a while, and the server passed those packets on, contents and
+  all, through its own network card, where the hosting sees them: up to ten seconds of a call, a few packets of a
+  download. In the same way the owner of an exit's server could send packets to the internet from this server's
+  address. In host mode Docker's own firewall usually hid it; in container mode nothing did (1.26.0 has it too).
+- **The server's own answers to a site go through the exit.** When a packet from a site didn't fit into the client's
+  tunnel, the server told the site so directly, past the exit: the hosting saw the site's address, and the site never
+  got the message, so big packets of a call were lost without a word (since before 1.26.0).
+- **Rules emptied by somebody else's script come back by themselves.** `nft flush table` takes the lines out of a table
+  and leaves the table. The panel saw its table in place and stayed green, while every client, **Block** ones too,
+  went straight from the server until somebody pressed a button. Now it looks for the lines themselves, in every pass
+  (every 10 seconds).
 - **Another DNS program on the server no longer answers the VPN clients** (host mode). With AdGuard Home, dnsmasq or
   the like on every address of the server, whichever started first after a reboot got port 53. If it was that program,
   it answered every VPN client, those with **Block** and with exits of their own too, straight from the server, while
@@ -376,7 +388,11 @@ rollback to 1.26.0 takes away is at the end.
   balancing moved the client: the app waited until it gave up. Now such connections go on the way they were opened,
   and only those whose way was really changed are closed — at once, so that the app reconnects. The same after an exit
   chosen in the bot, by a restored backup or by an edited list; until now — only after a change on **Routing** and in
-  the windows.
+  the windows. A client's first domain rule counts too: its open web connections are closed, so that a long download
+  that began before the rule doesn't stay on the old way until it ends. And if the server has no memory to close
+  connections at that very moment, the panel tries again: before, a call that had started stayed silent.
+- **A long chain of fallbacks works to its end.** With eight or more exits, each the fallback of the one before and
+  only the last one working, clients got **Block** instead of that last exit.
 - **A download the site broke off no longer looks finished.** At a client with domain rules a connection reset by the
   site or the proxy reached the app as an ordinary end, so a file without a stated size was saved incomplete without
   an error. The app now gets everything that came and then the break, as it would without the panel.
@@ -539,6 +555,11 @@ rollback to 1.26.0 takes away is at the end.
 - **Port and subnet of a server are checked the same way everywhere** — on **Server**, in **Create server**, in a
   backup and by the installer: a port of another server is refused, and so is a subnet that can't work — one of this
   server's Docker networks, the server's own address, a loopback or multicast network.
+- **The route check says when everything is closed.** While domain rules don't work and **If domain rules don't work,
+  block all traffic of their clients** is ticked, the check on **Routing** and the bot's `/route` kept naming an exit
+  for a client who had no internet at all. Now they say that the traffic is blocked, and why.
+- **No more notice that open connections drop.** The panel and the bot showed it after almost every change of an exit
+  or a rule. Connections whose way changed are still closed at once.
 - **Fewer words, and those that matter are seen.** Obvious hints are gone from the panel, the client's page and the
   bot. "Clients will need new configs" and other warnings at fields are orange again (they had turned grey), right
   under the field and larger. What can't be seen is said: deleting a client is for good; **Renew link and invitation**
