@@ -201,6 +201,39 @@ class HostUnitTest(Quiet):
         self.assertEqual(len(self.pre), 2)
 
 
+class HostRuntimeTest(Quiet):
+    """Программы и служба сервера на хосте: новая служба действует сразу, а не после перезагрузки, и программы — с правом запуска."""
+
+    def test_put_and_put_again(self):
+        root, src, asked = self.dir(), self.dir(), []
+        names = [(n, system.HOST_BIN_DIR) for n in system.HOST_PROGRAMS] + [(n, system.WG_BIN_DIR) for n in system.WG_PROGRAMS]
+        for n, _ in names:
+            with open(os.path.join(src, n), "w") as f:
+                f.write("program " + n)
+            os.chmod(os.path.join(src, n), 0o600)
+        t = system.HostTarget("awg0")
+        t.native, t.host_path = lambda cmd, **kw: asked.append(cmd), lambda p: root + p
+        os.makedirs(os.path.dirname(root + system.HOST_UNIT))
+        with mock.patch.object(system.shutil, "which", lambda n: os.path.join(src, n)):
+            for again in (False, True):
+                if again:                                                   # обновление: служба прежнего выпуска, программа другая
+                    with open(root + system.HOST_UNIT, "a") as f:
+                        f.write("# 1.26.0\n")
+                    with open(os.path.join(src, "awg-quick"), "a") as f:
+                        f.write(" new")
+                asked.clear()
+                self.assertTrue(system.install_host_runtime(t))
+                self.assertEqual(asked, [["systemctl", "daemon-reload"]])
+                for n, d in names:
+                    self.assertEqual(os.stat(f"{root}{d}/{n}").st_mode & 0o777, 0o755, n)
+                    with open(f"{root}{d}/{n}") as f, open(os.path.join(src, n)) as g:
+                        self.assertEqual(f.read(), g.read())
+                with open(root + system.HOST_UNIT) as f:
+                    self.assertEqual(f.read(), system.UNIT_TEXT)
+                self.assertFalse(system.install_host_runtime(t))            # всё на месте — ничего не трогать
+                self.assertEqual(len(asked), 1)
+
+
 class RulesBeforeTheServerTest(PassCase):
     """Режим хоста, панель запустилась, а сервер лежит: сперва правила, потом сервер — службе без правил всё равно не подняться."""
 
@@ -268,10 +301,11 @@ class NftDead:
     """nft хоста не отвечает (перегруженный сервер), остальное — как у машины."""
 
     def __init__(self, run):
-        self.run, self.dead = run, True
+        self.run, self.dead, self.asked = run, True, 0
 
     def __call__(self, cmd, **kw):
         if self.dead and "nft" in cmd:
+            self.asked += 1
             raise subprocess.TimeoutExpired(cmd, 15)
         return self.run(cmd, **kw)
 
@@ -343,12 +377,40 @@ class GateShutTest(ya1.DockerFixture):
         self.assertFalse(system._awg_start_again(NAME, system.docker_get(f"/containers/{NAME}/json"), None))
         self.assertEqual(self.starts(), [])
         self.assertFalse(system.gate_pending())
+        self.gate.update(on=True, ports={4242})                             # закрыт прежней попыткой, а теперь nft молчит: и открывать нечем —
+        self.nft.asked = 0                                                  # второго ожидания по 15 секунд нет
+        self.assertFalse(system._awg_start_again(NAME, system.docker_get(f"/containers/{NAME}/json"), None))
+        self.assertEqual((self.nft.asked, system.gate_pending()), (1, True))
+        self.gate.update(on=False, ports=set())
         with mock.patch.object(system, "awg_off_load", return_value={"mode": "container", "name": NAME, "own": False, "policy": "no"}), \
                 mock.patch.object(system, "_off_confs", return_value=(mock.Mock(dir=DIR, iface="awg0"), None, None)), \
                 mock.patch.object(system, "awg_off_drop") as drop, self.assertRaises(system.SysError):
             system.awg_switch_on_container()
         self.assertEqual((self.starts(), self.c["pid"]), ([], 0))
         drop.assert_not_called()                                            # остаётся выключенным: следующий проход попробует снова
+
+    def test_switched_on_with_a_new_port_and_no_room_for_the_mark(self):
+        """Порт сменили выключенному, а диск полон: смены нет, запускается прежний — за своими воротами или никак."""
+        self.d.stop(self.c)
+        now, last = (awgserver.parse(f"[Interface]\nListenPort = {p}\nMTU = {p - 3000}\n") for p in (4343, 4242))
+        for p in (mock.patch.object(system, "awg_off_load", return_value={"mode": "container", "name": NAME, "own": False, "policy": "no"}),
+                  mock.patch.object(system, "_off_confs", return_value=(mock.Mock(dir=DIR, iface="awg0"), now, last)),
+                  mock.patch.object(system, "_port_mark", return_value="No space left on device")):
+            p.start()
+            self.addCleanup(p.stop)
+        with mock.patch.object(system, "awg_off_drop") as drop:
+            with self.assertRaises(system.SysError) as x:
+                system.awg_switch_on_container()
+            self.assertEqual((x.exception.msg.key, self.starts(), self.c["pid"]), ("sys.gate_failed", [], 0))
+            drop.assert_not_called()
+            self.nft.dead, at = False, []
+            real = self.d.start
+            with mock.patch.object(self.d, "start", side_effect=lambda c: (at.append(self.closed()), real(c))):
+                self.assertEqual(system.awg_switch_on_container(), NAME)
+            self.addCleanup(system.awg_switched.clear)
+            self.assertEqual((at, self.starts(), self.c["ports"]), ([{4242}], ["start"], [4242]))        # закрыт раньше запуска
+            self.assertEqual(awgserver.parse(self.c["files"][CONF]).port, 4242)
+            drop.assert_called_once_with()
 
     def test_port_change(self):
         was = self.c["id"]

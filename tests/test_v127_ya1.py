@@ -162,9 +162,10 @@ class PassTest(unittest.TestCase):
         self.assertEqual(self.e._applied_ifaces, ("awg0", config.WG_IFACE))
         self.assertEqual(self.go(FakeHost()), expected("put", "host"))      # цель та же, таблицы нет: её сбросили
         self.assertIs(self.e.target, self.t)                                # цель — этого прохода (_follow_host): клиенты, конфиг, порт
-        self.e._socks_hooks_key = "h"
+        self.e._socks_hooks_key, self.e._input_ifs = "h", ("awg0",)
         self.go(FakeHost())
         self.assertIsNone(self.e._socks_hooks_key)                          # и пересылка прокси на хосте — заново
+        self.assertIsNone(self.e._input_ifs)                                # и разрешения во входящих: тот же сброс стёр и их (Я1б.13)
         self.assertEqual(self.go(), expected("host"))
 
     def test_hold_rules_of_the_service_are_not_ours(self):

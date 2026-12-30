@@ -641,6 +641,9 @@ class RestoreAwgTest(ta2.ApiBase):
         t.change_port.side_effect = system.SysError(Msg("srv.port_mark", error="x"))
         self.assertEqual(self.restore(t), [("awg", 47823, 51820, False)])
         t.restart.assert_called_once_with()                             # смены не было — он ещё с прежним
+        t.change_port.side_effect = system.SysError(Msg("sys.gate_failed", error="nft"))
+        self.assertEqual(self.restore(t), [("awg", 47823, 51820, False)])
+        self.assertEqual(t.restart.call_count, 2)                       # порт не закрылся (Я1б.12) — контейнер тоже не трогали
 
     def test_server_that_does_not_start_is_said_and_the_rest_goes_on(self):
         t = self.live()

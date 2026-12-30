@@ -1892,7 +1892,7 @@ uninstall() {
   local guarded=0
   [ -f "$SRV_DATA/awgr-guard-awg0.nft" ] && guarded=1     # the panel couldn't take it off (no panel image)
   rm -f "$SRV_DATA"/awgr-hold-*.nft "$SRV_DATA"/awgr-hold6-*.nft "$SRV_DATA"/awgr-guard-*.nft "$SRV_DATA"/awgr-guard6-*.nft \
-    "$(dirname "$HOSTCONF")"/awgr-hold-*.nft "$(dirname "$HOSTCONF")"/awgr-hold6-*.nft 2>/dev/null
+    "$(dirname "$HOSTCONF")"/awgr-hold-*.nft "$(dirname "$HOSTCONF")"/awgr-hold6-*.nft /run/awgr-rules 2>/dev/null
   router_down
   # our own container kept, still with its guard: its own NAT again only after a restart. A stopped one stays stopped
   # (uninstall never starts it; check F, F2-02) — its guard file is gone, so it starts the old way whenever it starts

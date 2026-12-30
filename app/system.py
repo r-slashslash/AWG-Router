@@ -3072,7 +3072,8 @@ def install_host_runtime(t: HostTarget) -> bool:
             changed = True
     unit = t.host_path(HOST_UNIT)
     try:
-        current = open(unit).read()
+        with open(unit) as f:
+            current = f.read()
     except OSError:
         current = None
     if current != UNIT_TEXT:
