@@ -2,7 +2,7 @@
  {"id": "va", "mode": "container", "inst": "new", "dv": "basic,nathost,gatex"},
  {"id": "vb", "mode": "container", "inst": "upd", "os": "ubuntu-22.04", "docker": "20.10", "dv": "basic,gatex,liex"},
  {"id": "vc", "mode": "host", "inst": "new", "dv": "basic,liex,nonft,holdboth,ownx"},
- {"id": "vd", "mode": "host", "inst": "upd", "dv": "basic,nathost,ufwa,ufwb"},
+ {"id": "vd", "mode": "host", "inst": "upd", "dv": "basic,nathost,ufwa"},
  {"id": "ve", "mode": "host", "inst": "new", "one": 1, "dv": "basic,restarts,back"},
  {"id": "vf", "mode": "container", "inst": "upd", "dv": "basic,restarts,cold,back"},
  {"id": "vg", "mode": "host", "inst": "upd", "os": "ubuntu-22.04", "docker": "20.10", "dv": "basic,restarts,nonft,ownx"},
@@ -12,5 +12,10 @@
  {"id": "wa", "mode": "container", "inst": "new", "dv": "basic,gatex"},
  {"id": "wc", "mode": "host", "inst": "new", "dv": "basic,nonft,holdboth,liex"},
  {"id": "wd", "mode": "host", "inst": "upd", "dv": "basic,ufwb"},
- {"id": "kd", "mode": "host", "inst": "upd", "dv": "basic,ufwb,holdboth"}
+ {"id": "kd", "mode": "host", "inst": "upd", "dv": "basic,ufwb,holdboth"},
+ {"id": "b1", "mode": "container", "inst": "upd", "dv": "basic,back"},
+ {"id": "b2", "mode": "container", "inst": "upd", "dv": "basic,back"},
+ {"id": "b3", "mode": "container", "inst": "upd", "dv": "basic,back"},
+ {"id": "b4", "mode": "container", "inst": "upd", "dv": "basic,back"},
+ {"id": "b5", "mode": "container", "inst": "upd", "dv": "basic,back"}
 ]

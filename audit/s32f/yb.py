@@ -670,7 +670,8 @@ def holdboth():
         t0 = time.time()
         sh("systemctl", "start", "awg-quick@awg0", "awg-router-wg", timeout=120, check=False)
         time.sleep(12)
-        v = past_all(t0)
+        # SOCKS5 не считать: здесь его кабель и вход остаются, а после настоящей перезагрузки их без панели нет (vboot на VPS: порт не отвечает)
+        v = [e for e in past_all(t0) if "browser" not in e[1]]
         up = {c: sh("systemctl", "is-active", u, check=False).stdout.strip() for c, u in (("awg", "awg-quick@awg0"), ("wg", "awg-router-wg"))}
         if os.path.exists(nft + ".ya"):
             os.rename(nft + ".ya", nft)

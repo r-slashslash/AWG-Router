@@ -1393,7 +1393,11 @@ def back():
     ok = settle(T.iv, E1, 180)
     res(ok is not None, "all three devices on the client's exit again", f"{ok}s" if ok is not None else tally(seen.of({d.tag for d in T.iv}, time.time() - 3)))
     if T.gl:
-        res(settle(T.gl, GL, 60) is not None, "own rules act from all three again")
+        t1 = time.time()
+        if not res(settle(T.gl, GL, 60) is not None, "own rules act from all three again"):
+            note(f"at 60 s: {views(T.gl, time.time() - 6)}; names {[(u['name'], (u.get('health') or {}).get('state')) for u in state()['upstreams']]}; servers {state()['servers']}; log {[e for e in state().get('events', [])][:12]}"[:3500])
+            note(f"after {settle(T.gl, GL, 180)}s more; since the start {time.time() - t1:.0f}s: {views(T.gl, time.time() - 6)}")
+            kernel_log()
     v = bad(T.iv, E1, t0) + bad(T.bo, NONE, t0) + (bad(T.gl, plus(GL, W_("E1")), t0) if T.gl else [])
     n = len(seen.of({d.tag for d in devs}, t0))
     if not res(not v, "the whole way back and forth: nothing past", f"{n} arrivals in {round(time.time() - t0)}s, past {len(v)} {tally(v)[:400]}"):
