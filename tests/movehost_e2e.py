@@ -54,7 +54,7 @@ def hold_checks():
     out = []
     with open(system.HOST_UNIT) as f:
         unit = f.read()
-    out.append(("в службе есть ExecStartPre с правилами «до панели»", "ExecStartPre=-" in unit and "awgr-hold" in unit, ""))
+    out.append(("в службе есть ExecStartPre с правилами «до панели»", "ExecStartPre=/bin/sh" in unit and "awgr-hold" in unit, ""))
     hold = os.path.join(config.HOST_AWG_DIR, system.HOLD_NAME.format(iface="awg0"))
     with open(hold, "w") as f:
         # с правилом по доменам (З2: 80/443 и QUIC в блок) — строки должен принять nft хоста

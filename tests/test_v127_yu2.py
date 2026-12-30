@@ -259,11 +259,11 @@ class OnStopTest(unittest.TestCase):
             api_state.put_settings(Req({"on_stop": "keep"}))
         f.assert_called()
 
-    def shut(self, now, was):
+    def shut(self, now, was, rev=7):
         e = tr.eng()
         e.stop_ev, e.wake, e.traffic, e.lock = (mock.MagicMock() for _ in range(4))
-        e.store = mock.Mock(snapshot=lambda: tr.st(on_stop=now))
-        e._hold_key = ("h1", was, "router", False)
+        e.store = mock.Mock(rev=7, snapshot=lambda: tr.st(on_stop=now))
+        e._hold_key = ("h1", was, "router", False, rev)
         e.target = tr.FakeRouter(tr.FakeSrv())
         e.sni = None
         e.domain_rules_on = lambda st: False
@@ -277,6 +277,7 @@ class OnStopTest(unittest.TestCase):
         self.shut("keep", True)._save_hold.assert_called_once()
         self.shut("restore", False)._save_hold.assert_called_once()
         self.shut("keep", False)._save_hold.assert_not_called()
+        self.shut("keep", False, rev=6)._save_hold.assert_called_once()      # сменили другую настройку: выход клиента, правило (Я1б.01)
 
 
 class FreshSettingsTest(unittest.TestCase):

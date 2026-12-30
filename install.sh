@@ -2489,7 +2489,7 @@ fi
 
 # A server on the host puts the panel's rules in by itself when it starts, before the panel does (ExecStartPre
 # of the awg-quick@ service the panel writes): after a reboot clients then don't go past the exits until the panel
-# is up. That needs the nft program on the host. Only the program: if the package brought its own service enabled,
+# is up. That needs the nft program on the host; without it the server waits for the panel. Only the program: if the package brought its own service enabled,
 # it is disabled (not stopped — stopping it flushes all rules, Docker's too), so it never flushes rules at boot.
 ensure_nft() {
   command -v nft >/dev/null && return 0
@@ -2499,7 +2499,7 @@ ensure_nft() {
 }
 if [ "$AWG_MODE" = host ]; then
   if ensure_nft; then ok "nft for the server's rules before the panel starts"
-  else warn "nft is not available: after a reboot, until the panel starts, clients may go past the exits"; fi
+  else warn "nft is not available: after a reboot the AmneziaWG server starts only after the panel"; fi
 fi
 
 # A new install (stage 2.5, part 3b; the owner 2026-12-13): a server this run makes new — new keys, no clients — starts

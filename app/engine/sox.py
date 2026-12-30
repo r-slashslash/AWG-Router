@@ -48,22 +48,24 @@ def _no_cuts() -> dict:
     return {"exits": set(), "conns": set(), "who": set(), "udp": False}
 
 
-def input_rule(t: system.Target, op: str) -> None:
+def input_rule(t: system.Target, op: str) -> int:
     """Режим хоста: соединения, которые система отдаёт программе, для файрвола сервера (ufw) — входящие, и он их отбросил бы.
-    Разрешить — только пакеты с меткой выхода и не к самому серверу: закрытые порты сервера клиентам не открываются."""
+    Разрешить — только пакеты с меткой выхода и не к самому серверу: закрытые порты сервера клиентам не открываются. → сколько поставлено."""
     if getattr(t, "kind", None) != "host" or config.DRY_RUN:
-        return
+        return 0
     names = [config.SOCKS_IFACE, config.WG_IFACE, *system.client_ifaces(t)] if op == "del" else system.client_ifaces(t)
     cmds = []
     for ifn in dict.fromkeys(names):
         rule = (f"INPUT -i {ifn} -m mark --mark {config.MARK_BASE:#x}/{nftgen.EXIT_MASK:#x} "
                 "-m addrtype ! --dst-type LOCAL -j ACCEPT")
-        cmds.append(f"{{ iptables -C {rule} 2>/dev/null || iptables -I {rule}; }}" if op == "add" else
+        cmds.append(f"{{ iptables -C {rule} 2>/dev/null || {{ iptables -I {rule} && echo AWGR_BACK; }}; }}" if op == "add" else
                     f"while iptables -C {rule} 2>/dev/null; do iptables -D {rule}; done")
     try:
-        t.native(["sh", "-c", "command -v iptables >/dev/null 2>&1 || exit 0; " + "; ".join(cmds)], check=False, timeout=30)
+        p = t.native(["sh", "-c", "command -v iptables >/dev/null 2>&1 || exit 0; " + "; ".join(cmds)], check=False, timeout=30)
+        return str(getattr(p, "stdout", "") or "").count("AWGR_BACK")
     except Exception as e:  # noqa: BLE001
         log.info("input rule of SOCKS5 exits: %s", e)
+        return 0
 
 
 def own_input_drop(t: system.Target) -> None:
@@ -359,9 +361,9 @@ class SoxMixin:
                         d[k] = d.get(k, 0) + n
         self._lost = {"outs": outs, "rules": rules}
 
-    def _sox_input(self, t: system.Target, op: str) -> None:
+    def _sox_input(self, t: system.Target, op: str) -> int:
         """Входящие соединения программы в файрволе хоста (input_rule)."""
-        input_rule(t, op)
+        return input_rule(t, op)
 
     # ------------------------------------------------------------ ядро
     def sox_probe(self, t: system.Target) -> str:

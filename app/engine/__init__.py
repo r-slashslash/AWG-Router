@@ -480,11 +480,8 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
             if not rules:
                 return
             # оболочка, как у awg-quick (адрес WAN в NAT панели — подстановкой); строки — из PostUp, который она и так
-            # выполняет от root при каждом запуске (из копии PostUp не берётся: safe_hooks)
-            # pipefail: у `iptables -C … | logger` ответ — от logger (всегда 0), и правило казалось «уже стоит» (Т5)
-            script = "set -o pipefail\n" + "\n".join(
-                f"if ! {{ {chk} ; }} >/dev/null 2>&1; then {{ {add} ; }} >/dev/null 2>&1 && echo AWGR_BACK; fi"
-                for add, chk in rules)
+            # выполняет от root при каждом запуске (из копии PostUp не берётся: safe_hooks). Каждая — своей (system.rule_cmd)
+            script = "\n".join(f"if ! {system.rule_cmd(chk)}; then {system.rule_cmd(add)} && echo AWGR_BACK; fi" for add, chk in rules)
             back = t.native(["bash", "-c", script], check=False, timeout=30).stdout.count("AWGR_BACK")
         except Exception:  # noqa: BLE001
             log.exception("host NAT after a flush")
@@ -508,8 +505,11 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                     self._host_nat_back(s)
             except Exception:  # noqa: BLE001
                 log.exception("host NAT check")
-        if self.sox is not None:
-            self._sox_input(t, "add")           # входящие программы выходов SOCKS5 стирает тот же сброс
+        # разрешения INPUT для посредника, DNS на сервере и программы выходов стирает тот же сброс — и пока файрвола нет, этого не видно:
+        # включили ufw потом — у всех пропадали имена сайтов, а панель оставалась зелёной (Я1б.13)
+        back = self._input_rules_follow(t, again=True)
+        if back:
+            self.event("warn", Msg("ev.host_nat_back", n=back))
         # вход SOCKS5 на хосте (этап 2.4, часть 3в2): его пересылка и NAT — не PostUp службы, а панели (_socks_host_up) —
         # тем же взглядом, пока его кабель лежит
         if getattr(t, "socks", None) is not None and getattr(t, "socks_net", None) and \
@@ -522,6 +522,37 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
             except Exception:  # noqa: BLE001
                 log.exception("host NAT check of the SOCKS5 input")
 
+    def _watch_forwarding(self, st: dict) -> None:
+        """Пересылка пакетов на хосте — каждый проход (Я1б.05): раньше панель ставила её только новой цели, и выключенная потом оставляла
+        всех без интернета с зелёной шапкой. Выключены все протоколы — не трогать: пересылать нечего. Сказать — один раз на каждое
+        выключение; включить нельзя — серверы «не работают» (servers_now) и причина."""
+        got = hostnet.forwarding() if any(protos.is_on(st, p) for p in protos.PROTOS) else None
+        if got == "":
+            self.event("warn", Msg("ev.forward_back"))
+        elif got and got != getattr(self, "_no_forward", None):
+            self.event("error", Msg("ev.forward_off", error=got))
+        self._no_forward = got or None
+
+    def _rules_note(self, t) -> None:
+        """Правила панели на хосте стоят — отметка для службы сервера (system.RULES_MARK): без неё там, где nft хоста нет или он не
+        работает, сервер не запустился бы и при панели (Я1б.04). Один раз за запуск панели: /run переживает её, а не перезагрузку."""
+        if t.kind != "host" or config.DRY_RUN or getattr(self, "_rules_noted", False):
+            return
+        try:
+            t.write_file(system.RULES_MARK, "", 0o644)
+            self._rules_noted = True
+        except OSError as e:
+            log.warning("%s: %s", system.RULES_MARK, e)
+
+    def _rules_unnote(self, t) -> None:
+        """Правил панели на хосте больше нет (teardown) — и отметки о них."""
+        self._rules_noted = False
+        if t.kind == "host" and not config.DRY_RUN:
+            try:
+                os.unlink(t.host_path(system.RULES_MARK))
+            except OSError:
+                pass
+
     def reconcile(self) -> None:
         try:
             self._watch_resources()
@@ -531,7 +562,10 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
             self._ct_ok = hostnet.conntrack_room()      # один раз за запуск, когда таблица соединений ядра уже есть (Ч1а.11)
         with self.lock:
             self._drop_upto = getattr(self, "_drop_gen", 0)     # раньше снимка: эти смены пути в нём уже есть (_run_drops)
+            self._st_rev = self.store.rev       # тоже раньше: правка между ними — следующему проходу, а не «уже записана» (_save_hold)
             st = self.store.snapshot()
+            if not config.DRY_RUN:
+                self._watch_forwarding(st)
             self._pol_memo = None
             try:
                 # выключатель AmneziaWG (этап 2.3, часть 1б): выключен — цель без его работающего сервера (system.AwgOff)
@@ -821,6 +855,7 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                 if self.applied_hash and present:
                     self.event("info", Msg("ev.rules_applied"))
                 self.applied_hash = h
+                self._rules_note(t)
                 self.last_apply = time.time()
                 self._applied_ifaces = ifs
                 self._applied_closed = tuple(system.closed_ifaces(t))   # режим хоста: закрытые (выключенные) — не «стоят»
@@ -846,6 +881,7 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                     self._host_nat_back(w)
                 if flushed:
                     self._socks_hooks_key = None    # и пересылку входа SOCKS5 на хосте (часть 3в2) — заново, по факту
+                    self._input_ifs = None          # и разрешения INPUT (Я1б.13): тот же сброс стёр и их
             self._pol_memo = None
             self._save_hold(t, st)
             try:
@@ -1025,6 +1061,7 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
             if t:
                 self._clear_shaping(t)
                 self._drop_hold(t)
+                self._rules_unnote(t)
                 if not config.DRY_RUN:
                     try:
                         system.app_autostart_back()     # контейнер приложения AmneziaVPN снова запускается сам (Л10.01)
@@ -1098,12 +1135,14 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
         self.stop_ev.set()
         self.wake.set()
         self.traffic.save()
+        rev = self.store.rev
         st = self.store.snapshot()
         restore = st["settings"].get("on_stop") == "restore"
-        if self._hold_key and self._hold_key[1] != restore and self.target and self.target.exists:
-            # выбор только что сменили, и прохода с ним ещё не было: файл правил «до панели» — по нему, иначе после перезагрузки сервера
-            # клиенты до запуска панели шли бы напрямую (Ю2.03) или, наоборот, сидели без интернета
+        if self._hold_key and (self._hold_key[1], self._hold_key[-1]) != (restore, rev) and self.target and self.target.exists:
+            # настройки только что сменили, и прохода с ними ещё не было: файл правил «до панели» — по ним, иначе после перезагрузки сервера
+            # клиенты до запуска панели шли бы напрямую (Ю2.03, Я1б.01) или, наоборот, сидели без интернета
             with self.lock:
+                self._st_rev = rev
                 self._save_hold(self.target, st)
         if restore:
             self.teardown(stay=st)

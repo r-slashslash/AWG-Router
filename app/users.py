@@ -801,7 +801,7 @@ class ServerManager:
                 if t.kind != "container":           # контейнер сам вернул прежний конфиг вместе с собой
                     self._put_back(t, old_conf, None)
                     t.restart()
-                if getattr(e.msg, "key", None) == "srv.port_mark":     # отметку не записать — смены не было (Л0.01)
+                if getattr(e.msg, "key", None) in ("srv.port_mark", "sys.gate_failed"):     # отметку не записать (Л0.01), порт не закрыть — смены не было
                     raise UserError(e.msg) from None
                 raise UserError(Msg("srv.port_failed", port=port[1])) from None
             if isinstance(t, system.HostTarget):
@@ -820,6 +820,9 @@ class ServerManager:
                 # «поднялся и упал»: без этой ветки прежние настройки не возвращались, VPN лежал у всех (Т9)
                 if old_conf is None:
                     raise
+                if getattr(getattr(e, "msg", None), "key", None) == "sys.gate_failed":
+                    self._put_back(t, old_conf, old_rows)       # контейнер не трогали: работает на прежних настройках — и файлы прежние (Я1б.12)
+                    raise UserError(e.msg) from None
                 log.warning("restart with the new settings: %s", e)
                 up = False
             if old_conf is not None and not up:

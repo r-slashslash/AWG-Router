@@ -888,7 +888,7 @@ def _restore_awg(t, sc, files: dict[str, str], kind: str, off: bool, cur, want: 
             except system.SysError as e:
                 log.warning("restore: port %s: %s", port[1], e)
                 notes = [x for x in notes if x[0] != "awg"] + [("awg", want, port[0], False)]
-                if getattr(e.msg, "key", None) == "srv.port_mark":       # смены не было — контейнер ещё с прежним конфигом
+                if getattr(e.msg, "key", None) in ("srv.port_mark", "sys.gate_failed"):       # смены не было — контейнер ещё с прежним конфигом
                     t.restart()
         else:
             t.restart()

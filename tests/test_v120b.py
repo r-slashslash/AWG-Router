@@ -172,7 +172,8 @@ class HoldRulesTest(unittest.TestCase):
         t.is_up = lambda: False
         e._srv_down, e._srv_tries, e._srv_next = None, 0, 0.0
         e.wake.clear()
-        with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(e, "event"):
+        with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(e, "event"), \
+                mock.patch.object(e, "applied_hash", "h"):              # правила стоят; без них — сначала они (Я1б.04)
             self.assertTrue(e._watch_server(t))
         self.assertTrue(e.wake.is_set())
 

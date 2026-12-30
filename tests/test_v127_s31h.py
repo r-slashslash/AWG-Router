@@ -199,7 +199,7 @@ case "$op" in -C) [ -n "$n" ] ;; -D) [ -n "$n" ] && sed -i "${n}d" "$ST/input" ;
             sox.input_rule(t, "add")
         cmd = t.log[0][0][-1]
         spec = "-m mark --mark 0x2000/0xffffff00 -m addrtype ! --dst-type LOCAL -j ACCEPT"
-        self.assertIn(f"iptables -I INPUT -i awg0 {spec};", cmd)
+        self.assertIn(f"iptables -I INPUT -i awg0 {spec} &&", cmd)
         self.assertEqual(sh_fn("exits_down").count(f'INPUT -i "$i" {spec}'), 2)
         near = f"near='^{config.RULE_PRIO_CLIENTS}:[[:space:]]+from all to ([0-9][0-9./]*) lookup main[[:space:]]*$'"
         self.assertIn(near, sh_fn("has_1270"))

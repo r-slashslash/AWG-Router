@@ -348,7 +348,7 @@ class EngineWatchTest(unittest.TestCase):
         """Сервер не поднимается: после KERNEL_GIVE_UP перезапусков с загруженным модулем — запрет модуля, событие,
         перезапуск; дальше — без повторов."""
         e = self.e
-        e._srv_down, e._srv_tries, e._srv_next = None, 0, 0.0
+        e._srv_down, e._srv_tries, e._srv_next, e.applied_hash = None, 0, 0.0, "h"
         e.wake = mock.Mock()
         e._stop_awg = mock.Mock()
         t = mock.Mock(kind="host", iface="awg0")                       # на хосте — без SERVER_GRACE
@@ -380,7 +380,7 @@ class EngineWatchTest(unittest.TestCase):
 
     def test_no_module_no_switch(self):
         e = self.e
-        e._srv_down, e._srv_tries, e._srv_next = None, 0, 0.0
+        e._srv_down, e._srv_tries, e._srv_next, e.applied_hash = None, 0, 0.0, "h"
         e.wake = mock.Mock()
         self.mod = {"loaded": False, "version": None, "ok": False}
         t = mock.Mock(kind="host", iface="awg0")
