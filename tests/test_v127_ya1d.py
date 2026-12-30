@@ -113,6 +113,16 @@ class RouterMadeTest(DockerCase):
             self.go()
         self.assertEqual(cm.exception.msg.key, "sys.router_no_image")
 
+    def test_no_macvlan(self):
+        """Ядро без macvlan, сети связи ещё нет: пара veth, а не ошибка; и «вид связи сменился» — только когда он сменился: иначе панель
+        каждый проход рвала бы связь."""
+        self.patch(routernet, "_probe", {"ok": False, "failed": False})
+        self.assertEqual([(x["driver"], x.get("from")) for x in (routernet.ensure_link(), routernet.ensure_link())], [("veth", None)] * 2)
+        self.patch(routernet, "_probe", {"ok": True, "failed": False})
+        self.assertEqual([(x["driver"], x.get("from")) for x in (routernet.ensure_link(), routernet.ensure_link())], [("macvlan", "veth"), ("macvlan", None)])
+        self.patch(routernet, "_probe", {"ok": False, "failed": False})
+        self.assertEqual(routernet.ensure_link().get("from"), "macvlan")
+
     def test_another_address(self):
         """Стоит в связи с чужим адресом: сперва отключить, иначе Docker откажет («already exists»)."""
         self.go()
