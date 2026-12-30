@@ -57,7 +57,9 @@ Since 1.27.0 (stage 2.1) the target of the engine is the *routing network*: in c
 `tc`, accounting and the outgoing address networks. The AmneziaWG container is its input (`RouterTarget.server`): the
 server, its port and a small guard (`routernet.guard_ruleset`) that lets clients' traffic only to the router. They are
 connected by the internal macvlan Docker network `awgr-link` with fixed addresses; the router takes its *ready address*
-only after its rules, and the input sends clients only there. Where the kernel has no macvlan (OpenVZ, LXC:
+only after its rules, and the input sends clients only there. The network is the panel's by its label (`awg-router=link`,
+`routernet.link_ours`, `link_mine` in the installer), not by its name: another one of this name is never joined or removed. When
+Docker refuses to join the AmneziaWG input to it, the pass goes on for the other servers (`RouterTarget.link_refused`). Where the kernel has no macvlan (OpenVZ, LXC:
 `routernet.macvlan_ok`) the panel lays the link itself (`routernet.ensure_veth`, every pass): a bridge in the router with
 its address (`ensure_bridge`) and a veth pair from every input to it (its port `awlp<input>` in the bridge, its end in the
 input with the input's fixed address), so the router keeps one link interface whatever the number of inputs; Docker
