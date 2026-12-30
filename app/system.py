@@ -48,7 +48,8 @@ HOST_UNIT = "/etc/systemd/system/awg-quick@.service"
 # правила и поднимает его сама (Engine._watch_server). Файла нет — нет и панели, или выбрано «Вернуть всё напрямую»: запускается.
 HOLD_NAME = "awgr-hold-{iface}.nft"
 # «Правила панели на хосте стоят» — её слово для службы (Engine._rules_note): nft хоста может не быть вовсе или не работать, и
-# спросить его о таблице нельзя, а панель ставит правила своим. /run после перезагрузки пуст, как и таблицы ядра
+# спросить его о таблице нельзя, а панель ставит правила своим. Работает и таблицы не видит — отметка устарела (`nft flush ruleset`
+# при остановленной панели): ей не верить. /run после перезагрузки пуст, как и таблицы ядра
 RULES_MARK = "/run/awgr-rules"
 # IPv6 клиентов «до панели» (1.25.0, П11) — отдельным файлом и отдельной командой: на ядре с ipv6.disable=1 таблица ip6
 # не встанет, а в одном файле с правилами IPv4 её отказ уронил бы и их
@@ -61,7 +62,7 @@ Wants=network-online.target nss-lookup.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStartPre=/bin/sh -c 'f={config.HOST_AWG_DIR}/{HOLD_NAME.format(iface="%i")}; [ -f "$$f" ] || exit 0; if command -v nft >/dev/null 2>&1; then nft list table ip {config.NFT_TABLE} >/dev/null 2>&1 && exit 0; nft -f "$$f" && exit 0; fi; [ -f {RULES_MARK} ] && exit 0; echo "AWG Router: no rules of the panel - the AmneziaWG server waits for the panel" >&2; exit 1'
+ExecStartPre=/bin/sh -c 'f={config.HOST_AWG_DIR}/{HOLD_NAME.format(iface="%i")}; [ -f "$$f" ] || exit 0; if command -v nft >/dev/null 2>&1; then nft list table ip {config.NFT_TABLE} >/dev/null 2>&1 && exit 0; nft -f "$$f" && exit 0; t=$$(nft list tables 2>/dev/null) && {{ echo "$$t" | grep -qx "table ip {config.NFT_TABLE}" && exit 0; no=1; }}; fi; [ -z "$$no" ] && [ -f {RULES_MARK} ] && exit 0; echo "AWG Router: no rules of the panel - the AmneziaWG server waits for the panel" >&2; exit 1'
 ExecStartPre=-/bin/sh -c 'f={config.HOST_AWG_DIR}/{HOLD6_NAME.format(iface="%i")}; [ -f "$$f" ] && command -v nft >/dev/null && nft -f "$$f"; exit 0'
 ExecStart=/usr/local/bin/awg-quick up %i
 ExecStop=/usr/local/bin/awg-quick down %i

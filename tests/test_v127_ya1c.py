@@ -148,6 +148,7 @@ class HostUnitTest(Quiet):
         self.hold, self.mark, self.log = (os.path.join(self.d, n) for n in ("hold.nft", "mark", "log"))
         self.bin = os.path.join(self.d, "bin")
         os.makedirs(self.bin)
+        os.symlink(shutil.which("grep"), os.path.join(self.bin, "grep"))
         self.pre = [ln for ln in system.UNIT_TEXT.splitlines() if ln.startswith("ExecStartPre=")]
         line = self.pre[0]
         self.assertTrue(line.startswith("ExecStartPre=/bin/sh -c '"), line)     # без «-»: отказ — сервер не запускается
@@ -155,7 +156,7 @@ class HostUnitTest(Quiet):
             .replace(f"{config.HOST_AWG_DIR}/awgr-hold-%i.nft", self.hold).replace(system.RULES_MARK, self.mark)
         self.assertNotIn(config.HOST_AWG_DIR, self.script)
 
-    def run_pre(self, hold=True, table=1, load=0, mark=False, nft=True):
+    def run_pre(self, hold=True, table=1, load=0, mark=False, nft=True, tables="exit 1"):
         exe = os.path.join(self.bin, "nft")
         for p, there in ((self.hold, hold), (self.mark, mark), (exe, nft), (self.log, True)):
             with contextlib.suppress(FileNotFoundError):
@@ -164,7 +165,8 @@ class HostUnitTest(Quiet):
                 open(p, "w").close()
         if nft:
             with open(exe, "w") as f:
-                f.write(f'#!/bin/sh\necho "$1 $2" >>"{self.log}"\n[ "$1" = list ] && exit {table}\nexit {load}\n')
+                f.write(f'#!/bin/sh\necho "$1 $2" >>"{self.log}"\n[ "$1 $2" = "list tables" ] && {tables}\n'
+                        f'[ "$1" = list ] && exit {table}\nexit {load}\n')
             os.chmod(exe, 0o755)
         p = subprocess.run(["/bin/sh", "-c", self.script], env={"PATH": self.bin}, capture_output=True, text=True, timeout=20)
         with open(self.log) as f:
@@ -182,6 +184,10 @@ class HostUnitTest(Quiet):
         # nft хоста нет или он сломан, а панель свои правила поставила (своим nft) — её отметка: иначе VPN не было бы никогда
         self.assertEqual(self.run_pre(nft=False, mark=True)[0], 0)
         self.assertEqual(self.run_pre(load=1, mark=True)[0], 0)
+        # работает, но читать таблицу панели не умеет (Debian 11 и 12: падал на ней), а имя видит — правила стоят
+        self.assertEqual(self.run_pre(load=1, tables="{ echo table ip awgr_acct; echo table ip awgr; exit 0; }")[0], 0)
+        # работает и таблицы не видит — отметка устарела: `nft flush ruleset` при остановленной панели, а файл негоден
+        self.assertEqual(self.run_pre(load=1, mark=True, tables="{ echo table ip awgr_acct; echo table ip6 awgr; exit 0; }")[0], 1)
         # отметка есть, а таблицу стёрли (`nft flush ruleset`) при стоящей панели — сперва файл, как и раньше
         self.assertEqual(self.run_pre(mark=True)[1], ["list table", f"-f {self.hold}"])
 

@@ -989,6 +989,19 @@ def router_mode(results, sc_priv) -> None:
         n = counts()
         results.append(("1.27.0: перезапуск «как у приложения» панелью: ворота закрыты до стража, мимо — 0",
                         gate and got.startswith("SITE") and clean(n), (gate, got, n, ok, fail)))
+        # nft не ответил (перегруженный сервер): за открытым портом не запускать (Я1б.12)
+        since = sh("docker", "inspect", "-f", "{{.State.StartedAt}}", NAME, check=False).stdout
+        put, said = system._gate_put, None
+        system._gate_put = lambda ports: (_ for _ in ()).throw(subprocess.TimeoutExpired("nft", 10))
+        try:
+            srv._docker("restart")
+        except system.SysError as e:
+            said = getattr(e.msg, "key", str(e))
+        finally:
+            system._gate_put = put
+        now = sh("docker", "inspect", "-f", "{{.State.StartedAt}}", NAME, check=False).stdout
+        results.append(("1.27.0: порт не закрылся — перезапуска «как у приложения» нет, контейнер работает как работал",
+                        said == "sys.gate_failed" and since and now == since and wait_site(10).startswith("SITE"), (said, since, now)))
         results.append(("1.27.0: ворота открыты после стража",
                         sh("nft", "list", "table", "inet", system.GATE_TABLE, check=False).returncode != 0, ""))
         # этап 2.4, часть 3в: откат с включённым входом SOCKS5 (настоящий app.leave) и снова вперёд — устройство снимается

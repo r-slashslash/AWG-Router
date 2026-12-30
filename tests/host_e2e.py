@@ -52,7 +52,7 @@ import time
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="awgr-host-data-"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from app import awgconf, awgserver, config, groups, lists, nftgen, protos, socksbox, system, users, wginput  # noqa: E402
+from app import awgconf, awgserver, config, groups, hostnet, lists, nftgen, protos, socksbox, system, users, wginput  # noqa: E402
 from app.engine import Engine  # noqa: E402
 from app.engine import common as ecommon  # noqa: E402
 from app.store import Store  # noqa: E402
@@ -1489,8 +1489,32 @@ def c2c(eng, st, passes, wip, wip2, aip):
     check("выключили — снова не видят", failed(got), got)
 
 
+def input_rules() -> list[str]:
+    """Разрешения панели во входящих: посредник, DNS на сервере, программы выходов — с интерфейсов серверов."""
+    return sorted(x for x in sh("iptables", "-S", "INPUT", check=False).stdout.splitlines() if re.search(r"-i awg\w+ ", x))
+
+
+def forwarding_off(eng, passes, wip, aip):
+    """Пересылку пакетов выключили (настройка «усиления безопасности», чужой скрипт) — следующий проход включает её снова и говорит (Я1б.05)."""
+    sh("sysctl", "-qw", "net.ipv4.ip_forward=0")
+    got = probe(WC_NS, "tcp", S_DIRECT, "8080")
+    check("пересылка пакетов выключена — клиент WireGuard не ходит (тест видит дорогу)", failed(got), got)
+    n0 = len(eng.events)
+    passes(1)
+    with open(hostnet.FORWARD) as f:
+        now = f.read().strip()
+    check("…проход включил её снова и сказал об этом",
+          now == "1" and [getattr(e["msg"], "key", "") for e in eng.events[n0:]].count("ev.forward_back") == 1,
+          (now, [str(e["msg"]) for e in eng.events[n0:]][-5:]))
+    for who, ns, ip in (("WireGuard", WC_NS, wip), ("AmneziaWG", AC_NS, aip)):
+        got = wait_probe(ns, ok_from(ip), "tcp", S_DIRECT, "8080", secs=20)
+        check(f"…{who} снова ходит", ok_from(ip)(got), got)
+
+
 def flushes(eng, passes, wip, aip, inet):
     """Сброс правил: `iptables -F` (пересылка PostUp пропала, Docker держит DROP) и `nft flush ruleset` (всё)."""
+    forwarding_off(eng, passes, wip, aip)
+    inp = input_rules()
     sh("iptables", "-F")
     sh("iptables", "-t", "nat", "-F", "POSTROUTING")
     fw = forward_rules()
@@ -1504,6 +1528,8 @@ def flushes(eng, passes, wip, aip, inet):
     check("после iptables -F (таблица панели на месте) проход вернул пересылку и NAT PostUp обоих серверов",
           "-i awgw0 -j ACCEPT" in fw and "-i awg0 -j ACCEPT" in fw and "-s 10.8.2.0/24" in nat and "-s 10.8.1.0/24" in nat,
           (fw[-300:], nat[-300:]))
+    check("…и разрешения во входящих (посредник, DNS на сервере) — те же, каждое один раз (Я1б.13)", inp and input_rules() == inp,
+          (inp, input_rules()))
     check("…и сказал об этом (событие «правила сброшены»)",
           any(getattr(e["msg"], "key", "") == "ev.host_nat_back" for e in eng.events[n0:]),
           [str(e["msg"]) for e in eng.events[n0:]][-5:])
@@ -1518,6 +1544,7 @@ def flushes(eng, passes, wip, aip, inet):
     check("…пересылка PostUp обоих серверов вернулась", "-i awgw0 -j ACCEPT" in fw and "-i awg0 -j ACCEPT" in fw,
           fw[-400:])
     check("…NAT PostUp обоих серверов вернулся", "-s 10.8.2.0/24" in nat and "-s 10.8.1.0/24" in nat, nat[-400:])
+    check("…и разрешения во входящих — в том же проходе", input_rules() == inp, (inp, input_rules()))
     acct = sh("nft", "list", "table", "ip", nftgen.ACCT_TABLE, check=False)
     check("…учёт трафика (awgr_acct) снова на месте, с обоими интерфейсами",
           acct.returncode == 0 and "awgw0" in acct.stdout, (acct.returncode, acct.stdout[-300:]))
