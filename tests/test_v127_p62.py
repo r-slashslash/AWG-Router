@@ -28,6 +28,7 @@ from app import config, movehost, nftgen, system  # noqa: E402
 from app.engine import Engine  # noqa: E402
 from app.engine.server import closed_ruleset, v6_ruleset  # noqa: E402
 from app.store import Store  # noqa: E402
+from app.users import ServerManager  # noqa: E402
 
 K = lambda c: c * 43 + "="       # noqa: E731 — ключ нужной формы
 
@@ -114,6 +115,19 @@ class HoldBeforeStartTest(unittest.TestCase):
         eng.target = t
         eng.clients = eng.srv.list_clients(t)
         self.assertEqual(self.host(HOLD), eng.hold_ruleset(t, store.snapshot()))
+
+    def test_a_blocked_client_stays_blocked(self):
+        """Личное «Блокировать» — и в правилах до первого прохода панели (Я13б.29), и когда имена клиентов не прочитались."""
+        Store().mutate(lambda s: s["clients"].update({K("B"): {"outbound": "block"}}))
+        self.addCleanup(lambda: Store().mutate(lambda s: s["clients"].pop(K("B"), None)))
+        real = ServerManager.list_clients
+        for broken in (False, True):
+            self.at_start.clear()
+            shutil.rmtree(self.root + "/etc", ignore_errors=True)       # сервера на хосте ещё нет
+            with mock.patch.object(ServerManager, "list_clients", autospec=True, side_effect=lambda s, t, names=True, live=True, b=broken: (
+                    1 / 0 if b and names else real(s, t, names=names, live=live))):
+                movehost.install(self.src)
+            self.assertRegex(self.at_start[0], r"ip saddr 10\.8\.1\.2 goto p_\d", broken)
 
     def test_an_old_container_file_is_not_taken(self):
         """Файл «до панели» прежней версии из папки своего контейнера (до 1.27.0) — правила другой цели: не берётся."""

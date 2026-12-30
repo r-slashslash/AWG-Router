@@ -15,12 +15,15 @@ os.environ.setdefault("DRY_RUN", "1")
 os.environ.setdefault("PANEL_PASSWORD", "test-password")
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import fakecmd  # noqa: E402
 from app import config, nftgen, routernet, system, users  # noqa: E402
 from app.engine import Engine  # noqa: E402
 from app.engine import common as engine_common  # noqa: E402
 
 LAY = routernet.layout("10.255.255.240/28")
+GUARD = "ip " + routernet.GUARD_TABLE
 CONF = "[Interface]\nAddress = 10.8.1.0/24\nListenPort = 51820\nPrivateKey = x\n"
 
 
@@ -38,61 +41,51 @@ def addr_json(ifname, ip, prefix=28):
 
 
 class FakeSrv(system.ContainerTarget):
-    """Вход: контейнер AmneziaWG. ns и файлы — в память."""
+    """Вход: контейнер AmneziaWG. Сеть — общая подделка (fakecmd.Net): «убрать то, чего нет» — отказ, как у ядра (Я13б.14);
+    calls — всё, что в ней спрашивали. Файлы — в память."""
 
     def __init__(self, name="amnezia-awg2", pid=11, started="s1", own=False, link_if="eth1"):
         super().__init__(name, pid, "awg0", "/opt/amnezia/awg/awg0.conf", started)
         self._own = own
         self.files = {self.conf_path: CONF}
-        self.calls = []
-        self.link_if = link_if
-        self.fail_nft = False
-        self.tables, self.rules = set(), set()       # таблицы nft и приоритеты ip rule в сети входа — как у ядра
-        self.guard = ""                              # что в таблице стража: последнее, что поставили (Щ4.08)
-        self.routes = []                             # маршруты таблицы стража (7000)
+        self.net = fakecmd.Net({"awg0": ["10.8.1.0/24"]})
+        self.calls = self.net.seen
+        self.link_if, self.ifindex = link_if, 7
+
+    link_if = property(lambda self: self._link_if)
+    ifindex = property(lambda self: self.net.index.get(self._link_if))
+    fail_nft = property(lambda self: bool(self.net.fail))
+    tables = property(lambda self: self.net.tables)
+    rules = property(lambda self: self.net.rules)
+    guard = property(lambda self: self.net.tables.get(GUARD, ""))       # что в таблице стража (Щ4.08)
+    routes = property(lambda self: self.net.routes.get(str(routernet.GUARD_RT), []))
+
+    @link_if.setter
+    def link_if(self, name):
+        """Интерфейс связи с постоянным адресом входа; None — входа в связи нет."""
+        self.net.links.pop(getattr(self, "_link_if", None), None)
+        self._link_if = name
+        if name:
+            self.net.links[name] = [LAY["awg"] + "/28"]
+
+    @ifindex.setter
+    def ifindex(self, n):
+        self.net.index = {self._link_if: n}
+
+    @fail_nft.setter
+    def fail_nft(self, on):
+        self.net.fail = [("/guard.nft", 1)] if on else []
+
+    @guard.setter
+    def guard(self, text):
+        self.net.tables = self.net.load(text)
+
+    @routes.setter
+    def routes(self, rows):
+        self.net.routes[str(routernet.GUARD_RT)] = list(rows)
 
     def ns(self, cmd, **kw):
-        self.calls.append(list(cmd))
-        if cmd[:3] == ["nft", "list", "table"]:
-            return cp(self.guard if cmd[4] == routernet.GUARD_TABLE else "", rc=0 if cmd[4] in self.tables else 1)
-        if cmd[:3] == ["nft", "delete", "table"]:
-            self.tables.discard(cmd[4])
-        if cmd[:3] == ["ip", "rule", "list"]:
-            return cp(f"{cmd[4]}:\tfrom 10.8.1.0/24 iif awg0 lookup {cmd[4]}\n" if int(cmd[4]) in self.rules else "")
-        if cmd[:5] == ["ip", "route", "show", "table", str(routernet.GUARD_RT)]:
-            return cp("".join(r + " \n" for r in self.routes))
-        if cmd[:2] == ["nft", "-f"] and cmd[2] == "-":
-            self.calls[-1].append(kw.get("input", ""))
-            self.tables.add(routernet.GUARD_TABLE)
-            self.guard = self.calls[-1][-1]
-        if cmd[:3] == ["ip", "-j", "-4"]:
-            if not self.link_if:
-                return cp("[]")
-            got = json.loads(addr_json(self.link_if, LAY["awg"]))
-            got[0]["ifindex"] = getattr(self, "ifindex", 7)
-            return cp(json.dumps(got))
-        if cmd[:2] == ["nft", "-f"] and self.fail_nft and cmd[2].endswith("guard.nft"):
-            raise system.SysError("nft: boom")
-        if cmd[:2] == ["nft", "-f"] and cmd[2] != "-":
-            with open(cmd[2]) as f:
-                self.calls[-1].append(f.read())
-            if f"table ip {routernet.GUARD_TABLE} {{" in self.calls[-1][-1]:
-                self.tables.add(routernet.GUARD_TABLE)
-                self.guard = self.calls[-1][-1]
-        if cmd[:3] == ["ip", "-force", "-batch"]:
-            with open(cmd[3]) as f:
-                self.calls[-1].append(f.read())
-            for ln in self.calls[-1][-1].splitlines():
-                w = ln.split()
-                if w[:3] == ["rule", "add", "pref"]:
-                    self.rules.add(int(w[3]))
-                elif w[:3] == ["rule", "del", "pref"]:
-                    self.rules.discard(int(w[3]))
-                elif w[:2] == ["route", "flush"]:
-                    self.routes = []
-                elif w[:3] == ["route", "replace", "default"]:
-                    self.routes.append(" ".join(w[2:w.index("table")]))
-        return cp()
+        return self.net(cmd, **kw)
 
     native = ns
 
@@ -108,26 +101,24 @@ class FakeSrv(system.ContainerTarget):
 
 
 class FakeRouter(system.RouterTarget):
+    """Маршрутизатор: своя сеть — та же подделка; ready — адрес готовности уже стоит."""
+
     def __init__(self, srv, pid=21, started="r1", iface="eth1", ready=False):
         super().__init__(config.ROUTER_NAME, pid, iface, started, srv, dict(LAY))
         self.files = {}
-        self.calls = []
-        self.ready = ready
+        self.net = fakecmd.Net()
+        self.calls, self.ready = self.net.seen, ready
+
+    @property
+    def ready(self):
+        return LAY["ready"] + "/28" in self.net.links[self.iface]
+
+    @ready.setter
+    def ready(self, on):
+        self.net.links[self.iface] = [LAY["router"] + "/28"] + ([LAY["ready"] + "/28"] if on else [])
 
     def ns(self, cmd, **kw):
-        self.calls.append(list(cmd))
-        if cmd[:3] == ["ip", "-j", "-4"]:
-            addrs = [{"family": "inet", "local": LAY["router"], "prefixlen": 28}]
-            if self.ready:
-                addrs.append({"family": "inet", "local": LAY["ready"], "prefixlen": 28})
-            return cp(json.dumps([{"ifname": self.iface, "addr_info": addrs}]))
-        if cmd[:3] == ["ip", "-force", "-batch"]:
-            with open(cmd[3]) as f:
-                self.calls[-1].append(f.read())
-        if cmd[:2] == ["nft", "-f"]:
-            with open(cmd[2]) as f:
-                self.calls[-1].append(f.read())
-        return cp()
+        return self.net(cmd, **kw)
 
     native = ns
 
@@ -888,7 +879,7 @@ class EngineRouterTest(unittest.TestCase):
         order = []
         g = self.gate()
         g.side_effect = lambda *a, **k: order.append("gate")
-        self.srv.ns = mock.Mock(side_effect=lambda cmd, **kw: (order.append(" ".join(cmd[:2])), FakeSrv.ns(self.srv, cmd))[1])
+        self.srv.ns = mock.Mock(side_effect=lambda cmd, **kw: (order.append(" ".join(cmd[:2])), FakeSrv.ns(self.srv, cmd, **kw))[1])
         self.e._sync_guard(self.t, st())
         self.assertIn("nft -f", order)
         self.assertLess(order.index("nft -f"), order.index("gate"))

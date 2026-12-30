@@ -381,7 +381,7 @@ class GuardByFactTest(unittest.TestCase):
     def test_clients_rule_gone(self):
         self.e._sync_guard(self.t, tr.st(client_to_client=True))
         self.assertIn(routernet_c2c(), self.srv.rules)
-        self.srv.rules.discard(routernet_c2c())
+        del self.srv.rules[routernet_c2c()]
         n = len(self.srv.calls)
         self.e._sync_guard(self.t, tr.st(client_to_client=True))
         self.assertTrue(self.batches(n))

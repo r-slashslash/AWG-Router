@@ -250,7 +250,7 @@ class ClosedInputTest(unittest.TestCase):
 
     def test_a_standing_guard_is_left(self):
         srv = FakeSrv()
-        srv.tables.add(routernet.GUARD_TABLE)
+        srv.tables[tr.GUARD] = ""
         self.assertFalse(routernet.close_input(srv))
         self.assertFalse([c for c in srv.calls if c[:2] == ["nft", "-f"]])
 
@@ -289,18 +289,30 @@ class GuardEngineTest(unittest.TestCase):
         self.assertTrue(self.closed())
         self.gate.assert_not_called()
 
+    def test_ipv6_of_clients_is_closed_too(self):
+        """Я1б.16: IPv6 клиентов входа — отказ (свой start.sh ставит его сам, а у контейнера не панелью — только проход); ядро без
+        IPv6 или sysctl отказало — страж всё равно стоит и порт открывается."""
+        self.e._sync_guard(self.t, st())
+        self.assertIn('iifname "awg0" reject', self.srv.tables[f"ip6 {routernet.GUARD_TABLE}6"])
+        for refused in ("/guard6.nft", "sysctl", "ip -force -batch"):
+            self.setUp()
+            self.srv.net.fail = [(refused, 1)]
+            self.e._sync_guard(self.t, st())
+            self.assertIn("rt ip nexthop", self.srv.guard, refused)
+            self.gate.assert_called()
+
     def test_table_gone_is_put_back(self):
         """Ф1-05: таблицу стража убрала чужая программа — следующий проход ставит её снова."""
         self.e._sync_guard(self.t, st())
-        self.srv.tables.discard(routernet.GUARD_TABLE)
+        del self.srv.tables[tr.GUARD]
         n = len(self.srv.calls)
         self.e._sync_guard(self.t, st())
         self.assertTrue([c for c in self.srv.calls[n:] if c[:2] == ["nft", "-f"] and c[2].endswith("guard.nft")])
-        self.assertIn(routernet.GUARD_TABLE, self.srv.tables)
+        self.assertIn(tr.GUARD, self.srv.tables)
 
     def test_route_rule_gone_is_put_back(self):
         self.e._sync_guard(self.t, st())
-        self.srv.rules.discard(routernet.GUARD_RT)
+        del self.srv.rules[routernet.GUARD_RT]
         self.e._sync_guard(self.t, st())
         self.assertIn(routernet.GUARD_RT, self.srv.rules)
 

@@ -110,7 +110,7 @@ class GuardClosedEventTest(GuardFixture):
         said = self.said()
         self.assertEqual(len(said), 1)
         self.assertEqual(said[0].p["name"], "amnezia-awg2")
-        self.assertIn("boom", str(said[0].p["error"]))
+        self.assertIn("refused", str(said[0].p["error"]))
         self.assertEqual(self.e.event.call_args_list[0].args[0], "error")
 
     def test_said_again_after_it_worked(self):
