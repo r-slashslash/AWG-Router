@@ -1,0 +1,39 @@
+# ВРЕМЕННЫЙ опыт исправлений Я, чат 1г. Удалить с веткой audit-tmp-yafix-1d-dk.
+name: audit-yafix-1d-dk
+on:
+  push:
+    branches: [audit-tmp-yafix-1d-dk]
+permissions:
+  contents: read
+jobs:
+  dk:
+    strategy:
+      fail-fast: false
+      matrix:
+        j:
+          - {os: ubuntu-22.04, docker: "20.10"}
+          - {os: ubuntu-22.04, docker: "24.0"}
+          - {os: ubuntu-22.04, docker: "27.5"}
+          - {os: ubuntu-24.04, docker: "28."}
+          - {os: ubuntu-24.04, docker: "29.1"}
+          - {os: ubuntu-24.04, docker: "29."}
+    runs-on: ${{ matrix.j.os }}
+    timeout-minutes: 20
+    name: docker ${{ matrix.j.docker }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Docker version
+        run: |
+          set -e
+          code=$(. /etc/os-release; echo "$VERSION_CODENAME")
+          sudo rm -f /etc/apt/sources.list.d/docker*.list /etc/apt/sources.list.d/*docker*.sources
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/dk.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/dk.gpg] https://download.docker.com/linux/ubuntu $code stable" | sudo tee /etc/apt/sources.list.d/dk.list
+          sudo apt-get update -qq
+          V=$(apt-cache madison docker-ce | awk '{print $3}' | grep "^5:${{ matrix.j.docker }}" | head -1)
+          echo "want $V"
+          sudo apt-get install -y -qq --allow-downgrades docker-ce="$V" docker-ce-cli="$V" >/dev/null
+          sudo systemctl restart docker
+      - name: Try it
+        run: sudo python3 -I audit/dk/dk.py
