@@ -112,9 +112,10 @@ out=[]
 try:
     for d in ds: s.send(d)
     out.append(s.recv(100).decode())
-    while True:
-        try: s.recv(100)
+    while True:                     # ответ не от того, кто ответил первым, — часть пакетов ушла другим путём (Я13б.10)
+        try: more=s.recv(100).decode()
         except socket.timeout: break
+        if more not in out: out.append(more)
     if extra:
         s.send(bytes([0x41])+bytes(40)); out.append(s.recv(100).decode())
 except OSError as e: out.append("FAIL "+type(e).__name__)

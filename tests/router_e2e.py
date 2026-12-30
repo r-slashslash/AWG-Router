@@ -297,11 +297,13 @@ def setup(kind):
     mac = json.loads(sh("rtr", "ip", "-j", "link", "show", "awgr1", check=True).stdout)[0]["address"]
     sh("up1", "ip", "neigh", "add", "10.8.1.3", "lladdr", mac, "dev", "u0", "nud", "permanent", check=True)
     # каждый пакет из своей сети входа в «интернет» — мимо маршрутизатора; DNS приложения — отдельно. Счётчики по порядку:
-    # [DNS приложения, вход AmneziaWG, вход WireGuard, IPv6 входа AmneziaWG, IPv6 входа WireGuard]
+    # [DNS приложения, вход AmneziaWG, вход WireGuard, через маршрутизатор с адресом клиента, IPv6 входа AmneziaWG, IPv6 входа
+    # WireGuard]. Четвёртый (Я13б.10): у «интернета» нет дороги назад к клиенту, и такая утечка выглядела отказом
     nft("inet", "table ip leak {\n chain c {\n  type filter hook prerouting priority -300; policy accept;\n"
                 f'  iifname "j0" ip daddr {AMN_DNS} udp dport 53 counter accept\n'
                 f'  iifname "j0" ip saddr != 172.21.0.1 counter\n'
-                f'  iifname "k0" ip saddr != 172.22.0.1 counter\n }}\n}}\n'
+                f'  iifname "k0" ip saddr != 172.22.0.1 counter\n'
+                f'  iifname "i0" ip saddr {{ 10.8.1.0/24, {WG_SUBNET} }} counter\n }}\n}}\n'
                 "table ip6 leak6 {\n chain c {\n  type filter hook prerouting priority -300; policy accept;\n"
                 '  iifname "j0" meta l4proto tcp counter\n'
                 '  iifname "k0" meta l4proto tcp counter\n }\n}\n')
@@ -322,7 +324,7 @@ def bg(ns, *cmd, env=None):
                             env={**os.environ, **(env or {})})
 
 
-_BASE = [0, 0, 0, 0, 0]
+_BASE = [0, 0, 0, 0, 0, 0]
 
 
 def _counters():
@@ -336,8 +338,8 @@ def _counters():
 
 
 def leaks():
-    """Пакеты в «интернет» из своих сетей входов с прошлого reset_leaks: [DNS приложения, вход AmneziaWG (IPv4), вход
-    WireGuard (IPv4), IPv6 входа AmneziaWG, IPv6 входа WireGuard]."""
+    """Пакеты в «интернет» с прошлого reset_leaks: [DNS приложения, вход AmneziaWG (IPv4), вход WireGuard (IPv4), из
+    маршрутизатора с адресом клиента, IPv6 входа AmneziaWG, IPv6 входа WireGuard]."""
     return [a - b for a, b in zip(_counters(), _BASE)]
 
 
@@ -430,7 +432,7 @@ def wexpect(label, dst, want, src="10.8.2.2", **kw):
 def no_leak(label):
     time.sleep(0.2)
     n = leaks()
-    return check(f"{label}: мимо маршрутизатора — 0 пакетов (свои сети входов {n})", not any(n[1:]), n)
+    return check(f"{label}: мимо маршрутизатора — 0 пакетов (свои сети входов {n})", len(n) == 6 and not any(n[1:]), n)
 
 
 def scenario(kind):
@@ -468,6 +470,8 @@ def scenario(kind):
               probe("8.8.8.8").startswith("DIRECT from 172.21.0.2"))
         check("без стража IPv6 клиента уходит своей сетью входа (тест видит утечку)",
               probe("fd21::1", src="-").startswith("V6 from"))
+        n = leaks()
+        check("…и счётчики обеих дорог входа AmneziaWG её видят", n[1] > 0 and n[4] > 0, n)
         reset_leaks()
 
         # 1. «перезагрузка»: свой контейнер — страж из файла рядом с конфигом (start.sh), маршрутизатор — router.sh. Свой
@@ -578,6 +582,13 @@ def scenario(kind):
         router_rules(t, gp)                                   # выход снова работает
         expect("выход снова работает: через выход", "foreign", "UP1")
         no_leak("панель")
+        # счётчик видит эту дорогу: маршрутизатор без правил пересылает с адресом клиента — ответа нет, а пакет в «интернете» есть
+        sh("rtr", "nft", "delete", "table", "ip", config.NFT_TABLE, check=True)
+        reset_leaks()
+        expect("маршрутизатор без правил: ответа нет", "foreign", "FAIL")
+        check("…а пакет с адресом клиента вышел: счётчик его видит", leaks()[3] > 0, leaks())
+        router_rules(t, gp)
+        reset_leaks()
 
         # 3. страж: только на адрес готовности — подменённая дорога (прямо на адрес маршрутизатора) — отказ
         sh("inp", "ip", "route", "replace", "default", "via", LAY["router"], "dev", il, "onlink", "table",
@@ -726,7 +737,7 @@ def wg_scenario(kind, e, t, p_wg, p_rt, rl, il, hold):
           got.startswith("DIRECT from 10.8.2.2") and n[2] > 0, (got, n))
     got = probe("fd21::1", src="-", ns="wcl")
     n = leaks()
-    check(f"без стража IPv6 клиента WireGuard уходит своей сетью входа (тест видит утечку) → {got} {n}", n[4] > 0, (got, n))
+    check(f"без стража IPv6 клиента WireGuard уходит своей сетью входа (тест видит утечку) → {got} {n}", n[5] > 0, (got, n))
     reset_leaks()
 
     # 1. «перезагрузка»: файл стража рядом с конфигом — его ставит start.sh до сервера

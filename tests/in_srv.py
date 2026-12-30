@@ -157,9 +157,8 @@ def own_ports(check, eng, passes, site_ns: str, site_gw: str, again=None) -> Non
             keys.append(eng.srv.add_client(name, proto))
         a, w, same, named, block = keys
         eng.store.mutate(lambda s: s["clients"].__setitem__(block, {"outbound": "block", "rules_mode": "inherit", "rules": [], "note": ""}))
-        blocked = next(c["ip"] for c in eng.srv.list_clients(eng.target, live=False) if c["public_key"] == block)
         sh("nft", "-f", "-", input=("table inet e2e_in {\n chain f {\n  type filter hook postrouting priority -10; policy accept;\n"
-                                    f"  ip saddr {blocked} ip daddr {X_SITE} counter\n }}\n}}\n"))
+                                    f"  ip daddr {X_SITE} counter\n }}\n}}\n"))
         passes(1)
 
         # ---- второй адрес, порт сервера: на amneziawg-go отвечал не с того адреса — и на хосте, и в 1.26.0
@@ -195,8 +194,11 @@ def own_ports(check, eng, passes, site_ns: str, site_gw: str, again=None) -> Non
         check("свои порты: WireGuard, основной адрес второй раз, домен — на любом адресе", set(got.values()) == {"ok"}, (got, inaddr.listing()[-1500:]))
         wrong |= {f.if_: f.other() for f in (early, fw, fs, fm)}
         check("ответы — только с того адреса, на который звонили", not any(wrong.values()), wrong)
-        got = fb.called(25), fb.site(), past()
-        check("«Блокировать» и через свой порт: на связи, сайт закрыт, мимо — 0", got[0] and got[1].startswith("FAIL") and got[2] == 0, got)
+        # к сайту сейчас ходит только он: в режиме контейнера адрес клиента из-за подмены в маршрутизаторе не виден — считать всё, что к
+        # сайту, а не с его адреса (так счётчик не сдвинулся бы никогда, Я13б.10)
+        p0 = past()
+        got = fb.called(25), fb.site(), past() - p0
+        check("«Блокировать» и через свой порт: на связи, сайт закрыт, мимо — 0", got[0] and got[1].startswith("FAIL") and got[2] == 0 and p0 > 0, (got, p0))
 
         # ---- адрес входа сменился: Docker перезапустился и раздал адреса заново
         if router:
