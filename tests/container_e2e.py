@@ -253,6 +253,7 @@ def addr_net(results) -> None:
 
 # ------------------------------------------------------------------- 1.27.0: маршрутизатор и вход на настоящем Docker
 IN_NET, IN_SUB, IN_IP = "awgr-e2e-in", "172.29.98.0/24", "172.29.98.2"     # своя сеть входа, как amnezia-dns-net
+THIEF = "awgr-e2e-thief"        # чужой контейнер на адресе входа в связи
 CLI_NS, CLI_HOST, CLI_IP, R_PORT = "awgrcli", "172.31.251.1", "172.31.251.2", 47331
 # клиент обычного WireGuard (этап 2.2): WireGuard ядра в своей сети на хосте, конфиг — тот, что выдаёт панель
 WCLI_NS, WCLI_HOST, WCLI_IP = "awgrwcl", "172.31.252.1", "172.31.252.2"
@@ -758,6 +759,32 @@ def router_mode(results, sc_priv) -> None:
         # замечают ничего (у каждого своя пара к мосту маршрутизатора)
         restart_case("перезапуск входа", lambda: sh("docker", "restart", "-t", "1", NAME), 60, nss=[CLI_NS],
                      others=[WCLI_NS] if wg["on"] else ())
+        # чужие руки в сетях контейнеров (Я1б.06, Я1б.09): ответы настоящего Docker — в юнит-тестах он подделан
+        reset_counts()
+        wreset()
+        pid = pid_of(config.ROUTER_NAME)
+        sh("docker", "network", "disconnect", "-f", "bridge", config.ROUTER_NAME)
+        cut = visit()
+        passes(1)
+        got, n = wait_site(30), counts()
+        results.append(("Я1б.06: маршрутизатор отключили от bridge — проход подключил его снова, контейнер тот же, мимо — 0",
+                        not cut.startswith("SITE") and got.startswith("SITE") and pid_of(config.ROUTER_NAME) == pid and clean(n) and wleaks() == 0,
+                        (cut, got, pid, n, in_ns(config.ROUTER_NAME, "ip", "route", "show", "default").stdout)))
+        if kind == "macvlan" and wg["on"]:
+            since = time.time()
+            sh("docker", "network", "disconnect", "-f", config.LINK_NAME, NAME)
+            sh("docker", "run", "-d", "--name", THIEF, "--network", config.LINK_NAME, "--ip", lay["awg"], "--entrypoint", "sleep", IMAGE, "600")
+            passes()
+            cut, got, why = visit(), wait_site(20, WCLI_NS), eng.target.link_refused if eng.target else None
+            said = [e["msg"].key for e in eng.events if e["t"] >= since and e["level"] in ("warn", "error")]
+            results.append(("Я1б.09: адрес входа AmneziaWG в связи занят — клиенты WireGuard работают, причина сказана один раз, мимо — 0",
+                            got.startswith("SITE") and not cut.startswith("SITE") and bool(why) and said == ["ev.guard_closed"] and clean(counts())
+                            and wleaks() == 0, (cut, got, str(why), said, counts(), eng.target_error)))
+            sh("docker", "rm", "-f", THIEF)
+            passes(1)
+            got, n = wait_site(60), counts()
+            results.append(("Я1б.09: адрес освободился — следующий проход вернул вход в связь, мимо — 0",
+                            got.startswith("SITE") and eng.target.link_refused is None and clean(n), (got, eng.target.link_refused, n)))
         if wg["on"]:
             restart_case("перезапуск входа WireGuard", lambda: sh("docker", "restart", "-t", "1", config.WG_NAME), 60,
                          nss=[WCLI_NS], others=[CLI_NS])
@@ -1018,7 +1045,7 @@ def router_mode(results, sc_priv) -> None:
         if cli:
             cli.kill()
         site.kill()
-        for n in (NAME, config.ROUTER_NAME, config.WG_NAME, config.SOCKS_NAME):
+        for n in (NAME, config.ROUTER_NAME, config.WG_NAME, config.SOCKS_NAME, THIEF):
             sh("docker", "rm", "-f", n, check=False)
         sh("nft", "delete", "table", "inet", "awgr_e2e_wg", check=False)
         sh("nft", "delete", "table", "inet", system.GATE_TABLE, check=False)     # ворота выключенного (этап 2.3, 1б)
