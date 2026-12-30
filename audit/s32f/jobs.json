@@ -1,0 +1,12 @@
+[
+ {"id": "va", "mode": "container", "inst": "new", "dv": "basic,nathost,gatex"},
+ {"id": "vb", "mode": "container", "inst": "upd", "os": "ubuntu-22.04", "docker": "20.10", "dv": "basic,gatex,liex"},
+ {"id": "vc", "mode": "host", "inst": "new", "dv": "basic,liex,nonft,holdboth,ownx"},
+ {"id": "vd", "mode": "host", "inst": "upd", "dv": "basic,nathost,ufwa,ufwb"},
+ {"id": "ve", "mode": "host", "inst": "new", "one": 1, "dv": "basic,restarts,back"},
+ {"id": "vf", "mode": "container", "inst": "upd", "dv": "basic,restarts,cold,back"},
+ {"id": "vg", "mode": "host", "inst": "upd", "os": "ubuntu-22.04", "docker": "20.10", "dv": "basic,restarts,nonft,ownx"},
+ {"id": "ka", "mode": "container", "inst": "new", "dv": "basic,gatex,liex"},
+ {"id": "kb", "mode": "host", "inst": "new", "dv": "basic,liex,nonft,ownx"},
+ {"id": "kc", "mode": "host", "inst": "upd", "dv": "basic,nathost,ufwb"}
+]
