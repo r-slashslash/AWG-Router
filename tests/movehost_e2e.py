@@ -86,8 +86,16 @@ def hold_checks():
                     (r.returncode, up, said)))
         open(system.RULES_MARK, "w").close()
         sh("systemctl", "restart", "awg-quick@awg0", check=False)
-        active = sh("systemctl", "is-active", "awg-quick@awg0", check=False).stdout.strip()
-        out.append(("панель поставила правила сама (её отметка) — служба запускает сервер", active == "active", active))
+        up = os.path.exists("/sys/class/net/awg0")
+        out.append(("отметка панели есть, но nft работает и таблицы не видит — отметке не верить", not up, up))
+        nft = shutil.which("nft", path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")      # как у службы
+        os.rename(nft, nft + ".e2e")
+        try:
+            sh("systemctl", "restart", "awg-quick@awg0", check=False)
+            active = sh("systemctl", "is-active", "awg-quick@awg0", check=False).stdout.strip()
+        finally:
+            os.rename(nft + ".e2e", nft)
+        out.append(("nft на сервере нет, а панель поставила правила сама (её отметка) — служба запускает сервер", active == "active", active))
         os.unlink(system.RULES_MARK)
         os.unlink(hold)
         sh("nft", "delete", "table", "ip", config.NFT_TABLE, check=False)
