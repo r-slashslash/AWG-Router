@@ -85,6 +85,7 @@ def hold_checks():
         out.append(("правила «до панели» не встали — служба не запускает сервер и говорит почему", r.returncode and not up and said,
                     (r.returncode, up, said)))
         open(system.RULES_MARK, "w").close()
+        sh("systemctl", "reset-failed", "awg-quick@awg0", check=False)      # пять запусков за 10 с — предел systemd, а здесь их шесть
         sh("systemctl", "restart", "awg-quick@awg0", check=False)
         up = os.path.exists("/sys/class/net/awg0")
         out.append(("отметка панели есть, но nft работает и таблицы не видит — отметке не верить", not up, up))
