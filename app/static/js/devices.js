@@ -213,7 +213,6 @@ function addDeviceWindow(c, done) {
       for (const pk of picks()) {
         const r = await api("POST", "devices/" + encodeURIComponent(to), { from: pk });
         last = pk; to = r.client;                 // после первого у клиента уже свой номер
-        reconnectToast(r);
       }
     } catch (e) { if (!last) throw e; toast(e.message, true); }         // часть перенесена — окно покажет, кто уже здесь
     return last;

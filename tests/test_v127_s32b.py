@@ -241,11 +241,14 @@ class DefaultTest(Base):
         with self.assertRaises(HTTPError):
             telegram.balance_back("wg")
 
-    def test_open_connections_drop_is_said(self):
-        for changed, words in ((True, "open connections drop"), (False, "")):
+    def test_only_what_was_done_is_said(self):
+        """Сменился ли у кого-то путь, подсказка не говорит (владелец 2026-12-27, решение 6)."""
+        said = set()
+        for changed in (True, False):
             with mock.patch.object(self.bot.ops, "set_default", return_value=changed):
                 self.press("mg:wg:" + self.awg)
-            self.assertEqual("open connections drop" in self.toast(), bool(words))
+            said.add(self.toast())
+        self.assertEqual(len(said), 1, said)
 
 
 # ================================================================================ «Вернуть балансировку»

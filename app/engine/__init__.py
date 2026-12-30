@@ -771,7 +771,10 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
             # вместо набора панели стоят правила «до панели»: таблицу панели убрали, и служба сервера, запущенная до
             # следующего прохода, загрузила свой файл (выходы в блок) — тот же текст панели ядро тогда не получило бы
             # никогда (стенд части 1в этапа 2.3: выходы и DNS через выход не работали до любой смены правил)
-            present = cur.returncode == 0 and nftgen.HOLD_MARK not in (getattr(cur, "stdout", "") or "")
+            # И стоит ли в цепочке хоть что-то: `nft flush table` стирает строки, а цепочки оставляет — ответ «есть», правил нет, и все
+            # клиенты, и «Блокировать», шли прямо с сервера, пока кто-нибудь не нажмёт кнопку (Я1а.14)
+            chain = getattr(cur, "stdout", "") or ""
+            present = cur.returncode == 0 and "goto p_global" in chain and nftgen.HOLD_MARK not in chain
             # таблица стояла на этой цели и пропала — правила на хосте сбросили целиком (служба nftables, чужой скрипт)
             flushed = not present and bool(self.applied_hash)
             if h != self.applied_hash or not present:

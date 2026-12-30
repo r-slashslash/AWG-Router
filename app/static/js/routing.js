@@ -375,7 +375,6 @@ function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null
         else if (res && res.error) toast(t("ls.saved_failed", { e: tm(res.error) }), true);
         else if (res) {
           toast(t("ls.saved", { name: listName(res.id), count: t(b.kind === "domains" ? "n.domains" : "n.networks", { n: res.count || 0 }) }));
-          reconnectToast(res);
         }
       } catch (err) { toast(err.message, true); save.disabled = false; save.textContent = label; }
     };
@@ -437,7 +436,6 @@ function readyRules() {
         if (!b.textContent.startsWith("✓")) b.textContent = "✓ " + b.textContent;
         toast(t("toast.rules_saved"));
         if (r.dns_on) toast(t("cp.dns_on"));
-        reconnectToast(r);
         await refreshKeep();
       }
     } catch (e) { toast(e.message, true); }
@@ -474,9 +472,8 @@ function routingDirty() {
 }
 /** правила сохранить сейчас: всё остальное — как сохранено (черновик строки сохранения не трогаем) */
 async function saveRules(rules) {
-  const r = await api("PUT", "routing", { ...defOf("awg"), strict: !!S.routing.strict, rules });
+  await api("PUT", "routing", { ...defOf("awg"), strict: !!S.routing.strict, rules });
   toast(t("toast.rules_saved"));
-  reconnectToast(r);
   // правила сохраняются сразу: перерисовка вкладки не стирает набранное в «Проверке маршрута» и «Обновлять списки
   // каждые» (Л7.10); прежний ответ проверки не возвращается — после правки он может быть уже неверен
   await refreshKeep();
@@ -623,8 +620,8 @@ bind.routing = () => {
   $("#g-reset").onclick = () => { routingDraft = null; render(); };
   $("#g-save").onclick = async () => {
     try {
-      const r = await api("PUT", "routing", { ...defaultsBody(draft.rows), strict: draft.strict, rules: S.routing.rules });
-      routingDraft = null; toast(t("toast.rules_saved")); reconnectToast(r); await refresh();
+      await api("PUT", "routing", { ...defaultsBody(draft.rows), strict: draft.strict, rules: S.routing.rules });
+      routingDraft = null; toast(t("toast.rules_saved")); await refresh();
     } catch (e) { toast(e.message, true); markField(e, $("#main")); }
   };
   $("#trace-form").onsubmit = async (e) => {

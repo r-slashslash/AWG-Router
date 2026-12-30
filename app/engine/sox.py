@@ -463,13 +463,14 @@ class SoxMixin:
             self._sox_jobs = [*getattr(self, "_sox_jobs", []), job][-8:]
 
     def _sox_conns(self, clients: list[str]) -> list[dict] | None:
-        """Открытые соединения этих клиентов у программы — как записи conntrack, для ctflush.changed. None — не ответила."""
+        """Открытые соединения этих клиентов у программы — как записи conntrack, для ctflush.changed. None — не ответила. Отданных ей
+        посредником здесь нет, поэтому адрес сайта у каждой — настоящий (rsrc)."""
         rows, after = [], None
         while True:
             got = self.sox_ask({"op": "conns", "clients": clients, **({"after": after} if after else {})})
             if got is None:
                 return None
-            rows += [{"src": c, "dst": s, "proto": proto, "dport": port,
+            rows += [{"src": c, "dst": s, "rsrc": s, "proto": proto, "dport": port,
                       "mark": ctflush.QUIC_CT_BIT if proto == socket.IPPROTO_UDP else 0} for c, s, _, proto, port in got["conns"]]
             if not got.get("more") or not got["conns"]:
                 return rows

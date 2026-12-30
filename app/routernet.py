@@ -548,7 +548,12 @@ def guard_ruleset(server_iface: str, lay: dict, subnet: str, dns_to: str | None 
     трафику некуда идти. Исключение — DNS приложения AmneziaVPN (direct_dns, порт 53: его вписывает своим клиентам
     приложение, а маршрутизатор не в его сети). dns_to — «DNS на сервере» включён: запросы клиентов к любому адресу на
     порт 53 — в DNS на сервере в маршрутизаторе (одна программа на клиентов всех протоколов, порт 53). Из связи — только
-    ответы клиентам. Своя подмена адреса отправителя на «себя» раньше чужого NAT: правило MASQUERADE контейнера приложения (eth1) иначе подменило бы адрес клиента на адрес
+    ответы клиентам и новые соединения самого маршрутизатора (Я4б.15: выход SOCKS5 — прокси на устройстве клиента; клиенты других
+    протоколов приходят оттуда со своими адресами — им по-прежнему нельзя). Размер сегментов TCP — по туннелю клиентов (Я4б.14): у
+    компьютера за роутером-клиентом они по 1460, сервер слал такие же, а «пакет велик» вход отвечал своей сетью Docker — сайты
+    «Напрямую», через SOCKS5 и по имени не открывались. И сами такие ответы — ошибки ICMP о соединениях клиентов — в сеть Docker
+    входа не выходят (g_out, Я1а.10): хостинг видел бы, с каким сайтом говорят, а сайту с внутренним адресом они бесполезны; размер
+    знает маршрутизатор (Engine._router_routes). Своя подмена адреса отправителя на «себя» раньше чужого NAT: правило MASQUERADE контейнера приложения (eth1) иначе подменило бы адрес клиента на адрес
     входа, и маршрутизатор не отличал бы клиентов. link — имя интерфейса связи или LINK_TOKEN (файл для start.sh).
     c2c — «Клиенты видят друг друга» (проверка Ф, Ф1-04): клиент к клиенту этого сервера — прямо во входе, мимо
     маршрутизатора (как до 1.27.0); выключено — отказ сразу. Из связи к клиентам — по-прежнему только ответы.
@@ -557,7 +562,9 @@ def guard_ruleset(server_iface: str, lay: dict, subnet: str, dns_to: str | None 
     start.sh со стражем своего NAT не ставит, а у контейнера приложения подменяет его MASQUERADE; этап 2.3, часть 5а)."""
     w, ready = server_iface, lay["ready"]
     me = input_ip or lay["awg"]
-    fwd = [f'\t\tiifname "{w}" oifname "{w}" ip daddr {subnet} accept' if c2c else
+    # первой: дальше — accept, до конца цепочки первый пакет соединения не доходит. Ядро только уменьшает
+    fwd = ["\t\ttcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu",
+           f'\t\tiifname "{w}" oifname "{w}" ip daddr {subnet} accept' if c2c else
            f'\t\tiifname "{w}" ip daddr {subnet} reject with icmp type admin-prohibited',
            f'\t\tiifname "{w}" oifname "{link}" rt ip nexthop {ready} accept']
     post = [f'\t\toifname "{link}" ip saddr {subnet} snat to ip saddr']
@@ -569,7 +576,9 @@ def guard_ruleset(server_iface: str, lay: dict, subnet: str, dns_to: str | None 
                         'th dport 53 masquerade')
     fwd += [f'\t\tiifname "{w}" reject with icmp type admin-prohibited',
             f'\t\tiifname "{link}" oifname "{w}" ct state established,related accept',
+            f'\t\tiifname "{link}" oifname "{w}" ip saddr {lay["router"]} ct state new accept',
             f'\t\tiifname "{link}" drop']
+    icmp = f'\t\toifname != {{ "{link}", "{w}" }} meta l4proto icmp'
     dns = ""
     if dns_to:
         dns = ("\tchain g_dns {\n\t\ttype nat hook prerouting priority dstnat - 1; policy accept;\n"
@@ -583,6 +592,9 @@ def guard_ruleset(server_iface: str, lay: dict, subnet: str, dns_to: str | None 
             "\tchain g_input {\n\t\ttype filter hook input priority filter - 2; policy accept;\n"
             f'\t\tiifname "{link}" ct state established,related accept\n'
             f'\t\tiifname "{link}" drop\n\t}}\n'
+            "\tchain g_out {\n\t\ttype filter hook output priority filter - 2; policy accept;\n"
+            # записи нет (вход перезапускали, а сайт ещё шлёт): первый такой пакет новое ядро числит начатым сайтом, другие — ничьим
+            + "".join(f"{icmp} {x} drop\n" for x in (f"ct original ip saddr {subnet}", f"ct original ip daddr {subnet}", "ct state invalid")) + "\t}\n"
             "\tchain g_post {\n\t\ttype nat hook postrouting priority srcnat - 10; policy accept;\n"
             + "\n".join(post) + "\n\t}\n"
             + dns + "}\n")
@@ -733,8 +745,8 @@ def restore_ruleset(link: str = LINK_TOKEN) -> str:
 
 
 def routes_text(routes) -> str:
-    """Файл маршрутов к подсетям клиентов для router.sh: «подсеть адрес_входа» построчно."""
-    return "".join(f"{net} {via}\n" for net, via in routes)
+    """Файл маршрутов к подсетям клиентов для router.sh: «подсеть адрес_входа [размер пакета]» построчно."""
+    return "".join(" ".join(str(x) for x in r if x) + "\n" for r in routes)
 
 
 # --------------------------------------------------------------------------------- установщик: обновление, откат, удаление

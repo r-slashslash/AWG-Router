@@ -722,8 +722,7 @@ class SniDropTest(unittest.TestCase):
 
 
 class ReconnectApiTest(unittest.TestCase):
-    """После сохранения, которое сменило путь, браузер получает reconnect и говорит «Открытые соединения
-    оборвутся»; правка без смены пути — нет."""
+    """После сохранения, которое сменило путь (открытые соединения оборвутся), в ответе есть reconnect; правка без смены пути — нет."""
 
     def setUp(self):
         self.st0 = panel.store.snapshot()
@@ -847,7 +846,7 @@ class InterfaceBackendTest(unittest.TestCase):
             src = f.read()
         for k in ("ra.p_default", "ra.p_default_bal", "ra.p_rule", "ra.p_rule_fb", "ra.p_rule_q", "ra.p_client",
                   "ra.p_crule", "ra.p_crule_fb", "ra.p_crule_q", "ra.p_exit_fb", "ra.p_exit_q", "ra.p_tg", "ra.list",
-                  "out.direct_at", "toast.reconnect", "ex.bind", "sy.panel_host", "sy.own_src", "srv.out_extra"):
+                  "out.direct_at", "ex.bind", "sy.panel_host", "sy.own_src", "srv.out_extra"):
             self.assertEqual(src.count(f'"{k}":'), 4, k)
 
 

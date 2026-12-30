@@ -2,6 +2,7 @@
 движка), правила «до панели» рядом с конфигом сервера."""
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
 import os
@@ -370,10 +371,18 @@ class ServerMixin:
             log.info("IPv6 of clients: no ip6 table here: %s", (p.stderr or "").strip()[:200])
 
     # ------------------------------------------------------- маршрутизатор и страж входа (1.27.0, режим контейнера)
-    def _router_routes(self, t: system.Target) -> list[tuple[str, str]]:
+    def _router_routes(self, t: system.Target) -> list[tuple[str, str, int | None]]:
         """Маршруты маршрутизатора к подсетям клиентов: через постоянный адрес каждого входа в сети связи (AmneziaWG,
-        WireGuard — этап 2.2)."""
-        return system.input_nets(t)
+        WireGuard — этап 2.2) — и размер пакета, который войдёт в его туннель (Я1а.10). Без размера маршрутизатор отдавал в связь
+        1500, а «пакет велик» отвечал уже вход — своей сетью Docker, мимо выхода, и сайт ответа не получал: большие пакеты звонка
+        пропадали молча. Размер — с самого интерфейса входа; вход перезапускается — прежний; больше связи — не нужен (и вреден: на
+        больший, чем у неё, ядро не дробит и не отвечает)."""
+        had = self.__dict__.setdefault("_road_mtu", {})
+        size = lambda x: int(x.read_file(f"/sys/class/net/{x.iface}/mtu"))  # noqa: E731
+        for via, srv in ((t.link["awg"], t.server), (t.link["wg"], getattr(t, "wg", None))):
+            with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
+                had[via] = m if 576 <= (m := size(srv)) < size(t) else None
+        return [(net, via, had.get(via)) for net, via in system.input_nets(t)]
 
     def _router_ready(self, t: system.Target) -> None:
         """После своих правил — маршруты к клиентам и адрес готовности маршрутизатора: вход отдаёт трафик клиентов только
@@ -382,14 +391,14 @@ class ServerMixin:
             return
         lay = t.link
         want = self._router_routes(t)
-        cmds = [f"route replace {net} via {via} dev {t.iface}" for net, via in want]
+        cmds = [f"route replace {net} via {via} dev {t.iface}" + (f" mtu lock {mtu}" if mtu else "") for net, via, mtu in want]
         # прежняя подсеть клиентов (сменили на «Сервере») — её маршрут во вход прочь: иначе адрес выхода или «Напрямую» в
         # этой частной сети уходил бы во вход до перезапуска маршрутизатора (проверка Ф, Ф1б-02). У каждого входа — свои.
         # Выключенный AmneziaWG (этап 2.3, часть 1б) — все маршруты через его адрес: его клиентов нет нигде (а не «не
         # прочиталась» — тогда его адреса в want нет, и маршрут к нынешним клиентам не трогается, Х1-01)
         off = [lay["awg"]] if system.awg_is_off(t) else []
-        for via in dict.fromkeys([v for _, v in want] + off):
-            nets = {net for net, v in want if v == via}
+        for via in dict.fromkeys([v for _, v, _ in want] + off):
+            nets = {net for net, v, _ in want if v == via}
             try:
                 # подсеть не прочиталась (вход как раз перезапускается) — её входа нет в want: «не знаю», а не «ни
                 # одной» — маршрут к нынешним клиентам не трогать, прежний уберёт следующий проход (проверка Х, Х1-01)
@@ -1754,7 +1763,7 @@ class ServerMixin:
             return
         restore = st["settings"].get("on_stop") == "restore"
         # strict меняет эти правила, даже когда посредник работает и применённые правила те же
-        key = (self.applied_hash, restore, t.key, self.strict(st))
+        key = (self.applied_hash, restore, t.key, self.strict(st), str(getattr(self, "_road_mtu", None)))   # и размеры туннелей (маршруты)
         if key == self._hold_key:
             return
         try:

@@ -1707,7 +1707,7 @@ class TraceFixTest(unittest.TestCase):
         from app.i18n import Msg
         self.assertNotEqual(uitext.text("ru", Msg("tr.cloud_meta", ip="169.254.169.254")), "tr.cloud_meta")
         src = _read("app", "tgbot.py")
-        self.assertIn('s.key == "tr.cloud_meta"', src)
+        self.assertIn('s.key in ("tr.cloud_meta", "rt.strict_now")', src)
 
 
 class UninstallDisabledTest(unittest.TestCase):

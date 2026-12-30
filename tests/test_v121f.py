@@ -71,7 +71,7 @@ class ReconcileOrderTest(unittest.TestCase):
                 self.log.append(("nft", "chain o_u1 {" in f.read()))
             self.table["present"] = True
         elif cmd[:3] == ["nft", "list", "chain"]:
-            return ok(rc=0 if self.table["present"] else 1)
+            return ok("\t\tgoto p_global\n", 0) if self.table["present"] else ok(rc=1)
         elif cmd[:3] == ["ip", "-force", "-batch"]:
             self.log.append(("ip", "rule add fwmark 0x2001" in kw.get("input", "")))
         elif cmd[1:3] == ["show", "all"]:
@@ -81,6 +81,8 @@ class ReconcileOrderTest(unittest.TestCase):
             return ok(json.dumps([{"ifname": "awg0"}, {"ifname": "awgr1"}]))
         elif cmd[:4] == ["ip", "-j", "rule", "show"]:
             return ok("[]")
+        elif cmd[-1].endswith("ctflush.py"):
+            return ok('{"seen": 0, "deleted": 0}')          # молчание — «не ответил», и смена пути повторяется (Я14.13)
         return ok()
 
     def start_up(self, t, uid, u, pc, h, mark=0, engine=None):

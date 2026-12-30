@@ -65,8 +65,10 @@ class Net:
         elif cmd[:2] == ["systemctl", "is-active"]:
             state = self.units.get(cmd[2], "inactive")
             rc, out = (0 if state == "active" else 3), state + "\n"
-        elif cmd[0] == "sysctl" or cmd[-1].endswith("ctflush.py"):
+        elif cmd[0] == "sysctl":
             rc, out = 0, ""
+        elif cmd[-1].endswith("ctflush.py"):
+            rc, out = 0, '{"seen": 0, "deleted": 0}\n'      # молчание — «не ответил»: панель спросила бы снова
         else:
             raise Unknown(flat)
         return answer(cmd, rc, out, f"Error: Could not process rule: {err}" if err else "", check=check)
@@ -139,6 +141,8 @@ class Net:
     # ------------------------------------------------------------------- ip
     def ip(self, a, text):
         if a[:2] == ["-force", "-batch"]:
+            if len(a) != 3:
+                return 255, ""                                  # «Command line is not complete»: откуда читать, не сказано
             rcs = [self.ip(ln.split(), None)[0] for ln in (text or "").split("\n") if ln.strip()]
             return (1 if any(rcs) else 0), ""                   # -force идёт дальше, но код — об отказе хотя бы одной строки
         js = "-j" in a

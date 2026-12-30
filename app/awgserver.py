@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import base64
+import functools
 import ipaddress
 import json
 import re
@@ -787,3 +788,11 @@ def safe_hooks(sc: ServerConf, host_mode: bool) -> None:
     if host_mode and net:
         up, down = nat_hooks(str(net.network))
         sc.iface += [("PostUp", up), ("PostDown", down)]
+
+
+@functools.lru_cache(maxsize=8)
+def network_of(text: str) -> str | None:
+    """Подсеть клиентов по тексту конфига сервера. Проход спрашивает её два десятка раз ради одной строки, а разбор тысячи клиентов —
+    миллисекунды: на слабом сервере правка действовала через секунду (Я12.04). Помнится текст, а не файл: сменился — ответ новый."""
+    net = parse(text).network
+    return str(net.network) if net else None

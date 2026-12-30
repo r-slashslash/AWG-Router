@@ -207,8 +207,10 @@ class ClosedInterfaceTest(unittest.TestCase):
     прохода сервер не пускает клиентов мимо правил (С7)."""
 
     def test_first_line_of_forward(self):
+        """Раньше любой строки о клиентах; первой стоит только «с выхода — к клиентам» (Я1а.01)."""
         fw = lines(gen(["awg0"], closed_ifaces=[W]), "c_forward")
-        self.assertEqual(fw[1].strip(), 'iifname "awgw0" reject with icmp type admin-prohibited')
+        self.assertEqual([x.strip() for x in fw[1:3]], ['iifname "awgr*" oifname != "awg0" drop',
+                                                        'iifname "awgw0" reject with icmp type admin-prohibited'])
 
     def test_closed_even_when_listed(self):
         """Закрытый — закрыт, даже если он и среди интерфейсов клиентов: выключены оба сервера на хосте (этап 2.3, часть 1б) —

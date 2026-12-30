@@ -612,7 +612,6 @@ async function api(m, path, body) {
 async function refresh(auto = false, saved = null) { CALLS.push(["refresh", auto]); if (HOOK.refresh) HOOK.refresh(); }
 const HOOK = {};
 async function ask() { return true; }
-function reconnectToast() {}
 function goTab(x) { CALLS.push(["goTab", x]); }
 function copyText() {}
 const gets = () => CALLS.filter((c) => c[0] === "GET" && c[1] === "server").length;

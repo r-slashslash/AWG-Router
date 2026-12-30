@@ -951,7 +951,6 @@ bind.server = () => {
         return;
       }
       toast(t(r.restarted ? "toast.server_restarted" : "toast.settings_saved"));
-      reconnectToast(r);
       await srvReload();
     } catch (e) {
       srvLock(false);

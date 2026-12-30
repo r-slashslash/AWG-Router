@@ -230,8 +230,9 @@ class NetsTest(TmpData):
     def test_closed_first_in_forward(self):
         import test_v127_wg3 as w3
         fw = w3.lines(w3.gen(["awg0"], closed_ifaces=["awg0", "awgw0"]), "c_forward")
-        self.assertEqual(fw[1].strip(), 'iifname "awg0" reject with icmp type admin-prohibited')
-        self.assertEqual(fw[2].strip(), 'iifname "awgw0" reject with icmp type admin-prohibited')
+        self.assertEqual([x.strip() for x in fw[1:4]], ['iifname "awgr*" oifname != "awg0" drop',       # о клиентах — следующие
+                                                        'iifname "awg0" reject with icmp type admin-prohibited',
+                                                        'iifname "awgw0" reject with icmp type admin-prohibited'])
 
     def test_outguard_keeps_it(self):
         e = tr.eng()

@@ -942,6 +942,10 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     fwd = [
         "\tchain c_forward {",
         "\t\ttype filter hook forward priority filter; policy accept;",
+        # с выхода — только к клиентам, раньше всего (Я1а.01, Я1а.02): сменился путь, запись соединения убрали, а сайт ещё шлёт — без
+        # записи нет и обратной подмены адреса, и его пакеты (с содержимым) ядро пересылало по основной таблице в сеть хостинга; так же
+        # выходной сервер слал в интернет с нашего адреса. На хосте это прикрывала только чужая политика FORWARD DROP от Docker
+        f'\t\tiifname "{config.IFACE_PREFIX}*" oifname != {w} drop',
         # выключенный сервер (режим хоста, С7): его клиенты — никуда, раньше любых решений. И тот, что в names: выключены
         # оба сервера — набору нужен интерфейс клиентов, им остаётся awg0, и он закрыт (этап 2.3, часть 1б)
         *(f'\t\tiifname "{c}" reject with icmp type admin-prohibited' for c in ifaces(closed_ifaces)),
@@ -1139,12 +1143,16 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     # сброс от самого ядра: программа панели (посредник, DNS на сервере) и туннель перезапустились вместе, сайт шлёт дальше, а сокета уже
     # нет. У такого пакета метки нет, и он уходил основной таблицей — мимо выхода, с адресом туннеля (этап 3.1, часть 4; так было и до
     # 1.27.0). Чьё это соединение, видно по адресу туннеля, которым оно подменено: сброс — туда же, и сайт его получает. Отказ панели
-    # клиенту (reject) сюда не попадает: у него ct state related
+    # клиенту (reject) сюда не попадает: у него ct state related. Так же — ошибки ICMP самого сервера сайту («пакет велик», «узла нет»;
+    # Я1а.10): мимо выхода хостинг видел адрес сайта, а сайт ошибки не получал и слал большие пакеты дальше. Только в сторону сайта
+    # (ct direction original): такая же ошибка клиенту о его пакете — у того же соединения, и её место у клиента
     marks_of = {ip: mark_for(n) for n, ip in sorted(late, reverse=True)}
     if marks_of:
         out.append("\tchain c_late {\n\t\ttype route hook output priority mangle - 2; policy accept;\n"
-                   + "\n".join(f"\t\tmeta mark 0x0 tcp flags & rst == rst ct state established ct reply ip daddr {ip} meta mark set {m:#x}"
-                               for ip, m in sorted(marks_of.items(), key=lambda x: x[1])) + "\n\t}")
+                   + "\n".join(f"\t\tmeta mark 0x0 {what} ct reply ip daddr {ip} meta mark set {m:#x}"
+                               for ip, m in sorted(marks_of.items(), key=lambda x: x[1])
+                               for what in ("tcp flags & rst == rst ct state established",
+                                            "meta l4proto icmp ct state related ct direction original")) + "\n\t}")
 
     out.append("}")
     return "\n".join(out) + "\n"
