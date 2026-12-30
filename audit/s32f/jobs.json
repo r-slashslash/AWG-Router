@@ -17,5 +17,10 @@
  {"id": "b2", "mode": "container", "inst": "upd", "dv": "basic,back"},
  {"id": "b3", "mode": "container", "inst": "upd", "dv": "basic,back"},
  {"id": "b4", "mode": "container", "inst": "upd", "dv": "basic,back"},
- {"id": "b5", "mode": "container", "inst": "upd", "dv": "basic,back"}
+ {"id": "b5", "mode": "container", "inst": "upd", "dv": "basic,back"},
+ {"id": "c1", "mode": "container", "inst": "upd", "dv": "basic,restarts,cold,back"},
+ {"id": "c2", "mode": "container", "inst": "upd", "dv": "basic,restarts,cold,back"},
+ {"id": "c3", "mode": "container", "inst": "upd", "dv": "basic,restarts,cold,back"},
+ {"id": "c4", "mode": "container", "inst": "upd", "dv": "basic,restarts,cold,back"},
+ {"id": "c5", "mode": "container", "inst": "upd", "dv": "basic,restarts,cold,back"}
 ]
