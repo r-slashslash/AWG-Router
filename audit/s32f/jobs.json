@@ -1,22 +1,43 @@
 [
  {
-  "id": "fd1",
+  "id": "fe1",
   "mode": "container",
   "inst": "new",
-  "dv": "basic,adddom2"
+  "one": 1,
+  "dv": "basic,restarts,cold"
  },
  {
-  "id": "fd2",
-  "mode": "host",
-  "inst": "new",
-  "dv": "basic,adddom2"
- },
- {
-  "id": "fd3",
+  "id": "fe2",
   "mode": "container",
-  "inst": "new",
+  "inst": "upd",
   "os": "ubuntu-22.04",
   "docker": "20.10",
-  "dv": "basic,adddom2"
+  "dv": "basic,restarts,cold,stray"
+ },
+ {
+  "id": "fe3",
+  "mode": "container",
+  "inst": "new",
+  "veth": 1,
+  "dv": "basic,restarts,cold"
+ },
+ {
+  "id": "fe4",
+  "mode": "host",
+  "inst": "new",
+  "one": 1,
+  "dv": "basic,restarts"
+ },
+ {
+  "id": "fe5",
+  "mode": "host",
+  "inst": "upd",
+  "dv": "basic,restarts,back,stray"
+ },
+ {
+  "id": "fe6",
+  "mode": "container",
+  "inst": "upd",
+  "dv": "basic,restarts,back"
  }
 ]
