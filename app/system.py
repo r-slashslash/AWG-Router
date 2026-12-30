@@ -1880,7 +1880,7 @@ class WgTarget(ContainerTarget):
 
 
 # ============================================================= поиск цели
-def _container_target(name: str) -> ContainerTarget:
+def _container_target(name: str, again: int = 2) -> ContainerTarget:
     info = docker_get(f"/containers/{urllib.parse.quote(name)}/json")
     if not info:
         raise SysError(Msg("sys.container_missing", name=name))
@@ -1889,7 +1889,12 @@ def _container_target(name: str) -> ContainerTarget:
         raise SysError(Msg("sys.container_stopped", name=name))
     pid = int(st["Pid"])
     root = f"/proc/{pid}/root"
+    # процесс умер между ответом Docker и этим взглядом (контейнер перезапускают): спросить снова. «Папки нет» значило «сервера нет», и
+    # выходы вставали у клиентов всех трёх серверов (Я1б.07)
+    died = lambda: again and not os.path.isdir(root + "/")  # noqa: E731
     if not os.path.isdir(root + config.AWG_DIR):
+        if died():
+            return _container_target(name, again - 1)
         raise SysError(Msg("sys.no_awg_dir", name=name, dir=config.AWG_DIR))
     if config.AWG_IFACE:
         iface = config.AWG_IFACE
@@ -1898,6 +1903,8 @@ def _container_target(name: str) -> ContainerTarget:
         confs = sorted(glob.glob(root + config.AWG_DIR + "/*.conf"),
                        key=lambda p: (not p.endswith("/awg0.conf"), p))
         if not confs:
+            if died():
+                return _container_target(name, again - 1)
             raise SysError(Msg("sys.no_conf", name=name, dir=config.AWG_DIR))
         conf = confs[0][len(root):]
         iface = os.path.basename(conf)[:-5]

@@ -679,7 +679,10 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                 self.clients = self.srv.list_clients(t)
                 listed = True
             except Exception as e:  # noqa: BLE001
-                self.event("warn", Msg("ev.clients_failed", error=msg_of(e)))
+                if system.server_of(t).gone():
+                    log.info("clients: %s — its container was restarted meanwhile", e)      # список прежний, проход — снова (_input_gone)
+                else:
+                    self.event("warn", Msg("ev.clients_failed", error=msg_of(e)))
                 try:
                     # личные настройки клиентов (свой выход, «Блокировать», сроки и лимиты) — по конфигу сервера, без
                     # имён: с пустым списком после перезапуска панели клиент со своим выходом шёл бы напрямую (Л10.07)

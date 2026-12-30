@@ -1,5 +1,5 @@
 """Исправления проверки Я, чат 1г — Docker и контейнер маршрутизатора: Я1б.02, 03, 06, 07, 09, 14 и Я13а.03, 05. Каждый тест красный без
-своего исправления. Docker — общая подделка (fakecmd.Docker): её ответы о сетях сверены с настоящими шести версий."""
+своего исправления. Docker — общая подделка (fakecmd.Docker): её ответы о сетях сверены с настоящими пяти версий."""
 import contextlib
 import http.client
 import io
@@ -548,6 +548,53 @@ class MidPassTest(Quiet):
         self.dead = False
         self.assertTrue(self.run_guard(self.srv, "awg"))
         self.assertEqual(self.said(), ["ev.guard_closed"])
+
+    def test_the_list_of_clients_is_not_read(self):
+        """Та же минута раньше: процесса нет уже к списку клиентов — «Не удалось прочитать клиентов» было бы так же ложным."""
+        o = ya1.PassTest("test_router")
+        o.setUp()
+        self.addCleanup(o.doCleanups)
+        o.go(self.t)
+        o.boom = {"list_clients": system.SysError(Msg("srv.no_server"))}
+        for dead, said in ((True, 0), (False, 1)):
+            self.dead = dead
+            self.assertIn("_pass_done", o.go())
+            self.assertEqual(o.said().count("ev.clients_failed"), said)
+
+    def test_docker_named_a_dead_one(self):
+        """Процесс умер между ответом Docker и взглядом на папку сервера: спросить снова. «Папки нет» останавливало выходы у всех."""
+        d = self.dir()
+        with open(os.path.join(d, "awg0.conf"), "w") as f:
+            f.write("[Interface]\n")
+        self.patch(config, "AWG_DIR", d)
+        self.patch(config, "AWG_IFACE", "")
+        p = subprocess.Popen(["true"])
+        p.wait()
+        seen = []
+
+        def ask(*pids):
+            seen.clear()
+            left = list(pids)
+
+            def get(path):
+                pid = left.pop(0) if len(left) > 1 else left[0]
+                seen.append(pid)
+                return {"State": {"Running": bool(pid), "Pid": pid, "StartedAt": "s"}}
+            with mock.patch.object(system, "docker_get", get):
+                return system._container_target(AWG)
+
+        def key(*pids):
+            with self.assertRaises(system.SysError) as cm:
+                ask(*pids)
+            return cm.exception.msg.key, len(seen)
+        self.assertEqual((ask(p.pid, os.getpid()).pid, len(seen)), (os.getpid(), 2))
+        self.assertEqual(key(p.pid, 0), ("sys.container_stopped", 2))              # между остановкой и запуском: awg_down подождёт Docker
+        self.assertEqual(key(p.pid), ("sys.no_awg_dir", 3))                        # Docker всё называет мёртвого — не вечно
+        with mock.patch.object(system.glob, "glob", mock.Mock(side_effect=[[], [f"/proc/{os.getpid()}/root{d}/awg0.conf"]])), \
+                mock.patch.object(os.path, "isdir", mock.Mock(side_effect=[True, False, True])):
+            self.assertEqual((ask(7, 8).pid, len(seen)), (8, 2))                    # умер на миг позже: папка была, файлов уже нет
+        self.patch(config, "AWG_DIR", d + "/none")
+        self.assertEqual(key(os.getpid()), ("sys.no_awg_dir", 1))                  # живой, а папки нет — ответ верный
 
     def test_a_real_refusal_is_said(self):
         self.dead = False
