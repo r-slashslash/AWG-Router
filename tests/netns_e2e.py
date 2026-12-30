@@ -792,6 +792,30 @@ def dns_named():
     return results
 
 
+def past_the_rules():
+    """Я1а.01: из туннеля выхода — только к клиентам. Выходной сервер шлёт пакет чужому адресу: без первой строки c_forward сервер
+    отдал бы его в интернет через свою карту."""
+    away = "198.51.100.9"
+    nft("inet", "table ip past {\n chain c {\n  type filter hook prerouting priority -300; policy accept;\n"
+                f"  ip daddr {away} counter\n }}\n}}\n")
+    sh("up1", "ip", "route", "add", f"{away}/32", "via", "169.254.200.1", "dev", "u0", "onlink", check=True)
+
+    def came():
+        a = seen()
+        sh("up1", sys.executable, "-c", f"import socket\ns=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)\ns.bind(('8.8.4.4',0))\n"
+                                        f"for _ in range(3): s.sendto(b'x',('{away}',9))", check=True)
+        time.sleep(0.3)
+        return seen() - a
+
+    def seen():
+        rows = json.loads(sh("inet", "nft", "-j", "list", "table", "ip", "past").stdout)["nftables"]
+        return sum(e["counter"]["packets"] for x in rows for e in x.get("rule", {}).get("expr", []) if "counter" in e)
+    n = came()
+    sh("amz", "nft", "delete", "table", "ip", config.NFT_TABLE, check=True)
+    m = came()                                                  # та же дорога без правил панели есть: ноль выше чего-то стоит
+    return [check(f"из туннеля выхода в интернет — 0 пакетов (без правил — {m})", n == 0 and m == 3)]
+
+
 def main():
     if sys.argv[1:] == ["dns"]:                             # только DNS: П31 (до и после: P31_DNSPROXY), #65 и #96
         procs = setup()
@@ -891,6 +915,9 @@ def main():
                                "DNS-INET from 172.20.0.2"),
                     expect("DNS на сервере выключен: TCP 853 — как раньше", "foreign", "DIRECT", port=853),
                     expect("DNS на сервере выключен: UDP 853 — как раньше", "foreign", "DIRECT", port=853, udp=True)]
+        panel_apply(g, {})
+        results += past_the_rules()
+        panel_apply({"rules": [(["ru"], "direct")], "default": "direct"}, {})
         results += web_without_handler()
         results += docker_ports()
         results += dns_path_check()
