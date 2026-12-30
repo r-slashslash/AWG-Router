@@ -29,6 +29,20 @@ rollback to 1.26.0 takes away is at the end.
   when the panel stopped at that very moment the container's clients went straight to the internet, past the exits and
   Block (since 1.26.0). Now only the panel's rules open it — on every way the panel starts, restarts or moves such a
   container. The price: while the panel doesn't come back, this container's clients have no VPN.
+- **Such a container isn't started while its port can't be closed.** On an overloaded server `nft` sometimes didn't
+  answer in time. The panel wrote a line into its log and started the container anyway, and for the first seconds its
+  clients went straight from the server, past the exits and **Block** (since 1.26.0). Now it waits: the container
+  stays as it was, the panel names the reason and tries again in the next pass. A restart, new server settings and a
+  port change from the panel are refused in the same way, with nothing changed.
+- **After a reboot, clients on the host wait for the panel's rules** (host mode). The AmneziaWG service puts in the
+  rules the panel left for it and then starts the server. If `nft` was missing or refused them, the server started
+  without any, and until the panel was up every client, **Block** too, went straight from the server. Now the service
+  doesn't start without rules; the panel puts in its own and starts the server itself. The price: on such a server
+  there is no AmneziaWG until the panel is up.
+- **An exit chosen while it was down is closed after a reboot too.** The rules that stand until the panel starts were
+  written again only when the rules in force changed. A client moved from **Direct** to an exit that was down, with the
+  fallback **Direct**, stayed **Direct** in them, and after a reboot went straight from the server until the panel
+  was up. Now every change of the settings is written there.
 - **Out of an exit's tunnel, only the clients can be reached.** When an exit was changed, **Block** was chosen or a
   device was switched off, the site kept sending for a while, and the server passed those packets on, contents and
   all, through its own network card, where the hosting sees them: up to ten seconds of a call, a few packets of a
@@ -462,6 +476,16 @@ rollback to 1.26.0 takes away is at the end.
   service was restarted. The panel now checks them every minute and puts back what is missing, as it already did after
   `nft flush ruleset`, and says so in its events. And when the server's program dies (no memory left), its rules go
   before the server starts again, instead of one more set of them every time.
+- **Host mode: after such a reset, sites open by name with ufw too.** The panel put back forwarding and NAT, but not its
+  permissions for DNS on the server and for domain rules. Nothing happened until ufw was switched on later: then no
+  client could open a site by name, and the panel stayed green. They now come back in the same check, every minute.
+- **Host mode: a `PostUp` line of your own in brackets no longer breaks that check.** With
+  `(iptables …; iptables …) 2>&1 | logger` in the server's config, the panel put nothing back after `iptables -F`, and
+  clients had no internet until the server was restarted. Such lines now come back too, each once.
+- **Packet forwarding switched off by somebody else comes back.** A hardening rule or a setup script that sets
+  `net.ipv4.ip_forward` to 0 left every client connected and without a single site, in both modes, while the panel
+  stayed green. The panel now checks it in every pass (every 10 seconds), switches it on again and says so in its
+  events. If it can't, the header says that the servers aren't running, and Telegram gets a message.
 - **Debian 11 and 12, host mode: the server's own `nft` works while the panel runs.** Any `nft` command there, and a
   firewall program that uses it, crashed as soon as the panel's rules were loaded: the older nftables of these systems
   can't read some of the sets written by the newer nftables of the panel's image. Clients didn't notice. On the host
@@ -555,6 +579,8 @@ rollback to 1.26.0 takes away is at the end.
 - **Port and subnet of a server are checked the same way everywhere** — on **Server**, in **Create server**, in a
   backup and by the installer: a port of another server is refused, and so is a subnet that can't work — one of this
   server's Docker networks, the server's own address, a loopback or multicast network.
+- **The question before an update names clients with Block.** With **Send everything direct** they have internet while
+  the panel restarts, and nothing said so. The question now has one more sentence — only when there are such clients.
 - **The route check says when everything is closed.** While domain rules don't work and **If domain rules don't work,
   block all traffic of their clients** is ticked, the check on **Routing** and the bot's `/route` kept naming an exit
   for a client who had no internet at all. Now they say that the traffic is blocked, and why.
