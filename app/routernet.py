@@ -593,7 +593,8 @@ def guard_ruleset(server_iface: str, lay: dict, subnet: str, dns_to: str | None 
             f'\t\tiifname "{link}" ct state established,related accept\n'
             f'\t\tiifname "{link}" drop\n\t}}\n'
             "\tchain g_out {\n\t\ttype filter hook output priority filter - 2; policy accept;\n"
-            f"{icmp} ct original ip saddr {subnet} drop\n{icmp} ct state invalid drop\n\t}}\n"
+            # записи нет (вход перезапускали, а сайт ещё шлёт): первый такой пакет новое ядро числит начатым сайтом, другие — ничьим
+            + "".join(f"{icmp} {x} drop\n" for x in (f"ct original ip saddr {subnet}", f"ct original ip daddr {subnet}", "ct state invalid")) + "\t}\n"
             "\tchain g_post {\n\t\ttype nat hook postrouting priority srcnat - 10; policy accept;\n"
             + "\n".join(post) + "\n\t}\n"
             + dns + "}\n")

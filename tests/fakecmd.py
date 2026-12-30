@@ -141,6 +141,8 @@ class Net:
     # ------------------------------------------------------------------- ip
     def ip(self, a, text):
         if a[:2] == ["-force", "-batch"]:
+            if len(a) != 3:
+                return 255, ""                                  # «Command line is not complete»: откуда читать, не сказано
             rcs = [self.ip(ln.split(), None)[0] for ln in (text or "").split("\n") if ln.strip()]
             return (1 if any(rcs) else 0), ""                   # -force идёт дальше, но код — об отказе хотя бы одной строки
         js = "-j" in a

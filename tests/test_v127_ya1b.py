@@ -22,11 +22,12 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import fakecmd  # noqa: E402
 import sox_net  # noqa: E402
 import test_v127_router as tr  # noqa: E402
 import test_v127_s31f as s31f  # noqa: E402
 import tun_net as tn  # noqa: E402
-from app import awgserver, balance, config, ctflush, nftgen, panel, routernet, socksbox, system, uitext  # noqa: E402
+from app import awgserver, balance, config, ctflush, nftgen, panel, routernet, socksbox, system, tgbot, uitext  # noqa: E402
 from app.engine import Engine, common  # noqa: E402
 from app.i18n import Msg  # noqa: E402
 
@@ -291,6 +292,12 @@ def kernel_cases():
             self.inp.run(lambda: sox_net.route(CLI + "/32", kind=7))    # устройства нет («узла нет» WireGuard)
             site.sendto(b"late", me)
             self.quiet()
+            # вход перезапустили, а сайт ещё шлёт: записи о соединении у входа нет
+            raw = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_RAW)
+            self.stack.callback(raw.close)
+            for flags in (0x10, 0x03, None):                        # середина разговора; пакет, какого не бывает; UDP
+                raw.sendto(tn.udp(SITE, 4001, CLI, 5001, 100) if flags is None else tn.tcp(SITE, 443, CLI, 5001, flags, 1, 1, 100), (CLI, 0))
+                self.quiet()
             # остальное из входа — как было: чужой стучится в закрытый порт
             self.docker.put(tn.udp(HOP, 999, "172.17.0.4", 9))
             self.assertEqual(self.docker.got(), [f"ICMP 3/3 172.17.0.4->{HOP} about {HOP}->172.17.0.4"])
@@ -313,6 +320,42 @@ for _c in kernel_cases():
         _t.__doc__ = getattr(_c, _n).__doc__
         setattr(KernelTest, _n, _t)
 del _c
+
+
+class RoadSizeTest(unittest.TestCase):
+    """Размер пакета в маршруте к клиентам: с интерфейса каждого входа (Я1а.10)."""
+
+    def setUp(self):
+        self.e, self.srv = tr.eng(), tr.FakeSrv()
+        self.t = tr.FakeRouter(self.srv)
+        self.t.files["/sys/class/net/eth1/mtu"] = "1500\n"
+
+    def ask(self, mtu):
+        self.srv.files["/sys/class/net/awg0/mtu"] = mtu
+        return self.e._router_routes(self.t)
+
+    def test_size(self):
+        for mtu, want in (("1420\n", 1420), ("576\n", 576), ("575\n", None), ("1500\n", None), ("9000\n", None), ("1376\n", 1376)):
+            self.assertEqual(self.ask(mtu), [("10.8.1.0/24", LAY["awg"], want)], mtu)
+        for mtu in (None, "", "x"):                 # вход как раз перезапускается — прежний
+            self.assertEqual(self.ask(mtu), [("10.8.1.0/24", LAY["awg"], 1376)], mtu)
+
+    def test_both_inputs(self):
+        wg = tr.FakeSrv()
+        wg.iface, wg.files["/sys/class/net/awgw0/mtu"] = "awgw0", "1420\n"
+        self.t.wg, self.t.wg_net = wg, "10.8.2.0/24"
+        self.assertEqual(self.ask("1376\n"), [("10.8.1.0/24", LAY["awg"], 1376), ("10.8.2.0/24", LAY["wg"], 1420)])
+
+    def test_the_file_for_a_restart_follows(self):
+        """Файл маршрутов до панели — с тем же размером, и когда сменился он один."""
+        saved = []
+        self.e._save_router_hold = lambda t, st, restore: saved.append(self.e._router_routes(t)[0][2])
+        with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(self.e, "_hold_path", return_value="/x", create=True), \
+                mock.patch.object(self.e, "strict", return_value=False):
+            for mtu in ("1420\n", "1420\n", "1280\n"):
+                self.ask(mtu)
+                self.e._save_hold(self.t, tr.st())
+        self.assertEqual(saved, [1420, 1280])
 
 
 # ================================================================================================= смена пути
@@ -393,6 +436,14 @@ class RunDropsTest(unittest.TestCase):
             job, = self.go(CLI, old=old, new=new)
             self.assertNotIn("names", job["clients"][CLI]["new"])
 
+    def test_a_new_list_in_a_rule(self):
+        """Списка с прежними правилами не было вовсе: он — среди новых, а не «каким был»."""
+        self.e._lists_was, self.e._lists_now = {"l1": ["198.51.100.0/24"]}, {"l1": ["192.0.2.0/24"], "l2": ["203.0.113.0/24"]}
+        self.e.paths = lambda st: {}
+        job, = self.go(CLI, old=pol(rules=[[["l1"], "up:u1"]]), new=pol(rules=[[["l1", "l2"], "up:u1"]]))
+        self.assertEqual(job["lists"], {"l1": ["192.0.2.0/24"], "l1@was": ["198.51.100.0/24"], "l2": ["203.0.113.0/24"]})
+        self.assertEqual(job["clients"][CLI]["old"]["rules"], [[["l1@was"], "up:u1"]])
+
     def test_socks_users(self):
         """Приложение, которое только читает, узнало бы об обрыве через минуты: соединения, чьи записи ctflush убрал, сбрасывает программа."""
         self.answer = json.dumps({"seen": 1, "deleted": 1, "gone": [["10.8.3.5", ANY]]})
@@ -472,16 +523,59 @@ class StrictTraceTest(unittest.TestCase):
         panel.store.mutate(lambda s: s["routing"].update(rules=s["clients"]["k1"]["rules"]))
         self.assertEqual([self.ask(k)[2] for k in (None, "k2", "@wg")], ["rt.strict_now"] * 3)
 
-    def test_the_bot_says_it_too(self):
-        from app import tgbot
-        b, sent = tgbot.Bot.__new__(tgbot.Bot), []
-        b.ops = mock.Mock()
-        b.ops.trace.return_value = {"result": "block", "effective": "block", "ip": "203.0.113.80", "steps": [Msg("rt.strict_now")]}
-        b._send = lambda c, text, *a: sent.append(text)
-        b.out_label = lambda c, out, st: out
+    def test_names_only_while_the_handler_works(self):
+        """Имя решает посредник: не работает — сайт идёт «По умолчанию», и проверка говорит то же."""
+        self.e.strict_on = False
+        with mock.patch.object(self.e, "domain_matcher", mock.Mock(match=lambda lid, name: "dl.test"), create=True):
+            for state, to in (("on", "block"), ("error", "direct"), (None, "direct")):
+                with mock.patch.object(self.e, "sni_state", state and {"state": state}):
+                    self.assertEqual(self.e.trace("k1", ANY, "dl.test")["result"], to, state)
+
+
+class BotRouteTest(unittest.TestCase):
+    """/route бота: одна причина на ответ — и та, что действует."""
+
+    def setUp(self):
+        self.b, self.sent = tgbot.Bot.__new__(tgbot.Bot), []
+        self.b.ops = mock.Mock()
+        self.b.ops.snapshot.return_value = {"upstreams": [{"id": "a", "num": 1}, {"id": "b", "num": 2}]}
+        self.b.ops.list_name = lambda lid: "Список"
+        self.b._send = lambda c, text, *a: self.sent.append(text)
+        self.b.out_label = lambda c, out, st: f"[{out}]"
+
+    def ask(self, *steps, result="block", effective=None, lang="ru"):
+        self.b.ops.trace.return_value = {"result": result, "effective": effective or result, "ip": ANY, "steps": [Msg("tr.global_rules"), *steps]}
+        self.b.do_route({"lang": lang}, ANY)
+        return self.sent.pop().split("\n")[1:]
+
+    def test_why(self):
         for lang, d in uitext.dicts().items():
-            b.do_route({"lang": lang}, "203.0.113.80")
-            self.assertEqual(sent.pop().split("\n")[1:], [d["rt.strict_now"]], lang)
+            said = [self.ask(*s, lang=lang) for s in ([Msg("rt.strict_now")], [Msg("tr.cloud_meta", ip=ANY)], [Msg("tr.local", ip=ANY, net="n")],
+                                                      [Msg("tr.match", list="l1", net="203.0.113.0/24")], [Msg("tr.default")])]
+            self.assertEqual([len(x) for x in said], [1] * 5, lang)
+            self.assertEqual(said[0], [d["rt.strict_now"]], lang)
+            self.assertEqual(said[1], [uitext.text(lang, Msg("tr.cloud_meta", ip=ANY))], lang)
+            self.assertEqual((said[2], said[4]), ([tgbot.tr(lang, "rt_local")], [tgbot.tr(lang, "rt_default")]), lang)
+            self.assertEqual(said[3], [tgbot.tr(lang, "rt_rule", list="Список", net="203.0.113.0/24")], lang)
+
+    def test_where_it_goes_now(self):
+        """Выход из правила лежит — сказано и то, куда трафик идёт сейчас; работает — лишней строки нет."""
+        self.assertEqual(len(self.ask(Msg("tr.default"), result="up:b", effective=2)), 1)
+        for now in (1, "block", "direct"):
+            self.assertIn(f"[{now}]", self.ask(Msg("tr.default"), result="up:b", effective=now)[1])
+        self.assertEqual(len(self.ask(Msg("tr.default"), result="direct")), 1)
+
+    def test_not_an_address(self):
+        class Refused(Exception):
+            pass
+        for key, code in (("tr.ipv6", "rt_v6"), ("tr.ipv6_only", "rt_v6"), ("err.ip_or_domain", "rt_bad"), ("err.x", None)):
+            e = Refused()
+            e.detail = Msg(key)
+            self.b.ops.trace.side_effect = e
+            with self.assertRaises(tgbot.BotError if code else Refused) as got:
+                self.b.do_route({"lang": "ru"}, "::1")
+            if code:
+                self.assertEqual(got.exception.key, code)
 
 
 class PassCostTest(unittest.TestCase):
@@ -492,7 +586,8 @@ class PassCostTest(unittest.TestCase):
         балансировок — цена росла квадратом числа таких правил."""
         e, asked = tr.eng(), []
         rule = {"id": "r", "lists": ["l"], "balance": ["a", "b"], "enabled": True}
-        st = {"routing": {"rules": [rule]}, "clients": {k: {"rules_mode": "custom", "rules": [rule]} for k in ("k1", "k2")}, "upstreams": [],
+        rules = [{"id": "p", "lists": ["l"], "outbound": "direct"}, rule, {**rule, "id": "off", "enabled": False}, {**rule, "id": "empty", "lists": []}]
+        st = {"routing": {"rules": rules}, "clients": {k: {"rules_mode": "custom", "rules": rules} for k in ("k1", "k2")}, "upstreams": [],
               "settings": {}}
         e.clients = [{"public_key": k, "ip": f"10.8.1.{i}", "proto": "awg"} for i, k in enumerate(("k1", "k2", "k3"), 2)]
         e.balancer, e.traffic = balance.Balancer(), mock.Mock()
@@ -518,6 +613,78 @@ class PassCostTest(unittest.TestCase):
             self.assertEqual(t.client_net(), "10.9.1.0/24")                         # подсеть сменили — ответ новый
             srv.files[srv.conf_path] = ""
             self.assertIsNone(t.client_net())
+        self.assertEqual(awgserver.network_of("[Interface]\nAddress = fd00::1/64, 10.8.1.1/24\n"), "10.8.1.0/24")
+
+    def test_only_known_subnets(self):
+        """AmneziaWG выключен, а его файла нет: подсети нет в списке — а не None, на котором не строится весь набор правил."""
+        t = tr.FakeRouter(tr.FakeSrv())
+        with mock.patch.object(system, "input_nets", return_value=[("10.8.2.0/24", "x")]), mock.patch.object(system, "awg_is_off", return_value=True):
+            for net, want in ((None, ["10.8.2.0/24"]), ("10.8.2.0/24", ["10.8.2.0/24"]), ("10.8.1.0/24", ["10.8.2.0/24", "10.8.1.0/24"])):
+                t.client_net = lambda net=net: net
+                self.assertEqual(Engine.own_nets(t), want)
+
+
+# ================================================================================================= рядом: резерв, лимиты, выходы SOCKS5
+class NearbyTest(unittest.TestCase):
+    """Места рядом с исправленными, где ошибку не замечал ни один тест (Я13б.29)."""
+
+    def test_an_exit_with_a_failed_address(self):
+        """Адрес, с которого подключается выход, не работает: действует «Если не работает» выхода, а не молча «Напрямую»."""
+        e = tr.eng()
+        e.health, e.over_quota = {"b": {"healthy": True, "state": "up"}}, lambda u: False
+        e.bind_ok, e.bind_pending = lambda st, u: u["id"] == "b", lambda st, u: False
+        for fb, to in (("block", "block"), ("up:b", 2), ("direct", "direct"), (None, "direct")):
+            st = {"settings": {"out_hosts": ["192.0.2.7"]}, "upstreams": [{"id": "a", "num": 1, "enabled": True, "bind": "192.0.2.7", "fallback": fb}, {"id": "b", "num": 2}]}
+            self.assertEqual(e.resolve("up:a", st), to, fb)
+
+    def test_a_limit_moves_the_clients_own_rules_too(self):
+        e, seen = tr.eng(), []
+        e.note_change = lambda old, new, exits=(): seen.append((old, new, set(exits)))
+        rule = lambda out, rid="r": {"id": rid, "lists": ["l"], "outbound": out}  # noqa: E731
+        st = {"settings": {}, "routing": {"rules": [rule("up:a"), rule("up:b", "q")], "default": "up:a"}, "upstreams": [],
+              "clients": {"k1": {"outbound": "up:a", "rules": [rule("up:a"), rule("up:b", "q")]}, "k2": {"outbound": "inherit"}}}
+        e.limit_reached(st, exits={"a": "block"})
+        old, new, exits = seen.pop()
+        self.assertEqual((old, exits), (st, {"a"}))
+        outs = lambda s: ([r["outbound"] for r in s["routing"]["rules"]], s["routing"]["default"], s["clients"]["k1"]["outbound"],  # noqa: E731
+                          [r["outbound"] for r in s["clients"]["k1"]["rules"]])
+        self.assertEqual(outs(new), (["block", "up:b"], "block", "block", ["block", "up:b"]))
+        self.assertEqual(outs(st), (["up:a", "up:b"], "up:a", "up:a", ["up:a", "up:b"]))       # настройки не тронуты
+        e.limit_reached(st, rules=[("k1", "q", "direct"), (None, "r", "block")])
+        self.assertEqual(outs(seen.pop()[1]), (["block", "up:b"], "up:a", "up:a", ["up:a", "direct"]))
+
+    def test_the_program_of_exits_did_not_answer(self):
+        """Ничего не забыто: выходы, смены пути и то, что ещё не спрашивали, — следующему проходу."""
+        e, jobs = tr.eng(), [{"clients": {CLI: {"old": pol(), "new": pol("up:u1")}}}, {"quic": [CLI]}]
+        e.sox, e.sox_ask, e._sox_left = object(), lambda q: None, lambda st: set()
+        with mock.patch.object(config, "DRY_RUN", False):
+            for clients in ({}, jobs[0]):
+                e._sox_jobs, e._sox_todo = [], None
+                e.__dict__.pop("_sox_todo")
+                self.assertFalse(e._cut_sox(None, clients, {"u1"}))
+                self.assertEqual((e._sox_todo["exits"], e._sox_jobs), ({"u1"}, [clients] if clients else []))
+            e.__dict__.pop("_sox_todo")
+            e._sox_jobs = list(jobs)
+            e._sox_drops(None, {})
+        self.assertEqual(sorted(e._sox_jobs, key=str), sorted(jobs, key=str))
+
+    def test_routes_of_the_exits_stand(self):
+        """Маршруты и ip rule выходов — в ядре, а не только в тексте команды: без них у всех, кто ходит через выход, интернета нет."""
+        e, net = tr.eng(), fakecmd.Net({"awgr1": [], "awgr2": []})
+        t = mock.Mock(key="k1", ns=net)
+        e.rt = {f"u{n}": mock.Mock(num=n, iface=f"awgr{n}", started=1.0, kind="awg") for n in (1, 2)}
+        with mock.patch.object(config, "DRY_RUN", False):
+            e._sync_rules(t)
+        for n in (1, 2):
+            self.assertIn(f"default dev awgr{n}", net.routes[str(config.TABLE_BASE + n)])
+            self.assertIn(f"fwmark {nftgen.mark_for(n):#x}", net.rules[config.RULE_PRIO_BASE + n])
+
+    def test_open_quic_through_a_proxy_exit(self):
+        """Поменяли правила по сайтам: QUIC, решённый по имени, у программы выходов — тоже на обрыв."""
+        e = tr.eng()
+        e.sox_ask = lambda q: {"conns": [[CLI, ANY, "u1", socket.IPPROTO_UDP, 443], [CLI, OLD, "u1", socket.IPPROTO_TCP, 443]]}
+        got = ctflush.changed({"quic": [CLI]}, e._sox_conns([CLI]))
+        self.assertEqual([(x["dst"], x["proto"]) for x in got], [(ANY, 17)])
 
 
 if __name__ == "__main__":

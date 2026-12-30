@@ -1763,7 +1763,7 @@ class ServerMixin:
             return
         restore = st["settings"].get("on_stop") == "restore"
         # strict меняет эти правила, даже когда посредник работает и применённые правила те же
-        key = (self.applied_hash, restore, t.key, self.strict(st))
+        key = (self.applied_hash, restore, t.key, self.strict(st), str(getattr(self, "_road_mtu", None)))   # и размеры туннелей (маршруты)
         if key == self._hold_key:
             return
         try:

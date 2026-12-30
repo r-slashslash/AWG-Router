@@ -1057,7 +1057,7 @@ class ScriptsTest(unittest.TestCase):
             with open(os.path.join(r, "awgr-hold.nft"), "w") as f:
                 f.write('table ip awgr {\n\tiifname "@LINK@" drop\n}\n')
         with open(os.path.join(r, "routes"), "w") as f:
-            f.write("10.8.1.0/24 10.255.255.243\n")
+            f.write(routernet.routes_text([("10.8.1.0/24", "10.255.255.243", 1420), ("10.8.2.0/24", "10.255.255.244", None)]))
         return self.run_sh("router.sh", AWGR_DIR=r, AWGR_LINK_IP="10.255.255.242", AWGR_READY_IP="10.255.255.254",
                            AWGR_LINK_PREFIX="28", NFT_RC=rc,
                            FAKE_ADDRS="1: lo    inet 127.0.0.1/8 scope host lo\n"
@@ -1067,7 +1067,8 @@ class ScriptsTest(unittest.TestCase):
         log = self.router()
         self.assertIn('iifname "eth2" drop', log)                   # имя связи подставлено по адресу
         self.assertNotIn("@LINK@", log)
-        i_rules, i_route = log.index('iifname "eth2" drop'), log.index("ip route replace 10.8.1.0/24 via 10.255.255.243 dev eth2")
+        i_rules, i_route = log.index('iifname "eth2" drop'), log.index("ip route replace 10.8.1.0/24 via 10.255.255.243 dev eth2 mtu lock 1420\n")
+        self.assertIn("ip route replace 10.8.2.0/24 via 10.255.255.244 dev eth2\n", log)      # размер не прочитался — без него
         i_ready = log.index("ip addr add 10.255.255.254/28 dev eth2")
         self.assertLess(i_rules, i_route)
         self.assertLess(i_route, i_ready)
