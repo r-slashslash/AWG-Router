@@ -1,0 +1,86 @@
+[
+ {
+  "id": "ea",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,gutf,unread,notes_"
+ },
+ {
+  "id": "eb",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,gutf,unread,notes_"
+ },
+ {
+  "id": "ec",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,gforeign,wgport,gbusy"
+ },
+ {
+  "id": "ed",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,gforeign,wgport,gbusy"
+ },
+ {
+  "id": "ee",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,wport,gnet"
+ },
+ {
+  "id": "ef",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,gports"
+ },
+ {
+  "id": "eg",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,gports"
+ },
+ {
+  "id": "eh",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,gmodp",
+  "mod": 1
+ },
+ {
+  "id": "ei",
+  "mode": "host",
+  "inst": "upd",
+  "dv": "basic,updutf,back,gutf"
+ },
+ {
+  "id": "ej",
+  "mode": "container",
+  "inst": "upd",
+  "dv": "basic,updutf,back,gutf",
+  "os": "ubuntu-22.04",
+  "docker": "20.10"
+ },
+ {
+  "id": "ek",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,wport,restarts",
+  "one": 1
+ },
+ {
+  "id": "el",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,unread,restarts",
+  "one": 1
+ },
+ {
+  "id": "em",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,updutf,gnet",
+  "docker": "29."
+ }
+]
