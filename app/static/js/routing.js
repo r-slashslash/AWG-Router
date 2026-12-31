@@ -105,7 +105,7 @@ function listInfoHtml(l) {
 const unreadText = (l) => (l && l.unread ? t("ls.unread", { n: l.unread, line: l.unread_line || "" }) : "");
 const unreadHtml = (l) => (unreadText(l) ? `<div class="small warn-text unread">${esc(unreadText(l))}</div>` : "");
 /** в списке есть YouTube, а Google нет: Chrome шлёт запросы YouTube по соединению с Google, и они идут мимо правила (Я2а.11) */
-const ytAlone = (s) => /(?:^|[\s,;./])(?:www\.)?(?:youtube(?:\.com)?)(?=$|[\s,;/])/im.test(s) && !/(?:^|[\s,;./])google(?:\.com)?(?=$|[\s,;/])/im.test(s);
+const ytAlone = (s) => /(?:^|[\s,;:./])(?:www\.)?(?:youtube(?:\.com)?)(?=$|[\s,;/])/im.test(s) && !/(?:^|[\s,;:./])google(?:\.com)?(?=$|[\s,;/])/im.test(s);
 const ytHtml = (s) => `<span class="field-warn" data-yt ${ytAlone(s) ? "" : "hidden"}>${esc(t("ls.yt_google"))}</span>`;
 const bindYt = (ta) => { const el = ta && ta.parentElement.querySelector("[data-yt]"); if (el) ta.addEventListener("input", () => { el.hidden = !ytAlone(ta.value); }); };
 /** поля нового или существующего списка (в окне правила, без второго окна) */
@@ -422,7 +422,7 @@ function withRule(rules, i, r) {
 const COUNTRY_ORDER = { ru: ["ru", "cn", "ir"], zh: ["cn", "ru", "ir"], fa: ["ir", "ru", "cn"] };      // первой — страна языка панели
 const readyBtn = (cls = "") => `<button type="button" class="btn${cls}" data-ready>${esc(t("cp.title"))}</button>`;
 const CF_DNS = ["1.1.1.1", "1.0.0.1"];                       // users.DEFAULT_DNS
-const ONE_DNS = { ru: { ips: ["77.88.8.8", "77.88.8.1"] }, cn: { name: "Alibaba", ips: ["223.5.5.5", "223.6.6.6"] }, ir: { name: "Shecan", ips: ["178.22.122.100", "185.51.200.2"] } };       // countries.PRESETS
+const ONE_DNS = { ru: { ips: ["77.88.8.8", "77.88.8.1"] }, cn: { name: "Alibaba", ips: ["223.5.5.5", "223.6.6.6"] }, ir: { name: "Google", ips: ["8.8.8.8", "8.8.4.4"] } };       // не Shecan: он отдаёт вместо YouTube, Telegram и ещё восьми сайтов страницу фильтра (проверено 2026-12-31)
 /** Окно «Готовые правила»: правила страны для каскада и отдельно — сайты проверки IP. Нажатие сохраняет правила (POST country-preset),
     окно остаётся: оба дела независимы, а в «Обзоре» после первого кнопки уже нет */
 function readyRules() {
