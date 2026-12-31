@@ -19,7 +19,7 @@ def rule(pw, which, lang, w, name, text, save=False):
     u.done(name)
 def exitw(pw, which, lang, w, name):
     u = UI(pw, which, lang, w, h=2400); u.tab("exits"); u.p.click("#add-up"); u.p.wait_for_selector("#u-doms"); u.p.fill("#u-doms", LIST); u.p.wait_for_timeout(200)
-    part(u, "ex-sites-" + name, "#u-route legend", "#u-route .field:nth-of-type(1)"); part(u, "ex-spare-" + name, "#u-sparef"); u.done(name)
+    part(u, "ex-sites-" + name, "#u-route legend", "#u-route > label.field"); part(u, "ex-spare-" + name, "#u-sparef"); u.done(name)
 def dial(pw, which, lang, w, name):
     u = UI(pw, which, lang, w, h=1200); u.tab("clients"); u.p.click("#add-client"); u.p.wait_for_selector("#modal[open]"); u.p.wait_for_timeout(300)
     u.p.locator("#modal").screenshot(path=f"{OUT}/{name}.png"); u.done(name)
