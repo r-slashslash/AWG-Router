@@ -101,7 +101,7 @@ def rate(v) -> float | None:
     if v in (None, "", 0):
         return None
     try:
-        v = float(v)
+        v = float("" if v is True else v)       # true — не «1 Мбит/с»
     except (TypeError, ValueError):
         bad(Msg("err.rate", min=shaping.MIN_MBIT, max=shaping.MAX_MBIT))
     if not shaping.MIN_MBIT <= v <= shaping.MAX_MBIT:
@@ -393,7 +393,7 @@ def quota_gb(v) -> int | None:
     if v in (None, ""):
         return None
     try:
-        v = float(v)
+        v = float("" if v is True else v)       # true — не «1 ГБ»
     except (TypeError, ValueError):
         bad("err.quota")
     if not math.isfinite(v) or v <= 0:
@@ -535,19 +535,32 @@ def list_id(st: dict, lid, fields: dict) -> str:
 
 
 # ------------------------------------------------------------------ клиент
-def client_policy(st: dict, body: dict, self_dns=None, look=None) -> dict:
+CLIENT_WAY = ("outbound", "balance", "balance_fb")
+
+
+def client_policy(st: dict, body: dict, self_dns=None, look=None, old: dict | None = None) -> dict:
     """Куда идёт клиент: выход («как у всех» — inherit) или своя балансировка (#93: "balance" и "balance_fb", как у правила; тогда
-    outbound — первый из её выходов), свои правила или общие, заметка."""
-    mode = body.get("rules_mode", "inherit")
+    outbound — первый из её выходов), свои правила или общие, заметка. old — его запись сейчас (запрос из панели): чего в запросе нет,
+    остаётся как было и не перепроверяется (Я1а.05); копия — без неё, там «поля нет» — «как у всех»."""
+    old = old or {}
+    mode = body.get("rules_mode", old.get("rules_mode", "inherit"))
     if mode not in ("inherit", "custom"):
         bad("err.bad_value")
-    bal = group(st, body, ("balance", "balance_fb"))
-    return {"outbound": outbound(st, body.get("outbound", "inherit"), allow_inherit=True) if not bal else "", **bal,
-            "rules_mode": mode,
+    if old and not any(k in body for k in CLIENT_WAY):
+        way = {k: old[k] for k in CLIENT_WAY if k in old}
+    else:                                       # прислали один выход — балансировки больше нет; её одну — остальное прежнее
+        want = body if "outbound" in body else {**old, **body}
+        way = group(st, want, ("balance", "balance_fb")) or {"outbound": outbound(st, want.get("outbound", "inherit"), allow_inherit=True)}
+    if mode != "custom":
+        own = []
+    elif "rules" in body or not old:
+        own = rules(st, body.get("rules") or [], self_dns, look)
+    else:
+        own = old.get("rules") or []
+    return {"outbound": "inherit", **way, "rules_mode": mode,
             # «для кого» — только у общих правил: у клиента один протокол (Р14)
-            "rules": [{k: x for k, x in r.items() if k != "protos"}
-                      for r in rules(st, body.get("rules") or [], self_dns, look)] if mode == "custom" else [],
-            "note": str(body.get("note") or "")[:120]}
+            "rules": [{k: x for k, x in r.items() if k != "protos"} for r in own],
+            "note": str((body if "note" in body else old).get("note") or "")[:120]}
 
 
 # --------------------------------------------------------- срок и лимит клиента

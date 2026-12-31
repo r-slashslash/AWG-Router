@@ -830,7 +830,7 @@ class DialTest(unittest.TestCase):
           out.push(LOG.filter((x) => x[0] !== "GET").map((x) => [x[0], x[1], x[2].dial]), $("#modal").open, see(), $("#c-dial").value, LOG.filter((x) => x[1].endsWith("/config")).length);
           return out;''')
         self.assertEqual(got, [[False, True, False, ""], [False, True, False, ""],
-                               [["PUT", "dial/Ka", "home.example.net:51820"], ["PUT", "clients/Ka", None]], True, [True, True, True, "подключается…"],
+                               [["PUT", "dial/Ka", "home.example.net:51820"]], True, [True, True, True, "подключается…"],
                                "home.example.net:51820", 2])
 
     def test_what_needs_a_new_config(self):
@@ -881,7 +881,7 @@ class DialTest(unittest.TestCase):
 
     def test_other_tabs_as_before(self):
         """«Сохранить» «Маршрута» закрывает окно и звонка не трогает."""
-        got = self.run_('editClient("Ka"); await wait(20); await press(\'#c-view [data-v="route"]\'); const a = $("#c-save").hidden; await press("#c-save"); await wait(20); return [a, $("#modal").open, LOG.filter((x) => x[0] === "PUT").map((x) => x[1])];', self.dialed(40))
+        got = self.run_('editClient("Ka"); await wait(20); await press(\'#c-view [data-v="route"]\'); const a = $("#c-save").hidden; set("#c-note", "з"); await press("#c-save"); await wait(20); return [a, $("#modal").open, LOG.filter((x) => x[0] === "PUT").map((x) => x[1])];', self.dialed(40))
         self.assertEqual(got, [False, False, ["clients/Ka"]])
 
 

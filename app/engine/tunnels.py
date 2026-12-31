@@ -77,25 +77,32 @@ class TunnelsMixin:
         CLIENT_SPEED_EVERY: панель никто не смотрит — сервер не опрашивается. Без движения — клиента нет в ответе.
         Замер идёт в своём потоке, и опрос ждёт его не дольше CLIENT_SPEED_WAIT: `awg show` завис (сбой
         amneziawg-go, модуля) — панель не кажется отключённой, а остальные опросы берут прежний ответ сразу
-        (проверка 1.23.0)."""
-        now = time.time()
+        (проверка 1.23.0). У каждого сервера VPN замер свой (Я0.01): один завис или выключен — скорость клиентов
+        другого есть. У пользователей SOCKS5 её нет: их счётчики панель читает раз в проход."""
+        now, t, ths = time.time(), self.target, []
         with _speed_lock:
-            s = self.__dict__.setdefault("_cspeed", {"at": 0.0, "prev": None, "rates": {}, "busy": False})
-            if s["busy"] or now - s["at"] < CLIENT_SPEED_EVERY:
-                return s["rates"]
-            t = self.target
-            if t is None or not t.exists:
-                s["rates"] = {}
-                return s["rates"]
-            s["at"], s["busy"] = now, True
-        th = threading.Thread(target=self._speed_sample, args=(s, t, now), name="client-speed", daemon=True)
-        th.start()
-        th.join(CLIENT_SPEED_WAIT)
-        return s["rates"]
+            every = self.__dict__.setdefault("_cspeed", {})
+            for p in protos.CONFIGS:
+                s = every.setdefault(p, {"at": 0.0, "prev": None, "rates": {}, "busy": False})
+                if s["busy"] or now - s["at"] < CLIENT_SPEED_EVERY:
+                    continue
+                srv = system.server_of(t, p) if t is not None and t.exists else None
+                if srv is None:
+                    s["rates"] = {}
+                    continue
+                s["at"], s["busy"] = now, True
+                ths.append(threading.Thread(target=self._speed_sample, args=(s, srv, now), name="client-speed", daemon=True))
+        for th in ths:
+            th.start()
+        till = time.monotonic() + CLIENT_SPEED_WAIT
+        for th in ths:
+            th.join(max(0.0, till - time.monotonic()))
+        return {pk: v for s in every.values() for pk, v in s["rates"].items()}
 
     def _speed_sample(self, s: dict, t, now: float) -> None:
+        """Один замер одного сервера t (в режиме контейнера — вход, 1.27.0)."""
         try:
-            live = system.server_of(t).dump()          # клиенты — на сервере (в режиме контейнера — во входе, 1.27.0)
+            live = t.dump()
         except Exception:  # noqa: BLE001  — сервер выключен, перезапускается или не отвечает
             live = None
         with _speed_lock:

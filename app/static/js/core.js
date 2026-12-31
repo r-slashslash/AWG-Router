@@ -613,6 +613,19 @@ function typedFields(skip) {
 async function refreshKeep(btn) {
   await refresh(false, btn && (btn.closest(".panel") || btn.parentElement));
 }
+/** Панель под открытой страницей стала другой версии, а страница этого не видела (спала, пока в консоли обновляли или возвращали прежнюю):
+    загрузить её заново — один раз. Окна шлют только изменённое, а 1.26.0 поле, которого нет, понимает как «стереть»: «Сохранить» старой
+    страницы убрало бы там правила. Обновление из самой панели ведёт followUpdate */
+let pageOf = "";
+function otherPanel(v) {
+  const now = (v || {}).current;
+  if (!now || updatingTo && updatingTo !== CLI_UPDATE) return false;
+  const was = pageOf;
+  pageOf = now;
+  if (!was || was === now) return false;
+  location.reload();
+  return true;
+}
 /** Состояние с сервера и вкладка заново. auto — опрос. Набранное и не сохранённое остаётся на всех путях (Ч6.08: «Отправить
     копию сейчас», «Сменить пароль», вход по коду, сертификат стирали поля «Системы»; перезапуск сервера — поля «Сервера»),
     кроме блока saved — его только что сохранили */
@@ -632,6 +645,7 @@ async function refresh(auto = false, saved = null) {
     if (seq < stateShown) return;
     stateShown = seq;
     pollFails = 0;
+    if (otherPanel(data.version)) return;
     if (data.same && S && data.tag === S.tag) {
       same = true;
       S.now = data.now; S.system = data.system; S.speeds = data.speeds; S.engine.last_reconcile = data.last_reconcile;

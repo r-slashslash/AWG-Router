@@ -953,7 +953,9 @@ class ServerManager:
                 for _, _, pk, priv, _ in made:
                     if priv:
                         st.setdefault("keys", {})[pk] = priv
-                    st.setdefault("await_first", {})[pk] = now      # сообщить, когда подключится впервые (limits.first_seen)
+                    # сообщить, когда подключится впервые (limits.first_seen); сменили протокол — клиент тот же: только если ещё ни разу (Я6б.10)
+                    if not swap or to in st.get("await_first", {}):
+                        st.setdefault("await_first", {})[pk] = now
                 cid, rest = made[0][2], made[1:]
                 if to:
                     cid, rest = groups.of(st, to), made

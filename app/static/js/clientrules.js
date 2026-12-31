@@ -40,14 +40,10 @@ function clientRulesHtml() {
   </section>`;
 }
 
-/** своя политика клиента с другими правилами или выходом — сразу на сервер (как «Сохранить» окна клиента). Своя балансировка клиента
-    (#93) — часть его выхода: без неё правка правила молча убрала бы её; другой выход (out) — уже без неё */
+/** правила или выход клиента — сразу на сервер (как «Сохранить» окна клиента) и только то, что поменяли (patch): остальное панель берёт,
+    каким оно стало сейчас, — выход, который клиенту тем временем выбрали с телефона или ботом, на месте (Я1а.05), и своя балансировка (#93) тоже */
 async function saveClientRules(c, patch) {
-  const p = c.policy;
-  await api("PUT", "clients/" + encodeURIComponent(c.id), {
-    who: c.id,
-    ...(ownBal(p) && !patch.outbound ? { balance: p.balance, balance_fb: p.balance_fb || "block" } : {}),
-    outbound: p.outbound || "inherit", rules_mode: p.rules_mode || "inherit", rules: p.rules || [], note: p.note || "", ...patch });
+  await api("PUT", "clients/" + encodeURIComponent(c.id), { who: c.id, ...(patch.rules ? { rules_mode: "custom" } : {}), ...patch });
   toast(t("toast.rules_saved"));
   await refreshKeep();                       // набранное на вкладке остаётся (Л7.10)
   return true;
