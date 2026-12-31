@@ -1090,12 +1090,12 @@ PORT_BUSY = re.compile(r"(?i)port is already allocated|address (?:already )?in u
 _fallen: dict = {"name": None, "since": 0.0, "tried": None, "error": ""}     # кто лежит, с какого времени, попытка, её ошибка
 
 
-def why_down(e, port: int | None) -> Msg | str:
+def why_down(e: BaseException | str, port: int | None) -> Msg | str:
     """Почему сервер не запустился: порт занят другой программой — готовой строкой, а не словами Docker по-английски (Я6а.18), остальное —
     как сказано. e — ошибка или её текст."""
     if port and PORT_BUSY.search(str(e)):
         return Msg("srv.port_busy", port=port)
-    return msg_of(e) if isinstance(e, BaseException) else str(e)[:300]
+    return msg_of(e)
 
 
 class AwgFalling(SysError):

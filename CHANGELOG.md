@@ -467,6 +467,19 @@ rollback to 1.26.0 takes away is at the end.
   first change of such a file it puts a copy next to it (`awg0.conf.before-<time>`) and says so: the names of the
   clients that many install scripts write there (`### Client Anna`) used to be gone for good. A comment not in UTF-8 no
   longer stops a move of the server between a container and the host.
+- **Masking the server refuses no longer leaves everyone without VPN.** When AmneziaWG didn't take new **Obfuscation
+  parameters**, the panel said that it had put the previous ones back; in container mode it hadn't, and nobody had a
+  VPN until someone typed the old values (1.26.0 has it too). Now they do come back, and the configs handed out before
+  work. What AmneziaWG is known to refuse is an error at the field, before anything stops: S1–S4 below 12 with
+  HeaderProtectionKey, H1–H4 that meet the default of an empty one, and Jmin with an empty Jmax — without the kernel
+  module that one worked until the next reboot, and then the server didn't start. A server that is already down
+  because of such a value starts when it is corrected on **Server**; the tab used to refuse. **Generate new** on a
+  container the panel didn't make fills in only the parameters it already has: an older AmneziaWG stopped on the
+  others. And the size under I1–I5 no longer counts a tag that **Save** refuses (`<R 10>`).
+- **An upload speed limit no longer takes the internet away.** When another program unloaded the `ifb` module or
+  removed the panel's device, everything the clients sent was dropped until the panel was restarted, while the header
+  was green (1.26.0 has it too). Now the panel puts it back within seconds; where the module can't be loaded any more,
+  the clients go on without the upload limit, and the panel says why.
 - **Less waiting after a stop or a failure.** With **Send everything direct** — and on a server kept by uninstall —
   calls and other VPNs (UDP) that went through an exit go on at once; they used to stay silent until the app itself
   paused, for over a minute. When the panel restarts while a site of a domain rule is still sending, the kernel's
@@ -602,7 +615,9 @@ rollback to 1.26.0 takes away is at the end.
   5 and 15 minutes, on the picture and in the text version.
 - **Port and subnet of a server are checked the same way everywhere** — on **Server**, in **Create server**, in a
   backup and by the installer: a port of another server is refused, and so is a subnet that can't work — one of this
-  server's Docker networks, the server's own address, a loopback or multicast network.
+  server's Docker networks, the server's own address, a loopback or multicast network. An empty port in **Create
+  server** means a free one of 1000–9999, as for the other servers: the form used to suggest one the system itself
+  hands out to programs.
 - **The question before an update names clients with Block.** With **Send everything direct** they have internet while
   the panel restarts, and nothing said so. The question now has one more sentence — only when there are such clients.
 - **The route check says when everything is closed.** While domain rules don't work and **If domain rules don't work,

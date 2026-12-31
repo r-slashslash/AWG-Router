@@ -70,9 +70,17 @@ class ParamsTest(unittest.TestCase):
                     got = e.msg.key, (server_api.server_field(e.msg) or "").removeprefix("params.") or None
                 self.assertEqual(got, want)
 
+    def test_what_it_says(self):
+        for p, said in (({"S1": "11", "HeaderProtectionKey": HPK}, "srv.s_min key=S1 min=12"), ({"S1": "65001"}, "srv.int_max key=S1 max=65000"), ({"Jmin": "65536"}, "srv.bad_int key=Jmin"),
+                        ({"Jc": "²"}, "srv.bad_int key=Jc"), ({"H1": "5", "H3": "5"}, "srv.h_overlap a=H1 b=H3"), ({"RekeyTimeout": "7-3"}, "srv.bad_range key=RekeyTimeout"), ({"H2": "x"}, "srv.bad_range key=H2"),
+                        ({"RandomTrailers": "yes"}, "srv.bad_bool key=RandomTrailers"), ({"I1": "<t>" * 2667}, "srv.bad_junk key=I1"), ({"Nope": "1"}, "srv.bad_param key=Nope"), ({"S1": "20", "S2": "76"}, "srv.s1_s2")):
+            with self.assertRaises(awgserver.ServerConfError) as cm:
+                awgserver.validate_params(p)
+            self.assertEqual(str(cm.exception.msg), said)
+
     def test_the_tab_sends_only_what_was_changed(self):
         """Одно поле без остальных — не «пустые остальные»: с сохранёнными его сверяют потом."""
-        for p in ({"Jmin": "20"}, {"S1": "5"}, {"H2": "1"}, {"HeaderProtectionKey": HPK}, {"Jmax": ""}, {"S4": ""}):
+        for p in ({"Jmin": "20"}, {"S1": "5"}, {"H2": "1"}, {"HeaderProtectionKey": HPK}, {"Jmax": ""}, {"S4": ""}, {"Jmin": "65535"}, {"S1": "65000", "S2": ""}, {"S1": "", "S2": "56"}):
             self.assertEqual(awgserver.validate_params(p), p)
 
     def test_what_the_panel_makes_itself(self):
@@ -136,8 +144,8 @@ class MaskBase(ya1.DockerFixture):
         return d
 
     def server(self, params=NEW, own=True, running=True):
-        """Контейнер сервера: свой (его start.sh ставит стража) или поставленный не панелью."""
-        files = {CONF: text(params), DIR + "/clientsTable": "[]", "/opt/amnezia/start.sh": "awgr-guard" if own else "awg-quick up"}
+        """Контейнер сервера: свой (его start.sh ставит стража) или поставленный не панелью (None — и без start.sh)."""
+        files = {CONF: text(params), DIR + "/clientsTable": "[]", **({"/opt/amnezia/start.sh": "awgr-guard" if own else "awg-quick up"} if own is not None else {})}
         if own:
             files[DIR + "/awgr-guard-awg0.nft"] = "table ip awgr_guard {}"
         self.d.cs.clear()
@@ -181,6 +189,20 @@ class PutBackTest(MaskBase):
         real = self.d.stop
         self.d.stop = lambda c: (real(c), len(self.d.starts) > 1 and self.d.cs.remove(c))
         self.assertEqual(self.save(S4="1500"), "srv.restart_failed")
+
+    def test_what_goes_back(self):
+        """Файла клиентов на сервере могло не быть, конфиг мог не прочитаться: назад — только то, что было."""
+        t = mock.Mock(conf_path="c", clients_table_path="t")
+        for conf, rows, want in (("C", "R", [mock.call.write_files([("c", "C", 0o600), ("t", "R", 0o644)])]), ("C", None, [mock.call.write_file("c", "C")]),
+                                 (None, "R", [mock.call.write_file("t", "R", 0o644)]), (None, None, [])):
+            t.reset_mock()
+            self.m._put_back(t, conf, rows)
+            self.assertEqual(t.mock_calls, want)
+
+    def test_wireguard_is_somewhere_else(self):
+        """Файлы контейнера WireGuard — в другой папке: искать их, как у AmneziaWG, нельзя."""
+        t = system.WgTarget("awg-router-wg", 7777, "awgw0", DIR + "/awgw0.conf", "x")
+        self.assertIs(self.m._after_restart(t), t)
 
     def test_a_change_on_the_fly_that_did_not_go(self):
         """awg отказал на ходу, а контейнер тем временем перезапустили: файл — прежний, клиент не «удалён» только в файле."""
@@ -252,8 +274,8 @@ class GenerateTest(MaskBase):
         self.assertEqual(self.has(), (new, True))
 
     def test_a_newer_one_gets_all_it_has(self):
-        for params in ({**OLD, "S3": "20", "S4": "8", "I1": "<r 9>"}, NEW):
-            self.server(params, own=False)
+        for params, own in (({**OLD, "S3": "20", "S4": "8", "I1": "<r 9>"}, False), (NEW, False), (OLD, None)):
+            self.server(params, own=own)
             new = self.m.regenerate_params()
             self.assertEqual(set(new), set(params))
             self.assertEqual(new.get("HeaderProtectionKey") == HPK, False)
@@ -322,7 +344,8 @@ class WhyDownTest(ya3a.Quiet):
     def test_words(self):
         for e, port, want in ((system.SysError(BUSY), 2143, "srv.port_busy port=2143"), (BUSY, 2143, "srv.port_busy port=2143"), (BUSY, 0, BUSY[:300]), (BUSY, None, BUSY[:300]),
                               ("driver failed: port is already allocated", 5, "srv.port_busy port=5"), (system.SysError(Msg("sys.wg_no_dir")), 5, "sys.wg_no_dir"), ("exit code 1", 5, "exit code 1")):
-            self.assertEqual(str(system.why_down(e, port)), want)
+            got = system.why_down(e, port)
+            self.assertEqual((str(got), isinstance(got, Msg)), (want, want[:4] in ("srv.", "sys.")))
 
     def said(self, e):
         return [(c[0][0], c[0][1].key, str(c[0][1].p["error"])) for c in e.event.call_args_list]
@@ -454,6 +477,27 @@ class SpeedGoneTest(unittest.TestCase):
             dump.side_effect = lambda: {"A": {"rx": next(n) * 1000, "tx": 0}}
             ask(30)
             self.assertIn("A", ask(3))                      # включили — снова видно
+
+    def test_what_is_counted(self):
+        """Скорость — разница двух замеров одного сервера не старше CLIENT_SPEED_GAP; счётчик назад — клиента завели заново."""
+        from app.engine import tunnels
+        gap = tunnels.CLIENT_SPEED_GAP
+
+        def two(first, second, secs=2.0, key="k", was=True):
+            e = tr.eng()
+            s = {"busy": True, "at": 0, "rates": {}, "prev": (1000.0, "k", {} if first is None else {"A": first}) if was else None}
+            t = mock.Mock(key=key, dump=lambda: {"A": {"rx": second[0], "tx": second[1]}})
+            t.server = t
+            e._speed_sample(s, t, 1000.0 + secs)
+            return s["rates"]
+        self.assertEqual(two((1000, 5000), (3000, 5000)), {"A": [0, 1000]})             # только отдаёт
+        self.assertEqual(two((1000, 5000), (1000, 9000)), {"A": [2000, 0]})             # только скачивает
+        self.assertEqual(two((1000, 5000), (3000, 9000), gap), {"A": [round(4000 / gap), round(2000 / gap)]})
+        for args, kw in ((((1000, 5000), (1000, 5000)), {}), (((1000, 5000), (500, 9000)), {}), (((1000, 5000), (3000, 100)), {}), ((None, (3000, 9000)), {}),
+                         (((1000, 5000), (3000, 9000), gap + 1), {}), (((1000, 5000), (3000, 9000), 0), {}), (((1000, 5000), (3000, 9000)), {"key": "other"}),
+                         (((1000, 5000), (3000, 9000)), {"was": False})):
+            with self.subTest(args=args, kw=kw):
+                self.assertEqual(two(*args, **kw), {})
 
 
 # ------------------------------------------------------------------- Я6а.20 и соседи: чем сервер получает настройки (не ловил никто)
