@@ -210,8 +210,7 @@ def dropping() -> bool:
 
 def _read(path: str) -> str | None:
     try:
-        with open(path) as f:
-            return f.read()
+        return system.read_text(path)
     except OSError:
         return None
 
