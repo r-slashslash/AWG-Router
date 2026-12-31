@@ -59,6 +59,10 @@ class InstallerBase(unittest.TestCase):
             "rmmod": 'echo "rmmod $*" >> "$LOG"; rm -rf "$AWGR_SYS/module/amneziawg"',
             "modinfo": '[ -f "$AWGR_SYS/dkms" ] && echo 3.1.20261113 || exit 1',
             "sysctl": 'case "$1" in -n) echo "${PANIC:-0}";; *) echo "sysctl $*" >> "$LOG";; esac',
+            # недоделанную установку пакетов доделывает dpkg (Я8а.34) — не настоящий: тесты идут от root. Перезагрузка — тоже запись в
+            # журнал: без этого «установщик не перезагружает» было зелёным и с вписанным reboot (Я13б.09)
+            "dpkg": 'echo "dpkg $*" >> "$LOG"', "reboot": 'echo "reboot $*" >> "$LOG"', "shutdown": 'echo "shutdown reboot $*" >> "$LOG"',
+            "systemctl": 'echo "systemctl $*" >> "$LOG"',
         }
         for name, body in stubs.items():
             path = os.path.join(self.bin, name)
@@ -92,13 +96,13 @@ class InstallerBase(unittest.TestCase):
 class EngineQuestionTest(InstallerBase):
     """Новая установка или reconfigure на подходящем сервере: вопрос, модуль первым и «рекомендуется»."""
 
-    def question(self, env_file="", reconf="0", **kw):
+    def question(self, env_file="", reconf="0", tty=False, **kw):
         a = SH.index("# ------------------------------------------------------------------ AmneziaWG engine")
         block = SH[a:SH.index("# ------------------------------------------------------------------ settings", a)]
         env = os.path.join(self.tmp, ".env")
         with open(env, "w") as f:
             f.write(env_file)
-        body = (f'ENV_FILE="{env}"\nRECONF={reconf}\n'
+        body = (f'ENV_FILE="{env}"\nRECONF={reconf}\nhave_tty() {{ return {int(not tty)}; }}\n'
                 'envget() { [ -f "$ENV_FILE" ] && grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- || true; }\n'
                 + block + '\necho "WANT=$WANT_KERNEL"\n')
         return self.run_sh(body, **kw)
@@ -125,8 +129,14 @@ class EngineQuestionTest(InstallerBase):
         rc, out, _ = self.question(AWGR_ENGINE="kernel")
         self.assertNotIn("ASK", out)
         self.assertIn("WANT=1", out)
-        rc, out, _ = self.question(env_file="PANEL_ACCESS=public\n", reconf="1")
+        rc, out, _ = self.question(env_file="PANEL_ACCESS=public\n", reconf="1", tty=True)
         self.assertIn("ASK", out)                                      # reconfigure спрашивает
+        # без терминала спросить некого: движок — какой был (раньше на amneziawg-go ставился модуль ядра; Я8а.01)
+        rc, out, _ = self.question(env_file="PANEL_ACCESS=public\n", reconf="1")
+        self.assertNotIn("ASK", out)
+        self.assertIn("WANT=0", out)
+        rc, out, _ = self.question(env_file="PANEL_ACCESS=public\n", reconf="1", AWGR_ENGINE="kernel")
+        self.assertIn("WANT=1", out)                                   # названное словом — действует
 
     def test_module_goes_before_the_server(self):
         k = SH.index('KERNEL_SOFT=1 install_kernel')

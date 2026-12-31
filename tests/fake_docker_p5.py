@@ -327,15 +327,18 @@ elif cmd == "rename":
     save()
 elif cmd == "rm":
     n = by_name_or_id(args[-1]) if IMG is not None else args[-1]
-    if n is not None:
-        C.pop(n, None)
+    if n not in C:
+        err(f"Error response from daemon: No such container: {args[-1]}")
+    if C[n].get("status") == "running" and "-f" not in args:          # как настоящий: работающий — только с -f (Я13б.09)
+        err(f"Error response from daemon: cannot remove container \"{n}\": container is running: stop the container before removing or force remove")
+    C.pop(n)
     save()
 elif cmd == "cp":
     src, dst = args[1], args[2]
     name, path = src.split(":", 1)
     d = os.path.join(os.path.dirname(ST), "files", name)
-    if name not in C or not os.path.isdir(d):
-        sys.exit(1)
+    if name not in C or not os.path.isdir(d) or path != "/opt/amnezia/awg/.":        # не любой путь: файлы сервера — здесь
+        err(f"Error response from daemon: Could not find the file {path} in container {name}")
     for x in os.listdir(d):
         shutil.copy(os.path.join(d, x), os.path.join(dst, x))
 elif cmd == "port":

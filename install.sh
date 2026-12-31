@@ -15,6 +15,7 @@
 #   a new server on the host next to a container that stays: AWGR_MODE=host AWGR_INSTALL=host
 #   an AmneziaWG container not made by the panel: move its server into the panel's own container (same keys, port,
 #     clients) or keep it as it is: AWGR_APP=move|keep (an update without a terminal moves nothing unless told)
+#   awg-router reconfigure without a terminal: whatever is not named here stays as it was answered before
 #   replace the AmneziaWG server found on the host with a new one (new keys): AWGR_REPLACE=yes
 #     (also a container not made by this script that has no config or doesn't run; without it nothing is changed)
 #   panel port:                AWGR_PORT=4821 (empty — a random free 4-digit one)
@@ -26,6 +27,9 @@
 #   go back to an earlier version (as root, not after sudo):
 #     AWGR_SRC_URL=https://github.com/r-slashslash/AWG-Router/releases/download/vX.Y.Z/awg-router.tar.gz awg-router update
 set -uo pipefail
+# "su" without a dash keeps an ordinary user's PATH, with no sbin folders in it: ufw, nft and modprobe were "not there", so the panel's port
+# stayed closed and the last line said "ready" all the same (Я8а.02). At the end of PATH; it goes over exec to the downloaded install.sh too
+export PATH="${PATH:-/usr/bin:/bin}:/usr/local/sbin:/usr/sbin:/sbin"
 
 REPO="${AWGR_REPO:-r-slashslash/AWG-Router}"
 BRANCH="${AWGR_BRANCH:-main}"
@@ -487,11 +491,37 @@ case " $* " in
      fi ;;
 esac
 
+# The panel's folder (AWGR_DIR) holds nothing else: put_code writes over what has the same name there, and "remove everything" takes the
+# folder whole, with whatever was in it before (Я8а.31). And its name: Docker Compose makes the project's name out of the Latin letters and
+# digits of the last part — from a Cyrillic one nothing is left, and the install ended halfway (Я8а.32); the panel itself takes only a path
+# like this one (selfupdate.DIR_RE), or it makes no WireGuard and no SOCKS5 server and doesn't update itself (Я14.09)
+panel_here() { grep -qs awg-router "$1/docker-compose.yml"; }      # is the panel installed in folder $1 (not just somebody's project)
+name_problem() { # $1 the folder → why the panel can't live there by its name, or nothing
+  local n="${1%/}"
+  { [[ "$1" =~ ^/[A-Za-z0-9._/-]{1,200}$ ]] && [[ "${n##*/}" =~ [A-Za-z0-9] ]]; } \
+    || echo "The panel's folder can't be $1: only Latin letters, digits, dots, dashes and underscores in the path"
+}
+dir_problem() { # $1 the folder → why the panel can't be put there, or nothing. Asked only where no panel is installed
+  local d="$1" why
+  [[ "$d" == /* ]] || d="$PWD/$d"
+  why="$(name_problem "$d")"
+  [ -z "$why" ] || { echo "$why"; return 0; }
+  [ -n "$(ls -A -I lost+found "$d" 2>/dev/null)" ] || return 0
+  # something of this panel's is there: an install cut off early, or data/ and .env brought from another server
+  compgen -G "$d/.new-[0-9]*" >/dev/null && return 0
+  grep -qs AWG-Router "$d/README.md" && return 0
+  grep -qs '"settings"' "$d/data/state.json" && return 0
+  grep -qsE '^(AWGR_VERSION|PANEL_PASSWORD)=' "$d/.env" && return 0
+  echo "$d is not empty, and what is in it is not the panel's: choose another folder for it (AWGR_DIR)"
+}
+
 # Started from a pipe (curl | bash) or without the rest of the files — fetch them first.
 {
   _src="${BASH_SOURCE[0]:-}"
   _here=""
   [ -n "$_src" ] && [ -f "$_src" ] && _here="$(cd "$(dirname "$_src")" && pwd)"
+  # install.sh saved next to a docker-compose.yml of somebody else's: that project is not the panel
+  [ ! -f "$_here/docker-compose.yml" ] || panel_here "$_here" || _here=""
   _update=0
   for a in "$@"; do [ "$a" = "--update" ] && _update=1; done
   if [ -z "$_here" ] || [ ! -f "$_here/docker-compose.yml" ] || [ "$_update" = 1 ]; then
@@ -501,11 +531,15 @@ esac
     # what is asked is about the panel that is here: its own installer answers, nothing is downloaded (an older release downloaded for it
     # would take this version's layout away, and neither of these three starts the panel again)
     case "$_update $* " in 0*" --info "*|0*" --install-kernel "*|0*" --uninstall "*)
-      if [ -f "$_target/docker-compose.yml" ] && [ -f "$_target/install.sh" ]; then
+      if panel_here "$_target" && [ -f "$_target/install.sh" ]; then
         [ -n "$_src" ] || [ -t 0 ] || cat >/dev/null
         exec bash "$_target/install.sh" "$@" </dev/null
       fi ;;
     esac
+    if ! panel_here "$_target"; then
+      _why="$(dir_problem "$_target")"
+      [ -z "$_why" ] || { echo "$_why. Nothing was changed." >&2; exit 1; }
+    fi
     # what a run cut off while downloading left (under the lock: another installer's folder is not ours to take)
     case " $* " in *" --info "*) ;; *) install_lock; rm -rf "${_target:?}"/.new-[0-9]* ;; esac
     for b in curl tar; do
@@ -609,7 +643,8 @@ choose() { # $1 question, then options; answer number in CHOICE
   while true; do
     ask "Enter a number [1]: " 1
     CHOICE="$REPLY"
-    [[ "$CHOICE" =~ ^[0-9]+$ ]] && [ "$CHOICE" -ge 1 ] && [ "$CHOICE" -le "$n" ] && return
+    # 10#: "01" is 1 — the answer is compared as text, and it was taken for the last option (Я8а.23)
+    [[ "$CHOICE" =~ ^[0-9]+$ ]] && [ "$CHOICE" -ge 1 ] && [ "$CHOICE" -le "$n" ] && { CHOICE=$((10#$CHOICE)); return; }
   done
 }
 
@@ -688,6 +723,9 @@ random_port() { # $1 min, $2 max, $3 check
     p=$(( p < $2 ? p + 1 : $1 ))
   done
 }
+
+# An address of a private network, or of a provider's own (100.64/10): in a cloud the server has only such a one, the public one is outside
+private_ip() { [[ "$1" =~ ^(10|127|169\.254|192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\. ]]; }
 
 public_ip() {
   local ip=""
@@ -844,6 +882,17 @@ amnezia_ppa_debian() {
     > /etc/apt/sources.list.d/amnezia-ppa.list
 }
 
+# An installation of packages cut off earlier (a power loss, a reboot by the hosting's button) stops every later one with "dpkg was interrupted",
+# however many times it is repeated (Я8а.34). This finishes it; where nothing is pending — a moment and no change, where apt is busy — refused
+# at once, and apt-get waits by itself. Not only when dpkg --audit says so: a half-written record it doesn't name, and apt stops on it too
+dpkg_finish() {
+  local log="${APT_LOG:-${DIR:-}/data/apt.log}"
+  command -v dpkg >/dev/null || return 0
+  [ -d "${log%/*}" ] || log=/dev/null
+  [ -z "$(dpkg --audit 2>/dev/null)" ] || echo "  Finishing an installation of packages that was cut off earlier…"
+  DEBIAN_FRONTEND=noninteractive dpkg --force-confdef --force-confold --configure -a </dev/null >>"$log" 2>&1 || true
+}
+
 # "apt-get update" fails when any source of packages on the server does not answer — an old PPA of somebody else's, a mirror that is being
 # synced — and every other list is fresh all the same. Taken for "no", it left the server on amneziawg-go with all the module needs at
 # hand (Ч4б.13). The packages decide: what can't be had after a failed update is asked for once more in 30 s
@@ -976,6 +1025,7 @@ install_kernel() {
     [[ "$REPLY" =~ ^[Yy] ]] || die "Cancelled: nothing was changed."
   fi
   export DEBIAN_FRONTEND=noninteractive    # a fresh VM may run unattended-upgrades: wait for the apt lock
+  dpkg_finish
   kernel_apt_update
   kernel_stale || return 1
   kernel_apt "linux-headers-$(uname -r)" dkms gnupg curl \
@@ -1732,6 +1782,7 @@ ppa_gone() {
 # it), its boot file, the reboot after a kernel panic the installer set for it (kernel_panic_reboot: only where it was 0), its source
 module_gone() {
   local p pk=()
+  dpkg_finish
   if was_before module; then
     ok "The AmneziaWG kernel module stays: it was on the server before the panel"
   else
@@ -2035,6 +2086,8 @@ if [ "$UNINSTALL" = 1 ]; then uninstall; exit $?; fi
 
 # ------------------------------------------------------------------ system
 step "Checking the system"
+# unpacked by hand (git clone, the archive): the same rule for the folder's name, while the panel has never run there
+if [ ! -f "$DIR/data/state.json" ]; then why="$(name_problem "$DIR")"; [ -z "$why" ] || die "$why. Nothing was changed."; fi
 mkdir -p "$DIR/data"; chmod 700 "$DIR/data"
 rm -rf "${DIR:?}"/.new-[0-9]*           # left by a run cut off while it downloaded a version
 # While this runs, an open panel page says "Updating…" instead of "No connection" when the panel is replaced
@@ -2058,6 +2111,7 @@ apt_install() {
 apt_has() { # $1 package, $2 start of the version (any by default) → the package has an install candidate
   [[ "$(LC_ALL=C apt-cache policy "$1" 2>/dev/null)" == *"Candidate: "${2:-[0-9]}* ]]
 }
+dpkg_finish
 osr() { ( . /etc/os-release 2>/dev/null; eval "echo \"\${$1:-}\"" ); }       # a field of /etc/os-release
 
 OS_ID="$(osr ID)"; OS_VER="$(osr VERSION_ID)"; OS_LIKE="$(osr ID_LIKE)"; OS_NAME="$(osr PRETTY_NAME)"
@@ -2151,8 +2205,21 @@ buildx_ver() { docker buildx version 2>/dev/null | awk '{v=$2; sub(/^v/, "", v);
 
 # The panel itself always runs in a container, so Docker is needed in both modes.
 # It is installed after the questions; if it is already here, it must be running to find an Amnezia container.
+# Not everything called docker will do. podman under that name (podman-docker) has no networks like Docker's: the panel said "ready", and its
+# servers couldn't be switched on (Я8а.24). Docker from snap sees neither /opt nor the plugins installed below: "read-only file system"
+# in the middle of the install (Я8а.21); a panel that already runs on it somehow is left alone
+docker_kind() {
+  case "$(docker --version 2>/dev/null)" in
+    podman*) die "The docker command here is podman, and the panel needs Docker itself: apt remove podman-docker, then run the same command again" ;;
+  esac
+  case "$(readlink -f "$(command -v docker)")" in
+    /snap/*|/usr/bin/snap) [ -f "$DIR/data/state.json" ] \
+      || die "Docker from snap can't see the panel's folder. If nothing else runs in it: snap remove docker (its containers go too), then run the same command again" ;;
+  esac
+}
 HAVE_DOCKER=0
 if command -v docker >/dev/null; then
+  docker_kind
   HAVE_DOCKER=1; ensure_daemon
 else
   ok "Docker will be installed after a few questions"
@@ -2356,7 +2423,10 @@ HOST_LEAVES=""
 # AWGR_REPLACE=yes about the server on the host — on a new install and with --reconfigure, never on an update. A new install that stopped
 # halfway is still new (no settings of the panel yet), though its .env names the mode already
 replace_said() { [[ "${AWGR_REPLACE:-}" =~ ^[Yy] ]] && { [ "$RECONF" = 1 ] || [ -z "${PREV_AWG_MODE:-}" ] || [ "${NEW_INSTALL:-0}" = 1 ]; }; }
-if { [ "$RECONF" = 1 ] && [ -z "${AWGR_MODE:-}" ]; } || [ -z "$AWG_MODE" ]; then
+# Asked again only when there is somebody to answer. Without a terminal every question took its first answer: a container left "as it is" moved
+# into the panel's own, the module was built in place of amneziawg-go, a panel hidden behind SSH opened to the internet (Я8а.01, Я5.23).
+# The same below, for the access and the engine. What AWGR_… names is done all the same, as on an update
+if { [ "$RECONF" = 1 ] && [ -z "${AWGR_MODE:-}" ] && have_tty; } || [ -z "$AWG_MODE" ]; then
   if [ -n "$AMN" ] && [ -f "$HOSTCONF" ] && app_movable && [ -z "${AWGR_APP:-}" ]; then
     choose "Found an AmneziaWG server in the Docker container $AMN and one on the host. What should the panel manage?" \
            "$APP_OPT$HOST_STOPS" \
@@ -2444,8 +2514,8 @@ elif [ "$AWG_MODE" = host ] && [ -n "$AMN" ] && [[ "${AWGR_MOVE:-}" =~ ^[Yy] ]];
   MOVE_FROM="$AMN"
 elif [ "$AWG_MODE" = host ] && [ -f "$HOSTCONF" ] && ! [[ "${AWGR_MOVE:-}" =~ ^[Yy] ]] && replace_said; then
   # AWGR_MODE=host named with it was taken as the whole answer, and the server stayed. Not with AWGR_MOVE: the same command again after
-  # the move would replace the server it had just moved
-  REPLACE_HOST=1; ask_install
+  # the move would replace the server it had just moved. Without a terminal and with no other place named the new one is on the host too
+  REPLACE_HOST=1; have_tty || AWGR_INSTALL="${AWGR_INSTALL:-host}"; ask_install
 elif [ "$AWG_MODE" = host ] && [ ! -f "$HOSTCONF" ] && [ -n "$AMN" ] && [ "${AWGR_MODE:-}" = host ] && [ "${AWGR_INSTALL:-}" != host ]; then
   # host mode is asked for, and the server is in a container. Taken for "not found", a new one was made — in a container again — and the one
   # that served everybody was stopped and renamed without a question (Ч4б.06)
@@ -2562,7 +2632,7 @@ new_install_off
 
 # ------------------------------------------------------------------ panel access
 ASK_DOMAIN=0
-if { [ "$RECONF" = 1 ] && [ -z "${AWGR_ACCESS:-}" ]; } || [ -z "$ACCESS" ]; then
+if { [ "$RECONF" = 1 ] && [ -z "${AWGR_ACCESS:-}" ] && have_tty; } || [ -z "$ACCESS" ]; then
   choose "How will you open the panel?" \
          "In a browser over HTTPS with a Let's Encrypt certificate (recommended)" \
          "Only through an SSH tunnel — the panel is hidden from the internet"
@@ -2573,7 +2643,8 @@ fi
 
 # ------------------------------------------------------------------ AmneziaWG engine
 # A new install or reconfigure (never an update) on a server that can take the module: the kernel module is
-# recommended. AWGR_ENGINE=kernel|go answers without the question; without a terminal — the module.
+# recommended. AWGR_ENGINE=kernel|go answers without the question; without a terminal a new install takes the module, and
+# reconfigure leaves the engine as it is.
 WANT_KERNEL=0
 if [ "$RECONF" = 1 ] || [ -z "$(envget PANEL_ACCESS)" ]; then
   KV=$(module_version)
@@ -2583,7 +2654,7 @@ if [ "$RECONF" = 1 ] || [ -z "$(envget PANEL_ACCESS)" ]; then
     :
   elif [ "${AWGR_ENGINE:-}" = kernel ]; then
     WANT_KERNEL=1
-  elif kernel_fit; then
+  elif { [ -z "$(envget PANEL_ACCESS)" ] || have_tty; } && kernel_fit; then
     choose "Which AmneziaWG engine should the server use?" \
            "The Linux kernel module (recommended)" \
            "amneziawg-go, a regular program"
@@ -2604,9 +2675,20 @@ if [ -n "$PUBLIC_HOST" ] && is_ipv4 "$PUBLIC_HOST" && [ "$RECONF" = 0 ]; then
 else
   SERVER_IP="$(public_ip)"
   [ -n "$SERVER_IP" ] || die "Could not detect the server's public IP"
+  # the sites that tell it didn't answer, and the one on the network card is a cloud's inner one: the public one known before is better
+  if private_ip "$SERVER_IP" && is_ipv4 "$PUBLIC_HOST" && ! private_ip "$PUBLIC_HOST"; then SERVER_IP="$PUBLIC_HOST"; fi
 fi
 { [ -z "$PUBLIC_HOST" ] || is_ipv4 "$PUBLIC_HOST"; } && PUBLIC_HOST="$SERVER_IP"
-ok "Public address: $SERVER_IP"
+# The panel keeps the address in client configs itself (Server → Server incoming address, 1.25.0) and the panel
+# address it was given (System → Panel address); both live in data/state.json.
+st_get() { python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["settings"].get(sys.argv[2]) or "")' \
+  "$DIR/data/state.json" "$1" 2>/dev/null || true; }
+CLIENT_HOST_SET="$(st_get client_host)"
+PANEL_HOST_SET="$(st_get public_host)"
+if ! private_ip "$SERVER_IP"; then ok "Public address: $SERVER_IP"
+elif [ "${CLIENT_HOST_SET:-$PUBLIC_HOST}" = "$SERVER_IP" ]; then      # with the green tick every config handed out led nowhere (Я8а.11)
+  warn "The public address is not known: $SERVER_IP is an inner one, clients can't reach it from outside. Open the panel by the public address and set it there: Server incoming address"
+fi
 
 PANEL_PORT="$(envget PANEL_PORT)"
 CUR_PORT="$PANEL_PORT"
@@ -2686,7 +2768,7 @@ if [ "$ACCESS" = public ] && [ -n "$PANEL_DOMAIN" ]; then
   dns=$(getent ahostsv4 "$PANEL_DOMAIN" 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ' ')
   if [ -z "$dns" ]; then
     warn "$PANEL_DOMAIN is not found in DNS yet — the panel uses a temporary certificate until it is"
-  elif [[ " $dns" != *" $SERVER_IP "* ]]; then
+  elif [[ " $dns" != *" $SERVER_IP "* ]] && ! private_ip "$SERVER_IP"; then      # an inner address says nothing about the domain
     warn "$PANEL_DOMAIN points to ${dns% }, this server is $SERVER_IP — Let's Encrypt fails until DNS is fixed"
   else
     DNS_OK=1
@@ -2722,12 +2804,6 @@ if [ "$ACCESS" = public ] && [ -n "$PANEL_DOMAIN" ] \
   fi
   if [[ "$ans" =~ ^[Yy] ]]; then PUBLIC_HOST="$PANEL_DOMAIN"; else PUBLIC_HOST="$ip_host"; fi
 fi
-# The panel keeps the address in client configs itself (Server → Server incoming address, 1.25.0) and the panel
-# address it was given (System → Panel address); both live in data/state.json.
-st_get() { python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["settings"].get(sys.argv[2]) or "")' \
-  "$DIR/data/state.json" "$1" 2>/dev/null || true; }
-CLIENT_HOST_SET="$(st_get client_host)"
-PANEL_HOST_SET="$(st_get public_host)"
 if [ -f "$DIR/data/state.json" ] && [ -n "$OLD_PUBLIC_HOST" ] && [ "$PUBLIC_HOST" != "$OLD_PUBLIC_HOST" ]; then
   # the address changed here (new IP, the domain question): configs that used the old one follow it, as before
   # 1.25.0. The panel applies it on start, only if configs still use the old address
@@ -2736,7 +2812,7 @@ if [ -f "$DIR/data/state.json" ] && [ -n "$OLD_PUBLIC_HOST" ] && [ "$PUBLIC_HOST
 fi
 if [ -n "$CLIENT_HOST_SET" ] && [ "$CLIENT_HOST_SET" != "$PUBLIC_HOST" ]; then
   ok "Address in client configs: $CLIENT_HOST_SET (chosen in the panel)"
-else
+elif ! private_ip "$PUBLIC_HOST"; then
   ok "Address in client configs: $PUBLIC_HOST"
 fi
 if [ -n "$PANEL_HOST_SET" ] && [ "$PANEL_HOST_SET" != "$PUBLIC_HOST" ] && [ -z "$PANEL_DOMAIN" ]; then
@@ -2817,7 +2893,12 @@ if [ "$HAD_ENV" = 1 ]; then keep_env "$ENV_FILE.bak" "$ENV_FILE"; fi
 step "Docker"
 if ! command -v docker >/dev/null; then
   echo "  Installing Docker…"
-  apt_install docker.io || { tail -n 15 "$APT_LOG" 2>/dev/null; die "Failed to install Docker, see $APT_LOG"; }
+  if ! apt_install docker.io; then
+    tail -n 15 "$APT_LOG" 2>/dev/null
+    [ "$OS_ID ${OS_VER%%.*}" != "debian 11" ] \
+      || die "Failed to install Docker: Debian 11 is no longer supported and its packages are gone. Update the system to Debian 12 or newer, then run the same command again"
+    die "Failed to install Docker, see $APT_LOG"
+  fi
   HAVE_DOCKER=1
 fi
 ensure_daemon
@@ -3861,4 +3942,100 @@ case "\${1:-info}" in
 esac
 EOF
 
+# ------------------------------------------------------------------ the server's own firewall
+# A cloud's image may come with rules of its own: Oracle's lets in only SSH. Docker opens its containers' ports past them; the panel, and
+# the servers on the host, stay closed, and the end said "ready" (Я8а.10). Such rules are not the panel's to change, and it doesn't make
+# out every one of them: closed is only what a refusal for everybody stops with nothing above it that lets the port in — anything less
+# plain (a set of addresses, an interface, a chain of one's own that may let it in), and nftables without iptables, is left unsaid
+input_closed() { # $1 tcp or udp, then ports → those of them iptables closes to everybody
+  iptables -S 2>/dev/null | python3 -c '
+import re, shlex, sys
+proto, ports, rules, policy = sys.argv[1], sys.argv[2:], {}, "ACCEPT"
+for line in sys.stdin:
+    w = shlex.split(line)
+    if w[:2] == ["-P", "INPUT"]:
+        policy = w[2]
+    elif w[:1] == ["-A"]:
+        opts, no = [], False                    # [option, its values, is there "!" before it]
+        for x in w[2:]:
+            if x == "!":
+                no = True
+            elif x.startswith("-"):
+                opts.append([x, [], no])
+                no = False
+            else:
+                opts[-1][1].append(x)
+        rules.setdefault(w[1], []).append(opts)
+
+def sees(rule, port):           # new connections to the port from outside: 0 none of them, 1 some, 2 all
+    n = 2
+    for k, v, no in rule:
+        v = (v or [""])[0]
+        if k == "-p":
+            hit = v == proto
+        elif k in ("--ctstate", "--state"):
+            hit = "NEW" in v.split(",")
+        elif k in ("--dport", "--dports"):
+            hit = any(int(x) <= port <= int(y or x) for x, y in re.findall(r"(\d+)(?::(\d+))?", v))
+        elif k == "-i" and v == "lo":
+            hit = False
+        elif k in ("-m", "--comment", "-j", "-g", "--reject-with"):
+            continue
+        else:
+            n = 1
+            continue
+        if hit == no:
+            return 0
+    return n
+
+def verdict(chain, port, deep=0):               # "open", "closed", or None: the chain says nothing
+    for rule in rules.get(chain, []):
+        n, keys = sees(rule, port), {k for k, v, no in rule}
+        to = next((v[0] for k, v, no in rule if k in ("-j", "-g") and v), "")
+        got = {"ACCEPT": "open", "DROP": "closed", "REJECT": "closed"}.get(to)
+        if n and to in rules and deep < 8:
+            got = verdict(to, port, deep + 1)
+        if n == 2 and to == "RETURN":
+            return None
+        # a refusal of some, or a way in for some senders: whoever else comes goes on to the next rule
+        if n == 2 and got or n == 1 and got == "open" and not keys & {"-s", "--src-range", "--sport", "--sports"}:
+            return got
+    return None
+
+for p in ports:
+    if (verdict("INPUT", int(p)) or ("open" if policy == "ACCEPT" else "closed")) == "closed":
+        print(p)' "$@" 2>/dev/null
+}
+say_closed() { # a new install and reconfigure: the ports the panel needs and this server closes, with the commands that open them
+  local p t=() u=() closed=() rule=() file="${AWGR_RULES_V4:-/etc/iptables/rules.v4}"
+  [ "${NEW_INSTALL:-0}" = 1 ] || [ "$RECONF" = 1 ] || return 0
+  command -v iptables >/dev/null || return 0
+  if command -v ufw >/dev/null && ufw status 2>/dev/null | grep "Status: active" >/dev/null; then return 0; fi
+  if [ "$ACCESS" = public ]; then
+    [ "$TLS_MODE" != letsencrypt ] || [ "$PANEL_PORT" = 80 ] || t+=(80)
+    t+=("$PANEL_PORT")
+  fi
+  # in containers Docker opens the servers' ports itself; the SOCKS5 server's the panel opens in both modes
+  if [ "$AWG_MODE" = host ]; then
+    for _ in $(seq 1 10); do          # a new install: the panel makes both files in its first pass
+      [ "${NEW_INSTALL:-0}" = 1 ] && { [ ! -f "$HOSTCONF" ] || [ ! -f "$WG_DATA/awgw0.conf" ]; } || break
+      sleep 1
+    done
+    u=($(conf_port "$HOSTCONF") $(conf_port "$WG_DATA/awgw0.conf"))
+  fi
+  for p in $(input_closed tcp ${t[@]+"${t[@]}"}); do closed+=("$p/tcp"); rule+=("INPUT -p tcp --dport $p -j ACCEPT"); done
+  for p in $(input_closed udp ${u[@]+"${u[@]}"}); do closed+=("$p/udp"); rule+=("INPUT -p udp --dport $p -j ACCEPT"); done
+  [ ${#rule[@]} != 0 ] || return 0
+  warn "The server's own firewall (iptables) closes ${closed[*]}. To open:"
+  printf '      iptables -I %s\n' "${rule[@]}"
+  if [ -f "$file" ]; then       # as in the README: above the refusal, and never "iptables-restore" — it wipes Docker's rules (Я8а.18)
+    echo "    and for the next boots:"
+    for p in "${rule[@]}"; do printf '      %s\n' "sed -i '0,/^-A INPUT/s//-A $p\\n&/' $file"; done
+  else
+    echo "    A reboot forgets these rules: add them to the firewall's settings as well."
+  fi
+  echo
+}
+
 print_info
+say_closed

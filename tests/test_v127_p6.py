@@ -329,7 +329,7 @@ class LeaveBlockTest(_HostBase):
 
 
 # ============================================================ вопрос и «новый сервер»
-QUESTION = (sh_fn("envget") + sh_fn("have_tty") + sh_fn("choose") + sh_fn("our_container")
+QUESTION = (sh_fn("envget") + sh_fn("choose") + sh_fn("our_container")
             + 'ask() { printf "%s" "$1"; REPLY="${ANSWER:-$2}"; }\n'
             + 'ask_install() { echo ASK_INSTALL; INSTALL_AWG=container; AWG_MODE=container; }\n'
             + between('[ -n "${AWGR_MODE:-}" ] && AWG_MODE="$AWGR_MODE"', "# A server on the host puts the panel's rules in by itself")
@@ -338,7 +338,8 @@ QUESTION = (sh_fn("envget") + sh_fn("have_tty") + sh_fn("choose") + sh_fn("our_c
 
 class QuestionTest(_HostBase):
     def q(self, reconf=1, mode="host", prev="host", **env):
-        body = (self.vars() + f'RECONF={reconf}; AWG_MODE={mode}; PREV_AWG_MODE={prev}; AMN=""; AMN_STOPPED=""\n'
+        # есть ответ — есть и терминал: без него reconfigure не спрашивает (Я8а.01)
+        body = (self.vars() + f'have_tty() {{ return {int("ANSWER" not in env)}; }}\n' + f'RECONF={reconf}; AWG_MODE={mode}; PREV_AWG_MODE={prev}; AMN=""; AMN_STOPPED=""\n'
                 'ACCESS=""; BROKEN=""; MOVE_FROM=""; INSTALL_AWG=""; HOST_MOVE=0\n' + QUESTION)
         r, _ = self.run_sh(body, **env)
         return r.stdout
