@@ -43,6 +43,15 @@ rollback to 1.26.0 takes away is at the end.
   written again only when the rules in force changed. A client moved from **Direct** to an exit that was down, with the
   fallback **Direct**, stayed **Direct** in them, and after a reboot went straight from the server until the panel
   was up. Now every change of the settings is written there.
+- **Clients keep their rules when the server's file can't be read.** AmneziaWG skips a comment in `awg0.conf` that is
+  not in UTF-8 (`# Вася` typed in an old Notepad); the panel couldn't read the file because of it. On the host
+  everything worked until the panel was restarted or updated: then it put in its rules without a single client's own
+  settings, and clients with **Block** or an exit of their own went straight from the server while the header was green
+  (1.26.0 has it too). Now such a file is read. And until the panel has read its clients once after a start, whatever
+  the reason, it leaves the rules that stand as they are, and the header names the reason.
+- **A client with several `AllowedIPs` lines goes by its rules.** In a server file written by hand a router's home
+  network may have a line of its own. The panel took the last line for the client's address: its exit and **Block**
+  didn't hold it, and the first change of any client took its VPN away (1.26.0 has it too).
 - **Out of an exit's tunnel, only the clients can be reached.** When an exit was changed, **Block** was chosen or a
   device was switched off, the site kept sending for a while, and the server passed those packets on, contents and
   all, through its own network card, where the hosting sees them: up to ten seconds of a call, a few packets of a
@@ -436,7 +445,10 @@ rollback to 1.26.0 takes away is at the end.
   When another program takes the AmneziaWG port first after a reboot, the panel says that the port is taken, keeps the
   other servers and their exits working, lets you change the port on **Server**, and starts the container by itself
   within a minute after the port is free — with its network, which Docker 29.0–29.4 (Ubuntu's `docker.io` too) takes
-  away from a container whose port was refused. **Server** follows its servers by itself: "starting…" after **Save**
+  away from a container whose port was refused. In host mode without the kernel module AmneziaWG sometimes came up on a
+  random port when its own was taken: nobody could connect, the header was green, and it stayed so after the port was
+  free (1.26.0 has it too). The panel sees that now, names the port once and starts the server within seconds after the
+  port is free. **Server** follows its servers by itself: "starting…" after **Save**
   until the server is up, then every change of its state, without touching what you are typing. "The exit stopped
   working" in Telegram says where its clients went — through which exit, directly, or that they have no internet
   because the fallback is Block; a server that doesn't start comes with the reason, once, not every 10 seconds.
@@ -448,6 +460,13 @@ rollback to 1.26.0 takes away is at the end.
 - **A fallen server is started in time when the server's clock is set back.** A VPS may boot with its clock hours ahead
   and correct it a minute later. An AmneziaWG server that fell after that was started again as many hours late, and in
   host mode its forwarding and NAT weren't checked for as long.
+- **A server file written by hand is read the way AmneziaWG reads it.** A comment after a value (`ListenPort = 51820 #
+  main`) gave every new client a config with port 0. An `Address` line with IPv6 before the one with IPv4 left the
+  server without a subnet, and no client could be added. With every `PostUp` command on a line of its own, a new subnet
+  kept the NAT of the old one: sites on **Direct** didn't open. The panel still doesn't keep comments, but before its
+  first change of such a file it puts a copy next to it (`awg0.conf.before-<time>`) and says so: the names of the
+  clients that many install scripts write there (`### Client Anna`) used to be gone for good. A comment not in UTF-8 no
+  longer stops a move of the server between a container and the host.
 - **Less waiting after a stop or a failure.** With **Send everything direct** — and on a server kept by uninstall —
   calls and other VPNs (UDP) that went through an exit go on at once; they used to stay silent until the app itself
   paused, for over a minute. When the panel restarts while a site of a domain rule is still sending, the kernel's
@@ -542,7 +561,9 @@ rollback to 1.26.0 takes away is at the end.
   `aws` …). Nothing is updated or rebooted by itself. The headers of the kernel's kind are installed with the module,
   so the next kernel update rebuilds it (without them the module was gone after the reboot), and **Install** after
   such an update rebuilds the module instead of removing it. A package source that has nothing to do with AmneziaWG
-  and doesn't answer no longer stops the installation.
+  and doesn't answer no longer stops the installation. In host mode the AmneziaWG port taken by another program no longer
+  makes the panel switch a good module off, and a module that hangs while it is unloaded no longer leaves the server
+  down until a reboot (1.26.0 has both).
 - **When the disk is full, a client is either added, removed or switched off completely, or not at all.** Before, the
   panel answered with an error and dropped the client from the list while its access stayed.
 - **Old "+10 GB" and "+30 days" buttons in the bot no longer switch a client off.** Pressed under an old notification

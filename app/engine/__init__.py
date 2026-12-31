@@ -705,7 +705,7 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                 # шли бы «По умолчанию», хоть и напрямую (Я6а.12). Остаются те, что стоят, — прежней панели или «до панели»; в новой
                 # сети адреса готовности нет — закрыто
                 self._unread = True
-                self.target_error = failed or self.target_error
+                self.target_error = self.target_error or failed         # сервер лежит, и причина известна, — она важнее
                 return
             if fresh:
                 # в новой сети сервера правил панели нет: ставим их сразу, как только известны клиенты

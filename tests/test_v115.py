@@ -25,7 +25,7 @@ import struct  # noqa: E402
 import subprocess  # noqa: E402
 import threading  # noqa: E402
 
-from app import awgconf, config, dnsproxy, engine, system, tgbot, tgcard, users  # noqa: E402
+from app import awgconf, awgserver, config, dnsproxy, engine, system, tgbot, tgcard, users  # noqa: E402
 
 KEY = "A" * 42 + "E="
 
@@ -599,16 +599,15 @@ class DnsRoutesTest(unittest.TestCase):
 
 class PanelDnsConfigTest(unittest.TestCase):
     def test_profile_dns(self):
-        sc = mock.Mock()
-        sc.get = lambda k: "10.8.1.1/24" if k == "Address" else ""
+        sc = awgserver.parse("[Interface]\nAddress = 10.8.1.1/24\n")
         self.assertEqual(users.profile_dns({"client_dns": ["9.9.9.9", "1.1.1.1"]}, sc), ["9.9.9.9", "1.1.1.1"])
         # с DNS на сервере — только его адрес (дважды: AmneziaVPN, этап 2.4, часть 2г), без серверов из настроек
         self.assertEqual(users.profile_dns({"client_dns": ["9.9.9.9", "1.1.1.1"], "panel_dns": True}, sc),
                          ["10.8.1.1", "10.8.1.1"])
-        sc.get = lambda k: "10.8.1.0/24" if k == "Address" else ""
+        sc = awgserver.parse("[Interface]\nAddress = 10.8.1.0/24\n")
         self.assertEqual(users.profile_dns({"panel_dns": True}, sc)[0], "10.8.1.0")
         self.assertEqual(users.profile_dns({"panel_dns": True}, sc, "10.8.1.1")[0], "10.8.1.1")   # где слушает
-        sc.get = lambda k: ""
+        sc = awgserver.parse("[Interface]\n")
         self.assertEqual(users.profile_dns({"panel_dns": True}, sc), users.DEFAULT_DNS)
 
 

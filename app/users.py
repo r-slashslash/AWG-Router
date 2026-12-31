@@ -2153,7 +2153,7 @@ class ServerManager:
         # выключенный (system.AwgOff) — тем, чем он был бы включённым: его start.sh читается и у остановленного (часть 1г)
         if getattr(t, "base_kind", t.kind) != "container" or config.DRY_RUN:
             return True
-        return "/^Address/" in (t.read_file("/opt/amnezia/start.sh") or "")
+        return "/^Address/" in (t.read_file("/opt/amnezia/start.sh") or "")     # строка нашего start.sh, и прежних образов тоже
 
     # ------------------------------------------------------- настройки по протоколам (этап 2.3, С10)
     def _section_patch(self, proto: str, body: dict, cur: dict) -> dict:
