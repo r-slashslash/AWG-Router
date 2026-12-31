@@ -20,10 +20,10 @@ def plan(clients) -> list[tuple[str, str, str]]:
             for c in clients for n in c.get("nets") or ()]
     if not rows:
         return []
-    live = [r for r in rows if r[3]]
+    live = [(n, p) for n, _, p, on in rows if on]
     best = {}
-    for net, ip, proto, on in sorted(rows, key=lambda r: r[3]):         # включённые — последними, порядок файла остаётся
-        if on or not any(net.subnet_of(n) for n, who, p, _ in live if p == proto and who != ip):
+    for net, ip, proto, on in rows:
+        if on or not any(net.subnet_of(n) for n, p in live if p == proto):
             best[net, proto] = ip
     spans = [(int(n.network_address), int(n.broadcast_address), ip) for n, ip, _, _ in rows]
     for c in clients:
