@@ -285,6 +285,15 @@ def xfw():
         ok = settle(T.iv + T.pe, plus(E1, D), 90)
         log = sh("sh", "-c", f"docker logs --since {int(time.time() - t0) + 2}s awg-router 2>&1 | grep -c UnicodeDecodeError", check=False).stdout.strip()
         res(ok is not None and log == "0" and not evc(t0).get("ev.apply_failed"), "a foreign firewall rule with a comment not in UTF-8: the panel starts, a new port works", f"{r}; {ok}s; decode errors {log}; head {head()}; events {evc(t0)}")
+        t0 = time.time()
+        port = free_port()
+        r = put(pbody("socks", {"port": port}))[:2]
+        b = next(x for x in T.iv if x.proto == "socks")
+        b.halt()
+        time.sleep(3)
+        b.start()
+        ok = settle([b], E1, 60)
+        res(ok is not None, "…and SOCKS5's new port opens for its clients", f"{r}; {ok}s; events {evc(t0)}")
         if HOST and ufw:
             shutil.move(ufw, ufw + ".dv")
             with open(ufw, "w") as g:

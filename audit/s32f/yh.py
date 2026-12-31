@@ -938,6 +938,7 @@ def hodd():
         except RuntimeError as e:
             return mask(str(e))[-110:]
     try:
+        note(f"the control client is back after the scenario before: {settle(T.pe, D, 60)}s")      # он не стучится сам: после перезапуска сервера — до 22 с
         t0 = time.time()
         f.put(old.rstrip() + f"\n\n[Peer]\nPublicKey = {keys[0]}\n\n[Peer]\nPublicKey = {keys[1]}\nAllowedIPs = fd00:77::5/128\n\n[Peer]\nPublicKey = {keys[2]}\nAllowedIPs = 10.8.1.200/32\n")
         r = f.sync()
