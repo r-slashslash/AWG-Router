@@ -96,13 +96,12 @@ class TunnelsMixin:
     def _speed_sample(self, s: dict, t, now: float) -> None:
         try:
             live = system.server_of(t).dump()          # клиенты — на сервере (в режиме контейнера — во входе, 1.27.0)
-        except Exception:  # noqa: BLE001  — сервер выключен, перезапускается или не отвечает
+        except Exception:  # noqa: BLE001  — сервер перезапускается или не отвечает: скорость подождёт
             live = None
         with _speed_lock:
             s["busy"] = False
             if live is None:
                 s["at"] = time.time() + CLIENT_SPEED_PAUSE - CLIENT_SPEED_EVERY
-                s["rates"] = {}                 # прежняя скорость стояла бы у клиента вечно: сервер выключили (Я0.02)
                 return
             cur = {pk: (p["rx"], p["tx"]) for pk, p in live.items()}
             prev, s["prev"] = s["prev"], (now, t.key, cur)

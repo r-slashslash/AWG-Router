@@ -12,10 +12,10 @@ function cpsSize(v) {
   for (const tok of v.match(/<[^<>]*>|[^<>\s]+|[<>]/g) || []) {
     if (!(tok.startsWith("<") && tok.endsWith(">") && tok.length > 2)) return null;
     const [name, ...rest] = tok.slice(1, -1).trim().split(/\s+/);
-    const arg = rest.join(" ");         // имя тега — как вписано: <R 10> не берут ни сервер, ни AmneziaWG (Я6а.11)
-    if (name === "b") { const m = /^0x((?:[0-9a-fA-F]{2})+)$/.exec(arg); if (!m) return null; n += m[1].length / 2; }
-    else if (name === "t") { if (arg) return null; n += 4; }
-    else if (["r", "rc", "rd"].includes(name)) { if (!/^\d+$/.test(arg) || +arg < 1 || +arg > 1400) return null; n += +arg; }
+    const arg = rest.join(" "), nm = name.toLowerCase();
+    if (nm === "b") { const m = /^0x((?:[0-9a-fA-F]{2})+)$/.exec(arg); if (!m) return null; n += m[1].length / 2; }
+    else if (nm === "t") { if (arg) return null; n += 4; }
+    else if (["r", "rc", "rd"].includes(nm)) { if (!/^\d+$/.test(arg) || +arg < 1 || +arg > 1400) return null; n += +arg; }
     else return null;
   }
   return n;
@@ -90,7 +90,7 @@ function srvCreate() {
     <section class="section">
       <div class="section-head"><div><h2>${esc(t("srv.create_title"))}</h2></div></div>
       <div class="panel panel-pad" style="max-width:560px">
-        <label class="field"><span>${esc(t("srv.port"))}</span><input type="number" id="i-port" data-field="port" min="1" max="65535" value="" placeholder="${esc(t("srv.auto", { v: "1000–9999" }))}" style="max-width:160px"></label>
+        <label class="field"><span>${esc(t("srv.port"))}</span><input type="number" id="i-port" data-field="port" min="1" max="65535" value="${20000 + Math.floor(Math.random() * 40000)}" style="max-width:160px"></label>
         <label class="field"><span>${esc(t("srv.subnet"))}</span><input type="text" id="i-subnet" data-field="address" dir="ltr" value="10.8.1.0/24" style="max-width:200px"></label>
         <button class="btn primary" id="i-create">${esc(t("srv.create_btn"))}</button>
       </div>

@@ -619,7 +619,7 @@ class ServerMixin:
             if getattr(self, "_wg_fail", None) != str(e):
                 self._wg_fail = str(e)
                 log.warning("WireGuard input: %s", e)
-                self.event("error", Msg("ev.wg_input_failed", error=system.why_down(e, (wginput.read_conf(hd) or awgserver.ServerConf()).port)))
+                self.event("error", Msg("ev.wg_input_failed", error=msg_of(e)))
         else:
             self._wg_fail = None
         if "waiting" in done:
@@ -1387,7 +1387,6 @@ class ServerMixin:
         got = list(system.awg_switched)
         del system.awg_switched[:len(got)]
         back = any(what == "back" for what, _ in got)
-        srv = system.server_of(t)
         for what, x in got:
             if what == "back":
                 # включили с новыми порт, подсетью или маскировкой (часть 1г), а сервер с ними не поднялся: работает с прежними
@@ -1400,7 +1399,8 @@ class ServerMixin:
             elif getattr(self, "_awg_fail", None) != x:
                 self._awg_fail = x
                 log.warning("AmneziaWG: can't switch it on: %s", x)
-                self.event("error", Msg("ev.awg_on_failed", error=system.why_down(x, awgserver.port_of(srv.read_file(srv.conf_path) or ""))))
+                self.event("error", Msg("ev.awg_on_failed", error=x))
+        srv = system.server_of(t)
         gone = isinstance(srv, system.AwgOff) and srv.missing
         if gone and not getattr(self, "_awg_gone", False) and t.kind == "router":
             self._gate_left()                   # контейнера нет: закрывать его порт больше не от кого

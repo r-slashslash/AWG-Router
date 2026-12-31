@@ -33,10 +33,9 @@ SERVER_FIELDS = {"srv.bad_host": "public_host", "srv.bad_extra_host": "extra_hos
                  "srv.subnet_failed": "address",
                  "srv.socks_subnet_small": "address",
                  "srv.socks_accept_none": "accept", "srv.bad_accept": "accept",
-                 "srv.jmin_jmax": "params.Jmax", "srv.jmax_big": "params.Jmax",
                  "ev.awg_off_failed": "awg_on"}
 PARAM_ERRORS = ("srv.bad_param", "srv.bad_int", "srv.bad_range", "srv.bad_bool", "srv.bad_key", "srv.bad_junk",
-                "srv.int_max", "srv.s_min", "srv.cps_tag", "srv.cps_text", "srv.cps_unsupported", "srv.cps_hex", "srv.cps_num", "srv.cps_size")
+                "srv.int_max")
 
 
 def server_field(m) -> str | None:
@@ -265,7 +264,7 @@ def restart_server(req):
 
 @app.post("/api/server/generate")
 def gen_server_params(req):
-    return {"params": user_errors(engine.srv.regenerate_params)}
+    return {"params": engine.srv.regenerate_params()}
 
 
 @app.post("/api/server/init")

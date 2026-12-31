@@ -824,7 +824,7 @@ class ServerManager:
                 # новые настройки сервер не принял (значение, которое AmneziaWG не берёт, Л4.08): прежние обратно, как у
                 # смены порта, — иначе VPN не работал ни у кого, а панель перезапускала сервер по кругу
                 log.warning("the AWG server did not come up with the new settings: the previous config is back")
-                self._put_back(self._after_restart(t), old_conf, old_rows)
+                self._put_back(t, old_conf, old_rows)
                 try:
                     t.restart()
                 except Exception as e:  # noqa: BLE001
@@ -837,7 +837,7 @@ class ServerManager:
             except Exception:
                 # Интерфейс остался прежним — прежними возвращаем и файлы: иначе панель показывала бы клиента
                 # отключённым (или удалённым), а его пир работал бы дальше до перезапуска сервера.
-                self._put_back(self._after_restart(t), old_conf, old_rows)
+                self._put_back(t, old_conf, old_rows)
                 raise
             self._relist(t)
         self.e.trigger()
@@ -854,18 +854,6 @@ class ServerManager:
             self.e.clients = self.list_clients(self.e.target or t)     # клиенты обоих серверов
         except Exception:  # noqa: BLE001
             pass
-
-    def _after_restart(self, t: system.Target) -> system.Target:
-        """Файлы сервера, который только что перезапускали: у контейнера уже другой процесс, и прежний путь к ним никуда не ведёт —
-        «вернула прежние настройки» было неправдой, а сервер лежал с негодными (Я6а.04). Контейнер упал целиком — процесса нет
-        вовсе: через Docker, как у выключенного."""
-        now = self._alive(t)
-        if isinstance(now, system.ContainerTarget) and now.proto == "awg" and now.gone():
-            try:
-                return system.awg_off_container(now.name)
-            except (system.SysError, OSError, http.client.HTTPException) as e:
-                log.warning("the files of %s: %s", now.name, e)
-        return now
 
     @staticmethod
     def _put_back(t: system.Target, conf: str | None, rows: str | None) -> None:
@@ -2401,10 +2389,6 @@ class ServerManager:
                     if hand:
                         raise refuse("params")
                     restart = not off                   # выключенному — на диск, применит включение (часть 1г)
-                elif not off and sc.params() != old:
-                    # только клиентские — на ходу; но сервера нет (не запустился с прежними) — на ходу менять нечего: запустить с
-                    # новыми, иначе вкладка, где это лечится, отказывала и возвращала негодные (Я6а.01)
-                    restart = not t.is_up()
             raw = sc.port if body.get("port") is None else body["port"]      # пустой и 0 — ошибка, а не «сохранено» (Ч6.33)
             # 1.5 и true int() молча делал портом 1: только целое число или строка из цифр ASCII («²» и «①» — тоже
             # «цифры» для isdigit, а int() на них падал внутренней ошибкой, Л4.03; как у validate_params)
@@ -2645,14 +2629,8 @@ class ServerManager:
                 self.e.event("info", Msg("ev.cps_upgraded"))
 
     def regenerate_params(self) -> dict[str, str]:
-        """Новые параметры обфускации (не применяет — возвращает для формы). Контейнеру, поставленному не панелью, — только те, что в
-        его файле уже есть: прежний AmneziaWG (1.5, 2.0) остальных не знает и с ними не запускается (Я6а.10). У своего контейнера и на
-        хосте программы — панели, они знают все."""
-        t = self._target()
-        if getattr(t, "base_kind", t.kind) != "container" or "awgr-guard" in (t.read_file("/opt/amnezia/start.sh") or ""):
-            return awgserver.generate_params(True)
-        have = self.load(t)[0].params()
-        return {k: v for k, v in awgserver.generate_params("HeaderProtectionKey" in have).items() if k in have}
+        """Новые параметры обфускации (не применяет — возвращает для формы)."""
+        return awgserver.generate_params(True)
 
     def _init_taken(self) -> tuple[list, list]:
         """Что новый сервер AmneziaWG не берёт: (порты, подсети) WireGuard и SOCKS5 (с диска — и у выключенных) и порт панели."""

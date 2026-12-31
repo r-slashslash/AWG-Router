@@ -65,9 +65,6 @@ class Net:
             rc, out = (0, "PRIV\tPUB\t51820\toff\n" + self.dumps.get(cmd[2], "")) if cmd[2] in self.links else (1, "")
         elif cmd[0] in ("awg", "wg") and cmd[1] == "show" and cmd[-1] == "listen-port":
             rc, out = (0, f"{self.ports.get(cmd[2], 0)}\n") if cmd[2] in self.links else (1, "")      # служба ещё запускается — 0
-        elif cmd[0] in ("awg", "wg") and cmd[1] == "syncconf":
-            rc = int(cmd[2] not in self.links)
-            out, err = "", "Unable to retrieve current interface configuration: Protocol not supported" if rc else ""
         elif cmd[:2] == ["systemctl", "is-active"]:
             state = self.units.get(cmd[2], "inactive")
             rc, out = (0 if state == "active" else 3), state + "\n"
@@ -77,7 +74,7 @@ class Net:
             rc, out = 0, '{"seen": 0, "deleted": 0}\n'      # молчание — «не ответил»: панель спросила бы снова
         else:
             raise Unknown(flat)
-        return answer(cmd, rc, out, f"Error: Could not process rule: {err}" if err and cmd[0] == "nft" else err, check=check)
+        return answer(cmd, rc, out, f"Error: Could not process rule: {err}" if err else "", check=check)
 
     # ------------------------------------------------------------------ nft
     def nft(self, a, text):
