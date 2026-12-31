@@ -12,3 +12,19 @@ for name, ips in S.items():
             try: r = asyncio.run(dnsproxy.probe(ips, mode))
             except Exception as e: r = repr(e)
             print(f"RESULT {name} {mode} #{n + 1} {time.time() - t:.1f}s {json.dumps(r, default=str)}", flush=True)
+print("RESULT Google", json.dumps(asyncio.run(dnsproxy.probe(["8.8.8.8", "8.8.4.4"], "doh"))))
+print("RESULT Quad9", json.dumps(asyncio.run(dnsproxy.probe(["9.9.9.9", "149.112.112.112"], "doh"))))
+# что Shecan отдаёт на обычные зарубежные сайты: свои адреса или настоящие
+import subprocess
+subprocess.run("sudo apt-get install -y -q dnsutils >/dev/null 2>&1", shell=True)
+seen = {}
+for d in ("spotify.com", "chatgpt.com", "developer.android.com", "www.nvidia.com", "www.docker.com", "github.com", "www.youtube.com", "www.wikipedia.org", "example.com"):
+    row = []
+    for s in ("178.22.122.100", "1.1.1.1"):
+        out = subprocess.run(["dig", "+short", "+time=3", "+tries=2", "A", d, "@" + s], capture_output=True, text=True).stdout.split()
+        ip = next((x for x in out if x[0].isdigit()), "-")
+        if ip not in seen and ip != "-":
+            try: j = json.load(urllib.request.urlopen(f"https://ipinfo.io/{ip}/json", timeout=8)); seen[ip] = f"{j.get('country')} {j.get('org')}"
+            except OSError as e: seen[ip] = "?"
+        row.append(f"{s}: {ip} ({seen.get(ip, '')})")
+    print("RESULT site", d, " | ".join(row), flush=True)

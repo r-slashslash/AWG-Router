@@ -508,6 +508,8 @@ def list_fields(body: dict, existing: dict | None = None) -> dict:
             bad("err.no_domains")
         src = domains.one_per_line(src)
         # без названия — первый домен (или сайт первой ссылки)
+        urls, _rest = domains.split_source(src)
+        found = [x for x in src.split() if not domains.is_url(x)] or found        # прототип: имя — по взятому сайту
         nm = body.get("name") or (found[0] if found else urls[0].split("/")[2])[:40]
     elif kind == "url":
         urls = domains.links(src)
