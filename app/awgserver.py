@@ -73,6 +73,7 @@ class ServerConfError(MsgError, ValueError):
 # Пределы меньше 65535: Jc от 127 amneziawg-go не принимает — новые конфиги не подключаются (Л4.05); S1–S4 от ~65 360
 # пакет рукопожатия не помещается в UDP, а S4 = 65535 роняет сервер (Л4.08). 65 000 — всё, что работает сейчас, проходит
 INT_MAX = {"Jc": 126, "S1": 65000, "S2": 65000, "S3": 65000, "S4": 65000}
+S_MIN = 12                          # с HeaderProtectionKey каждое из S1–S4 — не меньше: иначе AmneziaWG не запускается (Я6а.08)
 
 
 def canon(k: str) -> str:
@@ -439,7 +440,9 @@ def _parse_range(v: str) -> tuple[int, int] | None:
 
 
 def validate_params(p: dict[str, str]) -> dict[str, str]:
-    """Проверяет и нормализует параметры. Пустое значение = параметр не задан."""
+    """Проверяет и нормализует параметры. Пустое значение = параметр не задан. С вкладки приходят только изменённые, поэтому сверка двух
+    параметров — по тем, что в p есть; целиком набор сверяется вместе с сохранённым (users.update_server), и там пустой значит для
+    AmneziaWG вот что: Jmax и S1–S4 — 0, H1–H4 — 1, 2, 3, 4 (Я6а.01, 08)."""
     out: dict[str, str] = {}
     for k, v in p.items():
         k = canon(k)
@@ -467,7 +470,7 @@ def validate_params(p: dict[str, str]) -> dict[str, str]:
                 raise ServerConfError(Msg("srv.bad_bool", key=k))
             v = "on" if v.lower() in ("on", "true", "1") else "off"
         elif kind == "key":
-            if not re.fullmatch(r"[A-Za-z0-9+/]{43}=", v):
+            if not KEY_RE.match(v):         # и лишние биты последнего знака — нули: другого awg не берёт (Я6а.08)
                 raise ServerConfError(Msg("srv.bad_key", key=k))
         elif kind == "text":
             if "\n" in v or len(v) > 8000:
@@ -480,15 +483,18 @@ def validate_params(p: dict[str, str]) -> dict[str, str]:
         out[k] = v
     # связи между параметрами
     jmin, jmax = out.get("Jmin"), out.get("Jmax")
-    if jmin and jmax and int(jmin) > int(jmax):
+    if jmin and jmax is not None and int(jmin) > int(jmax or 0):
         raise ServerConfError(Msg("srv.jmin_jmax"))
     if jmax and int(jmax) > 1280:
         raise ServerConfError(Msg("srv.jmax_big"))
     s1, s2 = out.get("S1"), out.get("S2")
     if s1 and s2 and int(s1) + 56 == int(s2):
         raise ServerConfError(Msg("srv.s1_s2"))
-    hr = [(_parse_range(out[k]), k) for k in ("H1", "H2", "H3", "H4") if out.get(k)]
-    hr = [(r, k) for r, k in hr if r]
+    if out.get("HeaderProtectionKey"):
+        for k in ("S1", "S2", "S3", "S4"):
+            if k in out and int(out[k] or 0) < S_MIN:
+                raise ServerConfError(Msg("srv.s_min", key=k, min=S_MIN))
+    hr = [(_parse_range(out[k] or k[1]), k) for k in ("H1", "H2", "H3", "H4") if k in out]
     for i in range(len(hr)):
         for j in range(i + 1, len(hr)):
             (a, ka), (b, kb) = hr[i], hr[j]

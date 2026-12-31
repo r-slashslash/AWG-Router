@@ -1580,6 +1580,8 @@ exec(compile(open(f"{HERE}/yv.py", encoding="utf-8").read(), "yv.py", "exec"))  
 exec(compile(open(f"{HERE}/yg.py", encoding="utf-8").read(), "yg.py", "exec"))      # исправления Я, чат 1г
 exec(compile(open(f"{HERE}/yp.py", encoding="utf-8").read(), "yp.py", "exec"))      # часть 6а
 exec(compile(open(f"{HERE}/yn.py", encoding="utf-8").read(), "yn.py", "exec"))      # исправления Я, чат 3а
+exec(compile(open(f"{HERE}/yh.py", encoding="utf-8").read(), "yh.py", "exec"))      # часть 6б
+exec(compile(open(f"{HERE}/yr.py", encoding="utf-8").read(), "yr.py", "exec"))      # исправления Я, чат 3б
 
 if __name__ == "__main__":
     sys.exit(main())

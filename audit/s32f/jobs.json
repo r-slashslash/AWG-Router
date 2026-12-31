@@ -1,86 +1,101 @@
 [
  {
-  "id": "ea",
+  "id": "fa",
   "mode": "container",
   "inst": "new",
-  "dv": "basic,gutf,unread,notes_"
+  "dv": "basic,bjmax,bkeep"
  },
  {
-  "id": "eb",
+  "id": "fb",
   "mode": "host",
   "inst": "new",
-  "dv": "basic,gutf,unread,notes_"
+  "dv": "basic,bjmax,bkeep"
  },
  {
-  "id": "ec",
+  "id": "fc",
   "mode": "container",
   "inst": "new",
-  "dv": "basic,gforeign,wgport,gbusy"
+  "dv": "basic,bqd,bnow"
  },
  {
-  "id": "ed",
+  "id": "fd",
   "mode": "host",
   "inst": "new",
-  "dv": "basic,gforeign,wgport,gbusy"
+  "dv": "basic,bqd,bnow"
  },
  {
-  "id": "ee",
-  "mode": "host",
-  "inst": "new",
-  "dv": "basic,wport,gnet"
- },
- {
-  "id": "ef",
-  "mode": "host",
-  "inst": "new",
-  "dv": "basic,gports"
- },
- {
-  "id": "eg",
-  "mode": "host",
-  "inst": "new",
-  "dv": "basic,gports"
- },
- {
-  "id": "eh",
-  "mode": "host",
-  "inst": "new",
-  "dv": "basic,gmodp",
-  "mod": 1
- },
- {
-  "id": "ei",
-  "mode": "host",
-  "inst": "upd",
-  "dv": "basic,updutf,back,gutf"
- },
- {
-  "id": "ej",
+  "id": "fe",
   "mode": "container",
-  "inst": "upd",
-  "dv": "basic,updutf,back,gutf",
+  "inst": "new",
+  "dv": "basic,bbusy"
+ },
+ {
+  "id": "ff",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,bbusy,bkeep",
+  "docker": "29."
+ },
+ {
+  "id": "fg",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,bjmax,bkeep,bbusy",
   "os": "ubuntu-22.04",
   "docker": "20.10"
  },
  {
-  "id": "ek",
+  "id": "fh",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,bold,bcrash",
+  "oldawg": 1
+ },
+ {
+  "id": "fi",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,bcrash",
+  "oldawg": 1,
+  "docker": "29."
+ },
+ {
+  "id": "fj",
   "mode": "host",
   "inst": "new",
-  "dv": "basic,wport,restarts",
+  "dv": "basic,bform,bjmax,bkeep",
+  "mod": 1
+ },
+ {
+  "id": "fk",
+  "mode": "host",
+  "inst": "upd",
+  "dv": "basic,back,bkeep,bbusy"
+ },
+ {
+  "id": "fl",
+  "mode": "container",
+  "inst": "upd",
+  "dv": "basic,back,bjmax,bkeep"
+ },
+ {
+  "id": "fm",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,bkeep,bqd",
   "one": 1
  },
  {
-  "id": "el",
+  "id": "fn",
   "mode": "container",
   "inst": "new",
-  "dv": "basic,unread,restarts",
-  "one": 1
+  "dv": "basic,bqd,restarts",
+  "veth": 1
  },
  {
-  "id": "em",
-  "mode": "container",
+  "id": "fo",
+  "mode": "host",
   "inst": "new",
-  "dv": "basic,updutf,gnet",
-  "docker": "29."
+  "dv": "basic,bform,restarts"
  }
 ]

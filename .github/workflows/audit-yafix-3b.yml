@@ -1,9 +1,9 @@
-# ВРЕМЕННЫЙ стенд исправлений Я, чат 3а: файл сервера на настоящей панели (audit/s32f). Задания — слово в сообщении коммита:
-# «go:<id>,<id>;» или «go:all;» (audit/s32f/jobs.json). Удалить с веткой audit-tmp-yafix-3a-st; метка audit-ya-4b в ghcr.io — владелец.
-name: audit-yafix-3a
+# ВРЕМЕННЫЙ стенд исправлений Я, чат 3б: маскировка и порты сервера на настоящей панели (audit/s32f). Задания — слово в сообщении коммита:
+# «go:<id>,<id>;» или «go:all;» (audit/s32f/jobs.json). Удалить с веткой audit-tmp-yafix-3b-st; метка audit-ya-4b в ghcr.io — владелец.
+name: audit-yafix-3b
 on:
   push:
-    branches: [audit-tmp-yafix-3a-st, audit-tmp-yafix-3a-ctl]
+    branches: [audit-tmp-yafix-3b-st, audit-tmp-yafix-3b-ctl]
 permissions:
   contents: read
 jobs:
@@ -98,6 +98,21 @@ jobs:
         run: |
           $ST install ${{ matrix.j.inst }}
           $ST logson
+      - name: The previous AmneziaWG (1.5) in an image of its own
+        if: matrix.j.oldawg == 1
+        run: |
+          cat >/tmp/old.Dockerfile <<'DF'
+          ARG PANEL
+          FROM golang:1.27-alpine AS g
+          RUN apk add --no-cache git && git clone -q --depth 1 -b v0.2.15 https://github.com/amnezia-vpn/amneziawg-go /s && cd /s && CGO_ENABLED=0 go build -o /o .
+          FROM alpine:3.25 AS t
+          RUN apk add --no-cache git build-base linux-headers bash && git clone -q --depth 1 -b v1.0.20250706 https://github.com/amnezia-vpn/amneziawg-tools /s && make -C /s/src && cp /s/src/wg /awg && cp /s/src/wg-quick/linux.bash /awg-quick && chmod 755 /awg-quick
+          FROM ${PANEL}
+          COPY --from=g /o /usr/bin/amneziawg-go
+          COPY --from=t /awg /awg-quick /usr/bin/
+          DF
+          for i in 1 2 3; do sudo docker build -q --build-arg PANEL="$(sudo docker inspect -f '{{.Config.Image}}' amnezia-awg2)" -t ya-old-awg -f /tmp/old.Dockerfile /tmp/$(mktemp -d ctx.XXXX -p /tmp | xargs basename) && break; sleep 20; done
+          sudo docker run --rm --entrypoint awg ya-old-awg --version
       - name: One core, as on an ordinary VPS
         if: matrix.j.one == 1
         run: |
