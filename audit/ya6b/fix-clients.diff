@@ -1,0 +1,117 @@
+diff --git a/app/api/clients.py b/app/api/clients.py
+index c003633..b86e077 100644
+--- a/app/api/clients.py
++++ b/app/api/clients.py
+@@ -80,8 +80,6 @@ def apply_limits(pk: str, exp: int | None, quota: int | None, period: str, rates
+         if not on and ao.startswith("quota:") and \
+                 (quota is None or groups.used(st, engine.traffic, pk, period) < quota):
+             enable = True
+-        if enable:
+-            L["auto_off"] = None
+         L.update(expires=exp, quota=quota, period=period)
+         for k, v in (rates or {}).items():      # ограничение скорости: только если пришло
+             if v:
+@@ -95,7 +93,14 @@ def apply_limits(pk: str, exp: int | None, quota: int | None, period: str, rates
+             st["limits"][pk] = L
+     store.mutate(fn)
+     if enable:
+-        _switch(pk, True)
++        _switch(pk, True)           # отказал сервер — отметка «отключён панелью» на месте: включит проход (limits.enforce)
++
++        def on(st):
++            if L := st.get("limits", {}).get(pk):
++                L["auto_off"] = None
++                if not any(L.get(k) for k in ("expires", "quota", "rate_down", "rate_up")):
++                    st["limits"].pop(pk)
++        store.mutate(on)
+     engine.trigger()
+     return enable
+ 
+diff --git a/app/awgserver.py b/app/awgserver.py
+index c25083f..159c5d0 100644
+--- a/app/awgserver.py
++++ b/app/awgserver.py
+@@ -140,6 +140,7 @@ class ServerConf:
+     iface: list[tuple[str, str]] = field(default_factory=list)  # порядок сохраняется
+     commented: dict[str, str] = field(default_factory=dict)     # «# I1 = …»
+     peers: list[Peer] = field(default_factory=list)
++    torn: bool = field(default=False, compare=False)            # блок отключённого разрезала другая программа (parse): файл переписать
+ 
+     # -------------------------------------------------------------- доступ
+     def get(self, key: str, default: str = "") -> str:
+@@ -225,7 +226,8 @@ class ServerConf:
+             lines = [("PublicKey", p.public_key)]
+             if p.psk:
+                 lines.append(("PresharedKey", p.psk))
+-            lines.append(("AllowedIPs", p.allowed_ips))
++            if p.allowed_ips:                       # «AllowedIPs = » без значения awg не берёт — отказ всему файлу
++                lines.append(("AllowedIPs", p.allowed_ips))
+             lines += p.extra
+             if p.enabled:
+                 out.append("[Peer]")
+@@ -274,7 +276,8 @@ class ServerConf:
+             out.append(f"PublicKey = {p.public_key}")
+             if p.psk:
+                 out.append(f"PresharedKey = {p.psk}")
+-            out.append(f"AllowedIPs = {p.allowed_ips}")
++            if p.allowed_ips:
++                out.append(f"AllowedIPs = {p.allowed_ips}")
+             out += [f"{k} = {v}" for k, v in p.extra if k.lower() not in QUICK_ONLY]
+         return "\n".join(out) + "\n"
+ 
+@@ -306,9 +309,14 @@ def parse(text: str) -> ServerConf:
+         if disabled_block:
+             body = line.lstrip("#").strip()
+             if body == "[Peer]":
+-                peer = Peer(public_key="", enabled=False)
++                close_peer()
++                disabled_block = line.startswith("#")      # без решётки — живой: его дописали в конец файла сразу за нашим блоком
++                section, sc.torn = "disabled" if disabled_block else "peer", sc.torn or not disabled_block
++                peer = Peer(public_key="", enabled=not disabled_block)
+                 continue
+             if "=" in body and peer is not None:
++                if not line.startswith("#"):            # наш блок вырезали, а решётка перед «[Peer]» осталась следующему — живому
++                    peer.enabled = sc.torn = True
+                 k, v = (x.strip() for x in body.split("=", 1))
+                 _peer_kv(peer, k, v)
+                 continue
+@@ -321,6 +329,11 @@ def parse(text: str) -> ServerConf:
+             if section == "peer":
+                 peer = Peer(public_key="")
+             continue
++        if section == "peer" and peer is not None and (not peer.enabled or not peer.public_key) and (m := re.match(r"#\s*(\w+)\s*=\s*(.+)\Z", line)) \
++                and (not peer.enabled or m[1].lower() == "publickey" and KEY_RE.match(m[2])):
++            peer.enabled, sc.torn = False, True         # вырезали клиента перед нашим блоком — вместе с его отметкой и решёткой
++            _peer_kv(peer, m[1], m[2])
++            continue
+         if line.startswith("#") or line.startswith(";"):
+             m = re.match(r"^#\s*(I[1-5])\s*=\s*(.*)\Z", line)
+             if m and section == "interface" and m.group(2).strip():
+diff --git a/app/engine/speed.py b/app/engine/speed.py
+index befb3c3..e9d0624 100644
+--- a/app/engine/speed.py
++++ b/app/engine/speed.py
+@@ -115,6 +115,9 @@ class SpeedMixin:
+                     errors.append(Msg("sh.no_ifb", detail=(r.stderr or r.stdout or "").strip()[-200:]))
+                     continue
+                 links.add(ifb)
++                for src, l in ingress.items():       # правило смотрит на прежний ifb: пакеты в него пропадали бы и дальше
++                    if l == ifb:
++                        self._shape.pop("ing:" + src, None)
+             t.ns(["ip", "link", "set", ifb, "up"], check=False)
+         for dev, cmds in roots.items():
+             h = shaping.digest(cmds)
+diff --git a/app/users.py b/app/users.py
+index fb3b03b..b210526 100644
+--- a/app/users.py
++++ b/app/users.py
+@@ -745,6 +745,9 @@ class ServerManager:
+         """live_from — чей dump брать (False — самого srv; None — ничей: сервер не работает, живых данных нет) или готовые живые данные."""
+         from . import socksbox
+         sc, rows = self.load(srv, names)
++        if sc.torn and not isinstance(srv, system.AwgOff):      # иначе сервер с таким файлом не запустится (awg: «A peer is missing a public key»)
++            log.warning("%s: the server config was cut by another program: written anew", protos.TITLE[proto])
++            srv.write_file(srv.conf_path, sc.render())
+         names = {r["clientId"]: r.get("userData") or {} for r in rows}
+         src = srv if live_from is False else live_from
+         try:

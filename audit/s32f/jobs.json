@@ -1,0 +1,202 @@
+[
+{
+"id": "c6ba",
+"mode": "container",
+"inst": "new",
+"dv": "basic,hcut,hlimit"
+},
+{
+"id": "h6ba",
+"mode": "host",
+"inst": "new",
+"dv": "basic,hcut,hlimit"
+},
+{
+"id": "c6bb",
+"mode": "container",
+"inst": "new",
+"dv": "basic,happ"
+},
+{
+"id": "h6bb",
+"mode": "host",
+"inst": "new",
+"dv": "basic,happ"
+},
+{
+"id": "c6bc",
+"mode": "container",
+"inst": "new",
+"dv": "basic,hlan,hcps"
+},
+{
+"id": "h6bc",
+"mode": "host",
+"inst": "new",
+"dv": "basic,hlan,hcps"
+},
+{
+"id": "c6bd",
+"mode": "container",
+"inst": "new",
+"dv": "basic,hrate,hshape"
+},
+{
+"id": "h6bd",
+"mode": "host",
+"inst": "new",
+"dv": "basic,hrate,hshape"
+},
+{
+"id": "c6be",
+"mode": "container",
+"inst": "new",
+"dv": "basic,hcount,hdial"
+},
+{
+"id": "h6be",
+"mode": "host",
+"inst": "new",
+"dv": "basic,hcount,hdial"
+},
+{
+"id": "c6bf",
+"mode": "container",
+"inst": "new",
+"dv": "basic,killsync,killp"
+},
+{
+"id": "h6bf",
+"mode": "host",
+"inst": "new",
+"dv": "basic,killsync,killp"
+},
+{
+"id": "c6bg",
+"mode": "container",
+"inst": "new",
+"dv": "basic,hmany",
+"one": 1
+},
+{
+"id": "h6bg",
+"mode": "host",
+"inst": "new",
+"dv": "basic,hmany",
+"one": 1
+},
+{
+"id": "c6bh",
+"mode": "container",
+"inst": "new",
+"dv": "basic,admins,race,seqs"
+},
+{
+"id": "h6bh",
+"mode": "host",
+"inst": "new",
+"dv": "basic,admins,race,seqs"
+},
+{
+"id": "c6bi",
+"mode": "container",
+"inst": "new",
+"dv": "basic,hmany"
+},
+{
+"id": "h6bi",
+"mode": "host",
+"inst": "new",
+"dv": "basic,hmany"
+},
+{
+"id": "c6bj",
+"mode": "container",
+"inst": "upd",
+"dv": "basic,moves,proto,quota,speed"
+},
+{
+"id": "h6bj",
+"mode": "host",
+"inst": "upd",
+"dv": "basic,moves,proto,quota,speed"
+},
+{
+"id": "h6bk",
+"mode": "host",
+"inst": "new",
+"dv": "basic,hlan2"
+},
+{
+"id": "c6bl",
+"mode": "container",
+"inst": "new",
+"dv": "basic,hcall"
+},
+{
+"id": "h6bl",
+"mode": "host",
+"inst": "new",
+"dv": "basic,hcall"
+},
+{
+"id": "c6bm",
+"mode": "container",
+"inst": "new",
+"dv": "basic,hqdisc"
+},
+{
+"id": "h6bm",
+"mode": "host",
+"inst": "new",
+"dv": "basic,hqdisc"
+},
+{
+"id": "c6bn",
+"mode": "container",
+"inst": "new",
+"dv": "basic,hodd"
+},
+{
+"id": "h6bn",
+"mode": "host",
+"inst": "new",
+"dv": "basic,hodd"
+},
+{
+"id": "c6bo",
+"mode": "container",
+"inst": "new",
+"dv": "basic,hnow"
+},
+{
+"id": "h6bo",
+"mode": "host",
+"inst": "new",
+"dv": "basic,hnow"
+},
+{
+"id": "c6bp",
+"mode": "container",
+"inst": "new",
+"dv": "basic,newdev,turnon,early,killon"
+},
+{
+"id": "h6bp",
+"mode": "host",
+"inst": "new",
+"dv": "basic,newdev,turnon,early,killon"
+},
+{
+"id": "c6bq",
+"mode": "container",
+"inst": "new",
+"dv": "basic,spd,falls,killj"
+},
+{
+"id": "h6bq",
+"mode": "host",
+"inst": "new",
+"dv": "basic,spd,falls,killj"
+}
+]
