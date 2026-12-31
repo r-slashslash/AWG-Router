@@ -163,6 +163,36 @@ class ParseTest(unittest.TestCase):
             self.assertEqual(sh(port, f"[Interface]\n{line}\n"), want, line)
 
 
+    def test_a_file_with_no_place_for_a_client(self):
+        sc = awgserver.parse(CONF.replace("10.8.1.1/24", "10.8.1.1/30") + f"\n[Peer]\nPublicKey = {BOB}\nAllowedIPs = 10.8.1.3/32\n")
+        with self.assertRaises(awgserver.ServerConfError) as cm:
+            sc.next_ip()
+        self.assertEqual(cm.exception.msg.key, "srv.subnet_full")
+
+    def test_the_whole_file(self):
+        """Что пишется в файл и что получает работающий сервер — целиком: потерянная строка здесь — VPN ни у кого."""
+        sc = awgserver.parse(CONF)
+        for k, v in (("Jc", "4"), ("H1", "7"), ("I1", "<b 0xff>"), ("MTU", "1400"), ("S3", "9")):
+            sc.set(k, v)
+        sc.set("H1", "8")
+        for k in ("S3", "S4", "I2"):
+            sc.set(k, "")                                       # стёрли значение — строки нет, а не «S3 = »
+        sc.peers[0].psk = KEY
+        sc.peers[0].extra = [("Endpoint", "203.0.113.5:1"), ("PersistentKeepalive", "25"), ("MTU", "1")]
+        sc.peers.append(awgserver.Peer(BOB, "", "10.8.1.3/32", enabled=False))
+        self.assertEqual(sc.render(), f"[Interface]\nPrivateKey = {KEY}\nAddress = 10.8.1.1/24\nListenPort = 51820\nJc = 4\nH1 = 8\nMTU = 1400\n# I1 = <b 0xff>\n\n"
+                         f"[Peer]\nPublicKey = {ANNA}\nPresharedKey = {KEY}\nAllowedIPs = 10.8.1.2/32\nEndpoint = 203.0.113.5:1\nPersistentKeepalive = 25\nMTU = 1\n\n"
+                         f"{awgserver.DISABLED_MARK}\n# [Peer]\n# PublicKey = {BOB}\n# AllowedIPs = 10.8.1.3/32\n")
+        self.assertEqual(sc.stripped(), f"[Interface]\nPrivateKey = {KEY}\nListenPort = 51820\nJc = 4\nH1 = 8\n\n"
+                         f"[Peer]\nPublicKey = {ANNA}\nPresharedKey = {KEY}\nAllowedIPs = 10.8.1.2/32\nEndpoint = 203.0.113.5:1\nPersistentKeepalive = 25\n")
+        other = awgserver.parse(sc.render())
+        self.assertTrue(sc.same_interface(other))
+        sc.set("I1", "")
+        self.assertNotIn("I1", sc.render())
+        self.assertFalse(sc.same_interface(other))              # и правка одних I1–I5 — правка
+        self.assertEqual(sc.with_interface(other).get("I1"), "<b 0xff>")
+
+
 # ------------------------------------------------------------------------------------------------ Я6а.13: подписи в файле
 class NotesTest(Quiet):
     def test_what_is_lost(self):
@@ -332,6 +362,31 @@ class ReadTest(Quiet):
             self.assertEqual((movehost.main(["check", d, "own"]), movehost.main(["own", d, out])), (0, 0), say.getvalue())
         self.assertEqual(sorted(os.listdir(out)), ["awg0.conf", "clientsTable", "wireguard_psk.key"])
         self.assertIn("port=51820 clients=1", say.getvalue())
+
+    def test_which_file_moves_and_which_does_not(self):
+        d = self.dir()
+        self.file(d, "a.conf", data=CONF.replace("51820", "1111"))
+        self.file(d, "awg0.conf", data=CONF)
+        self.assertEqual(movehost.read_source(d)[0].port, 51820)
+        for a, b in ((f"PrivateKey = {KEY}\n", ""), ("Address = 10.8.1.1/24\n", ""), ("Address = 10.8.1.1/24", "Address = fd66:1::1/64"), ("51820", "0"), ("51820", "70000"), ("51820", "порт")):
+            self.file(d, "awg0.conf", data=CONF.replace(a, b))
+            with self.assertRaises(movehost.MoveError, msg=(a, b)):
+                movehost.read_source(d)
+        with mock.patch.object(movehost, "undo") as undo, mock.patch.object(sys, "argv", ["movehost", "undo"]):
+            self.assertEqual(movehost.main(), 0)
+        undo.assert_called_once_with()
+
+    def test_not_read_is_not_empty(self):
+        """Docker промолчал, пока читали выключенный сервер: «не прочиталось», а не «клиентов нет»."""
+        srv = users.ServerManager(types.SimpleNamespace())
+        t = types.SimpleNamespace(conf_path="/c", clients_table_path="/t", read_file=lambda p: None)
+        off = system.AwgOff("x", "awg0", "/c", "container", lambda p: "/нет/такого", missing=True)
+        self.assertEqual(srv.load(off)[1], [])
+        off.missing = False
+        for x in (t, off):
+            with self.assertRaises(users.UserError) as cm:
+                srv.load(x)
+            self.assertEqual(cm.exception.msg.key, "srv.no_server")
 
     def test_a_command_that_never_answers_is_a_reason(self):
         slow = subprocess.TimeoutExpired(["systemctl", "restart", "x"], 60)
@@ -566,6 +621,18 @@ class WatchTest(Quiet):
         kernelmod.update(disabled=None)
         self.assertEqual(self.e.switch_engine("go"), {"action": "restarted", "reboot": True})
         self.assertEqual((kernelmod.load()["choice"], t.start.call_count), ("go", 2))
+
+    def test_the_choice_of_the_engine(self):
+        """Выбрали amneziawg-go сами — ни «модуль пропал», ни «панель отключила модуль»; модуль старый — «Установить» его ставит, а не перезапускает сервер."""
+        kernelmod.update(seen="3.1", lost=1.0, disabled={"at": 1.0})
+        self.e.target = t = Host(self.dir())
+        t.start = t.stop = mock.Mock()
+        self.e.switch_engine("go")
+        self.assertEqual({k: v for k, v in kernelmod.load().items() if v}, {"choice": "go"})
+        with mock.patch.object(kernelmod, "start") as start:
+            self.mod = {"loaded": True, "version": "1.0", "ok": False}
+            self.assertEqual(self.e.switch_engine("kernel"), {"action": "install"})
+        start.assert_called_once_with()
 
 
 UNPATCHED = kernelmod.block
