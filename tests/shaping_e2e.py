@@ -420,6 +420,38 @@ def devices(e):
     return out
 
 
+class NoIfb(Target):
+    """Ядро, в котором модуля ifb больше нет."""
+
+    def ns(self, cmd, **kw):
+        if cmd[:3] == ["ip", "link", "add"]:
+            return subprocess.CompletedProcess(cmd, 2, "", "Error: Unknown device type.")
+        return super().ns(cmd, **kw)
+
+
+def lost_ifb(e):
+    """Я6б.15: чужая программа убрала устройство очереди (`rmmod ifb`, `ip link del`). Правило на входе помнит прежнее устройство, и ядро
+    выбрасывает всё, что шлют клиенты; проход ставит заново и его, а не только устройство. Устройства больше не сделать — без предела,
+    но с интернетом."""
+    st, out = state(limits={"A": {"rate_up": 8}}), []
+    sh("amz", "ip", "link", "del", "awgq0")
+    got = hello()
+    out.append(check("awgq0 убрали: клиенты без интернета (так и ломалось)", got.startswith("FAIL"), got))
+    shape(e, st)
+    got = hello()
+    out.append(check("…проход: интернет вернулся", got.startswith("DIRECT"), got))
+    out.append(near("…и предел отдачи 8 Мбит/с", upload(), 8))
+    sh("amz", "ip", "link", "del", "awgq0")
+    e._sync_shaping(NoIfb(), st)
+    got = hello()
+    out.append(check("устройство не сделать: интернет есть, причина названа",
+                     got.startswith("DIRECT") and getattr((e.shape_state or {}).get("error"), "key", "") == "sh.no_ifb", f"{got} {e.shape_state}"))
+    e._shape_retry = 0.0
+    shape(e, st)
+    out.append(near("…модуль вернулся: предел отдачи 8 Мбит/с", upload(), 8))
+    return out
+
+
 def main():
     procs = setup()
     results = []
@@ -447,6 +479,7 @@ def main():
         shape(e, state(limits={"A": {"rate_up": 8}}))
         results.append(near("отдача клиента 8 Мбит/с (ifb на входе awg0)", upload(), 8))
         results.append(check("загрузка без ограничения после смены настроек", down()[1] > 100))
+        results += lost_ifb(e)
 
         rules({"rules": [], "default": 1})
         shape(e, state(exits={1: {"rate_down": 15, "rate_up": 6}}))

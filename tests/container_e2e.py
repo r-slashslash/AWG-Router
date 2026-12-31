@@ -961,6 +961,7 @@ def router_mode(results, sc_priv) -> None:
             dns_by_proto(results, eng, passes, pid_of, in_ns, wleaks, wreset)
             awg_switch(results, eng, passes, pid_of, in_ns, wleaks, wreset, wg)
             awg_off_changes(results, eng, passes, pid_of, wleaks, wreset, cli_reconf)
+            awg_refused(results, eng, passes)
             awg_hand_stop(results, eng, passes, pid_of, wleaks, wreset)
             wg_subnet(results, eng, passes, pid_of, in_ns, wleaks, wreset, wg)
             wg_backup(results, eng, passes, in_ns, wleaks, wreset, wg)
@@ -2810,6 +2811,52 @@ def awg_off_changes(results, eng, passes, pid_of, wleaks, wreset, cli_reconf) ->
     results.append(("2.3, 1г: прежний порт стенда вернули включённому — клиент работает",
                     got.startswith("SITE") and system._bound_udp(system.docker_get(f"/containers/{NAME}/json") or {})
                     == [old_port], got))
+
+
+REFUSES = """#!/bin/bash
+[ "$1" = up ] && grep -q '^S4 = 1500' "$2" && { echo "Invalid argument"; exit 1; }
+exec /usr/bin/awg-quick.e2e "$@"
+"""
+
+
+def awg_refused(results, eng, passes) -> None:
+    """Я6а.04 — на настоящем Docker: AmneziaWG не взял новую маскировку (awg-quick в контейнере отказывает S4 = 1500) — «вернула прежние»
+    и вправду вернула: перезапущенный контейнер — другой процесс, и по прежнему пути файл не писался. Клиент работает со своим прежним
+    конфигом, мимо — 0, клиенты WireGuard не заметили. Потом — клиентское значение у сервера, которого нет: вкладка его поднимает (Я6а.01)."""
+    q = "/usr/bin/awg-quick"
+    with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as f:
+        f.write(REFUSES)
+    os.chmod(f.name, 0o755)
+    sh("docker", "exec", NAME, "mv", q, q + ".e2e")
+    sh("docker", "cp", f.name, f"{NAME}:{q}")
+    was = eng.srv.server_view()["params"]
+    reset_counts()
+    ww = Watch(WCLI_NS)
+    said = None
+    try:
+        eng.srv.update_server({"params": {"S4": "1500"}})
+    except users.UserError as e:
+        said = e.msg.key
+    passes()
+    got = _client_back()
+    now = eng.srv.server_view()["params"]
+    results.append(("Я6а.04: сервер не взял маскировку — прежняя вернулась, клиент с прежним конфигом работает, мимо — 0",
+                    said == "srv.restart_failed" and now == was and got.startswith("SITE") and clean(), (said, now.get("S4"), was.get("S4"), got, counts())))
+    pid = (system.docker_get(f"/containers/{NAME}/json") or {}).get("State", {}).get("Pid")
+    sh("nsenter", "-t", str(pid), "-n", "ip", "link", "del", "awg0")
+    try:
+        res = eng.srv.update_server({"params": {"Jc": "7"}})
+    except Exception as e:  # noqa: BLE001
+        res = {"error": str(e)}
+    passes()
+    got = _client_back()
+    results.append(("Я6а.01: сервера нет, на вкладке поменяли клиентское значение — запущен с ним, клиент работает",
+                    res.get("restarted") is True and eng.srv.server_view()["params"].get("Jc") == "7" and got.startswith("SITE") and clean(), (res, got, counts())))
+    ok, fail = ww.done()
+    results.append(("Я6а.04: клиенты WireGuard не заметили", ok > 0 and fail == 0, (ok, fail)))
+    sh("docker", "exec", NAME, "mv", q + ".e2e", q)
+    os.unlink(f.name)
+    eng.srv.update_server({"params": {"Jc": was.get("Jc", "")}})
 
 
 def awg_hand_stop(results, eng, passes, pid_of, wleaks, wreset) -> None:
