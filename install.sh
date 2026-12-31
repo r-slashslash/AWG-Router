@@ -887,7 +887,6 @@ amnezia_ppa_debian() {
 # at once, and apt-get waits by itself. Not only when dpkg --audit says so: a half-written record it doesn't name, and apt stops on it too
 dpkg_finish() {
   local log="${APT_LOG:-${DIR:-}/data/apt.log}"
-  command -v dpkg >/dev/null || return 0
   [ -d "${log%/*}" ] || log=/dev/null
   [ -z "$(dpkg --audit 2>/dev/null)" ] || echo "  Finishing an installation of packages that was cut off earlier…"
   DEBIAN_FRONTEND=noninteractive dpkg --force-confdef --force-confold --configure -a </dev/null >>"$log" 2>&1 || true
