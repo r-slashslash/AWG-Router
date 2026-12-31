@@ -251,7 +251,7 @@ def share_info(token: str, config: bool = True, device: str | None = None) -> di
             **({"device": pk, "devices": [{
                 "id": x["public_key"], "proto": proto(x), "off": x["public_key"] in off,
                 "has_config": gives(x) and x["public_key"] not in off,
-                "name": protos.TITLE[proto(x)] if plain(x) else x["device"],
+                "name": (x.get("client_name") or x.get("name") or protos.TITLE[proto(x)]) if plain(x) else x["device"],
                 "handshake": (x.get("live") or {}).get("handshake") or None} for x in cs]} if many else {}),
             "handshake": max((x.get("live") or {}).get("handshake") or 0 for x in cs) or None, "config": cfg,
             # разбивка по выходам — только в панели: на публичной странице она ни к чему

@@ -90,7 +90,7 @@ function drawQr(img) {
   const fitPx = Math.floor(Math.min(QR_TARGET_CSS_PX, room - 2 * pad) * dpr / size);
   const modulePx = Math.max(QR_MIN_MODULE_PX, fitPx);
   const cssPx = size * modulePx / dpr;
-  if (dark) box.style.padding = `${Math.max(pad, Math.min(QR_DARK_PAD_CSS_PX, Math.floor((room - cssPx) / 2)))}px`;
+  if (dark && modulePx / dpr < 5) box.style.padding = `${Math.max(pad, Math.min(QR_DARK_PAD_CSS_PX, Math.floor((room - cssPx) / 2)))}px`;
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = size * modulePx;
   const ctx = canvas.getContext("2d");
@@ -193,11 +193,12 @@ function render() {
   }
   drawDevs();
 }
+const DEV_PROTO = { awg: "AWG", wg: "WG", socks: "SOCKS" };      // как PROTO_SHORT в core.js: личная страница его не грузит
 /** выбор устройства — у клиента из нескольких */
 function drawDevs() {
   const box = $("#share-devs"), devs = D.devices || [];
   if (!box || devs.length < 2) return;
-  box.innerHTML = `<div class="dev-chips">${devs.map((x) => `<button type="button" class="dev-chip" data-dv="${esc(x.id)}" aria-pressed="${x.id === D.device}"><span class="dot ${x.handshake && D.now - x.handshake < 180 ? "ok" : ""}"></span><bdi>${esc(x.name)}</bdi></button>`).join("")}</div>`;
+  box.innerHTML = `<div class="dev-chips">${devs.map((x) => `<button type="button" class="dev-chip" data-dv="${esc(x.id)}" aria-pressed="${x.id === D.device}"><span class="dot ${x.handshake && D.now - x.handshake < 180 ? "ok" : ""}"></span><bdi>${esc(x.name)}</bdi><span class="dev-proto">· ${DEV_PROTO[x.proto] || ""}</span></button>`).join("")}</div>`;
   box.querySelectorAll("[data-dv]").forEach((b) => { b.onclick = () => { DEV = b.dataset.dv; load(true); }; });
 }
 /** что нарисовано, кроме состояния и точек «в сети»: устройство добавили, удалили, отключили, конфиг стал другим (сменили протокол, у прокси новый пароль) — страница заново */

@@ -204,6 +204,10 @@ const looksSocks = (s) => {
   return !!(p && p.host && p.port);
 };
 
+const AWG_KEYS = /^\s*(?:jc|jmin|jmax|s[1-4]|h[1-4]|i[1-5]|headerprotectionkey|contentpaddingaddition|rekeyaftertime|rekeytimeout|rejectaftertime|keepalivetimeout|maxhandshakeattempts|randomtrailers|disablecookies|advancedsecurity)[^\S\n]*=[^\S\n]*\S/im;
+/** чей это конфиг: "awg", "wg" или "" — ещё не ясно (набрана часть; ссылку vpn:// страница не читает) */
+const confKind = (s) => (AWG_KEYS.test(s) ? "awg" : /^\s*PrivateKey\s*=\s*\S/im.test(s) && /^\s*PublicKey\s*=\s*\S/im.test(s) ? "wg" : "");
+
 async function editUpstream(id) {
   const u = id ? upstreamById(id) : null;
   const out = u ? "up:" + u.id : null;
@@ -212,8 +216,8 @@ async function editUpstream(id) {
     try { conf = (await api("GET", `upstreams/${id}/config`)).config; } catch (e) { toast(e.message, true); return; }
     if (u.own_list && listObj(u.own_list)) { try { ownText = (await api("GET", "lists/" + u.own_list)).source || ""; } catch (e) { /* пусто */ } }
   }
-  let kind = u ? (u.kind === "socks5" ? "socks5" : "awg") : "awg";
-  const buf = { awg: kind === "awg" ? conf : "", socks5: kind === "socks5" ? conf : "" };
+  let kind = u ? ({ socks: "socks5", wg: "wg" })[exitProto(u)] || "awg" : "awg";      // конфиг не разобрался — AmneziaWG
+  const buf = { awg: "", wg: "", socks5: "", [kind]: conf };
   // что сейчас ведёт на этот выход в общих правилах. Правило с балансировкой — не «через этот выход», даже если выход в
   // нём первый: галочки у него нет, оно меняется в своём окне (Л7.17 — снятая галочка удаляла всё правило)
   const whole = (r) => r.outbound === out && !(r.balance && r.balance.length);
@@ -232,7 +236,7 @@ async function editUpstream(id) {
   const group = (title, ls) => ls.length ? `<div class="field"><span>${esc(title)}</span><div class="check-cols">${ls.map(box).join("")}</div></div>` : "";
   openModal(u ? t("ex.modal_title", { name: u.name }) : t("ex.new"), `
     <div class="field"><span>${esc(t("ex.kind"))}</span>
-      <div class="seg" id="u-kind"><button type="button" data-v="awg">AmneziaWG</button><button type="button" data-v="socks5">SOCKS5</button></div></div>
+      <div class="seg" id="u-kind"><button type="button" data-v="awg">AmneziaWG</button><button type="button" data-v="wg">WireGuard</button><button type="button" data-v="socks5">SOCKS5</button></div></div>
     <label class="field"><span>${esc(t("ex.name"))}</span><input type="text" data-field="name" id="u-name" maxlength="40" value="${esc(u ? u.name : "")}"></label>
     <div id="u-sf">
       <div class="row2 row2-port">
@@ -255,7 +259,7 @@ async function editUpstream(id) {
     <fieldset class="subbox" id="u-route">
       <legend>${esc(t("ex.route_title"))}</legend>
       <label class="field"><span>${esc(t("ex.route_sites"))}</span>
-        <textarea data-field="routing" id="u-doms" class="short" dir="ltr" spellcheck="false">${esc(ownText)}</textarea>
+        <textarea data-field="routing" id="u-doms" class="short" dir="ltr" spellcheck="false">${esc(ownText)}</textarea>${ytHtml(ownText)}
         <span class="hint">${esc(t("ex.route_sites_hint"))}</span>${unreadHtml(u && listObj(u.own_list))}</label>
       ${group(t("ex.route_dlists"), dlists)}
       ${group(t("ex.route_nlists"), nlists)}
@@ -336,7 +340,7 @@ async function editUpstream(id) {
     const socks = kind === "socks5";
     $$("#u-kind button").forEach((b) => {
       b.setAttribute("aria-pressed", b.dataset.v === kind);
-      b.disabled = !!u && b.dataset.v !== kind;          // тип существующего выхода не меняется
+      b.disabled = !!u && b.dataset.v !== kind;          // у готового выхода вид меняет только новый конфиг
     });
     $("#u-sf").hidden = !socks;
     $("#u-filef").hidden = socks;
@@ -363,15 +367,17 @@ async function editUpstream(id) {
   ta.oninput = () => {
     inside();
     if (kind === "socks5") { buf.socks5 = ta.value; toFields(); return; }
-    buf.awg = ta.value;
-    if (!u && looksSocks(ta.value)) { buf.socks5 = ta.value.trim(); buf.awg = ""; kind = "socks5"; draw(); }   // вставили прокси — сразу SOCKS5
+    buf[kind] = ta.value;
+    const its = !u && looksSocks(ta.value) ? "socks5" : confKind(ta.value);      // вставили не под той кнопкой — нажимается своя
+    if (its && its !== kind) { buf[its] = ta.value.trim(); buf[kind] = ""; kind = its; draw(); }
   };
   $$("#u-route input, #u-route textarea").forEach((el) => el.addEventListener("input", () => routeTouched = true));
   $("#u-rdef, #u-rdefs").addEventListener("change", () => { rdefTouched = true; });
+  bindYt($("#u-doms"));
   $("#u-doms").addEventListener("input", () => { if (!u && !rdefTouched) rdefAuto(); });
   $("#u-file").onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
-    ta.value = buf.awg = (await f.text()).trim(); inside();
+    ta.value = buf[kind] = (await f.text()).trim(); ta.oninput();
     if (!$("#u-name").value) $("#u-name").value = f.name.replace(/\.(conf|txt|vpn)$/i, "").slice(0, 40);
   };
   draw();

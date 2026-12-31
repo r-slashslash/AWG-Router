@@ -308,7 +308,7 @@ def add_list(req):
 KEEP_ON_APPLY = ("id", "comment", "quota", "quota_action", "quota_hit", "quota_warned", "rate_down", "rate_up")
 
 
-def _ready_rules(st: dict, what: str, name: str, texts: dict[str, str]) -> tuple[list[str], list[str]]:
+def _ready_rules(st: dict, what: str, name: str, texts: dict[str, str], one: bool = False) -> tuple[list[str], list[str]]:
     """«Готовые правила» в общих (внутри Store.mutate): what — страна или «ip» (сайты проверки IP). texts — тексты списков доменов.
     → (новые списки — их скачать; ненужные больше — их файлы убрать). Зоны и адреса страны — «Напрямую», в конец: они широкие и точных
     правил человека перебивать не должны. «Сайты проверки IP» — «Блокировать», первым: 2ip.ru — это и «.ru»; уже есть — стоят, где стоят."""
@@ -326,7 +326,7 @@ def _ready_rules(st: dict, what: str, name: str, texts: dict[str, str]) -> tuple
 
     def country(x: dict) -> bool:
         """Правило страны, любой: их порядок между собой ничего не меняет."""
-        return x["outbound"] == "direct" and len(x["lists"]) == 1 and (
+        return x["outbound"] in ("direct", "block") and len(x["lists"]) == 1 and (
             x["lists"][0] in countries.PRESETS or sites(x["lists"][0]) in [([], countries.zones(c)) for c in countries.PRESETS])
 
     def put(out: str, has, only, make, dns: dict, last: bool) -> None:
@@ -358,10 +358,11 @@ def _ready_rules(st: dict, what: str, name: str, texts: dict[str, str]) -> tuple
             lambda: add({"kind": "domains", "source": countries.IPCHECK_URL, "name": name}, new_id("l")), {}, False)
     else:
         p, zones = countries.PRESETS[what], countries.zones(what)
-        put("direct", lambda lid: set(zones) <= set(sites(lid)[1]), lambda lid: sites(lid) == ([], zones),
+        out = "block" if one else "direct"
+        put(out, lambda lid: set(zones) <= set(sites(lid)[1]), lambda lid: sites(lid) == ([], zones),
             lambda: add({"kind": "domains", "source": countries.zones_text(what), "name": " ".join(p["zones"])}, new_id("l")),
-            {"dns": list(p["dns"])}, True)
-        put("direct", lambda lid: lid == what, lambda lid: lid == what,
+            {} if one else {"dns": list(p["dns"])}, True)
+        put(out, lambda lid: lid == what, lambda lid: lid == what,
             lambda: add({"kind": "country", "source": what}, what), {}, True)
     r["rules"] = checks.rules(st, r["rules"])
     return made, drop_unused_lists(st, before - rule_lists(r["rules"]))
@@ -379,16 +380,18 @@ def country_preset(req):
     name = checks.name(body.get("name") or "IP checkers")
     st0 = store.snapshot()
     texts = {l["id"]: store.list_text(l["id"]) for l in st0["lists"] if l["kind"] == "domains"}
-    _ready_rules(store.snapshot(), what, name, texts)            # правил уже предел — отказ до первой записи
+    one, dns = body.get("one") is True, body.get("dns")
+    _ready_rules(store.snapshot(), what, name, texts, one)       # правил уже предел — отказ до первой записи
     dns_on = what != "ip" and not st0["settings"].get("panel_dns")
-    if dns_on:
+    if dns_on or one:
+        want = {"panel_dns": True, **({"client_dns": dns} if one else {})}
         try:
-            if body.get("confirm") is False and (q := engine.srv.update_server({"panel_dns": True, "confirm": False}, ask_only=True).get("confirm")):
+            if body.get("confirm") is False and (q := engine.srv.update_server({**want, "confirm": False}, ask_only=True).get("confirm")):
                 return {"confirm": q}
-            engine.srv.update_server({"panel_dns": True})
+            engine.srv.update_server(want)
         except (UserError, MsgError) as e:
             bad(e.msg)
-    (made, gone), changed = mutate_paths(lambda st: _ready_rules(st, what, name, texts))
+    (made, gone), changed = mutate_paths(lambda st: _ready_rules(st, what, name, texts, one))
     forget_lists(gone)
     for lid in made:
         refresh_now_or_bg(lid)

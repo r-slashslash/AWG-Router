@@ -75,6 +75,7 @@ function inState(h) {
   if (!/^[\d.]+$/.test(h)) return { cls: "muted", key: h.includes(":") ? "ra.in_v6" : "ra.in_domain" };
   const x = (A.in || []).find((o) => o.ip === h) || (A.out || []).find((o) => o.ip === h)
     || (h === (A.system || {}).ip || h === (A.system || {}).seen ? { state: "ok" } : null);
+  if (x && x.cloud) return { cls: "muted", key: "ra.in_cloud" };          // сам сервер в облаке: внешних адресов в его системе нет
   if (!x || x.state === "checking") return { cls: "muted", key: "addr.checking" };
   if (x.state === "ok" || x.inside) return Object.keys(inRec(h).err || {}).length ? null : { cls: "ok-text", key: "ra.in_ok", dot: "ok" };
   return { cls: "bad-text", key: x.error ? "ra.in_bad" : "ra.in_down", dot: "bad", error: x.error };
@@ -120,6 +121,7 @@ function privateIp(ip) {
 /** строка «адрес — что с ним» под полем дополнительных адресов */
 function addrLine(x, out) {
   const ip = `<bdi dir="ltr">${esc(x.ip)}</bdi>`;
+  if (!out && x.cloud) return `<div class="small addr-st muted">• ${th("addr.st_cloud", { ip })}</div>`;
   const err = esc(x.error ? tm(x.error) : "—");
   if (x.state === "ok" || (!out && x.inside)) {
     const s = out ? th("addr.st_works", { ip, sees: seesHtml(x.seen, x.cc, true) })
@@ -337,7 +339,10 @@ function openAddrIn(h, main) {
     ${vpn.length ? `<div class="${vpn.length > 1 ? "row2" : ""}">${vpn.map(port).join("")}</div>` : ""}
     <label class="field"><span>${esc(t("ra.find"))}</span><input type="search" id="ra-q" placeholder="${esc(t("ra.find_ph"))}"></label>
     <div id="ra-rows">${rows || `<p class="muted small">${esc(t("cl.empty"))}</p>`}</div>`;
-  openModal(t("ra.in_title"), body, `<button class="btn ghost" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="ra-ok">${esc(t("btn.save"))}</button>`);
+  // менять нечего (все галочки серые, портов и «пересылки» нет) — одна кнопка «Закрыть» (Я11а.32)
+  const idle = !vpn.length && !/data-field="relay"/.test(body) && !/data-pk="[^"]*" (?:checked)? (?!disabled)>/.test(body);
+  openModal(t("ra.in_title"), body, idle ? `<button class="btn" data-close>${esc(t("btn.close"))}</button>`
+    : `<button class="btn ghost" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="ra-ok">${esc(t("btn.save"))}</button>`);
   if ($("#ra-relay")) $("#ra-relay").onchange = () => {
     const away = $("#ra-relay").checked;
     $$("[data-relay-to]").forEach((x) => { x.hidden = !away; });
@@ -348,6 +353,7 @@ function openAddrIn(h, main) {
     const q = ev.target.value.trim().toLowerCase();
     $$("#ra-rows [data-q]").forEach((r) => { r.hidden = q && !r.dataset.q.includes(q); });
   };
+  if (idle) return;
   $("#ra-ok").onclick = async () => {
     // клиенты, которых в окне нет, а адрес им выбран: выключенного протокола и того, у кого этот адрес — на другой карточке. Кого в запросе нет, с
     // того адрес снимается

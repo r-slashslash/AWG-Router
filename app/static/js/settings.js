@@ -274,6 +274,12 @@ async function showRestore(b) {
       wgHere = !!(v.wg || {}).available; sxHere = !!(v.socks || {}).available;
     } catch (e) { if (e instanceof AuthError) return; }
   }
+  // клиенты этого сервера, которых в копии нет: с галочкой они удалятся вместе с ключами (Я9.15). Сверка — по ключам из файлов копии
+  const gone = (sec, proto) => {
+    const keys = new Set(Object.values((sec || {}).files || {}).flatMap((f) => (String(f).match(/[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=/g) || [])));
+    const names = sec ? [...new Set(S.clients.filter((c) => (c.proto || "awg") === proto && !keys.has(c.public_key) && !c.public_key.startsWith("DEMO")).map((c) => c.name || c.ip))] : [];
+    return names.length ? `<br><span class="field-warn">${esc(t("bk.will_drop", { names: names.slice(0, 5).join(sep("list")) + (names.length > 5 ? " " + t("ra.more", { n: names.length - 5 }) : "") }))}</span>` : "";
+  };
   openModal(t("bk.restore_title"), `
     <div class="kv" style="margin-bottom:14px">
       <div><span>${esc(t("bk.created"))}</span><b>${esc(b.created ? fmtDay(b.created) + dtSep() + dateFmt({ hour: "2-digit", minute: "2-digit" }).format(new Date(b.created * 1000)) : "—")}</b></div>
@@ -282,7 +288,7 @@ async function showRestore(b) {
       <div><span>${esc(t("tab.lists"))}</span><b>${esc(fmtNum((st.lists || []).length))}</b></div>
     </div>
     <label class="check"><input type="checkbox" id="bk-srv" ${sameKind ? "checked" : "disabled"}>
-      <span>${esc(t("bk.restore_server", { n: nClients }))}<br><span class="small muted">${esc(t(!srv ? "bk.no_server" : sameKind ? "bk.restore_server_hint" : "bk.kind_differs"))}</span></span></label>
+      <span>${esc(t("bk.restore_server", { n: nClients }))}<br><span class="small muted">${esc(t(!srv ? "bk.no_server" : sameKind ? "bk.restore_server_hint" : "bk.kind_differs"))}</span>${sameKind ? gone(srv, "awg") : ""}</span></label>
     <label class="check" style="margin-top:8px"><input type="checkbox" id="bk-wg" ${wg && wgHere ? "checked" : "disabled"}>
       <span>${esc(t("bk.restore_wg", { n: wg ? bkClients(wg) : 0 }))}<br><span class="small muted">${esc(t(!wg ? "bk.no_wg" : wgHere ? "bk.restore_wg_hint" : "bk.wg_unavailable"))}</span></span></label>
     <label class="check" style="margin-top:8px"><input type="checkbox" id="bk-socks" ${sx && sxHere ? "checked" : "disabled"}>

@@ -24,7 +24,7 @@ function starting(btn, body) {
 }
 /** «Сервер сам подключается к этому клиенту» (сторона B обратного выхода, PR #71): галочка и «Адрес клиента»; id — начало имён полей,
     warn — «Клиенту понадобится новый конфиг» под полем и, когда галочку сняли, под ней (у клиента, который уже есть) */
-const dialFields = (id, v, warn = false) => `<label class="check"><input type="checkbox" id="${id}-on" ${v.on ? "checked" : ""}><span>${esc(t("cl.dial"))}</span></label>
+const dialFields = (id, v, warn = false) => `<label class="check"><input type="checkbox" id="${id}-on" ${v.on ? "checked" : ""}><span>${esc(t("cl.dial"))}<br><span class="small muted">${esc(t("cl.dial_need_hint"))}</span></span></label>
   ${warn ? `<span class="field-warn" id="${id}-back" hidden>${esc(t("cl.need_config"))}</span>` : ""}
   <label class="field" id="${id}-box" ${v.on ? "" : "hidden"}><span>${esc(t("cl.dial_addr"))}</span>
     <input type="text" id="${id}" data-field="dial" dir="ltr" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(v.to)}">

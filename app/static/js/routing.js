@@ -104,6 +104,10 @@ function listInfoHtml(l) {
 /** строки, вписанные руками, которых панель не поняла: их сайты и адреса идут не по правилу — сказать, а не пропустить молча */
 const unreadText = (l) => (l && l.unread ? t("ls.unread", { n: l.unread, line: l.unread_line || "" }) : "");
 const unreadHtml = (l) => (unreadText(l) ? `<div class="small warn-text unread">${esc(unreadText(l))}</div>` : "");
+/** в списке есть YouTube, а Google нет: Chrome шлёт запросы YouTube по соединению с Google, и они идут мимо правила (Я2а.11) */
+const ytAlone = (s) => /(?:^|[\s,;./])(?:www\.)?(?:youtube(?:\.com)?)(?=$|[\s,;/])/im.test(s) && !/(?:^|[\s,;./])google(?:\.com)?(?=$|[\s,;/])/im.test(s);
+const ytHtml = (s) => `<span class="field-warn" data-yt ${ytAlone(s) ? "" : "hidden"}>${esc(t("ls.yt_google"))}</span>`;
+const bindYt = (ta) => { const el = ta && ta.parentElement.querySelector("[data-yt]"); if (el) ta.addEventListener("input", () => { el.hidden = !ytAlone(ta.value); }); };
 /** поля нового или существующего списка (в окне правила, без второго окна) */
 function listFormHtml(kind, l) {
   const nameField = () => `<label class="field"><span>${esc(t("ls.name"))}</span><input type="text" id="l-name" maxlength="40" value="${esc(l ? l.name : "")}"></label>`;
@@ -122,7 +126,7 @@ function listFormHtml(kind, l) {
       <span class="hint">${esc(t("ls.urls_hint"))}</span></label>`;
   }
   if (kind === "domains") {
-    return nameField() + `<label class="field"><span>${esc(t("ls.domains"))}</span><textarea id="l-src" dir="ltr" spellcheck="false">${esc(l ? l.source || "" : "")}</textarea>
+    return nameField() + `<label class="field"><span>${esc(t("ls.domains"))}</span><textarea id="l-src" dir="ltr" spellcheck="false">${esc(l ? l.source || "" : "")}</textarea>${ytHtml(l ? l.source || "" : "")}
       <span class="hint">${esc(t("ls.domains_hint"))}</span></label>
       <p class="small muted" style="margin:0 0 10px">${esc(t("ls.domains_how"))}</p>
       ${S.sni && S.sni.quic && S.sni.quic !== "on" ? `<p class="small warn-text" style="margin:0 0 10px">${esc(t("ls.quic_off"))}</p>` : ""}`;
@@ -351,6 +355,7 @@ function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null
       ${listFormHtml(form.kind, l)}
       <div class="actions"><button type="button" class="btn sm primary" id="lf-save">${esc(t(l ? "btn.save" : "rw.add_list_btn"))}</button><button type="button" class="btn sm" id="lf-cancel">${esc(t("btn.cancel"))}</button></div>`;
     const ta = $("#l-src", box), save = $("#lf-save", box);
+    bindYt(ta);
     if (l && (form.kind === "manual" || form.kind === "domains")) {
       // текст ручного списка не приходит в /api/state (он бывает в мегабайты) — берём отдельно
       ta.disabled = save.disabled = true;
@@ -416,31 +421,57 @@ function withRule(rules, i, r) {
 /* ------------------------------------------------ «Готовые правила» (этап 5.1, владелец 2026-12-26) */
 const COUNTRY_ORDER = { ru: ["ru", "cn", "ir"], zh: ["cn", "ru", "ir"], fa: ["ir", "ru", "cn"] };      // первой — страна языка панели
 const readyBtn = (cls = "") => `<button type="button" class="btn${cls}" data-ready>${esc(t("cp.title"))}</button>`;
+const CF_DNS = ["1.1.1.1", "1.0.0.1"];                       // users.DEFAULT_DNS
+const ONE_DNS = { ru: { ips: ["77.88.8.8", "77.88.8.1"] }, cn: { name: "Alibaba", ips: ["223.5.5.5", "223.6.6.6"] }, ir: { name: "Shecan", ips: ["178.22.122.100", "185.51.200.2"] } };       // countries.PRESETS
 /** Окно «Готовые правила»: правила страны для каскада и отдельно — сайты проверки IP. Нажатие сохраняет правила (POST country-preset),
     окно остаётся: оба дела независимы, а в «Обзоре» после первого кнопки уже нет */
 function readyRules() {
-  const btn = (cc, label) => `<button type="button" class="btn" data-cc="${cc}">${esc(label)}</button>`;
-  openModal2(t("cp.title"), `<div class="ready"><h3>${esc(t("cp.cascade"))}</h3><p class="small muted">${esc(t("cp.cascade_hint"))}</p>
-      ${(COUNTRY_ORDER[LANG] || COUNTRY_ORDER.ru).map((cc) => btn(cc, t("cp.apply_" + cc))).join("")}</div>
+  const btn = (cc, label, one = "") => `<button type="button" class="btn" data-cc="${cc}" ${one}>${esc(label)}</button>`;
+  const lands = (one) => (COUNTRY_ORDER[LANG] || COUNTRY_ORDER.ru).map((cc) => btn(cc, t("cp.apply_" + cc), one)).join("");
+  openModal2(t("cp.title"), `<div class="ready"><h3>${esc(t("cp.single"))}</h3><p class="small muted">${esc(t("cp.single_hint"))}</p>${lands("data-one")}</div>
+    <div class="ready"><h3>${esc(t("cp.cascade"))}</h3><p class="small muted">${esc(t("cp.cascade_hint"))}</p>
+      ${lands("")}</div>
     <div class="ready"><h3>${esc(t("cp.ip"))}</h3><p class="small muted">${esc(t("cp.ip_hint"))}</p>${btn("ip", t("cp.ip_block"))}</div>`,
   `<button class="btn" data-close>${esc(t("btn.close"))}</button>`);
   const m = $("#modal2"), all = $$("[data-cc]", m);
-  all.forEach((b) => b.onclick = async () => {
-    const send = (confirm) => api("POST", "country-preset", { cc: b.dataset.cc, name: t("cp.ipcheck"), confirm });
+  const mark = (b, on) => { const s = b.textContent.replace(/^✓ /, ""); b.textContent = on ? "✓ " + s : s; };
+  /** «Для одного сервера»: сперва DNS — под кнопкой; правила ставятся, когда он выбран */
+  const pickDns = async (b) => {
+    const was = $(".ready-dns", m), again = was && was.previousElementSibling === b;
+    if (was) was.remove();
+    if (again) return;
+    let mine = [];                               // «Серверы DNS» в /api/state нет — спросить у «Сервера»
+    try { mine = (await api("GET", "server")).client_dns || []; } catch (e) { toast(e.message, true); return; }
+    const L = ONE_DNS[b.dataset.cc];
+    const opts = [["Cloudflare", CF_DNS, "cp.dns_best"], [L.name || t("cp.dns_ru"), L.ips, "cp.dns_if"]];
+    const own = mine.length && !opts.some((o) => o[1].join() === mine.join());        // свои «Серверы DNS» — можно оставить
+    if (own) opts.push(["", mine, "cp.dns_keep"]);
+    const box = document.createElement("div");
+    box.className = "ready-dns";
+    box.innerHTML = `<span class="small muted">${esc(t("cp.dns_pick"))}</span>` + opts.map(([name, ips, why], i) =>
+      `<button type="button" class="dns-pick" data-i="${i}"><span><b>${esc(name)}</b> <bdi dir="ltr">${esc(name ? ips[0] : ips.join(", "))}</bdi></span><span class="small muted">${esc(t(why))}</span></button>`).join("");
+    b.after(box);
+    $$("[data-i]", box).forEach((x) => { x.onclick = () => { box.remove(); go(b, opts[+x.dataset.i][1]); }; });
+    box.scrollIntoView({ block: "nearest" });
+  };
+  const go = async (b, dns) => {
+    const send = (confirm) => api("POST", "country-preset", { cc: b.dataset.cc, name: t("cp.ipcheck"), confirm, ...(dns ? { one: true, dns } : {}) });
     all.forEach((x) => { x.disabled = true; });
     try {
       let r = await send(false);
       // «DNS на сервере» включается вместе с правилами страны, а его серверы по DoH молчат — тот же вопрос, что на «Сервере»
       if (r.confirm) r = await ask(addrConfirmText(r.confirm), { from: b, ok: t("btn.continue"), warn: true }) ? await send(true) : null;
       if (r) {
-        if (!b.textContent.startsWith("✓")) b.textContent = "✓ " + b.textContent;
+        // для одной страны действует что-то одно: галочка — у последнего нажатого
+        all.forEach((x) => { if (x.dataset.cc === b.dataset.cc) mark(x, x === b); });
         toast(t("toast.rules_saved"));
         if (r.dns_on) toast(t("cp.dns_on"));
         await refreshKeep();
       }
     } catch (e) { toast(e.message, true); }
     all.forEach((x) => { x.disabled = false; });
-  });
+  };
+  all.forEach((b) => { b.onclick = () => ("one" in b.dataset ? pickDns(b) : go(b)); });
 }
 const bindReady = () => $$("[data-ready]").forEach((b) => { b.onclick = readyRules; });
 

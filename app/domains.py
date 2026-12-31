@@ -186,6 +186,13 @@ def split_source(text: str) -> tuple[list[str], str]:
     return urls, "\n".join(rest)
 
 
+def _typed(x: str) -> str:
+    """Прототип чата М: «https://www.netflix.com/» и «www.netflix.com» → «netflix.com»."""
+    m = re.fullmatch(r"https?://([^/?#:@]+)/?", x, re.I)
+    host = m.group(1) if m else x
+    return host[4:] if host.lower().startswith("www.") and host.count(".") >= 2 else host
+
+
 def one_per_line(text: str) -> str:
     """Тем же текстом, но записи, что стояли через запятую, — по одной в строке (заметка в конце — строкой выше). Так он и хранится: 1.26.0
     такой строки не понимает, и список из одной неё стоил бы там отказа во всей копии."""
@@ -197,6 +204,9 @@ def one_per_line(text: str) -> str:
         if got and (note := re.search(r"\s(?:#|//).*", line)):
             out.append(note.group().strip())
         # «netflix.com،»: сайт один, а знак 1.26.0 тоже не понимает; в заметке он — её текст
+        got = [_typed(x) for x in got]
+        if not got and _typed(line.strip()) != line.strip():
+            got = [_typed(line.strip())]
         out += got or [line.translate(COMMAS) if not re.search(r"^\s*[#!;\[]|#|//", line) else line]
     return "\n".join(out)
 
