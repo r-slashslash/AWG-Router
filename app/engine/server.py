@@ -70,20 +70,26 @@ class ServerMixin:
         """Интерфейса сервера нет, а цель на месте — например, ядро завершило amneziawg-go при нехватке памяти:
         контейнер работает дальше без awg0, служба на хосте числится запущенной, клиенты отваливаются.
         Поднимаем перезапуском (контейнер — docker restart, хост — служба awg-quick). Контейнер — не сразу
-        (SERVER_GRACE: при смене порта и S1–S4 интерфейс пропадает ненадолго), дальше с растущими паузами."""
+        (SERVER_GRACE: при смене порта и S1–S4 интерфейс пропадает ненадолго), дальше с растущими паузами.
+
+        Хост: порт сервера заняла другая программа — служба чаще всего не запускается вовсе, а amneziawg-go изредка поднимает
+        интерфейс на случайном порту: шапка была зелёной, а VPN не было ни у кого, и когда порт освободился (Я6а.16). Поэтому
+        «работает» — интерфейс **и** порт конфига. Порт занят — сказать об этом один раз, пробовать раз в минуту, а как
+        освободился — сразу; модуль ядра ни при чём, его не отключать (Я6а.17)."""
         if config.DRY_RUN or system.awg_is_off(t) or \
                 (t.kind == "host" and system.awg_off_load().get("mode") == "host"):
             # выключенный выключателем (и на хосте — включённый снова, пока его службу не запустил _awg_host_up после правил с
             # его интерфейсом): «интерфейс пропал» его не поднимает (С7)
             self.server_restart_at = None
             self._srv_up = True
-            self._srv_down, self._srv_tries, self._srv_next = None, 0, 0.0
+            self._srv_down, self._srv_tries, self._srv_next, self._srv_held = None, 0, 0.0, None
             return False
         now = clock()
         t = system.server_of(t)         # режим контейнера (1.27.0): сервер — вход, а не маршрутизатор
-        self._srv_up = t.is_up()
+        up = t.is_up()
+        self._srv_up = up and (t.kind != "host" or bool(getattr(t, "own_port", lambda: True)()))
         if self._srv_up:
-            self._srv_down, self._srv_tries, self._srv_next = None, 0, 0.0
+            self._srv_down, self._srv_tries, self._srv_next, self._srv_held = None, 0, 0.0, None
             self.server_restart_at = None
             return False
         first = self._srv_down is None
@@ -95,12 +101,24 @@ class ServerMixin:
             if first:
                 self.wake.set()
             return False
-        grace = SERVER_GRACE if t.kind == "container" else 0
-        if now - self._srv_down < grace or now < self._srv_next:
+        # интерфейс есть, а порта конфига ещё нет — может быть, служба как раз запускается
+        grace = SERVER_GRACE if t.kind == "container" or up else 0
+        if now - self._srv_down < grace:
+            return False
+        held, was = self._port_held(t), getattr(self, "_srv_held", None)
+        self._srv_held = held
+        if held or was:
+            self._srv_tries = 0             # перезапуски при занятом порте — не вина модуля
+        if held and held != was:
+            self.event("error", Msg("ev.server_start_failed", error=Msg("srv.port_busy", port=held)))
+        elif was and not held:
+            self._srv_next = 0.0
+        if now < self._srv_next:
             return False
         self._srv_tries += 1
         self._srv_next = now + SERVER_PAUSES[min(self._srv_tries, len(SERVER_PAUSES)) - 1]
-        self.event("warn", Msg("ev.server_iface_gone", iface=t.iface))
+        if not (up or held or was):
+            self.event("warn", Msg("ev.server_iface_gone", iface=t.iface))
         if self._srv_tries > KERNEL_GIVE_UP and self.module_info()["loaded"] and not kernelmod.load().get("disabled"):
             self._drop_module()
         self.server_restart_at = now
@@ -109,11 +127,25 @@ class ServerMixin:
                 t.native(["systemctl", "enable", f"awg-quick@{t.iface}"], check=False, timeout=30)
             t.restart()
         except Exception as e:  # noqa: BLE001
-            self.event("error", Msg("ev.server_start_failed", error=msg_of(e)))
+            log.warning("the AmneziaWG server: %s", e)
+            if not held:
+                self.event("error", Msg("ev.server_start_failed", error=msg_of(e)))
         # True: цель перезапущена — у контейнера новый PID, и этот проход работал бы со старым. Следующий —
         # сразу, а не через RECONCILE_INTERVAL: в новой сети контейнера ещё нет наших правил (_hold_rules)
         self.wake.set()
         return True
+
+    @staticmethod
+    def _port_held(t: system.Target) -> int | None:
+        """Порт сервера на хосте, который слушает другая программа (спрашивать о лежащем сервере: свой порт он тогда не слушает). У
+        контейнера порт держит сам Docker — None."""
+        if t.kind != "host":
+            return None
+        try:
+            port = awgserver.port_of(t.read_file(t.conf_path) or "")
+        except (AttributeError, TypeError):         # цель без файлов (подделки тестов)
+            return None
+        return port if port in system.udp_held() else None
 
     # --------------------------------------------------- что не работает (решения Ч, Ч2б2.14)
     def servers_now(self, t: system.Target | None, st: dict) -> dict[str, str]:
@@ -246,7 +278,7 @@ class ServerMixin:
                     self._settle = ("engine", clock())   # до первого удачного прохода — «Смена движка…»
                 kernelmod.update(choice="go", seen=None, lost=None, disabled=None)
                 self.kernel_fallback = None
-                self._srv_down, self._srv_tries, self._srv_next = None, 0, 0.0
+                self._srv_down, self._srv_tries, self._srv_next, self._srv_held = None, 0, 0.0, None
                 self.server_engine = None                  # перечитать после запуска
                 self.event("info", Msg("ev.engine_go_reboot" if err else "ev.engine_go"))
             self.trigger()
@@ -1933,6 +1965,6 @@ class ServerMixin:
             self.server_restart_at = clock()
             s.restart()
             self._settle = (why, clock())
-            self._srv_down, self._srv_tries, self._srv_next = None, 0, 0.0
+            self._srv_down, self._srv_tries, self._srv_next, self._srv_held = None, 0, 0.0, None
             self.kernel_fallback = None     # на хосте Target.key не меняется: модуль пробуем снова здесь
         self.trigger()

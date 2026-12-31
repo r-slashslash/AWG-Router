@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import re
+import subprocess
 import threading
 import time
 
@@ -221,7 +222,10 @@ def block() -> str | None:
         os.remove(webfront.host_path(MODLOAD))
     except FileNotFoundError:
         pass
-    p = selfupdate._host(["rmmod", "amneziawg"], timeout=30)
+    try:
+        p = selfupdate._host(["rmmod", "amneziawg"], timeout=30)
+    except subprocess.TimeoutExpired:
+        return "rmmod: no answer in 30 s"       # зависла — тоже «не выгрузился»: сервер надо поднять, а не ронять проход каждый раз (Я13б.03)
     if p.returncode != 0:
         return (p.stderr or p.stdout or "rmmod").strip()[:200]
     return None

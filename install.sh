@@ -1059,7 +1059,8 @@ if [ "$KERNEL_ONLY" = 1 ]; then install_kernel; exit $?; fi
 host_server_files() {
   local d f; d="$(dirname "$HOSTCONF")"
   for f in "$HOSTCONF" "$d"/clientsTable "$d"/wireguard_server_private_key.key "$d"/wireguard_server_public_key.key "$d"/wireguard_psk.key \
-           "$d"/awgr-*.nft "$d/${HOST_STOP_MARK:-awgr-uninstall-stop}" "$d"/awg0.conf.failed-* "$d"/clientsTable.failed-*; do
+           "$d"/awgr-*.nft "$d/${HOST_STOP_MARK:-awgr-uninstall-stop}" "$d"/awg0.conf.failed-* "$d"/clientsTable.failed-* \
+           "$d"/awg0.conf.before-* "$d"/clientsTable.broken-*; do      # the panel's copies of a file it was about to rewrite: keys and names in them
     [ -e "$f" ] && printf '%s\n' "$f"
   done
   return 0
@@ -2285,7 +2286,7 @@ ask_port() {
 }
 
 saved_port() { # UDP port of the own container's config kept in $SRV_DATA (it survives re-creating the container)
-  sed -n 's/^[[:space:]]*ListenPort[[:space:]]*=[[:space:]]*\([1-9][0-9]*\)[[:space:]]*$/\1/p' "$SRV_DATA/awg0.conf" 2>/dev/null | head -1
+  sed -n 's/^[[:space:]]*ListenPort[[:space:]]*=[[:space:]]*\([1-9][0-9]*\)[[:space:]]*\(#.*\)\{0,1\}$/\1/p' "$SRV_DATA/awg0.conf" 2>/dev/null | head -1
 }
 
 ask_install() { # AmneziaWG not found: offer to install it

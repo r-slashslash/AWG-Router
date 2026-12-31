@@ -83,8 +83,7 @@ def link_up(argv) -> int:
     conf = None
     if a.guard_dir:
         try:
-            with open(os.path.join(a.guard_dir, "awg0.conf")) as f:
-                conf = f.read()
+            conf = system.read_text(os.path.join(a.guard_dir, "awg0.conf"))
         except OSError:
             conf = None
     elif a.input:

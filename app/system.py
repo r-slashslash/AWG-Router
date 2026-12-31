@@ -242,6 +242,14 @@ def cmd_label(cmd: list[str]) -> str:
     return " ".join(a for a in cmd[:6] if not a.startswith("/"))
 
 
+def read_text(path: str) -> str:
+    """Файл сервера с диска панели. Правят его и руками: подпись в чужой кодировке («# Вася» из старого «Блокнота») awg пропускает, а строгое
+    чтение роняло весь список клиентов — на хосте после обновления они шли мимо «Блокировать» и своих выходов, в режиме контейнера VPN не
+    было ни у кого (Я6а.12, Я8б.16). Ключи, адреса и порты — латиница: знак-замена бывает только в подписи и в имени."""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
 def run(cmd: list[str], *, input: str | None = None, timeout: int = 30,
         check: bool = True) -> subprocess.CompletedProcess:
     p = subprocess.run(cmd, input=input, capture_output=True, text=True, timeout=timeout)
@@ -361,8 +369,7 @@ class Target:
 
     def read_file(self, p: str) -> str | None:
         try:
-            with open(self.host_path(p)) as f:
-                return f.read()
+            return read_text(self.host_path(p))
         except OSError:
             return None
 
@@ -393,6 +400,17 @@ class Target:
                 with contextlib.suppress(OSError):
                     os.unlink(tmp)
             raise
+
+    def keep_copy(self, p: str) -> str:
+        """Копия файла рядом, байт в байт (подписи в нём бывают в любой кодировке) и только для root (в нём ключи). → её путь."""
+        to = f"{p}.before-{time.strftime('%Y%m%d-%H%M%S')}"
+        with open(self.host_path(p), "rb") as f:
+            data = f.read()
+        with os.fdopen(os.open(self.host_path(to), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        return to
 
     # ------------------------------------------------------------- сервер
     @property
@@ -581,10 +599,12 @@ class HostTarget(Target):
         программой — между проверкой у поля и запуском, или пока AmneziaWG был выключен), поднимает интерфейс на случайном
         порту: «поднялся», а клиенты не подключаются, и возврат прежних настроек не случался бы (стенд части 1г этапа 2.3:
         служба на 35568 вместо порта конфига). Не прочиталось — как раньше, только интерфейс."""
-        if not self.is_up():
-            return False
+        return self.is_up() and self.own_port()
+
+    def own_port(self) -> bool:
+        """Интерфейс слушает порт своего конфига (и присмотр прохода: _watch_server, Я6а.16)."""
         try:
-            want = awgserver.parse(self.read_file(self.conf_path) or "").port
+            want = awgserver.port_of(self.read_file(self.conf_path) or "")
         except AttributeError:          # цель без файлов (подделка теста через __new__): как раньше
             return True
         if not want:
@@ -931,6 +951,13 @@ class AwgOff(Target):
                        body=_tar([(os.path.basename(p), text, mode) for p, text, mode in files]), timeout=30)
         except (SysError, OSError) as e:
             raise OSError(f"{self.name}: {files[0][0]}: {e}") from None
+
+    def keep_copy(self, p: str) -> str:
+        if self._path_of and self._path_of(p):
+            return Target.keep_copy(self, p)
+        to = f"{p}.before-{time.strftime('%Y%m%d-%H%M%S')}"     # через Docker — текстом
+        self.write_files([(to, self.read_file(p) or "", 0o600)])
+        return to
 
     def ns(self, cmd, **kw):
         raise SysError(self.off_msg())

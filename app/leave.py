@@ -35,6 +35,7 @@ import argparse
 import glob
 import os
 import signal
+import subprocess
 import sys
 import time
 import urllib.parse
@@ -43,6 +44,8 @@ from . import awgserver, config, inaddr, routernet, system, uitext
 from .i18n import msg_of
 
 START_SECS = 20                 # сколько ждать, что запущенный откатом вход заработал
+# и команда, которая не уложилась в срок: иначе при откате человек видел «Traceback…» вместо причины (Я8б.08)
+FAILED = (system.SysError, OSError, subprocess.SubprocessError)
 
 
 def _say(e: BaseException) -> str:
@@ -81,11 +84,11 @@ def start_input(name: str):
                 if st in ("exited", "dead") or time.monotonic() >= end:
                     raise system.SysError(f"{_say(e)} (status: {st})") from e
             time.sleep(1)
-    except (system.SysError, OSError) as e:
+    except FAILED as e:
         print(f"AmneziaWG container {name} is stopped and does not start: {_say(e)}")
         try:
             system.docker_api("POST", f"/containers/{q}/stop?t=3", timeout=30)   # как был: остановленным
-        except (system.SysError, OSError):
+        except FAILED:
             pass
         system.gate_open(always=True)
         return None
@@ -120,8 +123,7 @@ def _aside_net(t) -> str | None:
     aside = [p for how in ("moved", "removed") for p in glob.glob(t.host_path(f"{glob.escape(d)}.{how}-*"))]
     for p in sorted(aside, key=lambda p: p.rsplit(f"{os.path.basename(d)}.", 1)[-1].split("-", 1)[-1], reverse=True):
         try:
-            with open(os.path.join(p, conf), encoding="utf-8") as f:
-                net = awgserver.parse(f.read()).network
+            net = awgserver.parse(system.read_text(os.path.join(p, conf))).network
         except Exception:  # noqa: BLE001 — нет файла, не читается, испорчен: следующая
             continue
         if net:
@@ -243,7 +245,7 @@ def main(argv=None) -> int:
         try:
             for line in wginput.remove_host():
                 print(line)
-        except (system.SysError, OSError) as e:
+        except FAILED as e:
             print(f"The WireGuard server on the host ({system.WG_UNIT}) can't be removed: {_say(e)}. Nothing was rolled back")
             return 1
     if not a.free and system.awg_off_load().get("mode") == "host":
@@ -284,7 +286,7 @@ def main(argv=None) -> int:
         try:
             for line in remove():
                 print(line)
-        except (system.SysError, OSError) as e:
+        except FAILED as e:
             if not a.free:
                 print(f"{what} can't be removed: {_say(e)}. Nothing was rolled back")
                 return 1
