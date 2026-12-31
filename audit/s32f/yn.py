@@ -106,6 +106,8 @@ def wport():
     time.sleep(22)
     h = head()
     res((h.get("servers") or {}).get("awg") == "down", "awg0 listens on another port: the header doesn't say «on»", f"{h}; listens on {lp()}")
+    while time.time() - t0 < 75 and lp() != str(port):         # клиенты и так на связи: сервер зовёт их с нового порта сам
+        time.sleep(0.5)
     ok = settle(of_p("awg", T.iv), E1, 60)
     res(ok is not None and lp() == str(port), "…and the server comes back by itself", f"{round(time.time() - t0, 1)}s after; listens on {lp()} of {port}; events {evs_of(t0)}; {span(past_all(t0))}; the others' gap {gap([d.tag for d in of_p('wg', T.iv)], t0)}")
     # порт взяла другая программа
