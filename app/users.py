@@ -2471,7 +2471,7 @@ class ServerManager:
             s_now = self.e.store.snapshot()["settings"]
             dns_changed = profile_dns(s_now, sc, self._dns_live()) != dns_before and not s_now.get("panel_dns")
             last_text = t.read_file(t.conf_path)
-            changed_conf = t.exists and not awgserver.same_file(sc.render(), last_text)        # файлов нет (Ч2а2.01) — писать некуда
+            changed_conf = t.exists and sc.render() != (last_text or "")        # файлов нет (Ч2а2.01) — писать некуда
             turn = "awg_on" in body and awg_on != self.e.awg_on(self.e.store.snapshot())
             if turn and not awg_on and changed_conf:
                 # выключают этим же сохранением (часть 1г): сначала выключить — новое ложится на диск уже выключенному, а

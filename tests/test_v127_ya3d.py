@@ -161,7 +161,6 @@ class ForeignAppTest(unittest.TestCase):
                     want[k] = sc.peer(k).enabled = what == "on"
                     text = sc.render()
                 self.assertEqual((who(text), awg(text)), (want, on(want)), text)
-                self.assertTrue(awgserver.same_file(awgserver.parse(text).render(), text), text)      # правка приложения — не повод перезапускать сервер
                 self.assertFalse(awgserver.has_notes(text), text)
         self.assertGreater(n, 500)
 
@@ -188,10 +187,15 @@ class ForeignAppTest(unittest.TestCase):
         """WireGuard и SOCKS5 приложение не правит, и по порядку — лишнего в файле нет; с тысячей клиентов — не дольше прежнего."""
         P = awgserver.Peer
         late = [P(KEYS[0], "p", "10.8.1.7/32"), P(KEYS[1], "p", "10.8.1.2/32")]
-        for iface, peers, want in (([("Jc", "4")], late, 1), ([("Jc", "4")], late[::-1], 0), ([], late, 0)):
+        off = [P(KEYS[2], "p", "10.8.1.9/32", enabled=False), P(KEYS[3], "p", "10.8.1.8/32", enabled=False), P(KEYS[0], "p", "10.8.1.7/32", enabled=False)]
+        net = [P(KEYS[1], "p", "10.8.1.2/32"), P(KEYS[0], "p", "10.8.1.7/32, 192.168.7.0/24")]
+        for iface, peers, want in (([("Jc", "4")], late, 1), ([("Jc", "4")], late[::-1], 0), ([], late, 0), ([("Jc", "4")], off, 1), ([("Jc", "4")], off[::-1], 0), ([("Jc", "4")], net, 0)):
             sc = awgserver.ServerConf([("PrivateKey", "x"), ("Address", "10.8.1.0/24"), *iface], {}, peers)
             self.assertEqual(sc.render().count(awgserver.LAST_MARK), want)
         self.assertNotIn(awgserver.LAST_MARK, awgserver.ServerConf([("PrivateKey", "x"), ("Jc", "4")], {}, late).render())
+        ours = awgserver.ServerConf([("PrivateKey", "x"), ("Address", "10.8.2.1/24")], {}, [late[0], off[0], late[1]])
+        self.assertEqual(ours.render(), old_render(ours))
+        self.assertFalse(awgserver.stale(ours.render(), ours))
         sc = awgserver.ServerConf([("PrivateKey", "x"), ("Address", "10.8.0.0/16"), ("Jc", "4")], {},
                                   [P(f"{i:04d}" + "P" * 38 + "A=", "p", f"10.8.{9 - i // 250}.{i % 250 + 1}/32", enabled=i % 5 > 0) for i in range(2000)])
         t0 = time.process_time()
@@ -218,6 +222,21 @@ class ForeignAppTest(unittest.TestCase):
         text = f"[Interface]\nPrivateKey = x\n\n[Peer]\n# Anna = was here\n\n[Peer]\nPublicKey = {KEYS[1]}\n"
         self.assertEqual(who(text), {KEYS[1]: True})
         self.assertTrue(awgserver.stale(text, awgserver.parse(text)))
+        # прежний ключ одного — не ключ пустого [Peer] после него
+        text = f"[Interface]\nPrivateKey = x\n\n[Peer]\n# PublicKey = {KEYS[0]}\nPublicKey = {KEYS[1]}\n\n[Peer]\n# Anna = was here\n"
+        self.assertEqual(who(text), {KEYS[1]: True})
+
+    def test_lines_closed_by_hand(self):
+        """Закрытые человеком строки у живого соседа отключённого — ни его ключа, ни его самого не меняют; пустых строк между клиентами нет — все на месте."""
+        old = f"[Interface]\nPrivateKey = x\n\n#awgr:disabled\n# [Peer]\n# PublicKey = {KEYS[0]}\n# AllowedIPs = 10.8.1.1/32\n"
+        live = f"PublicKey = {KEYS[1]}\n# PublicKey = {KEYS[2]}\nAllowedIPs = 10.8.1.2/32\n"
+        self.assertEqual(who(old + "[Peer]\n" + live), {KEYS[0]: False, KEYS[1]: True})
+        cut = f"[Interface]\nPrivateKey = x\n\n#awgr:disabled\n# [Peer]\nPublicKey = {KEYS[1]}\nAllowedIPs = 10.8.1.2/32\n# PersistentKeepalive = 25\n"
+        self.assertEqual(who(cut), {KEYS[1]: True})
+        self.assertEqual(who(old + f"# [Peer]\n# PublicKey = {KEYS[1]}\n"), {KEYS[0]: False, KEYS[1]: False})
+        # клиента закрыли решётками, а «[Peer]» забыли: он отключён, и строка для приложения — не его настройка (включили бы — сервер её не взял бы)
+        sc = awgserver.parse(f"[Interface]\nPrivateKey = x\nJc = 4\n\n[Peer]\n# PublicKey = {KEYS[0]}\n# AllowedIPs = 10.8.1.1/32\n{awgserver.LAST_MARK} AllowedIPs = 10.8.1.9/32\n")
+        self.assertEqual([(p.public_key, p.enabled, p.allowed_ips, p.extra) for p in sc.peers], [(KEYS[0], False, "10.8.1.1/32", [])])
 
     def test_nobody_is_off(self):
         """Отключённых нет — файл такой же, каким был, до байта."""
@@ -354,7 +373,8 @@ class PlanTest(unittest.TestCase):
         for text, ip, nets in (("10.8.1.6/32", "10.8.1.6", ()), ("10.8.1.6", "10.8.1.6", ()), ("10.8.1.6/32, 192.168.77.0/24", "10.8.1.6", (LAN,)),
                                ("192.168.77.0/24, 10.8.1.6/32", "10.8.1.6", (LAN,)), ("10.8.1.6/32,10.8.1.7/32", "10.8.1.6", ("10.8.1.7/32",)),
                                ("10.8.1.6/24", "10.8.1.0", ("10.8.1.0/24",)), ("fd00::6/128, 10.8.1.6/32, fd00:77::/64", "10.8.1.6", ()),
-                               ("fd00::6/128", None, ()), ("", None, ()), ("(none)", None, ()), ("10.8.1.6/32 10.8.1.6/32", "10.8.1.6", ())):
+                               ("fd00::6/128", None, ()), ("", None, ()), ("(none)", None, ()), ("10.8.1.6/32 10.8.1.6/32", "10.8.1.6", ()),
+                               ("10.8.1.6/32, 192.168.77.0/24, 192.168.77.5/24", "10.8.1.6", (LAN,))):
             p = awgserver.Peer(KEYS[0], "", text)
             self.assertEqual((p.ip, p.nets), (ip, nets), text)
 
@@ -382,6 +402,7 @@ class PlanTest(unittest.TestCase):
             self.assertEqual(behind.plan(clients), [(LAN, ip, "awg")])
         # отключённый внутри сети включённого: его адресами сейчас ходит тот
         self.assertEqual(behind.plan([cli("10.8.1.6", ["192.168.0.0/16"]), cli("10.8.1.7", [LAN], False)]), [("192.168.0.0/16", "10.8.1.6", "awg")])
+        self.assertEqual(behind.plan([cli("10.8.2.2", ["192.168.0.0/16"], proto="wg"), cli("10.8.1.7", [LAN], False)]), [(LAN, "10.8.1.7", "awg"), ("192.168.0.0/16", "10.8.2.2", "wg")])
         # у другого протокола — своя
         self.assertEqual(behind.plan([a(), cli("10.8.2.2", [LAN], proto="wg")]), [(LAN, "10.8.1.6", "awg"), (LAN, "10.8.2.2", "wg")])
 
@@ -463,6 +484,10 @@ class RulesTest(unittest.TestCase):
             self.assertEqual(got[i + 1:], ["ip saddr @q_skip return", f"ip saddr {LAN} queue num {config.QUIC_QUEUE} bypass", "ip saddr 192.168.78.0/24 return", *last])
             self.assertIn("elements = { 10.8.1.6 }", text)
             self.assertIn("elements = { 10.8.1.7 }", text)
+        # у протокола своя общая политика, и по сайтам в ней ничего: сеть его клиента с правилами по сайтам — раньше неё
+        text = self.gen(["awg0", "awgw0"], [(LAN, "10.8.2.2", "wg")], {"10.8.2.2": R(1, domain=DOM), "@wg": R("block")}, groups=[("awg", "iface", "awg0"), ("wg", "iface", "awgw0")], sniff_port=10443, quic=True)
+        got = self.chain(text, "c_quic")
+        self.assertEqual(got[got.index("ip saddr @q_skip return") + 1:], [f'iifname "awgw0" ip saddr {LAN} queue num {config.QUIC_QUEUE} bypass', 'iifname "awgw0" return'])
 
     def check(self, text):
         if os.geteuid() == 0 and shutil.which("nft"):
@@ -592,6 +617,26 @@ class EngineTest(unittest.TestCase):
         with mock.patch.object(system, "client_groups", lambda t, strict=False: [("awg", "iface", "awg0")]):
             text = "\n".join(self.e.shaping_plan(self.t, st)["roots"]["awg0"])
         self.assertIn(f"prio 15 u32 match ip dst {LAN} flowid 7a77:100", text)
+        # сеть клиента другого сервера — в его очередях, не в этих
+        self.e.clients = [*self.e.clients, cli("10.8.2.2", ["192.168.90.0/24"], proto="wg", pk="w")]
+        with mock.patch.object(system, "client_groups", lambda t, strict=False: [("awg", "iface", "awg0"), ("wg", "iface", "awgw0")]):
+            st["limits"]["w"] = {"rate_down": 5}
+            roots = {dev: "\n".join(x) for dev, x in self.e.shaping_plan(self.t, st)["roots"].items()}
+        self.assertEqual({d: ("192.168.90.0/24" in x, LAN in x) for d, x in roots.items()}, {"awg0": (False, True), "awgw0": (True, False)})
+
+    def test_dns_knows_them(self):
+        """DNS на сервере получает таблицу с настройками; таких клиентов нет — и поля нет."""
+        got = []
+        with mock.patch.multiple(self.e, dns_plan=lambda *a: {"listen": ["10.8.1.1"], "addrs": {}, "nets": ["10.8.1.0/24"]}, dns_domains=lambda st: {"lists": {}, "policies": {}},
+                                 dns_routes=lambda st: ({}, {}), dns_nets=lambda *a: None, dns_servers=lambda st: [], dns_selfs=lambda *a: [], dns_shown=lambda *a: [],
+                                 _run_dns=lambda t, cfg, mt, state: got.append(cfg.get("behind"))), mock.patch.object(config, "DRY_RUN", False):
+            st = f31.state([], "direct")
+            st["settings"]["panel_dns"] = True
+            self.e._sync_dns(self.t, st)
+            job = self.e.behind_job()["behind"]
+            self.lan([])
+            self.e._sync_dns(self.t, st)
+        self.assertEqual(got, [job, None])
 
 
 class ProgramsTest(unittest.TestCase):
@@ -675,16 +720,17 @@ class ProgramsTest(unittest.TestCase):
             for ip in (PC, "192.168.78.5", "10.8.1.7"):
                 srv.datagram_received(m, (ip, 5))
             await asyncio.sleep(0.05)
-            for ip in (PC, "192.168.78.5"):
+            for ip in (PC, "192.168.78.5", PC):
                 r = asyncio.StreamReader()
                 r.feed_data(len(m).to_bytes(2, "big") + m)
                 r.feed_eof()
                 w = mock.Mock(get_extra_info=lambda _, ip=ip: (ip, 5), drain=mock.AsyncMock())
                 await p.handle_tcp(r, w)
+                p.tcp_conns["10.8.1.6"] = dnsproxy.CLIENT_TCP_MAX       # у самого роутера соединений — предел: и у компьютера он тот же
         asyncio.run(go())
         self.assertEqual(asked, ["10.8.1.6", "10.8.1.7", "10.8.1.6"])
         self.assertEqual([c.args[1][0] for c in srv.transport.sendto.call_args_list], [PC, "10.8.1.7"])         # ответ — тому, кто спросил
-        self.assertEqual(p.tcp_conns, {})
+        self.assertEqual(p.tcp_conns, {"10.8.1.6": dnsproxy.CLIENT_TCP_MAX})
 
     def test_dns_reload_stays_light(self):
         """Сеть за клиентом вписали или его сервер выключили — кэш, пути и соединения программы целы: они не о том, кто спрашивает."""

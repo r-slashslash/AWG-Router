@@ -426,13 +426,6 @@ def stale(text: str | None, sc: ServerConf) -> bool:
         sum(_bare(ln).lower() == "[peer]" for ln in lines) > sum(p.enabled for p in sc.peers)
 
 
-def same_file(a: str | None, b: str | None) -> bool:
-    """Один ли это файл сервера. Пустые строки и строка для приложения (LAST_MARK) не в счёт: после его правок они другие, а перезапускать из-за
-    них сервер, когда сохранили совсем не порт, не за что."""
-    a, b = ([ln for ln in (x or "").split("\n") if ln.strip() and not ln.startswith(LAST_MARK)] for x in (a, b))
-    return a == b
-
-
 RAW_KEYS = {"login", "password"}         # пользователи SOCKS5 (socksbox) — в файле того же вида, а «#» в пароле бывает
 
 
