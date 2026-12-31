@@ -546,15 +546,15 @@ def client_policy(st: dict, body: dict, self_dns=None, look=None, old: dict | No
     mode = body.get("rules_mode", old.get("rules_mode", "inherit"))
     if mode not in ("inherit", "custom"):
         bad("err.bad_value")
-    if old and not any(k in body for k in CLIENT_WAY):
+    if not any(k in body for k in CLIENT_WAY):
         way = {k: old[k] for k in CLIENT_WAY if k in old}
     else:                                       # прислали один выход — балансировки больше нет; её одну — остальное прежнее
         want = body if "outbound" in body else {**old, **body}
         way = group(st, want, ("balance", "balance_fb")) or {"outbound": outbound(st, want.get("outbound", "inherit"), allow_inherit=True)}
     if mode != "custom":
         own = []
-    elif "rules" in body or not old:
-        own = rules(st, body.get("rules") or [], self_dns, look)
+    elif "rules" in body:
+        own = rules(st, body["rules"] or [], self_dns, look)
     else:
         own = old.get("rules") or []
     return {"outbound": "inherit", **way, "rules_mode": mode,

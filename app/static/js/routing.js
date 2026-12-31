@@ -246,11 +246,11 @@ function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null
       const ps = picked($("#rw-for", m));
       if (ps.length === forPs.length) delete r.protos; else r.protos = ps;
     }
-    // месячный лимит правила (1.24.0): ГБ из поля — сервер переводит в байты; пусто — без лимита
+    // месячный лимит правила (1.24.0): ГБ из поля — сервер переводит в байты; пусто — без лимита. Поля не трогали — лимит до байта прежний:
+    // округлённый, он снял бы отметку «исчерпан», и сообщение с обрывом соединений повторились бы (Я1а.13)
     if ($("#rw-quota", m)) {
-      const q = $("#rw-quota", m).value.trim();
-      delete r.quota;
-      r.quota_gb = q === "" ? null : q;
+      const el = $("#rw-quota", m), q = el.value.trim();
+      if (q !== el.defaultValue) { delete r.quota; r.quota_gb = q || null; }
       r.quota_action = $("#rw-qa", m).value;
     }
     // ограничение скорости правила (1.24.0): Мбит/с; пусто — без ограничения
