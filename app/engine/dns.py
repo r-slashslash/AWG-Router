@@ -647,7 +647,7 @@ class DnsMixin:
         default, routes = self.dns_routes(st)
         nets = self.dns_nets(t, routes, dom)
         mt = {f: os.path.getmtime(f) if os.path.exists(f) else 0 for f in dom["lists"].values()}
-        cfg = {"listen": plan["listen"], "port": DNS_PORT, "clients": plan["nets"][0], "client_nets": plan["nets"], **self.behind_job(),
+        cfg = {"listen": plan["listen"], "port": DNS_PORT, "clients": plan["nets"][0], "client_nets": plan["nets"],
                "stats": DNS_STATS, "beat": DNS_BEAT, "watch": DNS_WATCH, "upstreams": self.dns_servers(st),
                "encrypt": dns_encrypt(sec),
                "default": default, "routes": routes, "dom": dom, **({"nets": nets} if nets else {}),

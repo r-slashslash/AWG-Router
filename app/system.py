@@ -252,9 +252,7 @@ def read_text(path: str) -> str:
 
 def run(cmd: list[str], *, input: str | None = None, timeout: int = 30,
         check: bool = True) -> subprocess.CompletedProcess:
-    # чужое в ответе бывает в любой кодировке (комментарий правила iptables из старого «Блокнота»): со строгим чтением порт SOCKS5 не
-    # открывался никому, а обратный выход за ufw молчал (Я13а.01)
-    p = subprocess.run(cmd, input=input, capture_output=True, text=True, errors="replace", timeout=timeout)
+    p = subprocess.run(cmd, input=input, capture_output=True, text=True, timeout=timeout)
     if check and p.returncode != 0:
         raise SysError(f"{cmd_label(cmd)}: {(p.stderr or p.stdout).strip()[:400]}")
     return p
@@ -2638,7 +2636,7 @@ def _docker_run(proc: str = "/proc") -> str:
     starts = []
     for d in pids:
         try:
-            with open(f"{proc}/{d}/comm", errors="replace") as f:       # имя программы ядро режет до 15 байт — и посреди русской буквы
+            with open(f"{proc}/{d}/comm") as f:
                 if f.read().strip() != "dockerd":
                     continue
             with open(f"{proc}/{d}/stat") as f:
@@ -3213,18 +3211,15 @@ UFW_MARK = "awg-router"
 
 
 def open_firewall_udp(t: HostTarget, port: int) -> None:
-    """Если на хосте включён ufw — открыть UDP-порт сервера, с пометкой панели (ufw без пометок, старше 0.35, — без неё). ufw не ответил
-    за срок (его держит другая программа) — без него: из-за чужой программы копия оставалась восстановленной наполовину (Я14.11)."""
+    """Если на хосте включён ufw — открыть UDP-порт сервера, с пометкой панели (ufw без пометок, старше 0.35, — без неё)."""
     try:
         p = t.native(["ufw", "status"], check=False)
-        if p.returncode == 0 and "Status: active" in p.stdout:
-            r = t.native(["ufw", "allow", f"{port}/udp", "comment", UFW_MARK], check=False)
-            if getattr(r, "returncode", 0) != 0:
-                t.native(["ufw", "allow", f"{port}/udp"], check=False)
-    except subprocess.TimeoutExpired:
-        log.warning("ufw did not answer: port %s/udp may be closed", port)
     except OSError:
-        pass
+        return
+    if p.returncode == 0 and "Status: active" in p.stdout:
+        r = t.native(["ufw", "allow", f"{port}/udp", "comment", UFW_MARK], check=False)
+        if getattr(r, "returncode", 0) != 0:
+            t.native(["ufw", "allow", f"{port}/udp"], check=False)
 
 
 # Порты, на которые не попадает случайный порт AmneziaWG: другие VPN, VoIP, STUN, обнаружение в

@@ -53,8 +53,6 @@ _CANON = {k.lower(): k for k in list(AWG_PARAMS) + [
 
 KEY_RE = re.compile(r"^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw480]=\Z")
 DISABLED_MARK = "#awgr:disabled"
-DISABLED_END = "#[end]"             # конец блока отключённого (render)
-LAST_MARK = "#awgr:last"            # последний занятый адрес — для приложения (ServerConf._last)
 
 DEFAULT_I1 = cps.ICLOUD_I1         # DNS-ответ icloud.com со случайными ID и TTL
 
@@ -92,30 +90,14 @@ class Peer:
 
     @property
     def ip(self) -> str | None:
-        """Адрес клиента: первый адрес (/32), а когда записаны одни сети — первая из них."""
-        return _addrs(self.allowed_ips)[0]
-
-    @property
-    def nets(self) -> tuple[str, ...]:
-        """Остальное, что сервер от него пускает: сеть за роутером-клиентом, второй адрес (app/behind.py)."""
-        return _addrs(self.allowed_ips)[1]
-
-
-@functools.lru_cache(maxsize=4096)
-def _addrs(allowed_ips: str) -> tuple[str | None, tuple[str, ...]]:
-    """AllowedIPs клиента → (его адрес, остальные его сети IPv4). Спрашивают на каждого клиента каждый проход."""
-    nets = []
-    for a in re.split(r"[,\s]+", allowed_ips):
-        try:
-            n = ipaddress.ip_network(a, strict=False)
-        except ValueError:
-            continue
-        if n.version == 4 and n not in nets:
-            nets.append(n)
-    if not nets:
-        return None, ()
-    ip = str(next((n for n in nets if n.prefixlen == 32), nets[0]).network_address)
-    return ip, tuple(str(n) for n in nets if str(n) != f"{ip}/32")
+        for a in re.split(r"[,\s]+", self.allowed_ips):
+            try:
+                n = ipaddress.ip_network(a, strict=False)
+            except ValueError:
+                continue
+            if n.version == 4:
+                return str(n.network_address)
+        return None
 
 
 def allowed_ips_ok(value: str) -> bool:
@@ -246,54 +228,18 @@ class ServerConf:
                 return s
         raise ServerConfError(Msg("srv.subnet_full"))
 
-    @property
-    def shared(self) -> bool:
-        """Файл AmneziaWG (в нём есть маскировка): его правит и приложение. Файлы WireGuard и SOCKS5 — только панель."""
-        return any(k in AWG_PARAMS for k, _ in self.iface)
-
-    def _last_seen(self, peers: list[Peer]) -> dict[int, str]:
-        """Новому клиенту приложение берёт адрес, следующий за последним «AllowedIPs = » в файле (строки с решёткой — тоже), и занят ли он, не
-        смотрит. Последним в файле бывает не самый старший: панель даёт новому первый свободный адрес, а отключённые стоят первыми (render) — и
-        новому достался бы адрес отключённого. Поэтому под клиентом, до которого записан адрес старше, — строка с тем адресом: кого бы
-        приложение ни удалило, последней остаётся верная.
-        → место в peers → строка."""
-        net = self.network
-        if not net or not self.shared:
-            return {}
-        out, top, free = {}, None, None
-        for i, p in enumerate(peers):
-            a = ipaddress.ip_address(p.ip) if p.ip else None
-            if a and a in net.network and (top is None or a > top):
-                top = a
-            if top is None or not p.enabled and i + 1 < len(peers) and not peers[i + 1].enabled:
-                continue
-            if not free and (int(top) & 255 >= 254 or top + 1 not in net.network):  # отсюда приложение ушло бы в другую подсеть — ему первый свободный
-                try:
-                    free = ipaddress.ip_address(self.next_ip()) - 1
-                except ServerConfError:
-                    return out
-            if re.split(r"[/,\s]", p.allowed_ips)[0] != str(free or top):
-                out[i] = f"{LAST_MARK} AllowedIPs = {free or top}/32"
-        return out
-
     # --------------------------------------------------------- запись
     def render(self) -> str:
-        """Файл сервера правит и приложение: удаляя клиента, оно режет текст по «[» и выбрасывает кусок с его ключом, а нового дописывает в
-        конец. Отключённый в таком куске — вместе с хвостом соседа: сосед оставался без ключа (сервер потом не запускался ни у кого), а
-        новый — отключённым. Поэтому отключённые — первыми, и у блока есть конец со своей скобкой (Я6б.01–03)."""
         out = ["[Interface]"]
         out += [f"{k} = {v}" for k, v in self.iface]
         for k in sorted(self.commented, key=lambda x: PARAM_ORDER.index(x) if x in PARAM_ORDER else 99):
             out.append(f"# {k} = {self.commented[k]}")
         out.append("")
-        peers = sorted(self.peers, key=lambda p: p.enabled) if self.shared else self.peers
-        last = self._last_seen(peers)
-        for i, p in enumerate(peers):
+        for p in self.peers:
             lines = [("PublicKey", p.public_key)]
             if p.psk:
                 lines.append(("PresharedKey", p.psk))
-            if p.allowed_ips:               # пустую строку awg не берёт — вместе со всем файлом (Я6б.14)
-                lines.append(("AllowedIPs", p.allowed_ips))
+            lines.append(("AllowedIPs", p.allowed_ips))
             lines += p.extra
             if p.enabled:
                 out.append("[Peer]")
@@ -302,8 +248,7 @@ class ServerConf:
                 out.append(DISABLED_MARK)
                 out.append("# [Peer]")
                 out += [f"# {k} = {v}" for k, v in lines]
-                out += [DISABLED_END] if self.shared else []
-            out += [last[i], ""] if i in last else [""]
+            out.append("")
         return "\n".join(out)
 
     def same_interface(self, other: "ServerConf") -> bool:
@@ -343,8 +288,7 @@ class ServerConf:
             out.append(f"PublicKey = {p.public_key}")
             if p.psk:
                 out.append(f"PresharedKey = {p.psk}")
-            if p.allowed_ips:
-                out.append(f"AllowedIPs = {p.allowed_ips}")
+            out.append(f"AllowedIPs = {p.allowed_ips}")
             out += [f"{k} = {v}" for k, v in p.extra if k.lower() not in QUICK_ONLY]
         return "\n".join(out) + "\n"
 
@@ -353,17 +297,13 @@ def parse(text: str) -> ServerConf:
     sc = ServerConf()
     section = None
     peer: Peer | None = None
-    lost: Peer | None = None
     disabled_block = False
 
     def close_peer():
-        nonlocal peer, lost
+        nonlocal peer
         if peer and peer.public_key:
             sc.peers.append(peer)
-        elif peer and lost and KEY_RE.match(lost.public_key):
-            # «[Peer]» без ключа, а под ним всё закрыто решёткой: отключённый, у которого приложение отрезало начало (прежний вид, stale)
-            sc.peers.append(lost)
-        peer = lost = None
+        peer = None
 
     for raw in (text or "").replace("\r", "").split("\n"):
         line = raw.strip()
@@ -378,19 +318,16 @@ def parse(text: str) -> ServerConf:
             section = "disabled"
             continue
         if disabled_block:
-            body, shut = line.lstrip("#").strip(), line.startswith("#")
-            if shut and _bare(body) == "[Peer]":
-                close_peer()
+            body = line.lstrip("#").strip()
+            if _bare(body) == "[Peer]":
                 peer = Peer(public_key="", enabled=False)
                 continue
             if "=" in body and peer is not None:
-                if not peer.public_key:             # без решётки — живой сосед: у него приложение отрезало «[Peer]» вместе с отключённым
-                    peer.enabled = not shut
                 _peer_kv(peer, *_key_value(body))
                 continue
             close_peer()
             disabled_block = False
-            # обычная строка после блока (и «[Peer]» нового клиента, которого приложение дописало вплотную) — разбираем ниже
+            # обычная строка после блока — разбираем ниже
         if line.startswith("[") and _bare(line).endswith("]"):       # «[Peer] # Anna» — тоже начало клиента, а не продолжение прошлого
             close_peer()
             section = _bare(line)[1:-1].strip().lower()
@@ -401,9 +338,6 @@ def parse(text: str) -> ServerConf:
             m = re.match(r"^#\s*(I[1-5])\s*=\s*(.*)\Z", line)
             if m and section == "interface" and m.group(2).strip():
                 sc.commented[m.group(1)] = m.group(2).strip()
-            elif section == "peer" and "=" in line and not line.startswith(LAST_MARK):
-                lost = lost or Peer(public_key="", enabled=False)
-                _peer_kv(lost, *_key_value(line.lstrip("#; ")))
             continue
         if "=" not in line:
             continue
@@ -416,21 +350,6 @@ def parse(text: str) -> ServerConf:
             _peer_kv(peer, k, v)
     close_peer()
     return sc
-
-
-def stale(text: str | None, sc: ServerConf) -> bool:
-    """Файл сервера стоит переписать, не дожидаясь правки (Я6б.01): отключённые в нём ещё без конца блока (их так писала панель до 1.27.0), или
-    приложение уже отрезало соседу ключ — с «[Peer]» без ключа сервер не запустится."""
-    lines = [ln.strip() for ln in (text or "").replace("\r", "").split("\n")]
-    return sc.shared and lines.count(DISABLED_MARK) > lines.count(DISABLED_END) or \
-        sum(_bare(ln).lower() == "[peer]" for ln in lines) > sum(p.enabled for p in sc.peers)
-
-
-def same_file(a: str | None, b: str | None) -> bool:
-    """Один ли это файл сервера. Пустые строки и строка для приложения (LAST_MARK) не в счёт: после его правок они другие, а перезапускать из-за
-    них сервер, когда сохранили совсем не порт, не за что."""
-    a, b = ([ln for ln in (x or "").split("\n") if ln.strip() and not ln.startswith(LAST_MARK)] for x in (a, b))
-    return a == b
 
 
 RAW_KEYS = {"login", "password"}         # пользователи SOCKS5 (socksbox) — в файле того же вида, а «#» в пароле бывает
@@ -459,7 +378,7 @@ def has_notes(text: str | None) -> bool:
             continue
         if off and line.startswith("#"):
             line = line.lstrip("#").strip()
-        elif re.match(r"#\s*I[1-5]\s*=", line) or line.startswith(LAST_MARK):
+        elif re.match(r"#\s*I[1-5]\s*=", line):
             continue
         note = line[1:] if line[0] in "#;" else "" if line.split("=", 1)[0].strip().lower() in RAW_KEYS else line.partition("#")[2]
         if re.search(r"\w", note):

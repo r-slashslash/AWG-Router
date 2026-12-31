@@ -52,13 +52,6 @@ rollback to 1.26.0 takes away is at the end.
 - **A client with several `AllowedIPs` lines goes by its rules.** In a server file written by hand a router's home
   network may have a line of its own. The panel took the last line for the client's address: its exit and **Block**
   didn't hold it, and the first change of any client took its VPN away (1.26.0 has it too).
-- **The network behind a router goes where its client goes** (host mode). When a client is a router and the server's
-  file has the network behind it (`AllowedIPs = 10.8.1.6/32, 192.168.77.0/24`), the panel knew only the first address.
-  **Block** or an exit held the router itself, while the computers behind it went by the general rules — often
-  straight from the server, with its address — and at full speed past the client's limit. With domain rules or DNS on
-  the server, no site opened on them at all (1.26.0 has both). Now they have the client's exit, rules and speed limit,
-  and their open connections move together with it. A second address of a client counts too, in container mode as
-  well.
 - **Out of an exit's tunnel, only the clients can be reached.** When an exit was changed, **Block** was chosen or a
   device was switched off, the site kept sending for a while, and the server passed those packets on, contents and
   all, through its own network card, where the hosting sees them: up to ten seconds of a call, a few packets of a
@@ -485,16 +478,6 @@ rollback to 1.26.0 takes away is at the end.
   first change of such a file it puts a copy next to it (`awg0.conf.before-<time>`) and says so: the names of the
   clients that many install scripts write there (`### Client Anna`) used to be gone for good. A comment not in UTF-8 no
   longer stops a move of the server between a container and the host.
-- **A client switched off in the panel no longer breaks a server that another program manages too.** The panel keeps
-  such a client in `awg0.conf` as commented lines, and a program that adds and deletes clients in the same file cut
-  them in the wrong place. After it deleted the client next to a switched-off one, the server didn't start any more
-  after the next restart, for anyone; a client added there came out switched off, and the one switched off before was
-  gone from the list (1.26.0 has it too). Now the file is written so that such changes don't touch the others, and one
-  that is already damaged is mended when the panel starts.
-- **A client without an address in the server's file doesn't stop the panel.** While `awg0.conf` had one, no client
-  could be added, switched off or deleted (1.26.0 has it too).
-- **A backup is restored even when ufw doesn't answer** (host mode). When another program held ufw at that moment, the
-  restore broke off halfway: AmneziaWG's files were already the new ones, and WireGuard and SOCKS5 weren't restored.
 - **Masking the server refuses no longer leaves everyone without VPN.** When AmneziaWG didn't take new **Obfuscation
   parameters**, the panel said that it had put the previous ones back; in container mode it hadn't, and nobody had a
   VPN until someone typed the old values (1.26.0 has it too). Now they do come back, and the configs handed out before

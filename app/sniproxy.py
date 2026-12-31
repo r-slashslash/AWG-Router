@@ -52,10 +52,9 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 try:                                    # в панели и тестах — пакет app, у запущенного файла — файлы рядом
-    from . import behind, nfqueue, quic, tcpmem
+    from . import nfqueue, quic, tcpmem
 except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import behind  # type: ignore[no-redef]  # noqa: E402
     import nfqueue  # type: ignore[no-redef]  # noqa: E402
     import quic  # type: ignore[no-redef]  # noqa: E402
     import tcpmem  # type: ignore[no-redef]  # noqa: E402
@@ -716,7 +715,6 @@ class Conf:
     nets: dict[str, Nets]                           # адреса списков: учёт трафика без совпадения
     net: tuple                                      # подсети клиентов, которых посредник обслуживает (все входы)
     files: dict = field(default_factory=dict)       # разобранные списки для следующего load (_cached)
-    lan: behind.Behind = field(default_factory=behind.Behind)       # сети за клиентами: чей это адрес
 
 
 @functools.lru_cache(maxsize=64)
@@ -776,13 +774,11 @@ def load(path: str, prev: dict | None = None) -> Conf:
     # подсети всех входов (1.27.0, этап 2.2: и клиенты WireGuard); нет поля — одна подсеть, как было
     net = tuple(ipaddress.ip_network(n, strict=False) for n in cfg.get("client_nets") or ()) or \
         (ipaddress.ip_network(cfg.get("clients") or "0.0.0.0/0", strict=False),)
-    return Conf(cfg, lists, nets, net, files, behind.Behind(cfg.get("behind")))
+    return Conf(cfg, lists, nets, net, files)
 
 
 # --------------------------------------------------------------- посредник
 class Sniffer:
-    lan = behind.Behind()
-
     def __init__(self, path: str):
         self.path = path
         self.stats = {"conns": 0, "active": 0, "matched": 0, "errors": 0, "no_name": 0,
@@ -819,7 +815,7 @@ class Sniffer:
     def apply(self, c: Conf) -> None:
         """Подменяет настройки."""
         old = (getattr(self, "lists", {}), getattr(self, "nets", {}))
-        self.cfg, self.lists, self.nets, self.net, self.files, self.lan = c.cfg, c.lists, c.nets, c.net, c.files, c.lan
+        self.cfg, self.lists, self.nets, self.net, self.files = c.cfg, c.lists, c.nets, c.net, c.files
         self.ceil.set_low(c.cfg.get("tcp_mem"))
         self.drop(old)
         self.relist(old)
@@ -897,7 +893,7 @@ class Sniffer:
             n += 1
         # решения QUIC, которые ещё не в conntrack (сервер не ответил): у этих клиентов — заново (у выхода с лимитом — все)
         self.qdone = {k: v for k, v in self.qdone.items()
-                      if not exits and not (isinstance(k, tuple) and k and self.lan.client(k[0]) in clients)}
+                      if not exits and not (isinstance(k, tuple) and k and k[0] in clients)}
         if n:
             log(f"closed {n} connections with a new path")
         return n
@@ -1033,7 +1029,7 @@ class Sniffer:
             self.quic_finish(key, block)
             return
         if hello is not None:
-            self.quic_finish(key, self.quic_mark(self.lan.client(src), _client_hello_sni(hello)))
+            self.quic_finish(key, self.quic_mark(src, _client_hello_sni(hello)))
 
     def quic_timeout(self, key: tuple, block: int) -> None:
         """ClientHello не собрался за QUIC_HOLD — отказ: браузер перейдёт на TCP, где имя видно. Пустить
@@ -1107,9 +1103,7 @@ class Sniffer:
         peer = "?"                  # для журнала, если клиент пропал раньше, чем узнали его адрес
         try:
             peer = sock.getpeername()[0]
-            if (who := self.lan.owner(peer)):
-                peer = who                  # компьютер за роутером-клиентом: правила, учёт и обрыв — как у самого роутера (Я14.10)
-            elif not _in_nets(peer, self.net):
+            if not _in_nets(peer, self.net):
                 return
             raw = sock.getsockopt(socket.SOL_IP, SO_ORIGINAL_DST, 16)
             dport = struct.unpack("!H", raw[2:4])[0]

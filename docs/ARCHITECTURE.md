@@ -216,13 +216,6 @@ AmneziaWG's, a client the rules don't name — also a client the panel hasn't se
 subnet in the router, the interface on the host (`nftgen.proto_lines`), `net_policy` in `sniproxy.py`, `nets` in
 `dnsproxy.py`. When none differs, the ruleset and both configs are byte for byte what they were.
 
-A client may be a router with a network behind it: more than one address in its `AllowedIPs`, and the packets come from any of
-them (1.27.0). `app/behind.py` makes one table out of the clients' lists — network → the client's own address, the narrowest
-first — and everyone who tells clients apart by the source address asks it: the ruleset (`nftgen.behind_lines`), `sniproxy.py`,
-`dnsproxy.py`, the closing of connections (`ctflush.py`, `socksout.py`), the accounting by exit and rule and the speed limits
-(`shaping._lans`). With no such client nothing is written anywhere, and the ruleset is byte for byte what it was. In container
-mode the router takes only addresses of the inputs' subnets, so there it is a client's second address that counts.
-
 Traffic by rule (1.24.0): every line of a policy chain sets a conntrack label with the rule's number — its place
 among the client's enabled rules, `RULE_DEFAULT_SLOT` for Default — and the table `awgr_racct`
 (`nftgen.racct_ruleset`, kept like `awgr_acct`: chains rewritten, sets with counters kept) counts bytes per client
@@ -461,7 +454,7 @@ with users too, its State and wrong passwords a day (`socksKv`), and no MTU, kee
 | `dnsaddr.py` | Entries of DNS servers, a rule's own and the shared ones (IPv4, DoH, DoT, `#address`): parsing, service names, the disk form older panels understand |
 | `dohttp.py` | DoH over HTTP/2 (own frames over `ssl`, chosen by ALPN) and over HTTP/3 (`h3://`: QUIC of the system's OpenSSL 3.2+ through `ctypes`, in its own threads) for `dnsproxy.py` |
 | `selfupdate.py`, `updates.py` | Update check and self-update from GitHub releases |
-| `awgconf.py`, `awgserver.py`, `cps.py` | AmneziaWG configs and the I1–I5 masking templates. Another program may add and delete clients in the server's file: it cuts the text at every `[` and appends to the end, so `ServerConf.render` writes switched-off clients first, closes each with `#[end]` and leaves the highest address in use where such a program looks for it (`#awgr:last`) |
+| `awgconf.py`, `awgserver.py`, `cps.py` | AmneziaWG configs and the I1–I5 masking templates |
 | `tgreq.py` | A request through an exit (Telegram, list downloads, a name's address), run inside the engine target's network (the router container or the host) with the exit's mark |
 | `totp.py` | Two-factor sign-in codes (RFC 6238); the secret is in `data/totp.json` |
 | `qr.py`, `static/qrcode.js` | QR codes: PNG for Telegram (no third-party library), the browser's own for the panel and the client's page |

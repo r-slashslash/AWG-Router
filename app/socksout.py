@@ -41,7 +41,7 @@ UDP — свой поток: одна связка UDP ASSOCIATE на адрес
       "error_age", "burst"}}, "ports": [порты], "conf": отпечаток файла, …};
   {"op": "lost"} → {"ok": true, "born", "lost": [[клиент, выход, номер правила | null, байт]]} — Program.losses;
   {"op": "shares", "table": таблица nftables} и {"op": "share", "set": {номер: {"u" | "d": доля}}} — предел, общий с ядром: Program.shares;
-  {"op": "conns", "clients": [адрес], "behind": [[сеть, адрес], …], "after": строка} → {"ok": true, "conns": [[клиент, сайт, выход, 6 — TCP | 17 — UDP, порт
+  {"op": "conns", "clients": [адрес], "after": строка} → {"ok": true, "conns": [[клиент, сайт, выход, 6 — TCP | 17 — UDP, порт
       сайта], …], "more": есть ли ещё} — по порядку, не больше CONNS_PART за раз; дальше — "after": последняя строка (Щ2.03); без
       соединений посредника: их путь решает имя сайта, и смену пути для них считает он сам (Link, "cut");
   {"op": "cut", "exits": [id], "clients": [адрес], "conns": [[клиент, сайт], …]} → {"ok": true, "cut": N, "udp": M} — оборвать:
@@ -79,10 +79,9 @@ import time
 import traceback
 
 try:                                    # в панели и тестах — пакет app, у запущенного файла — файлы рядом
-    from . import behind, nftread, tcpmem
+    from . import nftread, tcpmem
 except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import behind  # type: ignore[no-redef]  # noqa: E402
     import nftread  # type: ignore[no-redef]  # noqa: E402
     import tcpmem  # type: ignore[no-redef]  # noqa: E402
 
@@ -2024,14 +2023,12 @@ class Program:
         self.st["cut"] += len(gone)
         return len(gone)
 
-    def conns(self, clients, rows=()) -> list:
-        """rows — сети за клиентами (behind.py): соединения из них — их же."""
-        whose, clients = behind.Behind(rows).client, {str(x) for x in clients}
-        want = lambda ip: whose(ip) in clients  # noqa: E731
+    def conns(self, clients) -> list:
+        want = {str(x) for x in clients}
         out = {(s.client, s.site, uid, socket.IPPROTO_TCP, s.sport) for uid, ex in self.exits.items() for s in ex.sessions
-               if want(s.client) and s.link is None}
+               if s.client in want and s.link is None}
         for f in list(self.udp.flows.values()):           # другой поток: копии словарей
-            if want(f.src[0]):
+            if f.src[0] in want:
                 out |= {(f.src[0], ip, f.ex.uid, socket.IPPROTO_UDP, port) for ip, port in map(of_key, list(f.conns))}
         return sorted(map(list, out))
 
@@ -2223,7 +2220,7 @@ class Program:
         if op == "lost":
             return self.losses()
         if op == "conns":
-            rows, after = self.conns(req.get("clients") or [], req.get("behind")), req.get("after")
+            rows, after = self.conns(req.get("clients") or []), req.get("after")
             rows = rows[bisect.bisect_right(rows, after):] if after else rows
             return {"ok": True, "conns": rows[:CONNS_PART], "more": len(rows) > CONNS_PART}
         if op == "cut":

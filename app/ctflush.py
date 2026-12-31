@@ -25,7 +25,7 @@
 правила, шло бы прежним путём, пока не кончится, — и оно удаляется, если хоть одно из них ведёт не туда, куда оно шло; об удалённых TCP
 клиентов "tell" — в ответе, "gone". У клиентов из "who" — записи, чья
 метка соединения — выход из "marks" (его месячный лимит кончился, Ш2.11): балансировка и QUIC по имени держат выход у самого
-соединения. "behind": [[сеть, IP клиента], …] рядом с любым из заданий о клиентах — сети за ними (behind.py): соединения из такой сети — его.
+соединения.
 
 Без iproute2 и conntrack-tools: netlink (NETLINK_NETFILTER, ctnetlink) из стандартной библиотеки.
 Печатает JSON: {"seen": записей клиентов, "deleted": удалено}."""
@@ -37,11 +37,6 @@ import json
 import socket
 import struct
 import sys
-
-try:                                    # в панели и тестах — пакет app, у запущенного файла — файлы рядом
-    from .behind import Behind
-except ImportError:
-    from behind import Behind  # type: ignore[no-redef]
 
 NETLINK_NETFILTER = 12
 NFNL_SUBSYS_CTNETLINK = 1
@@ -188,21 +183,6 @@ class SrcIn:
             return False
 
 
-class Of:
-    """Отправитель — один из этих клиентов или из сети за ним (для entry, как SrcIn)."""
-
-    def __init__(self, ips, own: Behind):
-        self.ips, self.own = frozenset(ips), own
-
-    def __contains__(self, src: str) -> bool:
-        return self.own.client(src) in self.ips
-
-
-def who_of(e: dict) -> str:
-    """Чья это запись: адрес клиента; из сети за ним — его же (mine)."""
-    return e.get("who") or e["src"]
-
-
 def path_of(pol: dict, nets: dict[str, Nets], ip: int) -> str:
     """Куда ведёт адрес по правилам пути (первое совпавшее, иначе «По умолчанию»)."""
     for lids, out in pol.get("rules") or []:
@@ -220,17 +200,16 @@ def changed(job: dict, entries: list[dict]) -> list[dict]:
     who, marks = set(job.get("who") or ()), set(job.get("marks") or ())
     out = []
     for e in entries:
-        src = who_of(e)
-        c = clients.get(src)
-        if src in who and e.get("mark", 0) & ~QUIC_CT_BIT in marks:
+        c = clients.get(e["src"])
+        if e["src"] in who and e.get("mark", 0) & ~QUIC_CT_BIT in marks:
             out.append(e)
             continue
-        if c is None and src not in quic:
+        if c is None and e["src"] not in quic:
             continue
         ip = int(ipaddress.IPv4Address(e["dst"]))
         if ip in skip:
             continue                    # сам сервер и местные сети: правила их не касаются
-        if src in quic and e["proto"] == socket.IPPROTO_UDP and e["dport"] == 443 and e["mark"] & QUIC_CT_BIT:
+        if e["src"] in quic and e["proto"] == socket.IPPROTO_UDP and e["dport"] == 443 and e["mark"] & QUIC_CT_BIT:
             out.append(e)
             continue
         if c is None:
@@ -268,7 +247,7 @@ def strayed(job: dict, entries: list[dict]) -> list[dict]:
         if e["mark"] & QUIC_CT_BIT and mark in exits:
             way = VIA + live[mark] if mark in live else None        # решение по имени сайта держит выход у самого соединения
         else:
-            way = path_of(w["pols"][w["who"][who_of(e)]], nets, ip)
+            way = path_of(w["pols"][w["who"][e["src"]]], nets, ip)
             if way.startswith(BALANCED):
                 way = VIA + live.get(mark, way[len(BALANCED):])
         if way == KEEP:
@@ -320,48 +299,39 @@ def delete(sock: socket.socket, entries: list[dict]) -> int:
     return n
 
 
-def mine(s: socket.socket, job: dict, ips) -> list[dict]:
-    """Записи этих клиентов — и соединений из сетей за ними ("behind"), с пометкой, чьи они."""
-    own = Behind(job.get("behind"))
-    out = dump(s, Of(ips, own) if own.spans else frozenset(ips))
-    for e in out:
-        e["who"] = own.client(e["src"])
-    return out
-
-
 def main() -> None:
     job = json.loads(sys.stdin.read() or "{}")
     with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_NETFILTER) as s:
         s.bind((0, 0))
         s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 22)
         if job.get("subnets"):
-            todo = got = dump(s, SrcIn(job["subnets"]))         # все соединения клиентов этих сетей
+            todo = mine = dump(s, SrcIn(job["subnets"]))        # все соединения клиентов этих сетей
             if job.get("nonat"):
-                todo = unnatted(got)
+                todo = unnatted(mine)
             if job.get("dport"):
                 todo = [e for e in todo if e["dport"] == job["dport"]]
             if job.get("marks"):
                 todo = through(todo, job["marks"], job.get("nat") or ())
         elif "to" in job:
             at = {(a, int(p)) for a, p in job["to"]}
-            got = dump(s, to=frozenset(a for a, _ in at))
-            todo = [e for e in got if e["proto"] == socket.IPPROTO_UDP and (e["dst"], e["dport"]) in at]
+            mine = dump(s, to=frozenset(a for a, _ in at))
+            todo = [e for e in mine if e["proto"] == socket.IPPROTO_UDP and (e["dst"], e["dport"]) in at]
         elif "from" in job:
             at = {(a, int(p)) for a, p in job["from"]}
-            got = dump(s, frozenset(a for a, _ in at))
-            todo = [e for e in got if e["proto"] == socket.IPPROTO_UDP and (e["src"], e["sport"]) in at]
+            mine = dump(s, frozenset(a for a, _ in at))
+            todo = [e for e in mine if e["proto"] == socket.IPPROTO_UDP and (e["src"], e["sport"]) in at]
         elif job.get("stray"):
-            got = mine(s, job, job["stray"])
-            todo = orphans(got, job.get("marks") or (), job.get("skip") or [])
+            mine = dump(s, frozenset(job["stray"]))
+            todo = orphans(mine, job.get("marks") or (), job.get("skip") or [])
         elif job.get("ways"):
-            got = mine(s, job, job["ways"]["who"])
-            todo = strayed(job, got)
+            mine = dump(s, frozenset(job["ways"]["who"]))
+            todo = strayed(job, mine)
         else:
-            got = mine(s, job, {*(job.get("clients") or ()), *(job.get("quic") or ()), *(job.get("who") or ())})
-            todo = changed(job, got)
+            mine = dump(s, frozenset(job.get("clients") or {}).union(job.get("quic") or (), job.get("who") or ()))
+            todo = changed(job, mine)
         tell = set((job.get("ways") or job).get("tell") or ())
         gone = sorted({(e["src"], e["dst"]) for e in todo if e["src"] in tell and e["proto"] == socket.IPPROTO_TCP})
-        print(json.dumps({"seen": len(got), "deleted": delete(s, todo), **({"gone": gone} if tell else {})}))
+        print(json.dumps({"seen": len(mine), "deleted": delete(s, todo), **({"gone": gone} if tell else {})}))
 
 
 if __name__ == "__main__":

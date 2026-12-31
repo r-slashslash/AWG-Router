@@ -108,8 +108,9 @@ class MoveHostTest(unittest.TestCase):
         sc = awgserver.parse(self.host_file("awg0.conf"))
         self.assertEqual(sc.get("PrivateKey"), K("A"))
         self.assertEqual((sc.get("ListenPort"), sc.get("Jc"), sc.get("H1")), ("41234", "4", "123456"))
-        self.assertEqual({p.public_key: p.enabled for p in sc.peers}, {K("B"): True, K("D"): False})      # отключённый клиент так и остался
-        self.assertEqual(sc.peer(K("B")).psk, K("C"))
+        self.assertEqual([p.public_key for p in sc.peers], [K("B"), K("D")])
+        self.assertFalse(sc.peers[1].enabled)                       # отключённый клиент так и остался
+        self.assertEqual(sc.peers[0].psk, K("C"))
         self.assertIn("MASQUERADE", sc.get("PostUp"))              # NAT панели вместо хуков контейнера
         self.assertNotIn("-A INPUT", sc.get("PostUp"))
         self.assertIn("# I1 = <b 0x01>", self.host_file("awg0.conf"))

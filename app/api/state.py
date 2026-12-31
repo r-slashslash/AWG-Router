@@ -154,8 +154,7 @@ def _state_view() -> dict:
         pol = engine.policy_for(st, c["public_key"])
         out = engine.default_out(st, c["public_key"], pol)
         rows.append({
-            # выключен ли сервер, браузер видит по protos_on — у всех протоколов; сети за клиентом — дело правил, а не вкладки
-            **{k: v for k, v in c.items() if k not in ("srv_off", "nets")},
+            **{k: v for k, v in c.items() if k != "srv_off"},   # выключен ли сервер, браузер видит по protos_on — у всех протоколов
             "traffic": groups.device_view(st, engine.traffic, c["public_key"]),
             # новое устройство ждёт правил с его адресом (доли секунды — users.add_devices): оно не «отключено»
             **({"wait": True} if groups.waits(st, c["public_key"]) else {}),

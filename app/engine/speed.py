@@ -47,7 +47,7 @@ class SpeedMixin:
             dev = val if kind == "iface" else t.iface
             out.append({"dev": dev, "ifb": shaping.ifb_of(dev, t.iface), "no": protos.PROTOS.index(proto),
                         "net": val if kind == "net" else None, "total": protos.get(st, proto, "shaping"),
-                        "clients": by_proto.get(proto, {}), "lan": [(n, ip) for n, ip, p in self.behind_rows() if p == proto]})
+                        "clients": by_proto.get(proto, {})})
         exits = [{"num": r.num, "iface": r.iface, "down": u.get("rate_down"), "up": u.get("rate_up")}
                  for u in st["upstreams"] if (r := self.rt.get(u["id"])) and r.target_key == t.key
                  and getattr(r, "kind", "awg") != "socks5"]       # предел выхода SOCKS5 держит его программа (engine/sox.py)

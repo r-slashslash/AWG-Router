@@ -200,8 +200,8 @@ class ParseTest(unittest.TestCase):
         sc.peers[0].extra = [("Endpoint", "203.0.113.5:1"), ("PersistentKeepalive", "25"), ("MTU", "1")]
         sc.peers += [awgserver.Peer(BOB, "", "10.8.1.3/32", enabled=False), awgserver.Peer(KEY, "", "10.8.1.4/32")]
         self.assertEqual(sc.render(), f"[Interface]\nPrivateKey = {KEY}\nAddress = 10.8.1.1/24\nListenPort = 51820\nJc = 4\nH1 = 8\nMTU = 1400\n# I1 = <b 0xff>\n\n"
-                         f"{awgserver.DISABLED_MARK}\n# [Peer]\n# PublicKey = {BOB}\n# AllowedIPs = 10.8.1.3/32\n{awgserver.DISABLED_END}\n\n"
-                         f"[Peer]\nPublicKey = {ANNA}\nPresharedKey = {KEY}\nAllowedIPs = 10.8.1.2/32\nEndpoint = 203.0.113.5:1\nPersistentKeepalive = 25\nMTU = 1\n{awgserver.LAST_MARK} AllowedIPs = 10.8.1.3/32\n\n"
+                         f"[Peer]\nPublicKey = {ANNA}\nPresharedKey = {KEY}\nAllowedIPs = 10.8.1.2/32\nEndpoint = 203.0.113.5:1\nPersistentKeepalive = 25\nMTU = 1\n\n"
+                         f"{awgserver.DISABLED_MARK}\n# [Peer]\n# PublicKey = {BOB}\n# AllowedIPs = 10.8.1.3/32\n\n"
                          f"[Peer]\nPublicKey = {KEY}\nAllowedIPs = 10.8.1.4/32\n")
         self.assertEqual(sc.stripped(), f"[Interface]\nPrivateKey = {KEY}\nListenPort = 51820\nJc = 4\nH1 = 8\n\n"
                          f"[Peer]\nPublicKey = {ANNA}\nPresharedKey = {KEY}\nAllowedIPs = 10.8.1.2/32\nEndpoint = 203.0.113.5:1\nPersistentKeepalive = 25\n\n[Peer]\nPublicKey = {KEY}\nAllowedIPs = 10.8.1.4/32\n")

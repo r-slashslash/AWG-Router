@@ -24,7 +24,6 @@ amneziawg-go в своей сети за хостом, который выпус
   * «Готовые правила» (этап 5.1): каскад с правилами страны и «Блокировать сайты проверки IP», сделанными обработчиком панели;
   * скорость по протоколам (этап 2.3, часть 3): своё дерево tc на awgw0 и свой ifb отдачи (awgqw0) по настройкам WireGuard —
     его общий и личный лимит, AmneziaWG не задет; служба перезапущена — дерево снова; сняли — ничего не осталось;
-  * сеть за роутером-клиентом (исправления Я, чат 3г) — туда же, куда он сам, и под его пределом скорости;
   * ufw включён — порт открыт; выключатель и смена порта WireGuard под трафиком — клиенты AmneziaWG ничего не замечают;
   * служба без панели — правила «до панели» на оба интерфейса, мимо — 0; без таблицы и файла — не запускается;
     «Вернуть всё напрямую» — запускается, клиенты напрямую;
@@ -50,7 +49,6 @@ import sys
 import tempfile
 import threading
 import time
-from typing import NamedTuple
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="awgr-host-data-"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -754,9 +752,6 @@ def run(procs, exit_conf):
     # после c2c: перезапуск службы WireGuard здесь — второй клиент WireGuard молчит и до своего keepalive недоступен
     speed_host(eng, st, passes, wpk, wip, aip)
 
-    # ---------------------------------------------------------------- 3в. сеть за роутером-клиентом (исправления Я, чат 3г)
-    lan_behind_host(eng, st, passes, wpk, apk, wip, aip)
-
     # ---------------------------------------------------------------- 4. сброс правил
     flushes(eng, passes, wip, aip, inet)
 
@@ -1335,82 +1330,6 @@ def speed_host(eng, st, passes, wpk, wip, aip):
     check(f"…скорость WireGuard снова полная: {w} Мбит/с", w > 24, w)
     bad = [str(e["msg"]) for e in eng.events[n_ev:] if "shaping" in getattr(e["msg"], "key", "")]
     check("ошибок очередей не было", not bad, bad)
-
-
-class Lan(NamedTuple):
-    """Клиент-роутер и сеть за ним (lan_behind_host): pc — адрес компьютера в ней."""
-    who: str
-    ns: str
-    dev: str
-    pk: str
-    ip: str
-    pc: str
-    path: str
-    unit: str
-
-    def src(self, ip="") -> None:
-        """С какого адреса ходит эта сеть: компьютера или (пусто) самого роутера."""
-        for half in ("0.0.0.0/1", "128.0.0.0/1"):
-            nx(self.ns, "ip", "route", "replace", half, "dev", self.dev, *(("src", ip) if ip else ()))
-
-
-def lan_behind_host(eng, st, passes, wpk, apk, wip, aip):
-    """Клиент — роутер, на сервере за ним записана его сеть (`AllowedIPs = 10.8.1.6/32, 192.168.77.0/24`), и адресов её он не подменяет
-    (Я6б.13, Я14.10): компьютеры из неё идут туда же, куда он сам, — и через правила по сайтам, и к DNS на сервере, и под его пределом
-    скорости. Раньше они шли «По умолчанию» мимо «Блокировать» и своего выхода, а с правилами по сайтам не открывалось ничего."""
-    both = (Lan("WireGuard", WC_NS, "wgc", wpk, wip, "192.168.77.5", os.path.join(WG_DIR, f"{config.WG_IFACE}.conf"), system.WG_UNIT),
-            Lan("AmneziaWG", AC_NS, "awgc", apk, aip, "192.168.78.5", f"{config.HOST_AWG_DIR}/awg0.conf", "awg-quick@awg0"))
-    was, files, m = st.snapshot(), {}, Mark()
-    try:
-        for x in both:
-            with open(x.path) as f:
-                files[x] = f.read()
-            sc = awgserver.parse(files[x])
-            sc.peer(x.pk).allowed_ips += f", {x.pc[:-1]}0/24"
-            with open(x.path, "w") as f:            # руками, как у людей: панель такого не пишет
-                f.write(sc.render())
-            sh("systemctl", "restart", x.unit, timeout=60, check=False)
-            nx(x.ns, "ip", "addr", "add", f"{x.pc}/32", "dev", "lo")
-            x.src(x.pc)
-        passes(4)
-        for x in both:
-            got = wait_probe(x.ns, ok_from(HOST_SITE), "tcp", S_DIRECT, "8080", secs=60)
-            check(f"сеть за клиентом {x.who}: общие правила — «Напрямую», с адресом сервера (NAT сервера — только для его подсети)", ok_from(HOST_SITE)(got), got)
-            got = wait_probe(x.ns, ok_from(EXIT_OUT), "tcp", S_EXIT, "8080", secs=30), probe(x.ns, "tcp", S_BLOCK, "8080")
-            check(f"…{x.who}: правило «через выход» — адрес выхода, «Блокировать» — отказ", ok_from(EXIT_OUT)(got[0]) and failed(got[1]), got)
-            got = probe(x.ns, "tcp", S_DIRECT, "80", "dom.test"), probe(x.ns, "tcp", S_DIRECT, "80", "other.test"), probe(x.ns, "dns", "9.9.9.9", "dom.test")
-            check(f"…{x.who}: с правилом по сайтам сайты открываются (из правила — через выход), DNS на сервере отвечает",
-                  ok_from(EXIT_OUT)(got[0]) and ok_from(HOST_SITE)(got[1]) and got[2] == f"DNS rcode=0 {S_DIRECT}", got)
-        for out, name in (("block", "«Блокировать»"), ("up:ue2e", "свой выход")):
-            st.mutate(lambda s, out=out: [s.setdefault("clients", {}).setdefault(x.pk, {}).update(outbound=out) for x in both])
-            passes(2)
-            for x in both:
-                got = []
-                for ip in ("", x.pc):               # и сам роутер, и компьютер за ним
-                    x.src(ip)
-                    got.append(probe(x.ns, "tcp", S_DIRECT, "8080"))
-                check(f"…{x.who}: {name} роутера — и у компьютера за ним", all(map(failed if out == "block" else ok_from(EXIT_OUT), got)), got)
-        st.mutate(lambda s: [(s["clients"].pop(x.pk, None), s.setdefault("limits", {}).setdefault(x.pk, {}).update(rate_down=4, rate_up=3)) for x in both])
-        passes(2)
-        for x in both:
-            near(f"…{x.who}: предел клиента 4 — и у компьютера", mbps(x.ns), 4)
-            near(f"…{x.who}: отдача, предел 3", mbps(x.ns, "up"), 3)
-        check("…мимо выхода и в «Блокировать» — 0", m.leaks() == (0, 0), m.leaks())
-        c = {x.who: eng.traffic.data.get(x.pk, {}).get("by_out", {}) for x in both}
-        check("…трафик компьютеров — на счету клиента", all(any("direct" in v for v in months.values()) for months in c.values()), c)
-    finally:
-        st.mutate(lambda s: (s.clear(), s.update(was)))
-        for x in both:
-            x.src()
-            nx(x.ns, "ip", "addr", "del", f"{x.pc}/32", "dev", "lo", check=False)
-            if x in files:
-                with open(x.path, "w") as f:
-                    f.write(files[x])
-                sh("systemctl", "restart", x.unit, timeout=60, check=False)
-        passes(4)
-        for x in both:
-            got = wait_probe(x.ns, ok_from(x.ip), "tcp", S_DIRECT, "8080", secs=60)
-            check(f"…файлы как были: {x.who} ходит", ok_from(x.ip)(got), got)
 
 
 def now_speeds(eng, wpk, apk):
