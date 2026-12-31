@@ -1,0 +1,15 @@
+name: audit-yafix-m
+run-name: "Temporary: do the countries' DNS servers answer a server abroad"
+on:
+  push:
+    branches: [audit-tmp-yafix-m]
+    paths: [audit/yam/dns.py]
+permissions:
+  contents: read
+jobs:
+  dns:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - run: PANEL_PASSWORD=x DRY_RUN=1 DATA_DIR=/tmp/d python3 audit/yam/dns.py
