@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -23,7 +24,7 @@ import test_v127_router as tr  # noqa: E402
 import test_v127_s43 as s43  # noqa: E402
 import test_v127_ya1 as ya1  # noqa: E402
 import test_v127_ya3a as ya3a  # noqa: E402
-from app import awgserver, config, cps, system, users, wginput  # noqa: E402
+from app import awgserver, checks, config, cps, system, users, wginput  # noqa: E402
 from app.api import server as server_api  # noqa: E402
 from app.i18n import Msg  # noqa: E402
 from app.store import Store  # noqa: E402
@@ -70,9 +71,17 @@ class ParamsTest(unittest.TestCase):
                     got = e.msg.key, (server_api.server_field(e.msg) or "").removeprefix("params.") or None
                 self.assertEqual(got, want)
 
+    def test_what_it_says(self):
+        for p, said in (({"S1": "11", "HeaderProtectionKey": HPK}, "srv.s_min key=S1 min=12"), ({"S1": "65001"}, "srv.int_max key=S1 max=65000"), ({"Jmin": "65536"}, "srv.bad_int key=Jmin"),
+                        ({"Jc": "²"}, "srv.bad_int key=Jc"), ({"H1": "5", "H3": "5"}, "srv.h_overlap a=H1 b=H3"), ({"RekeyTimeout": "7-3"}, "srv.bad_range key=RekeyTimeout"), ({"H2": "x"}, "srv.bad_range key=H2"),
+                        ({"RandomTrailers": "yes"}, "srv.bad_bool key=RandomTrailers"), ({"I1": "<t>" * 2667}, "srv.bad_junk key=I1"), ({"Nope": "1"}, "srv.bad_param key=Nope"), ({"S1": "20", "S2": "76"}, "srv.s1_s2")):
+            with self.assertRaises(awgserver.ServerConfError) as cm:
+                awgserver.validate_params(p)
+            self.assertEqual(str(cm.exception.msg), said)
+
     def test_the_tab_sends_only_what_was_changed(self):
         """Одно поле без остальных — не «пустые остальные»: с сохранёнными его сверяют потом."""
-        for p in ({"Jmin": "20"}, {"S1": "5"}, {"H2": "1"}, {"HeaderProtectionKey": HPK}, {"Jmax": ""}, {"S4": ""}):
+        for p in ({"Jmin": "20"}, {"S1": "5"}, {"H2": "1"}, {"HeaderProtectionKey": HPK}, {"Jmax": ""}, {"S4": ""}, {"Jmin": "65535"}, {"S1": "65000", "S2": ""}, {"S1": "", "S2": "56"}):
             self.assertEqual(awgserver.validate_params(p), p)
 
     def test_what_the_panel_makes_itself(self):
@@ -84,6 +93,14 @@ class ParamsTest(unittest.TestCase):
         with mock.patch.object(awgserver, "_rng", side_effect=lambda lo, hi: seq.pop(0)):
             p = awgserver.generate_params(False)
         self.assertEqual((p["S1"], p["S2"]), ("20", "30"))
+
+    def test_an_empty_value_is_no_line_at_all(self):
+        """«Jmax = » без значения awg не берёт: сервер не запустился бы."""
+        self.assertEqual(awgserver.validate_params({"Jmax": None, "Jmin": " "}), {"Jmax": "", "Jmin": ""})
+        sc = awgserver.parse("[Interface]\nJmin = 8\n")
+        for k in ("Jmin", "Jmax", "I1"):
+            sc.set(k, "")
+        self.assertNotRegex(sc.render(), "Jm|I1")
 
     def test_words(self):
         self.assertEqual(awgserver.validate_params({"RandomTrailers": "0", "DisableCookies": "TRUE"}), {"RandomTrailers": "off", "DisableCookies": "on"})
@@ -136,8 +153,8 @@ class MaskBase(ya1.DockerFixture):
         return d
 
     def server(self, params=NEW, own=True, running=True):
-        """Контейнер сервера: свой (его start.sh ставит стража) или поставленный не панелью."""
-        files = {CONF: text(params), DIR + "/clientsTable": "[]", "/opt/amnezia/start.sh": "awgr-guard" if own else "awg-quick up"}
+        """Контейнер сервера: свой (его start.sh ставит стража) или поставленный не панелью (None — и без start.sh)."""
+        files = {CONF: text(params), DIR + "/clientsTable": "[]", **({"/opt/amnezia/start.sh": "awgr-guard" if own else "awg-quick up"} if own is not None else {})}
         if own:
             files[DIR + "/awgr-guard-awg0.nft"] = "table ip awgr_guard {}"
         self.d.cs.clear()
@@ -182,6 +199,22 @@ class PutBackTest(MaskBase):
         self.d.stop = lambda c: (real(c), len(self.d.starts) > 1 and self.d.cs.remove(c))
         self.assertEqual(self.save(S4="1500"), "srv.restart_failed")
 
+    def test_what_goes_back(self):
+        """Файла клиентов на сервере могло не быть, конфиг мог не прочитаться: назад — только то, что было."""
+        t = mock.Mock(conf_path="c", clients_table_path="t")
+        for conf, rows, want in (("C", "R", [mock.call.write_files([("c", "C", 0o600), ("t", "R", 0o644)])]), ("C", None, [mock.call.write_file("c", "C")]),
+                                 (None, "R", [mock.call.write_file("t", "R", 0o644)]), (None, None, [])):
+            t.reset_mock()
+            self.m._put_back(t, conf, rows)
+            self.assertEqual(t.mock_calls, want)
+
+    def test_wireguard_is_somewhere_else(self):
+        """Файлы контейнера WireGuard — в другой папке: искать их, как у AmneziaWG, нельзя."""
+        t = system.WgTarget("awg-router-wg", 7777, "awgw0", DIR + "/awgw0.conf", "x")
+        with mock.patch.object(system, "awg_off_container") as other, mock.patch.object(system.WgTarget, "gone", lambda s: True), mock.patch.object(self.m, "_alive", lambda s: s):
+            self.assertIs(self.m._after_restart(t), t)
+        other.assert_not_called()
+
     def test_a_change_on_the_fly_that_did_not_go(self):
         """awg отказал на ходу, а контейнер тем временем перезапустили: файл — прежний, клиент не «удалён» только в файле."""
         t = self.server()
@@ -222,6 +255,15 @@ class ServerIsDownTest(MaskBase):
         self.m.update_server({"params": {"Jc": "6"}})                       # ничего не поменяли — и перезапускать незачем
         self.assertEqual(len(self.d.starts), 2)
 
+    def test_switched_off_stays_off(self):
+        """Выключенному — на диск, применит включение: «сервера нет» здесь не беда, запускать нечего."""
+        self.server(running=False)
+        self.e.target = system.awg_off_container(NAME)
+        with mock.patch.object(self.e, "awg_on", lambda st: False, create=True):
+            for v in ({"Jc": "6"}, {"S1": "20"}):
+                self.assertIs(self.save(**v)["restarted"], False)
+        self.assertEqual((self.d.starts, self.has()), ([], ({**NEW, "Jc": "6", "S1": "20"}, False)))
+
     def test_checked_with_what_is_saved(self):
         """Вкладка шлёт одно поле: Jmin больше сохранённого Jmax, S1 меньше 12 при сохранённом ключе — отказ до записи."""
         self.server()
@@ -252,8 +294,8 @@ class GenerateTest(MaskBase):
         self.assertEqual(self.has(), (new, True))
 
     def test_a_newer_one_gets_all_it_has(self):
-        for params in ({**OLD, "S3": "20", "S4": "8", "I1": "<r 9>"}, NEW):
-            self.server(params, own=False)
+        for params, own in (({**OLD, "S3": "20", "S4": "8", "I1": "<r 9>"}, False), (NEW, False), (OLD, None)):
+            self.server(params, own=own)
             new = self.m.regenerate_params()
             self.assertEqual(set(new), set(params))
             self.assertEqual(new.get("HeaderProtectionKey") == HPK, False)
@@ -272,6 +314,14 @@ class GenerateTest(MaskBase):
         self.e.target = ya3a.Host(self.dir(), conf=text(OLD))
         with mock.patch.object(server_api, "engine", self.e):
             self.assertEqual(set(server_api.gen_server_params(None)["params"]), set(awgserver.generate_params()))
+
+    def test_the_file_can_not_be_read(self):
+        """Контейнер пропал, пока страница открыта: кнопке — ответ словами, а не внутренняя ошибка."""
+        self.server(OLD, own=False)
+        self.e.target.read_file = lambda p: None if p.endswith("start.sh") else (_ for _ in ()).throw(system.SysError("no such container"))
+        with mock.patch.object(server_api, "engine", self.e), self.assertRaises(checks.HTTPError) as cm:
+            server_api.gen_server_params(None)
+        self.assertEqual((cm.exception.code, str(cm.exception.detail)), (400, "no such container"))
 
 
 # ------------------------------------------------------------------- Я6а.11: подсказка под полем и «Сохранить» — об одном и том же
@@ -322,7 +372,8 @@ class WhyDownTest(ya3a.Quiet):
     def test_words(self):
         for e, port, want in ((system.SysError(BUSY), 2143, "srv.port_busy port=2143"), (BUSY, 2143, "srv.port_busy port=2143"), (BUSY, 0, BUSY[:300]), (BUSY, None, BUSY[:300]),
                               ("driver failed: port is already allocated", 5, "srv.port_busy port=5"), (system.SysError(Msg("sys.wg_no_dir")), 5, "sys.wg_no_dir"), ("exit code 1", 5, "exit code 1")):
-            self.assertEqual(str(system.why_down(e, port)), want)
+            got = system.why_down(e, port)
+            self.assertEqual((str(got), isinstance(got, Msg)), (want, want[:4] in ("srv.", "sys.")))
 
     def said(self, e):
         return [(c[0][0], c[0][1].key, str(c[0][1].p["error"])) for c in e.event.call_args_list]
@@ -353,6 +404,10 @@ class WhyDownTest(ya3a.Quiet):
             system.awg_switched[:] = [("on_failed", why)]
             e._sync_awg_switch(t, e.store.snapshot())
         self.assertEqual(self.said(e), [("error", "ev.awg_on_failed", "srv.port_busy port=2143"), ("error", "ev.awg_on_failed", "no answer")])
+        os.unlink(os.path.join(d, "awg0.conf"))                 # файла нет — порт не назвать, а причина всё равно в событиях
+        system.awg_switched[:] = [("on_failed", BUSY)]
+        e._sync_awg_switch(t, e.store.snapshot())
+        self.assertEqual(self.said(e)[-1], ("error", "ev.awg_on_failed", BUSY[:300]))
 
 
 # ---------------------------------------------------------------- Я6б.15: устройство очереди пропало — интернет у клиентов остаётся
@@ -361,7 +416,7 @@ class Qos(t119.FakeTarget):
 
     def __init__(self, **kw):
         super().__init__(**kw)
-        self.ifb, self.to = {}, {}
+        self.ifb, self.to, self.bad = {}, {}, set()
 
     def gone(self, ifb):
         self.links.discard(ifb)
@@ -369,7 +424,15 @@ class Qos(t119.FakeTarget):
         self.ifb.pop(ifb)
 
     def ns(self, cmd, **kw):
+        assert kw.get("check") is False, cmd                # отказ tc — не ошибка прохода: остальное в нём должно пройти
+        had = {(q["dev"], q["kind"]) for q in self.qdiscs}
         r = super().ns(cmd, **kw)
+        if cmd[:2] == ["tc", "-batch"]:
+            name = os.path.basename(cmd[2])[3:-6]
+            if name in self.bad:                            # половина встала, на остальном tc отказал
+                r = subprocess.CompletedProcess(cmd, 1, "", f"refused {name}")
+            elif (name.removesuffix("-in"), "ingress" if name.endswith("-in") else "htb") in had:
+                raise AssertionError(f"{name}: File exists")
         if cmd[:3] == ["ip", "link", "add"] and not r.returncode:
             self.ifb[cmd[3]] = [False]                      # новое устройство — другое, хоть имя и прежнее; [поднято ли]
         elif cmd[:3] == ["ip", "link", "set"] and cmd[-1] == "up":
@@ -422,10 +485,63 @@ class LostIfbTest(unittest.TestCase):
         self.t.fail.add("ifb")
         self.go()
         self.assertEqual((self.t.to, self.t.lost(), self.e.shape_state["error"].key, self.e.events), ({}, [], "sh.no_ifb", ["ev.shaping_failed"]))
+        self.assertEqual(self.e.shape_state["error"].p, {"detail": "Error: Unknown device type."})
         self.t.fail.clear()
         self.e._shape_retry = 0.0
         self.go()
         self.assertEqual((sorted(self.t.to), self.t.lost(), self.e.shape_state), (["awg0", "awgr1"], [], {"state": "on"}))
+
+    def devs(self):
+        return {(q["dev"], q["kind"]) for q in self.t.qdiscs}
+
+    def test_a_limit_is_taken_off(self):
+        """Предел выхода сняли — его очередь, перенаправление и устройство убраны, у сервера ничего не тронуто."""
+        srv = {("awg0", "htb"), ("awg0", "ingress"), ("awgq0", "htb")}
+        up, down = {("awgr1", "htb")}, {("awgr1", "ingress"), ("awgq1", "htb")}
+        full = self.ST
+        for u, want in (({"rate_down": 20}, srv | down), ({"rate_up": 5}, srv | up), ({}, srv)):
+            with self.subTest(u):
+                self.ST = full
+                self.setUp()
+                self.go()
+                self.assertEqual(self.devs(), srv | up | down)
+                self.ST = {**full, "upstreams": [{"id": "u1", **u}]}
+                self.go()
+                self.assertEqual((self.devs(), "awgq1" in self.t.links, self.t.lost()), (want, down <= want, []))
+                self.assertEqual([c for c in self.t.calls if "awg0" in c or "awgq0" in c], [["ip", "link", "set", "awgq0", "up"]])
+                self.ST = full                                                   # вернули — снова всё на месте
+                self.go()
+                self.assertEqual((self.devs(), self.t.lost()), (srv | up | down, []))
+
+    def test_a_limit_is_changed(self):
+        self.go()
+        self.ST = {**self.ST, "upstreams": [{"id": "u1", "rate_down": 30, "rate_up": 5}]}
+        self.go()
+        self.assertEqual([c[-2] for c in self.t.calls if "del" in c], ["awgq1"])           # заново — только это дерево
+        self.assertEqual((sorted(self.t.to), self.t.lost(), self.e.shape_state), (["awg0", "awgr1"], [], {"state": "on"}))
+
+    def test_somebody_took_the_queues_away(self):
+        """Чужая `tc qdisc del`: чего в ядре нет, проход ставит снова — по факту, а не по памяти."""
+        self.go()
+        full = self.devs()
+        for kind in ("htb", "ingress"):
+            self.t.qdiscs = [q for q in self.t.qdiscs if q["kind"] != kind]
+            self.go()
+            self.assertEqual((self.devs(), self.t.lost()), (full, []), kind)
+
+    def test_tc_refuses(self):
+        for name, dev in (("awgq1", "awgq1"), ("awgr1-in", "awgr1")):
+            with self.subTest(name):
+                self.setUp()
+                self.t.bad = {name}
+                self.go()
+                err = self.e.shape_state["error"]
+                self.assertEqual((err.key, err.p), ("sh.failed", {"dev": dev, "detail": "refused " + name}))
+                self.assertEqual(self.t.lost(), [])
+                self.assertNotIn((dev, "ingress" if name.endswith("-in") else "htb"), self.devs())       # не оставлять половину
+                self.t.bad, self.e._shape_retry = set(), 0.0
+                self.go()
+                self.assertEqual((sorted(self.t.to), self.e.shape_state), (["awg0", "awgr1"], {"state": "on"}))
 
 
 # -------------------------------------------------------------------------- Я0.02: сервер выключили — скорости у его клиентов нет
@@ -454,6 +570,27 @@ class SpeedGoneTest(unittest.TestCase):
             dump.side_effect = lambda: {"A": {"rx": next(n) * 1000, "tx": 0}}
             ask(30)
             self.assertIn("A", ask(3))                      # включили — снова видно
+
+    def test_what_is_counted(self):
+        """Скорость — разница двух замеров одного сервера не старше CLIENT_SPEED_GAP; счётчик назад — клиента завели заново."""
+        from app.engine import tunnels
+        gap = tunnels.CLIENT_SPEED_GAP
+
+        def two(first, second, secs=2.0, key="k", was=True):
+            e = tr.eng()
+            s = {"busy": True, "at": 0, "rates": {}, "prev": (1000.0, "k", {} if first is None else {"A": first}) if was else None}
+            t = mock.Mock(key=key, dump=lambda: {"A": {"rx": second[0], "tx": second[1]}})
+            t.server = t
+            e._speed_sample(s, t, 1000.0 + secs)
+            return s["rates"]
+        self.assertEqual(two((1000, 5000), (3000, 5000)), {"A": [0, 1000]})             # только отдаёт
+        self.assertEqual(two((1000, 5000), (1000, 9000)), {"A": [2000, 0]})             # только скачивает
+        self.assertEqual(two((1000, 5000), (3000, 9000), gap), {"A": [round(4000 / gap), round(2000 / gap)]})
+        for args, kw in ((((1000, 5000), (1000, 5000)), {}), (((1000, 5000), (500, 9000)), {}), (((1000, 5000), (3000, 100)), {}), ((None, (3000, 9000)), {}),
+                         (((1000, 5000), (3000, 9000), gap + 1), {}), (((1000, 5000), (3000, 9000), 0), {}), (((1000, 5000), (3000, 9000)), {"key": "other"}),
+                         (((1000, 5000), (3000, 9000)), {"was": False})):
+            with self.subTest(args=args, kw=kw):
+                self.assertEqual(two(*args, **kw), {})
 
 
 # ------------------------------------------------------------------- Я6а.20 и соседи: чем сервер получает настройки (не ловил никто)

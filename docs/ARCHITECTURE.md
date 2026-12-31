@@ -168,8 +168,9 @@ without rules: the container puts in a closed guard, the host service (`system.U
 rules are in, starts it (`Engine._watch_server`) — `/run/awgr-rules` tells the service so where the host has no working `nft`.
 A container the panel didn't make is started only behind its closed port (`system.gate_need`): no gate, no start. AWG exits wait while the 3.x module is loaded and the server's
 interface is not up yet (`Engine.engine_pending`), so they don't start on `amneziawg-go` first. If
-`awg syncconf` fails, the server's files are put back (`users._put_back`), so the files always match the
-interface.
+`awg syncconf` fails, or the server doesn't come up with new masking, the server's files are put back (`users._put_back`), so the files always
+match the interface. A restarted container is another process, and its files are reached through that one, or through Docker when the whole
+container is gone (`users._after_restart`).
 
 ## Routing
 
