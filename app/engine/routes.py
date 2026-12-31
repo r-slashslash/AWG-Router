@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 
-from .. import balance, clbal, config, ctflush, groups, nftgen, protos, routernet, shaping, srcaddr, system
+from .. import balance, behind, clbal, config, ctflush, groups, nftgen, protos, routernet, shaping, srcaddr, system
 from ..i18n import Msg
 from ..store import Store
 from .common import HELD, RUN_DIR, clock, log
@@ -25,6 +25,23 @@ DROP_TRIES = 3                  # сколько проходов подряд �
 
 class RoutesMixin:
     """Маршрутизация: решения и правила nftables / ip rule (часть Engine)."""
+
+    # ------------------------------------------------- сети за клиентами (app/behind.py)
+    def behind_rows(self) -> list[tuple[str, str, str]]:
+        """[(сеть, адрес клиента, протокол)] — один раз на список клиентов."""
+        cs = getattr(self, "clients", None) or ()
+        memo = getattr(self, "_behind_memo", None)
+        if memo is None or memo[0] is not cs or memo[1] != len(cs):
+            memo = self._behind_memo = (cs, len(cs), behind.plan(self.led) if cs else [])
+        return memo[2]
+
+    def behind_job(self) -> dict:
+        """Поле "behind" настроек и заданий программам панели; таких клиентов нет — его нет."""
+        return {"behind": [[n, ip] for n, ip, _ in rows]} if (rows := self.behind_rows()) else {}
+
+    def pk_by_ip(self) -> dict[str, str]:
+        """{адрес клиента: ключ} — для счётчиков по адресу отправителя: и адреса из сетей за клиентом — его."""
+        return behind.Keys({c["ip"]: c["public_key"] for c in self.led if c.get("ip")}, self.behind_rows())
 
     # --------------------------------------------------------------- policy
     @staticmethod
@@ -669,7 +686,7 @@ class RoutesMixin:
                                own_nets=self.own_nets(t), hold=hold, groups=self.proto_groups(t),
                                late=() if hold else self._tunnel_ips(st),
                                bal_wait=() if hold else self.bal_wait(st),
-                               host_nft=getattr(t, "kind", None) == "host",
+                               host_nft=getattr(t, "kind", None) == "host", behind=self.behind_rows(),
                                sox_reject=(getattr(self, "_sox_kernel", None) or ("", "reject"))[1] != "drop")
 
     @staticmethod
@@ -1034,7 +1051,7 @@ class RoutesMixin:
                            for ip, x in pend.items()},
                "lists": {**{lid: now[lid] if lid in now else self._cidrs(lid) for lid in sorted(lids)},
                          **{f"{lid}@was": was[lid] for lid in sorted(before)}},
-               "skip": list(nftgen.LOCAL_NETS), "quic": sorted(quic), **({"tell": users} if users else {})}
+               "skip": list(nftgen.LOCAL_NETS), "quic": sorted(quic), **({"tell": users} if users else {}), **self.behind_job()}
         marks = [nftgen.mark_for(u["num"]) for u in st["upstreams"] if u["id"] in over] if over else []
         if marks:           # лимит выхода: соединения, которые запомнили его сами (балансировка, QUIC по имени сайта)
             job |= {"marks": marks, "who": sorted(c["ip"] for c in self.led if c.get("ip"))}
@@ -1172,9 +1189,13 @@ class RoutesMixin:
 
     def _near_nets(self, t: system.Target) -> list[str]:
         """Подсети клиентов и связь с входами: к ним — всегда по основной таблице (_sync_rules). Со связи приходят и сообщения
-        входа «пакет велик» о соединениях программы выходов."""
+        входа «пакет велик» о соединениях программы выходов. И частные сети за клиентами: без этого обратная проверка их адреса отбрасывала
+        бы всё, что они шлют в выход SOCKS5. Не частные — нет: «к интернету — основная таблица» увело бы и чужие соединения мимо выходов."""
         link = (getattr(t, "link", None) or {}).get("subnet") if getattr(t, "kind", None) == "router" else None
-        return sorted({n for n in [*self.own_nets(t), link] if isinstance(n, str) and n})
+        own = [n for n in [*self.own_nets(t), link] if isinstance(n, str) and n]
+        inside = lambda n, nets: any(n.subnet_of(ipaddress.ip_network(x, strict=False)) for x in nets)  # noqa: E731
+        lans = [n for n, _, _ in self.behind_rows() if inside(x := ipaddress.ip_network(n), nftgen.LOCAL_NETS) and not inside(x, own)]
+        return sorted({*own, *lans})
 
     @staticmethod
     def _ip_rules(t: system.Target) -> list[dict]:

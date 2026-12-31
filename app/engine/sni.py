@@ -232,7 +232,7 @@ class SniMixin:
             return
         st = self.store.snapshot()
         valid = {"direct"} | {u["id"] for u in st["upstreams"]}
-        pk_of = {c["ip"]: c["public_key"] for c in self.led if c.get("ip")}
+        pk_of = self.pk_by_ip()
         self.traffic.update_sni(s["pid"], s["bytes"], valid, pk_of,
                                 rule_of=self.rule_keys(st) if self.labels_on() else None, own=self._own_traffic())
 
@@ -408,7 +408,7 @@ class SniMixin:
         runs = sorted(self.sox_runs())
         mem = sox.tcp_mem()
         cfg = {"listen": listen if len(listens) == 1 else listens, "port": config.SNI_PROXY_PORT, "clients": net,
-               "stats": SNI_STATS, "beat": SNI_BEAT, "client_nets": cnets,
+               "stats": SNI_STATS, "beat": SNI_BEAT, "client_nets": cnets, **self.behind_job(),
                "lists": files, "cidrs": cidrs, **({"sox": {"path": sox.SOX_HAND, "exits": runs}} if runs else {}),
                **({"tcp_mem": mem} if mem else {}),
                # общие политики протоколов, которые не как у AmneziaWG (этап 3.1, часть 2), — по подсети клиента; тогда и личные —

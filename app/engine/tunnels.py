@@ -1217,7 +1217,7 @@ class TunnelsMixin:
             if ifn.startswith(pfx) and ifn[len(pfx):].isdigit():
                 return by_num.get(int(ifn[len(pfx):]))   # выход удалён — не считаем
             return "direct"
-        pk_of = {c["ip"]: c["public_key"] for c in self.led if c.get("ip")}
+        pk_of = self.pk_by_ip()
         self.traffic.update_outs(counters, out_of, pk_of, fresh=fresh, now=now, own=self._own_traffic(), lost=self._lost["outs"])
 
     def _acct_sox(self, t: system.Target, data: dict, now: float) -> None:
@@ -1242,7 +1242,7 @@ class TunnelsMixin:
         берутся из настроек сейчас: после перестановки правил открытые соединения ещё со старым номером — их остаток
         уйдёт в правило, которое теперь на этом месте."""
         cache: dict[str, tuple | None] = {}
-        pk_of = {c["ip"]: c["public_key"] for c in self.led if c.get("ip")}
+        pk_of = self.pk_by_ip()
 
         def of(ip: str, slot: int):
             if ip not in cache:
@@ -1305,7 +1305,7 @@ class TunnelsMixin:
                 counters = {}
                 self._lost["rules"].clear()
         self.racct_state = "ok"
-        pk_of = {c["ip"]: c["public_key"] for c in self.led if c.get("ip")}
+        pk_of = self.pk_by_ip()
         self.traffic.update_rules(counters, self.rule_keys(st), pk_of, fresh=fresh, now=now, own=self._own_traffic(), lost=self._lost["rules"])
 
     @staticmethod
