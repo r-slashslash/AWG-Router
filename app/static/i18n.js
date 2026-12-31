@@ -2683,7 +2683,7 @@ Object.assign(I18N.zh, {
   "ls.domains": "域名和列表链接",
   "re.position": "规则位置",
   
-  "ls.domains_hint": "域名包含子域名，域名区（.net、.cn）包含其中所有网站；限端口 80 和 443。链接指向列表：普通、dnsmasq、hosts、Adblock、v2ray。",
+  "ls.domains_hint": "域名包含子域名，域名区（.net、.cn）包含其中所有网站；限端口 80、443。链接指向列表：普通、dnsmasq、hosts、Adblock、v2ray。",
   "ls.domains_how": "使用 ECH 的网站无法按名称识别——它们需要地址列表。",
   "n.domains": { other: "{n} 个域名" },
 
