@@ -17,14 +17,20 @@ print("RESULT Quad9", json.dumps(asyncio.run(dnsproxy.probe(["9.9.9.9", "149.112
 # что Shecan отдаёт на обычные зарубежные сайты: свои адреса или настоящие
 import subprocess
 subprocess.run("sudo apt-get install -y -q dnsutils >/dev/null 2>&1", shell=True)
+D = ("www.youtube.com", "www.google.com", "www.instagram.com", "www.facebook.com", "x.com", "telegram.org", "web.whatsapp.com", "discord.com", "chatgpt.com", "www.netflix.com", "www.wikipedia.org", "www.bbc.com", "meduza.io", "rutracker.org", "signal.org", "www.linkedin.com")
 seen = {}
-for d in ("spotify.com", "chatgpt.com", "developer.android.com", "www.nvidia.com", "www.docker.com", "github.com", "www.youtube.com", "www.wikipedia.org", "example.com"):
+for d in D:
     row = []
-    for s in ("178.22.122.100", "1.1.1.1"):
+    for name, s in (("CF", "1.1.1.1"), ("Yandex", "77.88.8.8"), ("Alibaba", "223.5.5.5"), ("Shecan", "178.22.122.100")):
         out = subprocess.run(["dig", "+short", "+time=3", "+tries=2", "A", d, "@" + s], capture_output=True, text=True).stdout.split()
         ip = next((x for x in out if x[0].isdigit()), "-")
         if ip not in seen and ip != "-":
-            try: j = json.load(urllib.request.urlopen(f"https://ipinfo.io/{ip}/json", timeout=8)); seen[ip] = f"{j.get('country')} {j.get('org')}"
-            except OSError as e: seen[ip] = "?"
-        row.append(f"{s}: {ip} ({seen.get(ip, '')})")
+            try: j = json.load(urllib.request.urlopen(f"https://ipinfo.io/{ip}/json", timeout=8)); seen[ip] = f"{j.get('country')} {str(j.get('org'))[:26]}"
+            except OSError: seen[ip] = "?"
+        # отдаёт ли этот адрес сертификат сайта: отравленный ответ его не отдаст
+        ok = "-"
+        if ip != "-":
+            r = subprocess.run(["curl", "-s", "-o", "/dev/null", "-m", "7", "-w", "%{http_code}", "--resolve", f"{d}:443:{ip}", f"https://{d}/"], capture_output=True, text=True)
+            ok = "TLS ok" if r.returncode == 0 else f"curl {r.returncode}"
+        row.append(f"{name} {ip} [{seen.get(ip, '')}] {ok}")
     print("RESULT site", d, " | ".join(row), flush=True)
