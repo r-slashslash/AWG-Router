@@ -381,15 +381,16 @@ def country_preset(req):
     st0 = store.snapshot()
     texts = {l["id"]: store.list_text(l["id"]) for l in st0["lists"] if l["kind"] == "domains"}
     one = body.get("one") is True
+    want = {"panel_dns": True, **({"client_dns": body.get("dns")} if one else {})}
     _ready_rules(store.snapshot(), what, name, texts, one)       # правил уже предел — отказ до первой записи
     dns_on = what != "ip" and not st0["settings"].get("panel_dns")
-    if dns_on:
+    if dns_on or one:
         try:
-            if body.get("confirm") is False and (q := engine.srv.update_server({"panel_dns": True, "confirm": False}, ask_only=True).get("confirm")):
+            if body.get("confirm") is False and (q := engine.srv.update_server({**want, "confirm": False}, ask_only=True).get("confirm")):
                 return {"confirm": q}
-            engine.srv.update_server({"panel_dns": True})
+            engine.srv.update_server(want)
         except (UserError, MsgError) as e:
-            bad(e.msg)
+            bad(e.msg, field="client_dns" if one else None)
     (made, gone), changed = mutate_paths(lambda st: _ready_rules(st, what, name, texts, one))
     forget_lists(gone)
     for lid in made:
