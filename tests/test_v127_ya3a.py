@@ -600,6 +600,20 @@ class WatchTest(Quiet):
             self.assertEqual((self.e._srv_up, self.e._srv_held, len(self.e.events)), (True, None, 1))
             self.held = {51820}
 
+    def test_free_again_while_it_is_up_on_a_random_port(self):
+        """Порт занят, и попытка подняла сервер на случайном порту; порт освободился через секунды — поднимать сразу, а не ждать, пока выйдут
+        полминуты «может быть, служба ещё запускается»: чей порт, уже известно (поймал host_e2e, один раз из трёх)."""
+        self.held = {51820}
+        t = Host(self.dir(), port=0, up=False)
+        t.after = lambda: (t.net.links.update(awg0=["10.8.1.1/24"]), t.net.ports.update(awg0=43318))
+        self.assertTrue(self.watch(t))
+        self.assertFalse(self.watch(t, 2))                                      # порт всё ещё чужой: следующая попытка — через минуту
+        self.assertEqual((t.restarts, self.e._srv_up), (1, False))
+        self.held, t.after = set(), lambda: t.net.ports.update(awg0=51820)
+        self.assertTrue(self.watch(t, 2))
+        self.assertFalse(self.watch(t, 1))
+        self.assertEqual((t.restarts, self.e._srv_up, self.said()), (2, True, [("ev.server_start_failed", "srv.port_busy port=51820")]))
+
     def test_said_again_when_it_is_taken_again(self):
         """Программа ушла, сервер поднялся, а потом порт заняли снова — это новая беда, о ней сказать; и модуль по-прежнему ни при чём."""
         t = Host(self.dir(), up=False)
