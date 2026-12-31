@@ -41,7 +41,7 @@ class Server(s32c.Server):
 
         def fn(st):
             st["routing"] = {"default": "direct", "rules": []}
-            st["lists"] = [{"id": f"n{n}", "kind": "custom", "name": f"n{n}", "source": "192.0.2.0/24"} for n in (1, 2)]
+            st["lists"] = [{"id": f"n{n}", "kind": "custom", "name": f"n{n}", "source": "192.0.2.0/24"} for n in (1, 2, 3)]
             st["clients"], st["limits"], st["groups"], st["devices"], st["await_first"] = {}, {}, {}, {}, {}
         panel.store.mutate(fn)
         p = mock.patch.object(api_routing, "forget_lists")
@@ -108,12 +108,15 @@ class LimitTableTest(Server):
                 # кончился срок
                 ("exp", {"expires": past, "quota": None}, {"expires": soon}, (True, None)), ("exp", {"expires": past, "quota": None}, {"expires": None}, (True, None)),
                 ("exp", {"expires": past, "quota": None}, {"expires": past + 60}, (False, "exp")), ("exp", {"expires": past, "quota": None}, {"quota_gb": 50}, (False, "exp")),
+                # включён (руками, а отметку проход ещё не снял) — включать нечего
+                (q, {"on": True}, {"quota_gb": 5}, (True, q)), ("exp", {"on": True, "expires": past}, {"expires": soon}, (True, "exp")),
                 # отключили руками — панель не включает никогда
                 (None, {}, {"quota_gb": 5}, (False, None)), (None, {"expires": past}, {"expires": soon, "quota_gb": None}, (False, None))):
             with self.subTest(mark=mark, was=was, save=save):
                 pk = self.client(mark, **was)
                 on = api.put_limits(Req(save), pk)["enabled"]
-                self.assertEqual((on, self.on(pk)[0], (self.limit(pk) or {}).get("auto_off")), (want[0], want[0], want[1]))
+                self.assertEqual((on or bool(was.get("on")), self.on(pk)[0], (self.limit(pk) or {}).get("auto_off")), (want[0], want[0], want[1]))
+                self.assertFalse(on and was.get("on"))                      # «клиент снова включён» не говорится
 
     def test_what_is_saved(self):
         """Каждое поле — само по себе; пустая запись не остаётся."""
@@ -134,7 +137,7 @@ class LimitTableTest(Server):
         now, q = time.time(), "quota:" + MK
         later = now + 32 * DAY
         for on, spent, L, at, want in (
-                (True, 2, {}, now, (False, q)), (True, 0, {}, now, (True, None)), (True, 2, {"quota_done": MK}, now, (True, None)),          # включили руками сверх лимита
+                (True, 2, {"auto_off": q, "quota_done": MK}, now, (True, None)), (True, 2, {}, now, (False, q)), (True, 0, {}, now, (True, None)), (True, 2, {"quota_done": MK}, now, (True, None)),          # включили руками сверх лимита
                 (True, 0, {"expires": now - 5}, now, (False, "exp")), (False, 2, {}, now, (False, None)),                                   # отключённый руками — не наш
                 (False, 0, {"expires": now - 5}, now, (False, None)), (False, 2, {"auto_off": q, "quota_done": MK}, now, (False, q)),
                 (False, 2, {"auto_off": q, "quota_done": MK}, later, (True, None)), (False, 2, {"auto_off": q, "expires": later - 5}, later, (False, q)),    # новый месяц, а срок кончился
@@ -218,6 +221,7 @@ class RefusedTest(Server):
         self.passed()
         self.assertEqual((self.on(pk), self.limit(pk)["auto_off"]), ([False], "exp"))
         self.raised(pk, {"expires": None})
+        self.assertEqual(self.limit(pk)["auto_off"], "exp")
         self.passed()
         self.assertEqual((self.on(pk), self.limit(pk)["auto_off"]), ([True], None))
 
@@ -267,11 +271,11 @@ class PartOfItTest(Server):
         r1, r2 = s32c.rule("r1", "n1", "block"), s32c.rule("r2", "n2", "up:uz1")
         bal = {"on": True, "skip": []}
         self.rules(r1, default="up:uz1", balance=bal, strict=True)
-        with mock.patch.object(self.e, "dns_names_check", side_effect=AssertionError("прежние правила не перепроверяются")):
+        with mock.patch.object(checks, "rules", side_effect=AssertionError("прежние правила не перепроверяются")):
             api_routing.put_routing(Req({"default": "block"}))
         r = self.st()["routing"]
         self.assertEqual((r["default"], r["rules"], r["balance"]["on"], r["strict"]), ("block", [r1], True, True))
-        self.assertEqual([x["id"] for x in self.st()["lists"]], ["n1", "n2"])       # списки правил — тоже
+        self.assertEqual([x["id"] for x in self.st()["lists"]], ["n1", "n2", "n3"])       # списки правил — тоже
         api_routing.put_routing(Req({"rules": [r1, r2]}))
         r = self.st()["routing"]
         self.assertEqual((r["default"], r["rules"], r["balance"]["on"], r["strict"]), ("block", [r1, r2], True, True))
@@ -279,7 +283,7 @@ class PartOfItTest(Server):
         r = self.st()["routing"]
         self.assertEqual((r["default"], r["rules"], r["balance"]["on"], "strict" in r), ("block", [r1, r2], True, False))
         api_routing.put_routing(Req({"rules": []}))                         # пусто прислали — пусто и стало, и списки ушли
-        self.assertEqual((self.st()["routing"]["rules"], self.st()["lists"]), ([], []))
+        self.assertEqual((self.st()["routing"]["rules"], [x["id"] for x in self.st()["lists"]]), ([], ["n3"]))
         self.assertEqual(self.key(api_routing.put_routing, Req({"default": None}))[0], "err.bad_outbound")
 
     def way(self, who):
@@ -289,14 +293,14 @@ class PartOfItTest(Server):
     def test_client(self):
         """Я1а.05: заметка, правила и выход клиента — каждое само по себе."""
         pk, own = self.add("Анна")["public_key"], [s32c.rule("r1", "n1", "up:uz1")]
+        self.rules(s32c.rule("g1", "n1", "block"))                          # список — и в общем правиле: из правил клиента он уходит, а не удаляется
         api.put_client(Req({"note": "а"}), pk)
         self.assertEqual(self.way(pk), ({"outbound": "inherit", "rules_mode": "inherit", "note": "а"}, []))
         api.put_client(Req({"outbound": "block"}), pk)
         api.put_client(Req({"note": "б"}), pk)
         self.assertEqual(self.way(pk), ({"outbound": "block", "rules_mode": "inherit", "note": "б"}, []))
         api.put_client(Req({"rules_mode": "custom", "rules": own}), pk)
-        with mock.patch.object(self.e, "dns_names_check", side_effect=AssertionError("прежние правила не перепроверяются")), \
-                mock.patch.object(checks, "rules", side_effect=AssertionError("прежние правила не перепроверяются")):
+        with mock.patch.object(checks, "rules", side_effect=AssertionError("прежние правила не перепроверяются")):
             api.put_client(Req({"note": "в"}), pk)
         self.assertEqual(self.way(pk), ({"outbound": "block", "rules_mode": "custom", "note": "в"}, ["r1"]))
         api.put_client(Req({"balance": ["uz1"], "balance_fb": "direct"}), pk)
@@ -310,11 +314,23 @@ class PartOfItTest(Server):
         self.assertEqual(self.way(pk), ({**bal, "note": "", "balance_fb": "block"}, []))
         api.put_client(Req({"outbound": "direct"}), pk)                     # выбрали один выход — балансировки больше нет
         self.assertEqual(self.way(pk), ({"outbound": "direct", "rules_mode": "custom", "note": ""}, []))
-        api.put_client(Req({"outbound": "inherit"}), pk)
+        api.put_client(Req({"rules": own, "note": "г"}), pk)
+        api.put_client(Req({"rules_mode": "inherit"}), pk)                  # «как у всех» — свои правила не хранятся
+        self.assertEqual(self.way(pk), ({"outbound": "direct", "rules_mode": "inherit", "note": "г"}, []))
+        api.put_client(Req({"rules": own}), pk)                             # одни правила без «своих» — не о чем
+        self.assertEqual(self.way(pk), ({"outbound": "direct", "rules_mode": "inherit", "note": "г"}, []))
+        api.put_client(Req({"rules_mode": "custom", "outbound": "inherit", "note": ""}), pk)
         self.assertIn(pk, self.st()["clients"])                             # свои правила держат запись
         api.put_client(Req({"rules_mode": "inherit"}), pk)
         self.assertNotIn(pk, self.st()["clients"])
         self.assertEqual(self.key(api.put_client, Req({"rules_mode": None}), pk)[0], "err.bad_value")
+
+    def test_the_old_way_is_not_checked_again(self):
+        """Адреса, с которого шёл клиент, на сервере уже нет: заметка сохраняется, а не отвечает ошибкой о выходе."""
+        pk = self.add("Анна")["public_key"]
+        panel.store.mutate(lambda st: st["clients"].update({pk: {"outbound": "direct@198.51.100.77", "rules_mode": "inherit", "rules": [], "note": "", "name": "Анна"}}))
+        api.put_client(Req({"note": "н"}), pk)
+        self.assertEqual(self.way(pk), ({"outbound": "direct@198.51.100.77", "rules_mode": "inherit", "note": "н"}, []))
 
     def test_a_copy_says_everything(self):
         """В копии «поля нет» — «как у всех», как и прежде: прежней записи у неё нет."""
@@ -442,9 +458,9 @@ class SpeedTest(unittest.TestCase):
     def test_one_hangs(self):
         """Один завис — ответ ждёт его не дольше CLIENT_SPEED_WAIT, а скорость клиентов другого есть и дальше меряется."""
         self.ask(), self.ask()
-        go, real = threading.Event(), self.awg.dump
+        go, real, calls = threading.Event(), self.awg.dump, []
         self.addCleanup(go.set)
-        self.awg.dump = lambda: go.wait(20) and real()
+        self.awg.dump = lambda: calls.append(1) or go.wait(20) and real()
         with mock.patch.object(tunnels, "CLIENT_SPEED_WAIT", 0.2):
             t0 = time.monotonic()
             for _ in range(3):
@@ -455,14 +471,20 @@ class SpeedTest(unittest.TestCase):
                         break
                     tunnels.time.sleep(0.01)
             self.assertLess(time.monotonic() - t0, 5)
-        self.assertEqual((got["W"], self.wg.asked), ([800, 400], 5))
+        self.assertEqual((got["W"], self.wg.asked, len(calls)), ([800, 400], 5, 1))       # зависшего второй раз не спрашивают
 
     def test_switched_off(self):
         self.ask(), self.ask()
         self.awg.wg = None                                                  # WireGuard выключили
         self.assertEqual(self.ask(), {"A": [800, 400]})
-        self.e.target = None
-        self.assertEqual(self.ask(), {})
+        self.awg.wg = self.wg
+        for gone in (None, self.awg):                                       # сервера не стало совсем
+            self.e.target, self.awg.exists = self.awg, True
+            self.ask(), self.ask()
+            self.assertEqual(self.ask().keys(), {"A", "W"})
+            self.e.target, n = gone, self.awg.asked
+            self.awg.exists = False
+            self.assertEqual((self.ask(), self.awg.asked), ({}, n))
 
     def test_another_server_starts_over(self):
         """Счётчики другого сервера (контейнер сделан заново) с прежними не сравниваются."""
@@ -511,6 +533,13 @@ class RoutingTabTest(unittest.TestCase):
         self.assertEqual(got[0][0][1]["rules"][0]["comment"], "сайты")
         self.assertEqual(got[1:], ["up:u2", "up:u2", True])
 
+    def test_the_limit_to_the_byte(self):
+        """Лимит правила вписан не круглым: другое поле окна его не округляет — иначе он «новый», и «исчерпан» пришло бы второй раз (Я1а.13)."""
+        r = {**s31c.rule("r1", "block"), "quota": 1234567891, "quota_action": "block"}
+        for code, want in (('set("#rw-name", "x");', {"quota": 1234567891}), ('set("#rw-quota", "2");', {"quota_gb": "2"}), ('set("#rw-quota", "");', {"quota_gb": None})):
+            got = self.run_(f'openRoutingRule(0); {code} await press("#rw-ok"); return {PUTS}[0][1].rules[0];', st(default="direct", rules=[r]))
+            self.assertEqual({k: got[k] for k in ("quota", "quota_gb") if k in got}, want)
+
     def test_only_what_was_touched(self):
         """«Сохранить» вкладки: сменили «блокировать» — «По умолчанию» с телефона остаётся; правил не шлёт — добавленное там не пропадёт."""
         s = st(default="direct", rules=[s31c.rule("r1", "block")])
@@ -518,6 +547,13 @@ class RoutingTabTest(unittest.TestCase):
         got = self.run_(self.phone('routing.default = "up:u2"') + f'''const c = $("#g-strict"); c.checked = true; c.fire("change"); const bar = $("#savebar").hidden; await press("#g-save"); await wait(10);
           return [bar, {PUTS}, STATE.routing.default, $("#savebar").hidden];''', s)
         self.assertEqual(got, [False, [["routing", {"strict": True}]], "up:u2", True])
+
+    def test_the_tick_from_the_phone(self):
+        """«Блокировать, если правила по сайтам не работают» поставили с телефона, а здесь сменили строку: галочка не снимается."""
+        s = st(default="direct", rules=[s31c.rule("r1", "block")])
+        s["lists"][0]["kind"] = "domains"
+        got = self.run_(self.phone("routing.strict = true") + f'set("#g-default-awg", "up:u1"); await press("#g-save"); return {PUTS};', s)
+        self.assertEqual(got, [["routing", {"default": "up:u1", "balance": OFF, "protos": {p: {"default": "direct", "balance": OFF} for p in ("wg", "socks")}}]])
 
     def test_rows(self):
         """Сменили строку WireGuard — запись AmneziaWG не шлётся; сменили AmneziaWG — WireGuard, шедший за ним, остаётся при своём."""
@@ -560,6 +596,8 @@ class ClientWindowTest(unittest.TestCase):
     def test_own_rules(self):
         got = self.save('await press(\'#c-mode [data-v="custom"]\');')
         self.assertEqual(got, [["clients/Ka", {"who": "Ka", "rules_mode": "custom", "rules": []}]])
+        got = self.save("""ruleWindow = (r, o) => o.ok({ id: "r9", lists: ["n1"], outbound: "block", enabled: true, comment: "" }, []); await press("#c-rule-add");""", self.WAY)
+        self.assertEqual([(u, list(b), [r["id"] for r in b["rules"]]) for u, b in got], [("clients/Ka", ["who", "rules_mode", "rules"], ["r1", "r9"])])
         # переключили и вернули — ничего не поменяли
         self.assertEqual(self.save('await press(\'#c-mode [data-v="custom"]\'); await press(\'#c-mode [data-v="inherit"]\');'), [])
 
