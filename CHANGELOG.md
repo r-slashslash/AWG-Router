@@ -470,7 +470,7 @@ rollback to 1.26.0 takes away is at the end.
 - **Masking the server refuses no longer leaves everyone without VPN.** When AmneziaWG didn't take new **Obfuscation
   parameters**, the panel said that it had put the previous ones back; in container mode it hadn't, and nobody had a
   VPN until someone typed the old values (1.26.0 has it too). Now they do come back, and the configs handed out before
-  work. What AmneziaWG is known to refuse is an error at the field, before anything stops: S1–S4 below 12 with
+  work. What AmneziaWG is known to refuse is an error that names the field, before anything stops: S1–S4 below 12 with
   HeaderProtectionKey, H1–H4 that meet the default of an empty one, and Jmin with an empty Jmax — without the kernel
   module that one worked until the next reboot, and then the server didn't start. A server that is already down
   because of such a value starts when it is corrected on **Server**; the tab used to refuse. **Generate new** on a
