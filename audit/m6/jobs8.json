@@ -1,0 +1,138 @@
+[
+{
+"id": "rec-app",
+"chain": "y8rec",
+"mode": "app"
+},
+{
+"id": "path-c",
+"chain": "y8path",
+"mode": "own",
+"ufw": "1"
+},
+{
+"id": "path-h",
+"chain": "y8path",
+"mode": "host",
+"ufw": "1"
+},
+{
+"id": "path-ctl",
+"chain": "y8path",
+"mode": "own",
+"ufw": "1",
+"var": "ctl"
+},
+{
+"id": "oracle-c",
+"chain": "y8oracle",
+"mode": "own"
+},
+{
+"id": "oracle-h",
+"chain": "y8oracle",
+"mode": "host"
+},
+{
+"id": "nat-c",
+"chain": "y8nat",
+"mode": "own"
+},
+{
+"id": "snap",
+"chain": "y8snap",
+"mode": "own"
+},
+{
+"id": "podman",
+"chain": "y8podman",
+"mode": "own"
+},
+{
+"id": "pw-new-dpkg",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "cuts",
+"cuts": "+new:p:dpkg+--status-fd +new:l:Starting new:ni3",
+"engine": "go"
+},
+{
+"id": "pw-new-d13",
+"chain": "",
+"mode": "host",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "+new:p:dpkg+--status-fd +new:nih1 new:ni4",
+"engine": "go"
+},
+{
+"id": "dir-sp",
+"chain": "y8dir",
+"mode": "own",
+"var": "sp"
+},
+{
+"id": "dir-ru",
+"chain": "y8dir",
+"mode": "own",
+"var": "ru"
+},
+{
+"id": "dir-rel",
+"chain": "y8dir",
+"mode": "own",
+"var": "rel"
+},
+{
+"id": "dir-lnk",
+"chain": "y8dir",
+"mode": "own",
+"var": "lnk"
+},
+{
+"id": "dir-sl",
+"chain": "y8dir",
+"mode": "own",
+"var": "sl"
+},
+{
+"id": "dir-in",
+"chain": "y8dir",
+"mode": "own",
+"var": "in"
+},
+{
+"id": "ora-said-c",
+"chain": "y8ora",
+"mode": "own",
+"var": "said"
+},
+{
+"id": "ora-said-h",
+"chain": "y8ora",
+"mode": "host",
+"var": "said"
+},
+{
+"id": "rec-h",
+"chain": "y8rech",
+"mode": "host"
+},
+{
+"id": "dir-up",
+"chain": "y8dirup",
+"mode": "own"
+},
+{
+"id": "deb11",
+"chain": "y8clean",
+"mode": "own",
+"where": "vm",
+"vm": "bullseye",
+"engine": "go",
+"kind": "new"
+}
+]
