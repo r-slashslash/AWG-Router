@@ -24,7 +24,7 @@ import test_v127_router as tr  # noqa: E402
 import test_v127_s43 as s43  # noqa: E402
 import test_v127_ya1 as ya1  # noqa: E402
 import test_v127_ya3a as ya3a  # noqa: E402
-from app import awgserver, config, cps, system, users, wginput  # noqa: E402
+from app import awgserver, checks, config, cps, system, users, wginput  # noqa: E402
 from app.api import server as server_api  # noqa: E402
 from app.i18n import Msg  # noqa: E402
 from app.store import Store  # noqa: E402
@@ -245,6 +245,15 @@ class ServerIsDownTest(MaskBase):
         self.m.update_server({"params": {"Jc": "6"}})                       # ничего не поменяли — и перезапускать незачем
         self.assertEqual(len(self.d.starts), 2)
 
+    def test_switched_off_stays_off(self):
+        """Выключенному — на диск, применит включение: «сервера нет» здесь не беда, запускать нечего."""
+        self.server(running=False)
+        self.e.target = system.awg_off_container(NAME)
+        with mock.patch.object(self.e, "awg_on", lambda st: False, create=True):
+            for v in ({"Jc": "6"}, {"S1": "20"}):
+                self.assertIs(self.save(**v)["restarted"], False)
+        self.assertEqual((self.d.starts, self.has()), ([], ({**NEW, "Jc": "6", "S1": "20"}, False)))
+
     def test_checked_with_what_is_saved(self):
         """Вкладка шлёт одно поле: Jmin больше сохранённого Jmax, S1 меньше 12 при сохранённом ключе — отказ до записи."""
         self.server()
@@ -295,6 +304,14 @@ class GenerateTest(MaskBase):
         self.e.target = ya3a.Host(self.dir(), conf=text(OLD))
         with mock.patch.object(server_api, "engine", self.e):
             self.assertEqual(set(server_api.gen_server_params(None)["params"]), set(awgserver.generate_params()))
+
+    def test_the_file_can_not_be_read(self):
+        """Контейнер пропал, пока страница открыта: кнопке — ответ словами, а не внутренняя ошибка."""
+        self.server(OLD, own=False)
+        self.e.target.read_file = lambda p: None if p.endswith("start.sh") else (_ for _ in ()).throw(system.SysError("no such container"))
+        with mock.patch.object(server_api, "engine", self.e), self.assertRaises(checks.HTTPError) as cm:
+            server_api.gen_server_params(None)
+        self.assertEqual((cm.exception.code, str(cm.exception.detail)), (400, "no such container"))
 
 
 # ------------------------------------------------------------------- Я6а.11: подсказка под полем и «Сохранить» — об одном и том же
@@ -377,6 +394,10 @@ class WhyDownTest(ya3a.Quiet):
             system.awg_switched[:] = [("on_failed", why)]
             e._sync_awg_switch(t, e.store.snapshot())
         self.assertEqual(self.said(e), [("error", "ev.awg_on_failed", "srv.port_busy port=2143"), ("error", "ev.awg_on_failed", "no answer")])
+        os.unlink(os.path.join(d, "awg0.conf"))                 # файла нет — порт не назвать, а причина всё равно в событиях
+        system.awg_switched[:] = [("on_failed", BUSY)]
+        e._sync_awg_switch(t, e.store.snapshot())
+        self.assertEqual(self.said(e)[-1], ("error", "ev.awg_on_failed", BUSY[:300]))
 
 
 # ---------------------------------------------------------------- Я6б.15: устройство очереди пропало — интернет у клиентов остаётся

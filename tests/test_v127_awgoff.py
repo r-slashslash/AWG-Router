@@ -286,8 +286,8 @@ class DiscoverOffTest(TmpData):
         """Включили, а вход не запустился: цель — как выключенная (маршрутизатор и WireGuard работают дальше), а не «контейнера
         нет» — без цели у клиентов WireGuard не стало бы ничего. Следующий проход пробует снова."""
         system.awg_off_save({"mode": "container", "name": NAME, "policy": "always", "own": True})
-        a = off_files(self.tmp)
-        with mock.patch.object(system, "awg_switch_on_container", side_effect=system.SysError("start: boom")), \
+        a, why = off_files(self.tmp), "start: boom" + "x" * 300 + "port is already allocated"
+        with mock.patch.object(system, "awg_switch_on_container", side_effect=system.SysError(why)), \
                 mock.patch.object(system, "start_app_container") as sac, \
                 mock.patch.object(system, "find_amnezia_any", return_value=NAME), \
                 mock.patch.object(system, "find_amnezia_container", return_value=None), \
@@ -297,7 +297,7 @@ class DiscoverOffTest(TmpData):
             t = system.discover(awg_on=True)
         self.assertIs(t.server, a)
         sac.assert_not_called()
-        self.assertEqual(system.awg_switched[0][0], "on_failed")
+        self.assertEqual(system.awg_switched, [("on_failed", why)])         # целиком: про занятый порт Docker говорит в конце
         system.awg_switched.clear()
 
     def test_host_off(self):
