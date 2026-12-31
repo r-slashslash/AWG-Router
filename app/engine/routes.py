@@ -29,10 +29,10 @@ class RoutesMixin:
     # ------------------------------------------------- сети за клиентами (app/behind.py)
     def behind_rows(self) -> list[tuple[str, str, str]]:
         """[(сеть, адрес клиента, протокол)] — один раз на список клиентов."""
-        cs = getattr(self, "clients", None) or ()
+        seen = getattr(self, "clients", None) or ()
         memo = getattr(self, "_behind_memo", None)
-        if memo is None or memo[0] is not cs or memo[1] != len(cs):
-            memo = self._behind_memo = (cs, len(cs), behind.plan(self.led) if cs else [])
+        if memo is None or memo[0] is not seen or memo[1] != len(seen):
+            memo = self._behind_memo = (seen, len(seen), behind.plan(self.led) if seen else [])
         return memo[2]
 
     def behind_job(self) -> dict:
