@@ -54,7 +54,7 @@ os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="awgr-host-data-"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from app import awgconf, awgserver, config, groups, hostnet, lists, nftgen, protos, socksbox, system, users, wginput  # noqa: E402
 from app.engine import Engine  # noqa: E402
-from app.engine import common as ecommon  # noqa: E402
+from app.engine import common as ecommon, tunnels  # noqa: E402
 from app.store import Store  # noqa: E402
 
 import exit_srv  # noqa: E402
@@ -1307,6 +1307,7 @@ def speed_host(eng, st, passes, wpk, wip, aip):
     [x.join() for x in th]
     near("одновременно: WireGuard в своём лимите 8", res.get(WC_NS, 0), 8)
     near("одновременно: AmneziaWG в своём лимите 6", res.get(AC_NS, 0), 6)
+    now_speeds(eng, wpk, next((c["public_key"] for c in eng.clients if c.get("ip") == aip and c["public_key"] != wpk), ""))
     # отдача обоих: у каждого свой ifb (awgq0 и awgqw0) — лимит одного не ложится на другой
     limits(awg={"up": 3}, wg={"up": 5})
     near("отдача AmneziaWG — его лимит 3 (ifb awgq0)", mbps(AC_NS, "up"), 3)
@@ -1329,6 +1330,19 @@ def speed_host(eng, st, passes, wpk, wip, aip):
     check(f"…скорость WireGuard снова полная: {w} Мбит/с", w > 24, w)
     bad = [str(e["msg"]) for e in eng.events[n_ev:] if "shaping" in getattr(e["msg"], "key", "")]
     check("ошибок очередей не было", not bad, bad)
+
+
+def now_speeds(eng, wpk, apk):
+    """Скорость «сейчас» в списке клиентов (Я0.01): качают клиенты обоих серверов — у каждого она своя; до чата 3в была только у AmneziaWG."""
+    th = [threading.Thread(target=mbps, args=(n,)) for n in (WC_NS, AC_NS)]
+    [x.start() for x in th]
+    time.sleep(0.7)
+    eng.client_speeds()                                 # скорость — разница двух замеров; загрузка идёт 4 с
+    time.sleep(tunnels.CLIENT_SPEED_EVERY + 0.1)
+    got = eng.client_speeds()
+    [x.join() for x in th]
+    near("в списке клиентов: скорость клиента WireGuard — его 8", round(got.get(wpk, [0])[0] * 8 / 1e6, 1), 8)
+    near("…и клиента AmneziaWG — его 6", round(got.get(apk, [0])[0] * 8 / 1e6, 1), 6)
 
 
 def one_client(eng, st, passes, wpk, aip):

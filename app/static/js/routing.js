@@ -246,11 +246,11 @@ function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null
       const ps = picked($("#rw-for", m));
       if (ps.length === forPs.length) delete r.protos; else r.protos = ps;
     }
-    // месячный лимит правила (1.24.0): ГБ из поля — сервер переводит в байты; пусто — без лимита
+    // месячный лимит правила (1.24.0): ГБ из поля — сервер переводит в байты; пусто — без лимита. Поля не трогали — лимит до байта прежний:
+    // округлённый, он снял бы отметку «исчерпан», и сообщение с обрывом соединений повторились бы (Я1а.13)
     if ($("#rw-quota", m)) {
-      const q = $("#rw-quota", m).value.trim();
-      delete r.quota;
-      r.quota_gb = q === "" ? null : q;
+      const el = $("#rw-quota", m), q = el.value.trim();
+      if (q !== el.defaultValue) { delete r.quota; r.quota_gb = q || null; }
       r.quota_action = $("#rw-qa", m).value;
     }
     // ограничение скорости правила (1.24.0): Мбит/с; пусто — без ограничения
@@ -446,10 +446,11 @@ const bindReady = () => $$("[data-ready]").forEach((b) => { b.onclick = readyRul
 
 /* ================================================================ вкладка «Маршрутизация» */
 /** то, что на вкладке сохраняется строкой «несохранённые изменения» (правила сохраняются сразу): строки «По умолчанию» с
-    балансировкой, у каждого включённого протокола своя (этап 3.1), и «блокировать» — из черновика или как сохранено */
+    балансировкой, у каждого включённого протокола своя (этап 3.1), и «блокировать» — из черновика или как сохранено. В черновике —
+    только то, что человек поменял: остальное могли сменить с телефона или ботом, и его прежний вид не должен вернуться (Я1а.05) */
 function routingNow() {
-  const d = routingDraft || { rows: {}, strict: !!S.routing.strict };
-  return { rows: Object.fromEntries(shownProtos().map((p) => [p, d.rows[p] || defOf(p)])), strict: d.strict };
+  const d = routingDraft || { rows: {} };
+  return { rows: Object.fromEntries(shownProtos().map((p) => [p, d.rows[p] || defOf(p)])), strict: d.strict ?? !!S.routing.strict };
 }
 const sameDef = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 /** чья строка — запись AmneziaWG (routing.default), за которой идут все, у кого своей нет: её самой; она выключена, а строка
@@ -468,11 +469,16 @@ function defaultsBody(rows) {
 }
 function routingDirty() {
   if (!routingDraft) return false;
-  return routingDraft.strict !== !!S.routing.strict || Object.entries(routingDraft.rows).some(([p, d]) => !sameDef(d, defOf(p)));
+  return routingNow().strict !== !!S.routing.strict || Object.entries(routingDraft.rows).some(([p, d]) => !sameDef(d, defOf(p)));
 }
-/** правила сохранить сейчас: всё остальное — как сохранено (черновик строки сохранения не трогаем) */
+/** тело «Сохранить» вкладки: только изменённое (Я1а.05) — правила сохраняются сами, а запись AmneziaWG — когда сменили её строку */
+function routingBody() {
+  const { rows, strict } = routingNow(), { protos, ...top } = defaultsBody(rows);
+  return { ...(sameDef(top, defOf("awg")) ? {} : top), ...(protos ? { protos } : {}), ...(strict !== !!S.routing.strict ? { strict } : {}) };
+}
+/** правила сохранить сейчас — и только их: «По умолчанию» и остальное панель берёт, какие они сейчас (черновик строки сохранения не трогаем) */
 async function saveRules(rules) {
-  await api("PUT", "routing", { ...defOf("awg"), strict: !!S.routing.strict, rules });
+  await api("PUT", "routing", { rules });
   toast(t("toast.rules_saved"));
   // правила сохраняются сразу: перерисовка вкладки не стирает набранное в «Проверке маршрута» и «Обновлять списки
   // каждые» (Л7.10); прежний ответ проверки не возвращается — после правки он может быть уже неверен
@@ -586,8 +592,11 @@ function drawRoutingRules() {
   }, openRoutingRule);
 }
 bind.routing = () => {
-  const draft = structuredClone(routingNow());
-  const upd = () => { routingDraft = draft; $("#savebar").hidden = !routingDirty(); };
+  const draft = structuredClone(routingNow()), strict0 = !!S.routing.strict, rows0 = Object.fromEntries(Object.keys(draft.rows).map((p) => [p, structuredClone(defOf(p))]));
+  const upd = () => {
+    routingDraft = { rows: Object.fromEntries(Object.entries(draft.rows).filter(([p, d]) => !sameDef(d, rows0[p]))), ...(draft.strict !== strict0 ? { strict: draft.strict } : {}) };
+    $("#savebar").hidden = !routingDirty();
+  };
   drawRoutingRules();
   fillRuleTraffic();
   bindClientRules();
@@ -620,7 +629,7 @@ bind.routing = () => {
   $("#g-reset").onclick = () => { routingDraft = null; render(); };
   $("#g-save").onclick = async () => {
     try {
-      await api("PUT", "routing", { ...defaultsBody(draft.rows), strict: draft.strict, rules: S.routing.rules });
+      await api("PUT", "routing", routingBody());
       routingDraft = null; toast(t("toast.rules_saved")); await refresh();
     } catch (e) { toast(e.message, true); markField(e, $("#main")); }
   };

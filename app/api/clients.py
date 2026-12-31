@@ -11,6 +11,7 @@ from ..checks import bad
 from ..panel import (STATIC, app, engine, share_url, store, user_errors)
 from ..i18n import Msg, MsgError
 from .. import users
+from ..traffic import month_key
 from ..users import UserError
 from ..web import HTTPError, Page
 from . import routing
@@ -45,12 +46,14 @@ def _here(who: str) -> list[dict]:
 # ----------------------------------------------- срок и лимит трафика клиента
 @app.put("/api/limits/{pk:path}")
 def put_limits(req, pk):
+    """Срок, лимит и скорость клиента. Чего в запросе нет, остаётся как было (Я6б.09): со своей скоростью уходили и срок, и лимит."""
     checks.client_id(pk)
     body = req.json()
-    exp = checks.expires(body.get("expires"))
+    now = store.peek(lambda st: dict((st.get("limits") or {}).get(groups.of(st, pk)) or {}))
+    exp = checks.expires(body["expires"]) if "expires" in body else now.get("expires")
     with checks.field("quota_gb"):            # поле «Лимит трафика» подсвечивается (П65)
-        quota = checks.quota_gb(body.get("quota_gb"))
-    period = checks.period(body.get("period"))
+        quota = checks.quota_gb(body["quota_gb"]) if "quota_gb" in body else now.get("quota")
+    period = checks.period(body["period"] if "period" in body else now.get("period"))
     rates = {}
     for k in ("rate_down", "rate_up"):          # поля теперь текстовые: неверное число — ошибка у своего поля
         if k in body:
@@ -62,7 +65,9 @@ def put_limits(req, pk):
 
 def apply_limits(pk: str, exp: int | None, quota: int | None, period: str, rates: dict | None = None) -> bool:
     """Срок и лимит клиента (из панели и из Telegram). Если клиента отключили по сроку или
-    лимиту, а новые значения это снимают, — включает его. True — включили."""
+    лимиту, а новые значения это снимают, — включает его. True — включили. Отметка «отключила панель» снимается, только когда
+    сервер его принял: отказал (перезапускается, лежит) — по ней клиента включит проход (limits.enforce), а без неё он остался бы
+    отключённым навсегда, хотя новый лимит записан (Я6б.04)."""
     pk = whose(pk)
     cs = _here(pk)
     now = time.time()
@@ -80,23 +85,30 @@ def apply_limits(pk: str, exp: int | None, quota: int | None, period: str, rates
         if not on and ao.startswith("quota:") and \
                 (quota is None or groups.used(st, engine.traffic, pk, period) < quota):
             enable = True
-        if enable:
-            L["auto_off"] = None
+        if enable and ao != "exp":              # лимит теперь считается иначе («за месяц» → «за всё время») — отметка о нём же
+            L["auto_off"] = "quota:" + (month_key() if period == "month" else "total")
         L.update(expires=exp, quota=quota, period=period)
         for k, v in (rates or {}).items():      # ограничение скорости: только если пришло
             if v:
                 L[k] = v
             else:
                 L.pop(k, None)
-        if exp is None and quota is None and not L.get("auto_off") and not L.get("rate_down") \
-                and not L.get("rate_up"):
-            st["limits"].pop(pk, None)
-        else:
-            st["limits"][pk] = L
+        st["limits"][pk] = L
+        tidy(st)
+
+    def tidy(st, on=False):
+        L = st["limits"].get(pk)
+        if L and on:
+            L["auto_off"] = None
+        if L is not None and not any(L.get(k) for k in ("expires", "quota", "auto_off", "rate_down", "rate_up")):
+            st["limits"].pop(pk)
     store.mutate(fn)
-    if enable:
-        _switch(pk, True)
-    engine.trigger()
+    try:
+        if enable:
+            _switch(pk, True)
+            store.mutate(lambda st: tidy(st, on=True))
+    finally:
+        engine.trigger()
     return enable
 
 
@@ -273,7 +285,7 @@ def put_client(req, pk):
             bad("err.client_gone", 404)
         old = st["clients"].get(pk) or {}
         before = routing.rule_lists(old.get("rules") if old.get("rules_mode") == "custom" else [])
-        c = {**checks.client_policy(st, body, engine.dns_listen(), engine.dns_names_check),
+        c = {**checks.client_policy(st, body, engine.dns_listen(), engine.dns_names_check, old),
              "name": _name_of(st, pk)}
         # отметки лимита правил: только у своего правила клиента с тем же лимитом (копия общего — заново)
         routing.keep_quota_marks(old.get("rules") if old.get("rules_mode") == "custom" else [], c["rules"])

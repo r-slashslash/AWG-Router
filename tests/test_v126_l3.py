@@ -202,7 +202,7 @@ class SmallThingsTest(unittest.TestCase):
         self.assertEqual(re.findall(r'type="number"[^>]*step="any"', js), [])
         self.assertGreaterEqual(js.count('inputmode="decimal"'), 11)
         self.assertIn('if (el.inputMode !== "decimal" || !/[,٫]/.test(el.value)) return;', read("app", "static", "js", "core.js"))
-        self.assertIn('quota_gb: q === "" ? null : q,', read("app", "static", "js", "clients.js"))
+        self.assertRegex(read("app", "static", "js", "clients.js"), r'put\("quota_gb", q, .*, q \|\| null\);')
         from app import checks
         from app.web import HTTPError
         for f, v in ((checks.quota_gb, "1e"), (checks.rate, "1e"), (checks.quota_gb, "1,5")):

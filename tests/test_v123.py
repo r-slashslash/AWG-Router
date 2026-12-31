@@ -203,12 +203,12 @@ class ClientSpeedTest(unittest.TestCase):
             self.assertLess(_time.monotonic() - t0, 1)
             go.set()
             for _ in range(100):
-                if not e._cspeed["busy"]:
+                if not e._cspeed["awg"]["busy"]:
                     break
                 _time.sleep(0.01)
             self.assertEqual(e.client_speeds(), {})              # не удался — пауза, сервер не спрашивается
         self.assertEqual(len(calls), 1)
-        self.assertGreater(e._cspeed["at"], _time.time() + tunnels_mod.CLIENT_SPEED_PAUSE - 5)
+        self.assertGreater(e._cspeed["awg"]["at"], _time.time() + tunnels_mod.CLIENT_SPEED_PAUSE - 5)
 
     def test_speeds_outside_the_tag(self):
         with open(os.path.join(os.path.dirname(__file__), "..", "app", "api", "state.py"), encoding="utf-8") as f:

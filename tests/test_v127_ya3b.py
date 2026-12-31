@@ -558,7 +558,7 @@ class SpeedGoneTest(unittest.TestCase):
             clock[0] += secs
             r = e.client_speeds()
             for _ in range(200):
-                if not e._cspeed["busy"]:
+                if not e._cspeed["awg"]["busy"]:
                     return e.client_speeds() if secs else r
                 tunnels.time.sleep(0.01)
         with mock.patch.object(tunnels.time, "time", lambda: clock[0]):

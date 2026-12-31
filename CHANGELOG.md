@@ -414,6 +414,17 @@ rollback to 1.26.0 takes away is at the end.
   the windows. A client's first domain rule counts too: its open web connections are closed, so that a long download
   that began before the rule doesn't stay on the old way until it ends. And if the server has no memory to close
   connections at that very moment, the panel tries again: before, a call that had started stayed silent.
+- **Save in an open window no longer undoes what was changed elsewhere.** A window sent everything it showed: while a
+  rule or a client was open on the computer, an exit or **Block** chosen from the phone or in the bot went back on
+  **Save** — often to **Direct**, without a word (1.26.0 has it too). Now a window sends only what was changed in it,
+  and saving **Default** no longer brings deleted rules back or drops new ones. **Valid until** set by the bot to the
+  second no longer moves to the end of its day when something else is saved; a client whose date ran out today was
+  even switched on again until midnight that way. A rule saved from a window opened before its monthly limit ran out
+  no longer reports the limit and cuts connections a second time.
+- **A client whose limit or date was raised while the server didn't answer comes back.** If the server was restarting
+  or down at that second, **Save** ended with an error, the new limit was saved, and the client stayed off for good:
+  the panel had already forgotten that it had switched the client off itself. Now it switches the client on as soon as
+  the server answers.
 - **A long chain of fallbacks works to its end.** With eight or more exits, each the fallback of the one before and
   only the last one working, clients got **Block** instead of that last exit.
 - **A download the site broke off no longer looks finished.** At a client with domain rules a connection reset by the
@@ -618,6 +629,10 @@ rollback to 1.26.0 takes away is at the end.
   server's Docker networks, the server's own address, a loopback or multicast network. An empty port in **Create
   server** means a free one of 1000–9999, as for the other servers: the form used to suggest one the system itself
   hands out to programs.
+- **A field left out of an API request stays as it was.** `PUT /api/routing`, `/api/clients/…` and `/api/limits/…`
+  read a missing field as an empty one: a script that sent a client only a speed limit erased his date and traffic
+  limit, and one that sent only `default` erased every rule with its lists. The panel itself always sent everything.
+  And `true` is no longer read as 1 Mbit/s or 1 GB.
 - **The question before an update names clients with Block.** With **Send everything direct** they have internet while
   the panel restarts, and nothing said so. The question now has one more sentence — only when there are such clients.
 - **The route check says when everything is closed.** While domain rules don't work and **If domain rules don't work,

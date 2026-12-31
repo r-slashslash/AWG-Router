@@ -390,8 +390,9 @@ function editClient(id, section = null, dev = null, bal = false) {
   let d = c.devs.find((x) => x.public_key === dev) || c.devs.find((x) => x.enabled && x.has_config) || c.devs[0];
   const draft = { rules_mode: c.policy.rules_mode,
     rules: c.policy.rules_mode === "custom" ? structuredClone(c.policy.rules) : copyRules(S.routing.rules, c.ps) };
+  const ownRules = () => (draft.rules_mode === "custom" ? JSON.stringify(draft.rules) : ""), rules0 = ownRules();
   let view = section || (has ? "connect" : "route");
-  const L = c.limits || {}, out0 = clientOut(c.policy);
+  const L = c.limits || {}, out0 = clientOut(c.policy), note0 = c.policy.note || "";
   openModal(c.name || c.ip, `
     <p class="muted small" id="c-sub" style="margin-top:0"></p>
     <div class="seg seg-wide" id="c-view">
@@ -742,7 +743,7 @@ function editClient(id, section = null, dev = null, bal = false) {
   $("#c-save").onclick = async () => {
     const btn = $("#c-save");
     if (btn.disabled) return;                    // до трёх запросов подряд: второе нажатие — второй набор (П62)
-    const way = clientWay($("#c-out").value, balPicked($("#c-bal")), $("#c-bal-fb").value);
+    const way = pickedWay();
     if (!way) { view = "route"; showView(); toast(t("rbal.need"), true); return; }
     const calls = dialed(), blank = calls.find((x) => dialEmpty(dialOf(x)));
     if (blank) {
@@ -760,22 +761,26 @@ function editClient(id, section = null, dev = null, bal = false) {
       }
       const name = $("#c-name").value.trim();
       if (name && name !== c.name) await api("PUT", "users/" + encodeURIComponent(c.id), { name });
-      const exp = $("#c-exp").value ? Math.floor(new Date($("#c-exp").value + "T23:59:59").getTime() / 1000) : null;
-      const q = $("#c-quota").value.trim();
-      const per = $("#c-period").value;
-      const oldQ = L.quota ? String(+(L.quota / 1024 ** 3).toFixed(3)) : "";
-      const rd = $("#c-rd").value.trim(), ru = $("#c-ru").value.trim();
-      if (exp !== (L.expires || null) || q !== oldQ || per !== (L.period || "month")
-          || rd !== String(L.rate_down || "") || ru !== String(L.rate_up || "")) {
-        const r = await api("PUT", "limits/" + encodeURIComponent(c.id), { who: c.id, expires: exp, quota_gb: q === "" ? null : q, period: per,
-          rate_down: rd || null, rate_up: ru || null });
+      // только то, что поменяли в этом окне: остальное тем временем могли сменить с телефона или ботом — «Блокировать», выход, срок (Я1а.05).
+      // Срок, поставленный ботом, — с точностью до секунды, а поле — день: не меняли его — не трогать и срок (Я6б.05)
+      const lim = {};
+      const put = (key, val, was, send) => { if (val !== was) lim[key] = send; };
+      const exp = $("#c-exp").value, q = $("#c-quota").value.trim(), per = $("#c-period").value, rd = $("#c-rd").value.trim(), ru = $("#c-ru").value.trim();
+      put("expires", exp, L.expires ? isoDay(L.expires) : "", exp ? Math.floor(new Date(exp + "T23:59:59").getTime() / 1000) : null);
+      put("quota_gb", q, L.quota ? String(+(L.quota / 1024 ** 3).toFixed(3)) : "", q || null);
+      put("period", per, L.period || "month", per);
+      put("rate_down", rd, String(L.rate_down || ""), rd || null);
+      put("rate_up", ru, String(L.rate_up || ""), ru || null);
+      if (Object.keys(lim).length) {
+        const r = await api("PUT", "limits/" + encodeURIComponent(c.id), { who: c.id, ...lim });
         if (r.enabled) toast(t("toast.client_enabled"));
       }
-      await api("PUT", "clients/" + encodeURIComponent(c.id), {
-        who: c.id,
-        ...way, rules_mode: draft.rules_mode,
-        rules: draft.rules_mode === "custom" ? draft.rules : [], note: $("#c-note").value.trim() });
-      newLists.length = 0;                       // сохранены вместе с правилами клиента
+      const note = $("#c-note").value.trim(), pol = {
+        ...(JSON.stringify(way) !== way0 ? way : {}),
+        ...(ownRules() !== rules0 ? { rules_mode: draft.rules_mode, rules: draft.rules_mode === "custom" ? draft.rules : [] } : {}),
+        ...(note !== note0 ? { note } : {}) };
+      if (Object.keys(pol).length) await api("PUT", "clients/" + encodeURIComponent(c.id), { who: c.id, ...pol });
+      if (pol.rules) newLists.length = 0;        // сохранены вместе с правилами клиента
       closeModal(); toast(t("toast.saved_applying"));
       await refresh();
       if (calls.length) editClient(c.id, "connect", (calls.find(shown) || calls[0]).public_key);     // клиенту нужен новый конфиг — вот он
@@ -787,6 +792,8 @@ function editClient(id, section = null, dev = null, bal = false) {
     $("#c-out-bind").innerHTML = bindHintHtml(e.target.value);
   });
   bindBalFields($("#c-bal"));
+  // каким окно нарисовано: по нему «Сохранить» видит, что поменяли
+  const pickedWay = () => clientWay($("#c-out").value, balPicked($("#c-bal")), $("#c-bal-fb").value), way0 = JSON.stringify(pickedWay());
   if (bal) { $("#c-out").value = "balance"; $("#c-bal").hidden = false; }
   const drawLinks = () => {
     const box = $("#modal .client-links");
