@@ -101,11 +101,13 @@ class ServerMixin:
             if first:
                 self.wake.set()
             return False
-        # интерфейс есть, а порта конфига ещё нет — может быть, служба как раз запускается
-        grace = SERVER_GRACE if t.kind == "container" or up else 0
+        # интерфейс есть, а порта конфига ещё нет — может быть, служба как раз запускается; о порте, занятом другой программой, уже
+        # известно — ждать нечего: освободится — поднять сразу
+        was = getattr(self, "_srv_held", None)
+        grace = SERVER_GRACE if t.kind == "container" or (up and not was) else 0
         if now - self._srv_down < grace:
             return False
-        held, was = self._port_held(t), getattr(self, "_srv_held", None)
+        held = self._port_held(t)
         self._srv_held = held
         if held or was:
             self._srv_tries = 0             # перезапуски при занятом порте — не вина модуля
