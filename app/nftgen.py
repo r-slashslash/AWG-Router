@@ -524,6 +524,12 @@ def behind_lines(client_map: dict[str, str], groups, behind, by_iface: bool) -> 
     return [(f"{iface.get(p, '')}ip saddr {net} ", client_map.get(ip) or client_map.get("@" + p) or "p_global") for net, ip, p in behind or ()]
 
 
+def private_behind(behind, own=()) -> list[str]:
+    """Частные сети за клиентами, кроме адресов из своих подсетей серверов (own)."""
+    inside = lambda n, nets: any(n.subnet_of(ipaddress.ip_network(x, strict=False)) for x in nets)  # noqa: E731
+    return sorted({n for n, _, _ in behind or () if inside(x := ipaddress.ip_network(n), LOCAL_NETS) and not inside(x, own)})
+
+
 def sniff_marks(policies: dict, slots: dict | None = None) -> dict[str, int]:
     """Метки соединений sniproxy.py для политик с правилами по доменам.
     slots — {политика: номер} движка между проходами (меняется здесь): у политики тот же номер, пока она есть.
@@ -1137,6 +1143,11 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
 
     if link:
         out += link_chains(names[0], link)
+    elif nets := private_behind(behind, own_nets):
+        # «Напрямую» из сети за клиентом: NAT сервера бывает только для его подсети (PostUp с «-s»), и с частным адресом компьютера ответ не
+        # вернулся бы. Подмены выходов и адресов — раньше (srcnat - 1), внутренние сети видят адрес как есть
+        out.append("\tchain c_lan_nat {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n"
+                   f'\t\tip saddr {{ {", ".join(nets)} }} ip daddr != {{ {", ".join(LOCAL_NETS)} }} oifname != "{config.IFACE_PREFIX}*" masquerade\n\t}}')
 
     post = ["\tchain c_postrouting {",
             "\t\ttype nat hook postrouting priority srcnat - 1; policy accept;"]

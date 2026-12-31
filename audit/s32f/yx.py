@@ -67,14 +67,14 @@ def xlan():
         v = [e for x, w, _ in pcs for e in bad([x], w, t0)]
         res(not v, "…and from its very first packet: past — 0", tally(v)[:300])
         # дорогу клиента меняют: компьютеры — вместе с роутером, и долгие соединения тоже
-        cl = f"clients/{q(T.ivan)}"
+        cl, rules = f"clients/{q(T.ivan)}", xrules()
         mine = [x for x, w, what in pcs if x.d in T.iv and (HOST or what == "second address")]
-        for what, body, a, b in (("the client's exit E1 → E2", {"outbound": T.up2}, E1, E2), ("E2 → Block", {"outbound": "block"}, E2, NONE), ("Block → own rules", {"outbound": T.up1, "rules_mode": "custom", "rules": T.rules}, NONE, GL),
+        for what, body, a, b in (("the client's exit E1 → E2", {"outbound": T.up2}, E1, E2), ("E2 → Block", {"outbound": "block"}, E2, NONE), ("Block → own rules", {"outbound": T.up1, "rules_mode": "custom", "rules": rules}, NONE, GL),
                                  ("own rules → E1", {"outbound": T.up1, "rules_mode": "inherit"}, GL, E1)):
             change(f"{what}: the router and the computers behind it move together", T.iv[:2] + mine, lambda body=body: api("PUT", cl, body), a, b)
         pet = [x for x, w, what in pcs if x.d in T.pe and (HOST or what == "second address")]
         change("Default Direct → E1: the computers of a client on general rules too", T.pe + pet, lambda: api("PUT", "routing", {"default": T.up1}), D, E1)
-        change("general rules: a site by address and by name — E2", T.pe + pet, lambda: api("PUT", "routing", {"rules": T.rules}), E1, GL)
+        change("general rules: a site by address and by name — E2", T.pe + pet, lambda: api("PUT", "routing", {"rules": xrules()}), E1, GL)
         change("back to Direct", T.pe + pet, lambda: api("PUT", "routing", {"default": "direct", "rules": []}), GL, D)
         # панель и серверы перезапускаются
         for what, act in (("the panel restarted", lambda: sh("docker", "restart", "-t", "15", "awg-router", timeout=120)), ("the AmneziaWG server restarted", lambda: bounce("awg")), ("the WireGuard server restarted", lambda: bounce("wg"))):
@@ -112,7 +112,8 @@ def xlan():
         res(want > 5 and 0.8 * want < got < 1.4 * want, "what the computer downloaded is on its client's account", f"downloaded ≈{round(want)} MB, counted {round(got)} MB")
         ex = [u.get("month") or u.get("traffic") for u in state()["upstreams"]]
         note(f"the exits' own account: {str(ex)[:300]}")
-        note(f"the panel: {head()}; its log: {sh('sh', '-c', 'docker logs --since 20m awg-router 2>&1 | grep -E \"WARN|ERROR|Traceback\" | cut -c1-200 | sort | uniq -c | sort -rn | head -12', check=False).stdout}")
+        log = sh("sh", "-c", "docker logs --since 20m awg-router 2>&1 | grep -E 'WARN|ERROR|Traceback' | cut -c1-200 | sort | uniq -c | sort -rn | head -12", check=False).stdout
+        note(f"the panel: {head()}; its log: {log}")
         print("    rules:", sh("sh", "-c", "(docker exec awg-router-net nft list table ip awgr 2>/dev/null || nft list ruleset) | grep -E 'saddr (192.168|10.8.[0-9]+.2[0-9][0-9])' | head -20", check=False).stdout)
         print("    tc:", sh("sh", "-c", "tc filter show dev awg0 2>/dev/null | grep -c 'pref 15'", check=False).stdout)
     finally:
@@ -125,6 +126,13 @@ def xlan():
         api("PUT", "routing", {"default": "direct", "rules": []})
         note(f"files as they were: {settle(T.iv, E1, 120)}s")
         kicks(False)
+
+
+def xrules():
+    """Те же правила на новых списках: список, который больше никто не держит, панель убирает."""
+    a = api("POST", "lists", {"kind": "manual", "source": RIP, "name": "xl-ip"})["id"]
+    b = api("POST", "lists", {"kind": "domains", "source": "rule.t.test", "name": "xl-dom"})["id"]
+    return [{"lists": [x], "outbound": T.up2, "enabled": True} for x in (a, b)]
 
 
 def groups_of(d):

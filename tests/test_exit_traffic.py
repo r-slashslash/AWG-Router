@@ -271,7 +271,7 @@ class AccountTest(unittest.TestCase):
         class E:
             _account, _acct_sox, sox_runs, rt = eng_mod.Engine._account, eng_mod.Engine._acct_sox, eng_mod.Engine.sox_runs, {}
             _own_traffic, _sox_lost, _lost, sox = eng_mod.Engine._own_traffic, eng_mod.Engine._sox_lost, eng_mod.Engine._lost, None
-            led = eng_mod.Engine.led
+            led, pk_by_ip, behind_rows = eng_mod.Engine.led, eng_mod.Engine.pk_by_ip, eng_mod.Engine.behind_rows
         e = E()
         e.traffic = Traffic(os.path.join(tempfile.mkdtemp(), "t.json"))
         e.clients = [{"ip": "10.8.1.2", "public_key": "K"}]

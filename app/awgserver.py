@@ -246,14 +246,19 @@ class ServerConf:
                 return s
         raise ServerConfError(Msg("srv.subnet_full"))
 
+    @property
+    def shared(self) -> bool:
+        """Файл AmneziaWG (в нём есть маскировка): его правит и приложение. Файлы WireGuard и SOCKS5 — только панель."""
+        return any(k in AWG_PARAMS for k, _ in self.iface)
+
     def _last_seen(self, peers: list[Peer]) -> dict[int, str]:
         """Новому клиенту приложение берёт адрес, следующий за последним «AllowedIPs = » в файле (строки с решёткой — тоже), и занят ли он, не
         смотрит. Последним в файле бывает не самый старший: панель даёт новому первый свободный адрес, а отключённые стоят первыми (render) — и
         новому достался бы адрес отключённого. Поэтому под клиентом, до которого записан адрес старше, — строка с тем адресом: кого бы
-        приложение ни удалило, последней остаётся верная. Файлы WireGuard и SOCKS5 оно не правит.
+        приложение ни удалило, последней остаётся верная.
         → место в peers → строка."""
         net = self.network
-        if not net or not any(k in AWG_PARAMS for k, _ in self.iface):
+        if not net or not self.shared:
             return {}
         out, top, free = {}, None, None
         for i, p in enumerate(peers):
@@ -281,7 +286,7 @@ class ServerConf:
         for k in sorted(self.commented, key=lambda x: PARAM_ORDER.index(x) if x in PARAM_ORDER else 99):
             out.append(f"# {k} = {self.commented[k]}")
         out.append("")
-        peers = sorted(self.peers, key=lambda p: p.enabled)
+        peers = sorted(self.peers, key=lambda p: p.enabled) if self.shared else self.peers
         last = self._last_seen(peers)
         for i, p in enumerate(peers):
             lines = [("PublicKey", p.public_key)]
@@ -297,7 +302,7 @@ class ServerConf:
                 out.append(DISABLED_MARK)
                 out.append("# [Peer]")
                 out += [f"# {k} = {v}" for k, v in lines]
-                out.append(DISABLED_END)
+                out += [DISABLED_END] if self.shared else []
             out += [last[i], ""] if i in last else [""]
         return "\n".join(out)
 
@@ -417,7 +422,7 @@ def stale(text: str | None, sc: ServerConf) -> bool:
     """Файл сервера стоит переписать, не дожидаясь правки (Я6б.01): отключённые в нём ещё без конца блока (их так писала панель до 1.27.0), или
     приложение уже отрезало соседу ключ — с «[Peer]» без ключа сервер не запустится."""
     lines = [ln.strip() for ln in (text or "").replace("\r", "").split("\n")]
-    return lines.count(DISABLED_MARK) > lines.count(DISABLED_END) or \
+    return sc.shared and lines.count(DISABLED_MARK) > lines.count(DISABLED_END) or \
         sum(_bare(ln).lower() == "[peer]" for ln in lines) > sum(p.enabled for p in sc.peers)
 
 

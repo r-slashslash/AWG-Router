@@ -1374,8 +1374,8 @@ def lan_behind_host(eng, st, passes, wpk, apk, wip, aip):
             x.src(x.pc)
         passes(4)
         for x in both:
-            got = wait_probe(x.ns, ok_from(x.pc), "tcp", S_DIRECT, "8080", secs=60)
-            check(f"сеть за клиентом {x.who}: общие правила — «Напрямую» (сайт видит адрес компьютера)", ok_from(x.pc)(got), got)
+            got = wait_probe(x.ns, ok_from(HOST_SITE), "tcp", S_DIRECT, "8080", secs=60)
+            check(f"сеть за клиентом {x.who}: общие правила — «Напрямую», с адресом сервера (NAT сервера — только для его подсети)", ok_from(HOST_SITE)(got), got)
             got = wait_probe(x.ns, ok_from(EXIT_OUT), "tcp", S_EXIT, "8080", secs=30), probe(x.ns, "tcp", S_BLOCK, "8080")
             check(f"…{x.who}: правило «через выход» — адрес выхода, «Блокировать» — отказ", ok_from(EXIT_OUT)(got[0]) and failed(got[1]), got)
             got = probe(x.ns, "tcp", S_DIRECT, "80", "dom.test"), probe(x.ns, "tcp", S_DIRECT, "80", "other.test"), probe(x.ns, "dns", "9.9.9.9", "dom.test")
