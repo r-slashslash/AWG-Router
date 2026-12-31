@@ -1,0 +1,65 @@
+[
+ {
+  "id": "wa",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,wwin,wnow,wpro"
+ },
+ {
+  "id": "wb",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,wwin,wnow,wpro"
+ },
+ {
+  "id": "wc",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,hlimit"
+ },
+ {
+  "id": "wd",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,hlimit"
+ },
+ {
+  "id": "we",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,wtwo"
+ },
+ {
+  "id": "wf",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,wtwo"
+ },
+ {
+  "id": "wg",
+  "mode": "container",
+  "inst": "upd",
+  "dv": "basic,back,wwin,wnow"
+ },
+ {
+  "id": "wh",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,wtwo,wnow",
+  "one": 1
+ },
+ {
+  "id": "wi",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,wnow",
+  "veth": 1
+ },
+ {
+  "id": "wj",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,wnow",
+  "mod": 1
+ }
+]
