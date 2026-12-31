@@ -129,6 +129,19 @@ class ParseTest(unittest.TestCase):
             self.assertEqual([v for k, v in sc.iface if k == "Address"], now)
             self.assertEqual([k for k, _ in sc.iface], ["PrivateKey", "Address", "ListenPort"] if was else ["PrivateKey", "ListenPort", "Address"])
 
+    def test_the_field_subnet(self):
+        """«Сервер» → «Подсеть» у файла, где IPv6 первой строкой: с двумя подсетями сервер не остаётся, IPv6 человека — тоже на месте."""
+        e = Engine(store.Store(os.path.join(tempfile.mkdtemp(), "state.json")))
+        self.addCleanup(shutil.rmtree, os.path.dirname(e.store.path))
+        with mock.patch.dict(os.environ), mock.patch.object(config, "DRY_RUN", True):
+            e.target = t = system.DemoTarget()
+            was = t.read_file(t.conf_path)
+            self.addCleanup(t.write_file, t.conf_path, was)
+            t.write_file(t.conf_path, CONF.split("[Peer]")[0].replace("Address = ", "Address = fd66:1::1/64\nAddress = "))
+            e.srv.update_server({"address": "10.77.0.0/24"})
+            sc = awgserver.parse(t.read_file(t.conf_path))
+        self.assertEqual([v for k, v in sc.iface if k == "Address"], ["10.77.0.1/24, fd66:1::1/64"])
+
     def test_nat_of_every_line_follows_the_subnet(self):
         """Руководства пишут каждую команду своей строкой, и NAT — не в первой: сменили подсеть — сайты «Напрямую» не открывались (Я6а.09)."""
         nat = "iptables -t nat -{} POSTROUTING -s {} -o eth0 -j MASQUERADE"
@@ -151,9 +164,15 @@ class ParseTest(unittest.TestCase):
                 f.write(text)
             return subprocess.run(["bash", "-c", code], capture_output=True, text=True, env={**os.environ, "CONF": f"{d}/awg0.conf", "SRV_DATA": d}).stdout.strip()
         with open(os.path.join(ROOT, "awg-server", "start.sh")) as f:
-            net = f.read().split("# подсеть клиентов —", 1)[1].split("\n", 1)[1].split("SUBNET=${SUBNET:-", 1)[0] + 'echo "$SUBNET"'
-        for addr, want in (("Address = 10.8.1.0/24", "10.8.1.0/24"), ("Address = 10.8.1.1/24 # дом", "10.8.1.1/24"), ("Address = 10.8.1.1/24, fd66:1::1/64", "10.8.1.1/24"),
-                           ("Address = fd66:1::1/64\nAddress = 10.8.1.1/24", "10.8.1.1/24"), ("address=fd66:1::1/64,10.8.1.1/24", "10.8.1.1/24"),
+            start = f.read()
+        with mock.patch.object(config, "DRY_RUN", False):                    # панель узнаёт свой start.sh по строке в нём: не узнает — подсеть не сменить
+            for text, own in ((start, True), ("iptables -A FORWARD -s 10.8.1.0/24 -j ACCEPT", False)):
+                t = types.SimpleNamespace(kind="container", read_file=lambda p, text=text: text)
+                self.assertIs(users.ServerManager.subnet_follows_conf(t), own)
+        net = start.split("# подсеть клиентов —", 1)[1].split("SUBNET=$(awk", 1)[1].split("SUBNET=${SUBNET:-", 1)[0]
+        net = "SUBNET=$(awk" + net + 'echo "$SUBNET"'
+        for addr, want in (("Address = 10.8.1.0/24", "10.8.1.0/24"), ("Address = 10.8.1.1/24 # дом", "10.8.1.1/24"), ("Address=10.8.1.1/24#дом", "10.8.1.1/24"), ("Address = 10.8.1.1/24, fd66:1::1/64", "10.8.1.1/24"),
+                           ("Address = fd66:1::1/64\nAddress = 10.8.1.1/24", "10.8.1.1/24"), ("Address = fd66:1::1/64,10.8.1.1/24", "10.8.1.1/24"),
                            ("# Address = 10.9.9.1/24\nAddress = 10.8.1.1/24", "10.8.1.1/24"), ("PostUp = echo Address = 10.9.9.1/24", "")):
             self.assertEqual(sh(net, f"[Interface]\n{addr}\nListenPort = 5\n"), want, addr)
         with open(os.path.join(ROOT, "install.sh")) as f:
@@ -161,6 +180,37 @@ class ParseTest(unittest.TestCase):
         for line, want in (("ListenPort = 51820", "51820"), ("ListenPort = 51820 # main", "51820"), ("ListenPort=51820#main", "51820"), ("ListenPort = 51820x", ""),
                            ("# ListenPort = 51820", "")):
             self.assertEqual(sh(port, f"[Interface]\n{line}\n"), want, line)
+
+
+    def test_a_file_with_no_place_for_a_client(self):
+        sc = awgserver.parse(CONF.replace("10.8.1.1/24", "10.8.1.1/30") + f"\n[Peer]\nPublicKey = {BOB}\nAllowedIPs = 10.8.1.3/32\n")
+        with self.assertRaises(awgserver.ServerConfError) as cm:
+            sc.next_ip()
+        self.assertEqual(cm.exception.msg.key, "srv.subnet_full")
+
+    def test_the_whole_file(self):
+        """Что пишется в файл и что получает работающий сервер — целиком: потерянная строка здесь — VPN ни у кого."""
+        sc = awgserver.parse(CONF)
+        for k, v in (("Jc", "4"), ("H1", "7"), ("I1", "<b 0xff>"), ("MTU", "1400"), ("S3", "9")):
+            sc.set(k, v)
+        sc.set("H1", "8")
+        for k in ("S3", "S4", "I2"):
+            sc.set(k, "")                                       # стёрли значение — строки нет, а не «S3 = »
+        sc.peers[0].psk = KEY
+        sc.peers[0].extra = [("Endpoint", "203.0.113.5:1"), ("PersistentKeepalive", "25"), ("MTU", "1")]
+        sc.peers += [awgserver.Peer(BOB, "", "10.8.1.3/32", enabled=False), awgserver.Peer(KEY, "", "10.8.1.4/32")]
+        self.assertEqual(sc.render(), f"[Interface]\nPrivateKey = {KEY}\nAddress = 10.8.1.1/24\nListenPort = 51820\nJc = 4\nH1 = 8\nMTU = 1400\n# I1 = <b 0xff>\n\n"
+                         f"[Peer]\nPublicKey = {ANNA}\nPresharedKey = {KEY}\nAllowedIPs = 10.8.1.2/32\nEndpoint = 203.0.113.5:1\nPersistentKeepalive = 25\nMTU = 1\n\n"
+                         f"{awgserver.DISABLED_MARK}\n# [Peer]\n# PublicKey = {BOB}\n# AllowedIPs = 10.8.1.3/32\n\n"
+                         f"[Peer]\nPublicKey = {KEY}\nAllowedIPs = 10.8.1.4/32\n")
+        self.assertEqual(sc.stripped(), f"[Interface]\nPrivateKey = {KEY}\nListenPort = 51820\nJc = 4\nH1 = 8\n\n"
+                         f"[Peer]\nPublicKey = {ANNA}\nPresharedKey = {KEY}\nAllowedIPs = 10.8.1.2/32\nEndpoint = 203.0.113.5:1\nPersistentKeepalive = 25\n\n[Peer]\nPublicKey = {KEY}\nAllowedIPs = 10.8.1.4/32\n")
+        other = awgserver.parse(sc.render())
+        self.assertTrue(sc.same_interface(other))
+        sc.set("I1", "")
+        self.assertNotIn("I1", sc.render())
+        self.assertFalse(sc.same_interface(other))              # и правка одних I1–I5 — правка
+        self.assertEqual(sc.with_interface(other).get("I1"), "<b 0xff>")
 
 
 # ------------------------------------------------------------------------------------------------ Я6а.13: подписи в файле
@@ -294,6 +344,10 @@ class ReadTest(Quiet):
         self.assertEqual((wginput.subnet("/opt"), socksbox.subnet("/opt")), (net, net))
         self.assertIn("ListenPort", wginput.conf_text("/opt"))
         wginput.set_server("/opt", port=1234)
+        two = self.file(d, "two", config.WG_IFACE + ".conf", data=CONF.replace("Address = ", "Address = fd66:1::1/64\nAddress = "))
+        wginput.set_server("/two", net="10.77.0.0/24")
+        with open(two) as f:
+            self.assertIn("\nAddress = 10.77.0.1/24, fd66:1::1/64\nListenPort", f.read())        # прежней подсети не осталось
         socksbox.set_server("/opt", port=1235)
         self.assertEqual((wginput.read_conf("/opt").port, socksbox.read_conf("/opt").port), (1234, 1235))
         p = self.file(d, "x.conf", data=CP1251 + CONF.encode())
@@ -332,6 +386,31 @@ class ReadTest(Quiet):
             self.assertEqual((movehost.main(["check", d, "own"]), movehost.main(["own", d, out])), (0, 0), say.getvalue())
         self.assertEqual(sorted(os.listdir(out)), ["awg0.conf", "clientsTable", "wireguard_psk.key"])
         self.assertIn("port=51820 clients=1", say.getvalue())
+
+    def test_which_file_moves_and_which_does_not(self):
+        d = self.dir()
+        self.file(d, "a.conf", data=CONF.replace("51820", "1111"))
+        self.file(d, "awg0.conf", data=CONF)
+        self.assertEqual(movehost.read_source(d)[0].port, 51820)
+        for a, b in ((f"PrivateKey = {KEY}\n", ""), ("Address = 10.8.1.1/24\n", ""), ("Address = 10.8.1.1/24", "Address = fd66:1::1/64"), ("51820", "0"), ("51820", "70000"), ("51820", "порт")):
+            self.file(d, "awg0.conf", data=CONF.replace(a, b))
+            with self.assertRaises(movehost.MoveError, msg=(a, b)):
+                movehost.read_source(d)
+        with mock.patch.object(movehost, "undo") as undo, mock.patch.object(sys, "argv", ["movehost", "undo"]):
+            self.assertEqual(movehost.main(), 0)
+        undo.assert_called_once_with()
+
+    def test_not_read_is_not_empty(self):
+        """Docker промолчал, пока читали выключенный сервер: «не прочиталось», а не «клиентов нет»."""
+        srv = users.ServerManager(types.SimpleNamespace())
+        t = types.SimpleNamespace(conf_path="/c", clients_table_path="/t", read_file=lambda p: None)
+        off = system.AwgOff("x", "awg0", "/c", "container", lambda p: "/нет/такого", missing=True)
+        self.assertEqual(srv.load(off)[1], [])
+        off.missing = False
+        for x in (t, off):
+            with self.assertRaises(users.UserError) as cm:
+                srv.load(x)
+            self.assertEqual(cm.exception.msg.key, "srv.no_server")
 
     def test_a_command_that_never_answers_is_a_reason(self):
         slow = subprocess.TimeoutExpired(["systemctl", "restart", "x"], 60)
@@ -410,6 +489,13 @@ class NeverListedTest(ya1.PassTest):
         self.assertEqual(self.go(t)[-1], "list_clients")
         self.assertEqual((self.said(), self.e.target_error, self.e._unread), ([], None, True))
 
+    def test_a_known_reason_is_not_replaced(self):
+        """Сервер лежит, и шапка уже говорит почему; его файл при этом не читается — причина важнее."""
+        self.t = t = ya1.FakeHost()
+        t.awg_off_srv = system.AwgOff("amnezia-awg2", "awg0", "/нет", "container", lambda p: p, down="exit code 1")
+        self.go(t)
+        self.assertEqual((self.e.target_error.key, self.e._unread), ("ev.awg_down", True))
+
     def test_stop_before_the_first_list(self):
         """И остановка панели не ставит набор без клиентов."""
         e = self.e
@@ -447,6 +533,7 @@ class WatchTest(Quiet):
         self.patch(config, "DRY_RUN", False)
         self.now, self.held, self.mod = 1000.0, set(), {"loaded": True, "version": "3.1", "ok": True}
         self.patch(server, "clock", lambda: self.now)
+        self.patch(engine_mod, "clock", lambda: self.now)                       # иначе phase() мерит временем работы самой машины
         self.patch(system, "udp_held", lambda: set(self.held))
         self.patch(system, "awg_off_load", lambda: {})
         self.patch(kernelmod, "STATE", os.path.join(self.dir(), "engine.json"))
@@ -513,6 +600,24 @@ class WatchTest(Quiet):
             self.assertEqual((self.e._srv_up, self.e._srv_held, len(self.e.events)), (True, None, 1))
             self.held = {51820}
 
+    def test_said_again_when_it_is_taken_again(self):
+        """Программа ушла, сервер поднялся, а потом порт заняли снова — это новая беда, о ней сказать; и модуль по-прежнему ни при чём."""
+        t = Host(self.dir(), up=False)
+        for _ in range(server.KERNEL_GIVE_UP):
+            self.watch(t, 4000)                                                 # лежал и без чужой программы
+        for n in range(1, 3):
+            self.held = {51820}
+            for _ in range(3):
+                self.watch(t, 4000)
+            t.net.links["awg0"] = ["10.8.1.1/24"]
+            self.assertFalse(self.watch(t, 10))
+            self.assertEqual([k for k, _ in self.said()].count("ev.server_start_failed"), n)
+            del t.net.links["awg0"]
+        self.held = set()
+        self.assertTrue(self.watch(t, 10))
+        self.assertEqual(self.said()[-1][0], "ev.server_iface_gone")            # а теперь пропал сам
+        self.block.assert_not_called()
+
     def test_the_module_after_a_busy_port(self):
         """Порт освободился, а сервер так и не встал — вот теперь считать перезапуски: занятый порт в них не входит."""
         self.held = {51820}
@@ -566,6 +671,18 @@ class WatchTest(Quiet):
         kernelmod.update(disabled=None)
         self.assertEqual(self.e.switch_engine("go"), {"action": "restarted", "reboot": True})
         self.assertEqual((kernelmod.load()["choice"], t.start.call_count), ("go", 2))
+
+    def test_the_choice_of_the_engine(self):
+        """Выбрали amneziawg-go сами — ни «модуль пропал», ни «панель отключила модуль»; модуль старый — «Установить» его ставит, а не перезапускает сервер."""
+        kernelmod.update(seen="3.1", lost=1.0, disabled={"at": 1.0})
+        self.e.target = t = Host(self.dir())
+        t.start = t.stop = mock.Mock()
+        self.e.switch_engine("go")
+        self.assertEqual({k: v for k, v in kernelmod.load().items() if v}, {"choice": "go"})
+        with mock.patch.object(kernelmod, "start") as start:
+            self.mod = {"loaded": True, "version": "1.0", "ok": False}
+            self.assertEqual(self.e.switch_engine("kernel"), {"action": "install"})
+        start.assert_called_once_with()
 
 
 UNPATCHED = kernelmod.block
