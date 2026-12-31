@@ -517,6 +517,13 @@ def proto_lines(client_map: dict[str, str], groups) -> list[tuple[str, str]]:
     return out
 
 
+def behind_lines(client_map: dict[str, str], groups, behind, by_iface: bool) -> list[tuple[str, str]]:
+    """Сети за клиентами (app/behind.py) → [(условие, имя политики их клиента)]. by_iface — интерфейсов клиентов несколько (режим хоста): сеть —
+    только со своего, такой же адрес у клиента другого протокола — его собственный."""
+    iface = {p: f'iifname "{v}" ' for p, how, v in groups or () if how == "iface"} if by_iface else {}
+    return [(f"{iface.get(p, '')}ip saddr {net} ", client_map.get(ip) or client_map.get("@" + p) or "p_global") for net, ip, p in behind or ()]
+
+
 def sniff_marks(policies: dict, slots: dict | None = None) -> dict[str, int]:
     """Метки соединений sniproxy.py для политик с правилами по доменам.
     slots — {политика: номер} движка между проходами (меняется здесь): у политики тот же номер, пока она есть.
@@ -756,7 +763,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
              limits: dict[int, tuple[int, int]] | None = None, addrs: dict[int, dict] | None = None,
              dns_to: str | dict | None = None, sni_wait: bool = False, docker: dict | None = None,
              link: dict | None = None, c2c=True, closed_ifaces=(), own_nets=(), hold: bool = False, groups=(), late=(),
-             bal_wait=(), sox_reject: bool = True, host_nft: bool = False, shared=()) -> str:
+             bal_wait=(), sox_reject: bool = True, host_nft: bool = False, shared=(), behind=()) -> str:
     """wg_iface — интерфейс, с которого приходят клиенты: интерфейс сервера (хост, демо) или интерфейс связи
     маршрутизатора (режим контейнера с 1.27.0; link — {"subnets": [подсети клиентов], "net": подсеть связи}): тогда с
     него пропускаются только подсети клиентов (c_link: всё, что прошло, — трафик клиентов), и клиентам, которые идут
@@ -808,6 +815,8 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     программа DNS слушает адреса всех серверов (один DNS на все протоколы — этап 2.4, часть 2б), запросы клиентов с
     интерфейса — к адресу его сервера; адреса пока нет (None) — к первому известному. Одинаковые адреса у всех — прежний
     текст.
+    behind — [(сеть, адрес клиента, протокол)] (app/behind.py): сети за клиентами — роутер со своей сетью, второй адрес — туда же, куда их
+    клиент. Строками после личных политик, узкие первыми; таких клиентов нет — текст прежний.
     upstreams — {"num", "snat", "mtu", "no_quic"}; выход SOCKS5 — ещё "sox" (sox_chains; sox_reject — её reject).
     host_nft — режим хоста: таблицу панели читает и nft самой системы, а прежние его выпуски (Debian 11 и 12: 0.9.8, 1.0.6) падают —
     целиком, на любой команде, — на карте вердиктов и на наборах `type ipv4_addr`, записанных новым nft из образа. Служба сервера
@@ -830,6 +839,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     alive = sorted(n for n in balance if n in up_nums)
     policies, client_map = layout(global_policy, client_policies, up_nums, balance)
     by_proto = proto_lines(client_map, groups)
+    lan = behind_lines(client_map, groups, behind, len(names) > 1)
     client_map = {ip: n for ip, n in client_map.items() if not ip.startswith("@")}
     addrs = {int(k): v for k, v in (addrs or {}).items() if 1 <= int(k) <= config.ADDR_MAX}
     addr_ks = sorted({o.k for p in policies.values() for o in [p["default"], *(o for _, o in p["rules"])]
@@ -890,7 +900,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
                  f"\t\tudp dport 443 meta mark != 0x0 "
                  f"meta mark != {config.QUIC_PASS_MARK:#x} "
                  f"ct mark set meta mark | {config.QUIC_CT_BIT:#x} accept\n") if quic else ""
-    proto_goto = "".join(f"\t\t{who}goto {n}\n" for who, n in by_proto)
+    proto_goto = "".join(f"\t\t{who}goto {n}\n" for who, n in [*lan, *by_proto])
     out.append(f"""\tchain c_prerouting {{
 \t\ttype filter hook prerouting priority mangle + 10; policy accept;
 \t\tiifname != {w} return{f' comment "{HOLD_MARK}"' if hold else ""}
@@ -1004,11 +1014,11 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
         queue = f"queue num {config.QUIC_QUEUE} bypass"
         sets = {"q_skip": skip} if "p_global" in marks else {"q_take": take}
         lines = [("ip saddr != @q_skip " if "p_global" in marks else "ip saddr @q_take ") + queue]
-        if by_proto:
-            # у протоколов свои общие политики: сначала личные (обе стороны), потом протокол, потом общая AmneziaWG
+        if by_proto or lan:
+            # у протоколов свои общие политики: сначала личные (обе стороны), потом сети за клиентами, протокол и общая AmneziaWG
             sets = {"q_skip": skip, "q_take": take}
             lines = [f"ip saddr @q_take {queue}", "ip saddr @q_skip return",
-                     *(f"{who}{queue if n in marks else 'return'}" for who, n in by_proto),
+                     *(f"{who}{queue if n in marks else 'return'}" for who, n in [*lan, *by_proto]),
                      *([queue] if "p_global" in marks else [])]
         quic_who = "".join(f"\t\t{x}\n" for x in lines)
         for sname, elems in sets.items():

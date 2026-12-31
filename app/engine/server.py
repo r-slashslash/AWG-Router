@@ -1553,15 +1553,14 @@ class ServerMixin:
         или хоста; в сетях входов — вместе со стражем (_guard_input, _guard_socks)."""
         routernet.flush_dns(t, self._nets_of_clients(t), timeout=timeout)
 
-    @staticmethod
-    def _nets_of_clients(t: system.Target) -> list[str]:
-        """Подсети клиентов всех серверов — в сети маршрутизатора или хоста."""
+    def _nets_of_clients(self, t: system.Target) -> list[str]:
+        """Подсети клиентов всех серверов — в сети маршрутизатора или хоста — и сети за клиентами."""
         if t.kind == "router":
             nets = [n for n, _ in system.input_nets(t)]
         else:
             # awg_net — подсеть сервера, чья папка уже отложена (app.leave --host)
             nets = [system._client_net(system.server_of(t)) or getattr(t, "awg_net", None), getattr(t, "wg_net", None), getattr(t, "socks_net", None)]
-        return [n for n in nets if isinstance(n, str)]
+        return [n for n in nets if isinstance(n, str)] + [n for n, _, _ in self.behind_rows()]
 
     def _save_router_hold(self, t: system.Target, st: dict, restore: bool) -> None:
         """Файлы маршрутизатора «до панели» (router.sh ставит их при запуске, до адреса готовности): правила панели (с
