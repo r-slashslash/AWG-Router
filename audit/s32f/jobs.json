@@ -1,65 +1,12 @@
 [
- {
-  "id": "wa",
-  "mode": "container",
-  "inst": "new",
-  "dv": "basic,wwin,wnow,wpro"
- },
- {
-  "id": "wb",
-  "mode": "host",
-  "inst": "new",
-  "dv": "basic,wwin,wnow,wpro"
- },
- {
-  "id": "wc",
-  "mode": "container",
-  "inst": "new",
-  "dv": "basic,hlimit"
- },
- {
-  "id": "wd",
-  "mode": "host",
-  "inst": "new",
-  "dv": "basic,hlimit"
- },
- {
-  "id": "we",
-  "mode": "container",
-  "inst": "new",
-  "dv": "basic,wtwo"
- },
- {
-  "id": "wf",
-  "mode": "host",
-  "inst": "new",
-  "dv": "basic,wtwo"
- },
- {
-  "id": "wg",
-  "mode": "container",
-  "inst": "upd",
-  "dv": "basic,back,wwin,wnow"
- },
- {
-  "id": "wh",
-  "mode": "container",
-  "inst": "new",
-  "dv": "basic,wtwo,wnow",
-  "one": 1
- },
- {
-  "id": "wi",
-  "mode": "container",
-  "inst": "new",
-  "dv": "basic,wnow",
-  "veth": 1
- },
- {
-  "id": "wj",
-  "mode": "host",
-  "inst": "new",
-  "dv": "basic,wnow",
-  "mod": 1
- }
+{"id": "xa", "mode": "container", "inst": "new", "dv": "basic,xlan,xapp"},
+{"id": "xb", "mode": "host", "inst": "new", "dv": "basic,xlan,xapp"},
+{"id": "xc", "mode": "container", "inst": "new", "dv": "basic,xsox,xfw,happ,hodd"},
+{"id": "xd", "mode": "host", "inst": "new", "dv": "basic,xsox,xfw,hlan,hlan2"},
+{"id": "xe", "mode": "container", "inst": "upd", "dv": "basic,back,xlan,happ"},
+{"id": "xf", "mode": "host", "inst": "upd", "dv": "basic,xlan,happ,hodd"},
+{"id": "xg", "mode": "container", "inst": "new", "dv": "basic,xlan", "docker": "20.10", "os": "ubuntu-22.04"},
+{"id": "xh", "mode": "container", "inst": "new", "dv": "basic,xlan", "veth": 1},
+{"id": "xi", "mode": "host", "inst": "new", "dv": "basic,xlan,xapp", "mod": 1},
+{"id": "xj", "mode": "container", "inst": "new", "dv": "basic,xapp,xlan", "one": 1}
 ]

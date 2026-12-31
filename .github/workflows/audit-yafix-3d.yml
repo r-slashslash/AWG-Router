@@ -1,9 +1,9 @@
-# ВРЕМЕННЫЙ стенд исправлений Я, чат 3в: окно и сроки клиента, скорость в списке на настоящей панели (audit/s32f). Задания — слово в сообщении коммита:
-# «go:<id>,<id>;» или «go:all;» (audit/s32f/jobs.json). Удалить с веткой audit-tmp-yafix-3c-st; метка audit-ya-4b в ghcr.io — владелец.
-name: audit-yafix-3c
+# ВРЕМЕННЫЙ стенд исправлений Я, чат 3г: сеть за роутером-клиентом, файл сервера и приложение на настоящей панели (audit/s32f). Задания — слово в сообщении коммита:
+# «go:<id>,<id>;» или «go:all;» (audit/s32f/jobs.json). Удалить с веткой audit-tmp-yafix-3d-st; метка audit-ya-4b в ghcr.io — владелец.
+name: audit-yafix-3d
 on:
   push:
-    branches: [audit-tmp-yafix-3c-st, audit-tmp-yafix-3c-ctl]
+    branches: [audit-tmp-yafix-3d-st, audit-tmp-yafix-3d-ctl]
 permissions:
   contents: read
 jobs:
