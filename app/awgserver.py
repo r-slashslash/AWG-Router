@@ -54,7 +54,7 @@ _CANON = {k.lower(): k for k in list(AWG_PARAMS) + [
 KEY_RE = re.compile(r"^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw480]=\Z")
 DISABLED_MARK = "#awgr:disabled"
 DISABLED_END = "#[end]"             # конец блока отключённого (render)
-LAST_MARK = "#awgr:last"            # последний занятый адрес — для приложения (ServerConf._last)
+LAST_MARK = "#awgr:last"            # последний занятый адрес — для приложения (ServerConf._last_seen)
 
 DEFAULT_I1 = cps.ICLOUD_I1         # DNS-ответ icloud.com со случайными ID и TTL
 
