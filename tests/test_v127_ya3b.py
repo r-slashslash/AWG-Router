@@ -94,6 +94,14 @@ class ParamsTest(unittest.TestCase):
             p = awgserver.generate_params(False)
         self.assertEqual((p["S1"], p["S2"]), ("20", "30"))
 
+    def test_an_empty_value_is_no_line_at_all(self):
+        """«Jmax = » без значения awg не берёт: сервер не запустился бы."""
+        self.assertEqual(awgserver.validate_params({"Jmax": None, "Jmin": " "}), {"Jmax": "", "Jmin": ""})
+        sc = awgserver.parse("[Interface]\nJmin = 8\n")
+        for k in ("Jmin", "Jmax", "I1"):
+            sc.set(k, "")
+        self.assertNotRegex(sc.render(), "Jm|I1")
+
     def test_words(self):
         self.assertEqual(awgserver.validate_params({"RandomTrailers": "0", "DisableCookies": "TRUE"}), {"RandomTrailers": "off", "DisableCookies": "on"})
 
@@ -203,7 +211,9 @@ class PutBackTest(MaskBase):
     def test_wireguard_is_somewhere_else(self):
         """Файлы контейнера WireGuard — в другой папке: искать их, как у AmneziaWG, нельзя."""
         t = system.WgTarget("awg-router-wg", 7777, "awgw0", DIR + "/awgw0.conf", "x")
-        self.assertIs(self.m._after_restart(t), t)
+        with mock.patch.object(system, "awg_off_container") as other, mock.patch.object(system.WgTarget, "gone", lambda s: True), mock.patch.object(self.m, "_alive", lambda s: s):
+            self.assertIs(self.m._after_restart(t), t)
+        other.assert_not_called()
 
     def test_a_change_on_the_fly_that_did_not_go(self):
         """awg отказал на ходу, а контейнер тем временем перезапустили: файл — прежний, клиент не «удалён» только в файле."""
@@ -509,6 +519,15 @@ class LostIfbTest(unittest.TestCase):
         self.go()
         self.assertEqual([c[-2] for c in self.t.calls if "del" in c], ["awgq1"])           # заново — только это дерево
         self.assertEqual((sorted(self.t.to), self.t.lost(), self.e.shape_state), (["awg0", "awgr1"], [], {"state": "on"}))
+
+    def test_somebody_took_the_queues_away(self):
+        """Чужая `tc qdisc del`: чего в ядре нет, проход ставит снова — по факту, а не по памяти."""
+        self.go()
+        full = self.devs()
+        for kind in ("htb", "ingress"):
+            self.t.qdiscs = [q for q in self.t.qdiscs if q["kind"] != kind]
+            self.go()
+            self.assertEqual((self.devs(), self.t.lost()), (full, []), kind)
 
     def test_tc_refuses(self):
         for name, dev in (("awgq1", "awgq1"), ("awgr1-in", "awgr1")):
