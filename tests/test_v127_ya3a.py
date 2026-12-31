@@ -1,4 +1,4 @@
-"""Исправления проверки Я, чат 3а — файл сервера: чтение и запуск (Я6а.02, 05, 06, 07, 09, 12, 13, 16, 17, Я8б.08, 16, Я13б.03). Каждый
+"""Исправления проверки Я, чат 3а — файл сервера: чтение и запуск (Я6а.02, 05, 06, 07, 09, 12, 13, 16, 17, Я8б.08, 16, Я13б.03, 19). Каждый
 тест красный без своего исправления. Файлы — как их пишут руками, сторонние скрипты и старый «Блокнот»; команды — общая подделка."""
 import contextlib
 import glob
@@ -706,6 +706,71 @@ class WgPortTest(Quiet):
         for line in ("ListenPort = 1\n", "ListenPort = 65535 # main\n"):
             self.file(d, "opt", config.WG_IFACE + ".conf", data=CONF.replace("ListenPort = 51820\n", line))
             self.assertIsNotNone(wginput.make_off("/opt", "10.8.9.0/24")[0])
+
+
+# ------------------------------------------------------------------------- Я13б.19: смена порта и запуск — что ещё не сторожил никто
+class PortChangeRestTest(ya1.DockerFixture):
+    """Остаток к ya1.PortChangeTest: ошибка в любом из этих мест оставляла все быстрые проверки зелёными."""
+
+    def change(self, image="sha256:0", on_disk=False, **kw):
+        self.d.cs.clear()
+        c = self.d.add(ya1.NAME, ports=[4242], files={ya1.CONF: "NEW"}, mounts=[{"Destination": ya1.DIR, "Type": "bind", "Source": "/x"}] if on_disk else ())
+        c.update(image=image, **kw)
+        system.recreate_with_port(ya1.NAME, ya1.DIR, "awg0", 4242, 4343, "OLD")
+        return self.d.cs[0]
+
+    def test_only_a_snapshot_of_its_own_goes(self):
+        """Образ прошлой смены порта больше не нужен; образ самого сервера — нужен, и снимок, на котором работает новый контейнер, тоже."""
+        snap = system.PORT_IMAGE + ":20260101-000000"
+        for image, on_disk in (("amnezia-awg2", False), ("amnezia-awg2", True), (snap, True)):
+            self.d.images[image] = {}
+            self.change(image, on_disk)
+            self.assertIn(image, self.d.images, (image, on_disk))
+
+    def test_no_autostart_before_the_stop(self):
+        """Питание пропало между «остановить» и «переименовать»: с автозапуском прежний контейнер встал бы с конфигом нового порта."""
+        with mock.patch.object(system, "_docker_stop", side_effect=lambda name: seen.append(self.d.get(name)["policy"])):
+            seen = []
+            self.change()
+        self.assertEqual(seen, ["no"])
+
+    def test_the_place_in_other_networks_stays(self):
+        self.assertEqual(self.change(nets=["bridge", "lan"], want={"lan": "10.0.0.5"})["want"], {"lan": "10.0.0.5"})
+
+    def test_container_that_published_nothing(self):
+        self.assertEqual(self.change(ports=[])["ports"], [4343])
+
+    def test_pass_without_a_port_change(self):
+        """Отметки нет — почти всегда: ни ошибки (она обрывала бы каждый проход), ни вопроса к Docker; чужую отметку не трогать."""
+        self.d.add(ya1.NAME)
+        system._port_mark_done(ya1.NAME)
+        self.assertEqual(self.d.log, [])
+        system._port_mark({"old": "amnezia-awg-old-20260101-000000"})
+        system._port_mark_done(ya1.NAME)
+        self.assertEqual((self.d.log, len(os.listdir(self.data))), ([], 1))
+
+    def test_other_servers(self):
+        t = Host(self.data)
+        t.change_port(4242, 4343, "OLD")
+        self.assertEqual(t.restarts, 1)
+        t = system.WgTarget.__new__(system.WgTarget)
+        t.name = "awg-router-wg"
+        with mock.patch.object(wginput, "recreate") as f:
+            t.change_port(4242, 4343, "OLD")
+        f.assert_called_once_with("awg-router-wg")
+
+    def test_start_on_the_host(self):
+        t = Host(self.data, up=False)
+        for unit in (True, False):
+            seen = []
+
+            def native(cmd, unit=unit, seen=seen, **kw):
+                seen.append(" ".join(cmd[:2]))
+                return subprocess.CompletedProcess(cmd, 0 if unit or cmd[0] != "systemctl" else 1, "", "")
+            t.native = native
+            with mock.patch.object(t, "is_up", return_value=True):
+                t.start()
+            self.assertEqual(seen, ["systemctl cat", "systemctl start"] if unit else ["systemctl cat", "awg-quick up"])
 
 
 if __name__ == "__main__":
