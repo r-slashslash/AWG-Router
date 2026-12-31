@@ -107,6 +107,10 @@ def wnow():
         res(b[n] is None and bool(b[1 - n]), f"{p} is switched off — no speed at its client, the other has it", b)
         put(pbody(p, {f: True}))
         wup(p)
+        for _ in range(40):                     # интерфейс есть, а проход ещё не видел сервера: конфиг его клиента — «не найден»
+            if state()["servers"][p] == "on":
+                break
+            time.sleep(1)
         [x.kill() for x in ps]
         for d in ds:
             d.start()
