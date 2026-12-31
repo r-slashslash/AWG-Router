@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -384,7 +385,7 @@ class Qos(t119.FakeTarget):
 
     def __init__(self, **kw):
         super().__init__(**kw)
-        self.ifb, self.to = {}, {}
+        self.ifb, self.to, self.bad = {}, {}, set()
 
     def gone(self, ifb):
         self.links.discard(ifb)
@@ -392,7 +393,15 @@ class Qos(t119.FakeTarget):
         self.ifb.pop(ifb)
 
     def ns(self, cmd, **kw):
+        assert kw.get("check") is False, cmd                # отказ tc — не ошибка прохода: остальное в нём должно пройти
+        had = {(q["dev"], q["kind"]) for q in self.qdiscs}
         r = super().ns(cmd, **kw)
+        if cmd[:2] == ["tc", "-batch"]:
+            name = os.path.basename(cmd[2])[3:-6]
+            if name in self.bad:                            # половина встала, на остальном tc отказал
+                r = subprocess.CompletedProcess(cmd, 1, "", f"refused {name}")
+            elif (name.removesuffix("-in"), "ingress" if name.endswith("-in") else "htb") in had:
+                raise AssertionError(f"{name}: File exists")
         if cmd[:3] == ["ip", "link", "add"] and not r.returncode:
             self.ifb[cmd[3]] = [False]                      # новое устройство — другое, хоть имя и прежнее; [поднято ли]
         elif cmd[:3] == ["ip", "link", "set"] and cmd[-1] == "up":
@@ -445,10 +454,54 @@ class LostIfbTest(unittest.TestCase):
         self.t.fail.add("ifb")
         self.go()
         self.assertEqual((self.t.to, self.t.lost(), self.e.shape_state["error"].key, self.e.events), ({}, [], "sh.no_ifb", ["ev.shaping_failed"]))
+        self.assertEqual(self.e.shape_state["error"].p, {"detail": "Error: Unknown device type."})
         self.t.fail.clear()
         self.e._shape_retry = 0.0
         self.go()
         self.assertEqual((sorted(self.t.to), self.t.lost(), self.e.shape_state), (["awg0", "awgr1"], [], {"state": "on"}))
+
+    def devs(self):
+        return {(q["dev"], q["kind"]) for q in self.t.qdiscs}
+
+    def test_a_limit_is_taken_off(self):
+        """Предел выхода сняли — его очередь, перенаправление и устройство убраны, у сервера ничего не тронуто."""
+        srv = {("awg0", "htb"), ("awg0", "ingress"), ("awgq0", "htb")}
+        up, down = {("awgr1", "htb")}, {("awgr1", "ingress"), ("awgq1", "htb")}
+        full = self.ST
+        for u, want in (({"rate_down": 20}, srv | down), ({"rate_up": 5}, srv | up), ({}, srv)):
+            with self.subTest(u):
+                self.ST = full
+                self.setUp()
+                self.go()
+                self.assertEqual(self.devs(), srv | up | down)
+                self.ST = {**full, "upstreams": [{"id": "u1", **u}]}
+                self.go()
+                self.assertEqual((self.devs(), "awgq1" in self.t.links, self.t.lost()), (want, down <= want, []))
+                self.assertEqual([c for c in self.t.calls if "awg0" in c or "awgq0" in c], [["ip", "link", "set", "awgq0", "up"]])
+                self.ST = full                                                   # вернули — снова всё на месте
+                self.go()
+                self.assertEqual((self.devs(), self.t.lost()), (srv | up | down, []))
+
+    def test_a_limit_is_changed(self):
+        self.go()
+        self.ST = {**self.ST, "upstreams": [{"id": "u1", "rate_down": 30, "rate_up": 5}]}
+        self.go()
+        self.assertEqual([c[-2] for c in self.t.calls if "del" in c], ["awgq1"])           # заново — только это дерево
+        self.assertEqual((sorted(self.t.to), self.t.lost(), self.e.shape_state), (["awg0", "awgr1"], [], {"state": "on"}))
+
+    def test_tc_refuses(self):
+        for name, dev in (("awgq1", "awgq1"), ("awgr1-in", "awgr1")):
+            with self.subTest(name):
+                self.setUp()
+                self.t.bad = {name}
+                self.go()
+                err = self.e.shape_state["error"]
+                self.assertEqual((err.key, err.p), ("sh.failed", {"dev": dev, "detail": "refused " + name}))
+                self.assertEqual(self.t.lost(), [])
+                self.assertNotIn((dev, "ingress" if name.endswith("-in") else "htb"), self.devs())       # не оставлять половину
+                self.t.bad, self.e._shape_retry = set(), 0.0
+                self.go()
+                self.assertEqual((sorted(self.t.to), self.e.shape_state), (["awg0", "awgr1"], {"state": "on"}))
 
 
 # -------------------------------------------------------------------------- Я0.02: сервер выключили — скорости у его клиентов нет

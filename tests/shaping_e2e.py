@@ -449,6 +449,9 @@ def lost_ifb(e):
     e._shape_retry = 0.0
     shape(e, st)
     out.append(near("…модуль вернулся: предел отдачи 8 Мбит/с", upload(), 8))
+    keys = [x.split()[0] for x in e.events]
+    out.append(check("…в журнале — одна ошибка и «снова работает»", keys == ["ev.shaping_failed", "ev.shaping_ok"], str(e.events)))
+    e.events.clear()                                    # дальше ошибок очередей быть не должно
     return out
 
 
