@@ -1193,9 +1193,7 @@ class RoutesMixin:
         бы всё, что они шлют в выход SOCKS5. Не частные — нет: «к интернету — основная таблица» увело бы и чужие соединения мимо выходов."""
         link = (getattr(t, "link", None) or {}).get("subnet") if getattr(t, "kind", None) == "router" else None
         own = [n for n in [*self.own_nets(t), link] if isinstance(n, str) and n]
-        inside = lambda n, nets: any(n.subnet_of(ipaddress.ip_network(x, strict=False)) for x in nets)  # noqa: E731
-        lans = [n for n, _, _ in self.behind_rows() if inside(x := ipaddress.ip_network(n), nftgen.LOCAL_NETS) and not inside(x, own)]
-        return sorted({*own, *lans})
+        return sorted({*own, *nftgen.private_behind(self.behind_rows(), own)})
 
     @staticmethod
     def _ip_rules(t: system.Target) -> list[dict]:

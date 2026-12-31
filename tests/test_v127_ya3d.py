@@ -175,6 +175,14 @@ class ForeignAppTest(unittest.TestCase):
                 self.assertEqual(app_ip(text), want, (used, off))
         full = awgserver.ServerConf(iface, {}, [P(f"{x:03d}" + "P" * 39 + "A=", "p", f"10.8.1.{x}/32", enabled=x > 1) for x in range(254, 0, -1)])
         self.assertNotIn(awgserver.LAST_MARK, full.render())
+        small = [("PrivateKey", "x"), ("Address", "10.8.1.0/29"), ("Jc", "4")]
+        self.assertEqual(app_ip(awgserver.ServerConf(small, {}, [P(KEYS[0], "p", "10.8.1.7/32"), P(KEYS[1], "p", "10.8.1.1/32")]).render()), "10.8.1.2")
+        # адрес не из подсети сервера старшим не бывает
+        self.assertEqual(app_ip(awgserver.ServerConf(iface, {}, [P(KEYS[0], "p", "192.168.9.9/32"), P(KEYS[1], "p", "10.8.1.2/32")]).render()), "10.8.1.3")
+        # первый свободный ищется один раз на файл, а не на клиента
+        with mock.patch.object(awgserver.ServerConf, "next_ip", autospec=True, side_effect=awgserver.ServerConf.next_ip) as f:
+            awgserver.ServerConf(iface, {}, [P(k, "p", f"10.8.1.{x}/32") for k, x in zip(KEYS, (254, 5, 6, 7))]).render()
+        self.assertEqual(f.call_count, 1)
 
     def test_only_the_file_the_app_edits(self):
         """WireGuard и SOCKS5 приложение не правит, и по порядку — лишнего в файле нет; с тысячей клиентов — не дольше прежнего."""
@@ -418,6 +426,17 @@ class RulesTest(unittest.TestCase):
                 self.assertIn("10.8.1.6", "".join(got[:i]) if host else text)                      # сам клиент — раньше
                 self.assertEqual((self.policy(text, "p_1"), self.policy(text, "p_2")), ("goto o_block", "goto o_u1"))
                 self.check(text)
+
+    def test_direct_gets_its_answers(self):
+        """«Напрямую» из частной сети за клиентом — с адресом сервера: его NAT бывает только для подсети VPN. Второй адрес из неё, публичная сеть и
+        внутренние сети — как есть; в маршрутизаторе подменяет он сам."""
+        rows = [("10.8.1.7/32", "10.8.1.8", "awg"), (LAN, "10.8.1.6", "awg"), ("192.0.2.0/28", "10.8.1.9", "awg"), ("172.16.5.0/24", "10.8.1.9", "awg")]
+        for host in (True, False):
+            text = self.gen(rows=rows, own_nets=["10.8.1.0/24"], host_nft=host)
+            self.assertEqual(self.chain(text, "c_lan_nat")[1:], [f"ip saddr {{ 172.16.5.0/24, {LAN} }} ip daddr != {{ {', '.join(nftgen.LOCAL_NETS)} }} oifname != \"awgr*\" masquerade"])
+            self.check(text)
+        self.assertNotIn("c_lan_nat", self.gen(rows=rows[:1] + rows[2:3], own_nets=["10.8.1.0/24"]))
+        self.assertNotIn("c_lan_nat", self.gen("eth1", rows, link={"subnets": ["10.8.1.0/24"], "net": tr.LAY["subnet"]}))
 
     def test_by_protocol(self):
         """Два сервера на хосте: сеть — только со своего интерфейса; общая политика протокола — и сети его клиента."""
@@ -877,7 +896,6 @@ def real_case():
             self.e.clients = [cli(f31.CLIENT, [LAN], pk="a"), cli("10.8.1.9", pk="b")]
             sox_net.route(LAN, dev="awg0")
             self.cli.run(lambda: sox_net.addr("lo", PC + "/32"))
-            self.net.run(lambda: sox_net.route(LAN, via="192.0.2.1"))
 
         def pc(self, ip=f31.SITE, port=443, udp=False, timeout=1.5):
             """Соединение с компьютера за роутером."""
