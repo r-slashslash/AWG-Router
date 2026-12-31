@@ -1090,6 +1090,14 @@ PORT_BUSY = re.compile(r"(?i)port is already allocated|address (?:already )?in u
 _fallen: dict = {"name": None, "since": 0.0, "tried": None, "error": ""}     # кто лежит, с какого времени, попытка, её ошибка
 
 
+def why_down(e: BaseException | str, port: int | None) -> Msg | str:
+    """Почему сервер не запустился: порт занят другой программой — готовой строкой, а не словами Docker по-английски (Я6а.18), остальное —
+    как сказано. e — ошибка или её текст."""
+    if port and PORT_BUSY.search(str(e)):
+        return Msg("srv.port_busy", port=port)
+    return msg_of(e)
+
+
 class AwgFalling(SysError):
     """Контейнер AmneziaWG включён и не работает, но ещё меньше AWG_FALL_SECS, а прежняя цель жива: её не трогать."""
 
@@ -1123,7 +1131,7 @@ def awg_down(ready=None, live: bool = False) -> AwgOff | bool | None:
     ports = _udp_ports(info)
     srv = awg_off_container(name)
     srv.down = Msg("sys.gate_failed", error=_gate["why"]) if ports and _gate.get("why") else \
-        Msg("srv.port_busy", port=ports[0]) if ports and PORT_BUSY.search(why) else why[:300]
+        why_down(why, ports[0] if ports else None)
     return srv
 
 
@@ -2962,7 +2970,7 @@ def discover(awg_on: bool = True, missing_ok: bool = False, live: bool = False) 
                 if name:
                     awg_switched.append(("on", name))
             except Exception as e:  # noqa: BLE001 — не включился: стоит, как стоял (VPN AmneziaWG нет, мимо — ничего)
-                awg_switched.append(("on_failed", str(e)[:300]))
+                awg_switched.append(("on_failed", str(e)))
             # не запустился — пока выключенный: маршрутизатор и WireGuard работают дальше (а не «контейнера нет» — без цели
             # у клиентов WireGuard не стало бы ничего); следующий проход попробует снова
             awg_on = awg_off_load().get("mode") != "container"
