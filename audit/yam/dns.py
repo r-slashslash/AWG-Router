@@ -21,7 +21,7 @@ D = ("www.youtube.com", "www.google.com", "www.instagram.com", "www.facebook.com
 seen = {}
 for d in D:
     row = []
-    for name, s in (("CF", "1.1.1.1"), ("Yandex", "77.88.8.8"), ("Alibaba", "223.5.5.5"), ("Shecan", "178.22.122.100")):
+    for name, s in (("CF", "1.1.1.1"), ("Google", "8.8.8.8"), ("Google2", "8.8.4.4"), ("Shecan", "178.22.122.100")):
         out = subprocess.run(["dig", "+short", "+time=3", "+tries=2", "A", d, "@" + s], capture_output=True, text=True).stdout.split()
         ip = next((x for x in out if x[0].isdigit()), "-")
         if ip not in seen and ip != "-":
