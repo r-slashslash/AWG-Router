@@ -97,7 +97,7 @@ PY
       y8_v() { echo "AWG_MODE=$(envget AWG_MODE) PANEL_ACCESS=$(envget PANEL_ACCESS) port=$(envget PANEL_PORT) the host's server: $(systemctl is-active awg-quick@awg0) $(systemctl is-enabled awg-quick@awg0) keys $(sha256sum /etc/amnezia/amneziawg/awg0.conf | cut -c1-8); containers: $(docker ps -a --format '{{.Names}}={{.State}}' | grep amnezia | tr '\n' ' ')"; }
       res "y8rech: before: $(y8_v)"; log="$LOGS/y8rech.log"; base; wgbase
       setsid -w timeout 1500 awg-router reconfigure </dev/null >"$log" 2>&1; rc=$?; hide_secrets "$DIR"; y8_nc "$log" | head -n 60 | sed 's/^/says: /'
-      res "y8rech: awg-router reconfigure without a terminal: rc=$rc"; res "y8rech: after: $(y8_v)"; c5_after "y8rech" ;;
+      res "y8rech: awg-router reconfigure without a terminal: rc=$rc"; res "y8rech: after: $(y8_v)"; c5_after "y8rech"; return 0 ;;
     y8dirup)   # 1.26.0 уже стоит в папке с пробелом: обновление до ветки не останавливать
       DIR="/opt/my panel"; install_from_rel; wait_panel 1.26.0 120 >/dev/null; res "y8dirup: installed: $(ver) in [$DIR]"; log="$LOGS/y8dirup.log"
       env AWGR_SRC_URL="file://$LOGS/br.tgz" awg-router update </dev/null >"$log" 2>&1; rc=$?; hide_secrets "$DIR"; y8_nc "$log" | tail -n 8 | sed 's/^/says: /'
@@ -198,7 +198,7 @@ PY
       sleep 45; res "y8utf from ${FROMV:-27} ($MODE): the update rc=$rc, the panel $(ver)"; win "y8utf: 45 s after the update"; y8_cs "y8utf" ;;
     y8snap)
       y8_nodocker; for k in /usr/libexec/docker /usr/local/lib/docker /home/runner/.docker /root/.docker; do [ -e "$k" ] && mv "$k" "$k.away"; done
-      snap install docker 2>&1 | tail -1; sleep 10; hash -r; res "y8snap: docker is $(command -v docker), server $(docker version -f '{{.Server.Version}}' 2>&1 | tail -1 | cut -c1-60)"
+      snap install docker 2>&1 | tail -1; sleep 10; hash -r; ls -l /snap/bin/docker /usr/bin/snap /snap/bin | head -12; res "y8snap: readlink: [$(readlink -f "$(command -v docker)")] root [$(docker info -f '{{.DockerRootDir}}' 2>&1 | tail -1 | cut -c1-80)] PATH [$PATH]"; res "y8snap: docker is $(command -v docker), server $(docker version -f '{{.Server.Version}}' 2>&1 | tail -1 | cut -c1-60)"
       c5_unpack; log="$LOGS/y8snap.log"; c5_run "$log" env AWGR_INSTALL=container AWGR_ACCESS=ssh AWGR_ENGINE=go bash "$DIR/install.sh"; rc=$?; y8_nc "$log" | tail -n 30 | sed 's/^/says: /'
       res "y8snap: rc=$rc; the last words: $(y8_nc "$log" | tail -n 2 | tr '\n' '|' | cut -c1-240)"; y8_cs "y8snap" ;;
     y8podman)
