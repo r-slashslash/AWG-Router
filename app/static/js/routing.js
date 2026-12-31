@@ -422,7 +422,7 @@ function withRule(rules, i, r) {
 const COUNTRY_ORDER = { ru: ["ru", "cn", "ir"], zh: ["cn", "ru", "ir"], fa: ["ir", "ru", "cn"] };      // первой — страна языка панели
 const readyBtn = (cls = "") => `<button type="button" class="btn${cls}" data-ready>${esc(t("cp.title"))}</button>`;
 const CF_DNS = ["1.1.1.1", "1.0.0.1"];                       // users.DEFAULT_DNS
-const ONE_DNS = { ru: { ips: ["77.88.8.8", "77.88.8.1"] }, cn: { name: "Alibaba", ips: ["223.5.5.5", "223.6.6.6"] }, ir: { name: "Google", ips: ["8.8.8.8", "8.8.4.4"] } };       // не Shecan: он отдаёт вместо YouTube, Telegram и ещё восьми сайтов страницу фильтра (проверено 2026-12-31)
+const ONE_DNS = { ru: { ips: ["77.88.8.8", "77.88.8.1"] }, cn: { name: "Alibaba", ips: ["223.5.5.5", "223.6.6.6"] }, ir: { name: "Google", ips: ["8.8.8.8", "8.8.4.4"] } };       // не Shecan: ответы о YouTube, Telegram и ещё восьми сайтах подменяет фильтр по дороге в Иран (проверено 2026-12-31)
 /** Окно «Готовые правила»: правила страны для каскада и отдельно — сайты проверки IP. Нажатие сохраняет правила (POST country-preset),
     окно остаётся: оба дела независимы, а в «Обзоре» после первого кнопки уже нет */
 function readyRules() {
