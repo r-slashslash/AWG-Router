@@ -115,6 +115,9 @@ class SpeedMixin:
                     errors.append(Msg("sh.no_ifb", detail=(r.stderr or r.stdout or "").strip()[-200:]))
                     continue
                 links.add(ifb)
+                # перенаправление смотрит на прежний ifb, которого нет (`rmmod ifb`, `ip link del`): ядро выбрасывает всё, что шлют
+                # клиенты, — поставить и его заново (Я6б.15)
+                self._shape = {k: v for k, v in self._shape.items() if v != ifb}
             t.ns(["ip", "link", "set", ifb, "up"], check=False)
         for dev, cmds in roots.items():
             h = shaping.digest(cmds)
@@ -139,9 +142,12 @@ class SpeedMixin:
         if shared or getattr(self, "_split_now", None):
             self._split_apply(t)
         for src, ifb in ingress.items():
+            k = "ing:" + src
+            if ifb not in links and src in ing:       # новый ifb не создался: без предела лучше, чем без интернета у всех
+                t.ns(["tc", "qdisc", "del", "dev", src, "ingress"], check=False)
+                self._shape.pop(k, None)
             if ifb not in links or (src not in links and src != t.iface):
                 continue                              # перенаправлять некуда или неоткуда (awgw0 ещё нет) — следующий проход
-            k = "ing:" + src
             if src in ing and self._shape.get(k) == ifb:
                 continue
             if src in ing:
