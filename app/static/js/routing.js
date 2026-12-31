@@ -421,8 +421,6 @@ function withRule(rules, i, r) {
 /* ------------------------------------------------ «Готовые правила» (этап 5.1, владелец 2026-12-26) */
 const COUNTRY_ORDER = { ru: ["ru", "cn", "ir"], zh: ["cn", "ru", "ir"], fa: ["ir", "ru", "cn"] };      // первой — страна языка панели
 const readyBtn = (cls = "") => `<button type="button" class="btn${cls}" data-ready>${esc(t("cp.title"))}</button>`;
-const CF_DNS = ["1.1.1.1", "1.0.0.1"];                       // users.DEFAULT_DNS
-const ONE_DNS = { ru: { ips: ["77.88.8.8", "77.88.8.1"] }, cn: { name: "Alibaba", ips: ["223.5.5.5", "223.6.6.6"] }, ir: { name: "Google", ips: ["8.8.8.8", "8.8.4.4"] } };       // не Shecan: ответы о YouTube, Telegram и ещё восьми сайтах подменяет фильтр по дороге в Иран (проверено 2026-12-31)
 /** Окно «Готовые правила»: правила страны для каскада и отдельно — сайты проверки IP. Нажатие сохраняет правила (POST country-preset),
     окно остаётся: оба дела независимы, а в «Обзоре» после первого кнопки уже нет */
 function readyRules() {
@@ -435,27 +433,8 @@ function readyRules() {
   `<button class="btn" data-close>${esc(t("btn.close"))}</button>`);
   const m = $("#modal2"), all = $$("[data-cc]", m);
   const mark = (b, on) => { const s = b.textContent.replace(/^✓ /, ""); b.textContent = on ? "✓ " + s : s; };
-  /** «Для одного сервера»: сперва DNS — под кнопкой; правила ставятся, когда он выбран */
-  const pickDns = async (b) => {
-    const was = $(".ready-dns", m), again = was && was.previousElementSibling === b;
-    if (was) was.remove();
-    if (again) return;
-    let mine = [];                               // «Серверы DNS» в /api/state нет — спросить у «Сервера»
-    try { mine = (await api("GET", "server")).client_dns || []; } catch (e) { toast(e.message, true); return; }
-    const L = ONE_DNS[b.dataset.cc];
-    const opts = [["Cloudflare", CF_DNS, "cp.dns_best"], [L.name || t("cp.dns_ru"), L.ips, "cp.dns_if"]];
-    const own = mine.length && !opts.some((o) => o[1].join() === mine.join());        // свои «Серверы DNS» — можно оставить
-    if (own) opts.push(["", mine, "cp.dns_keep"]);
-    const box = document.createElement("div");
-    box.className = "ready-dns";
-    box.innerHTML = `<span class="small muted">${esc(t("cp.dns_pick"))}</span>` + opts.map(([name, ips, why], i) =>
-      `<button type="button" class="dns-pick" data-i="${i}"><span><b>${esc(name)}</b> <bdi dir="ltr">${esc(name ? ips[0] : ips.join(", "))}</bdi></span><span class="small muted">${esc(t(why))}</span></button>`).join("");
-    b.after(box);
-    $$("[data-i]", box).forEach((x) => { x.onclick = () => { box.remove(); go(b, opts[+x.dataset.i][1]); }; });
-    box.scrollIntoView({ block: "nearest" });
-  };
-  const go = async (b, dns) => {
-    const send = (confirm) => api("POST", "country-preset", { cc: b.dataset.cc, name: t("cp.ipcheck"), confirm, ...(dns ? { one: true, dns } : {}) });
+  const go = async (b) => {
+    const send = (confirm) => api("POST", "country-preset", { cc: b.dataset.cc, name: t("cp.ipcheck"), confirm, one: "one" in b.dataset });
     all.forEach((x) => { x.disabled = true; });
     try {
       let r = await send(false);
@@ -471,7 +450,7 @@ function readyRules() {
     } catch (e) { toast(e.message, true); }
     all.forEach((x) => { x.disabled = false; });
   };
-  all.forEach((b) => { b.onclick = () => ("one" in b.dataset ? pickDns(b) : go(b)); });
+  all.forEach((b) => { b.onclick = () => go(b); });
 }
 const bindReady = () => $$("[data-ready]").forEach((b) => { b.onclick = readyRules; });
 

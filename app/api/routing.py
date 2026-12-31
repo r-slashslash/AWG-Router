@@ -380,15 +380,14 @@ def country_preset(req):
     name = checks.name(body.get("name") or "IP checkers")
     st0 = store.snapshot()
     texts = {l["id"]: store.list_text(l["id"]) for l in st0["lists"] if l["kind"] == "domains"}
-    one, dns = body.get("one") is True, body.get("dns")
+    one = body.get("one") is True
     _ready_rules(store.snapshot(), what, name, texts, one)       # правил уже предел — отказ до первой записи
     dns_on = what != "ip" and not st0["settings"].get("panel_dns")
-    if dns_on or one:
-        want = {"panel_dns": True, **({"client_dns": dns} if one else {})}
+    if dns_on:
         try:
-            if body.get("confirm") is False and (q := engine.srv.update_server({**want, "confirm": False}, ask_only=True).get("confirm")):
+            if body.get("confirm") is False and (q := engine.srv.update_server({"panel_dns": True, "confirm": False}, ask_only=True).get("confirm")):
                 return {"confirm": q}
-            engine.srv.update_server(want)
+            engine.srv.update_server({"panel_dns": True})
         except (UserError, MsgError) as e:
             bad(e.msg)
     (made, gone), changed = mutate_paths(lambda st: _ready_rules(st, what, name, texts, one))
