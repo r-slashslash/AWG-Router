@@ -218,7 +218,7 @@ class RoadsMixin:
         job = {"ways": {"pols": pols, "who": who, "live": live, "marks": [nftgen.mark_for(u["num"]) for u in st["upstreams"]] + sorted(left),
                         "tunnels": sorted({a for _, a in self._tunnel_ips(st)} | {a for a in had.values() if a}),
                         "tell": [c["ip"] for c in users]},
-               "lists": {lid: self._cidrs(lid) for lid in lids}, "skip": list(nftgen.LOCAL_NETS)}
+               "lists": {lid: self._cidrs(lid) for lid in lids}, "skip": list(nftgen.LOCAL_NETS), **self.behind_job()}
         p = t.ns([sys.executable, CTFLUSH], input=json.dumps(job), check=False, timeout=60)
         try:
             got = json.loads(p.stdout or "")

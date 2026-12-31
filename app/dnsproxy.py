@@ -86,9 +86,10 @@ import sys
 import time
 
 try:                                    # в панели и тестах — пакет app, у запущенного файла — файлы рядом
-    from . import dohttp
+    from . import behind, dohttp
 except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import behind  # type: ignore[no-redef]  # noqa: E402
     import dohttp  # type: ignore[no-redef]  # noqa: E402
 
 SO_MARK = 36
@@ -733,7 +734,7 @@ class DirectPath:
 
 # настройки о том, где и кому программа отвечает (этап 2.4, часть 2б): адреса, на которых она слушает, и подсети клиентов.
 # Новые настройки, которые отличаются только ими (выключатель протокола), — без сброса путей, серверов, кэша и соединений
-LISTEN_KEYS = ("listen", "clients", "client_nets")
+LISTEN_KEYS = ("listen", "clients", "client_nets", "behind")
 
 
 def listen_list(cfg: dict) -> list[str]:
@@ -872,6 +873,7 @@ def _dp_attr(name: str) -> property:
 class Proxy:
     direct_ok_at, direct_fail_at, _direct_probe = _dp_attr("ok_at"), _dp_attr("fail_at"), _dp_attr("probe")
     self_addrs: frozenset = frozenset()     # адреса DNS на сервере (свой и других протоколов) — load; тесты — __new__
+    lan = behind.Behind()                   # сети за клиентами: чей это адрес — load
 
     def __init__(self, conf_path: str):
         self.conf_path = conf_path
@@ -930,6 +932,7 @@ class Proxy:
         # подсети всех входов (1.27.0, этап 2.2: и клиенты WireGuard спрашивают этот DNS); нет поля — одна подсеть, как было
         self.nets = tuple(ipaddress.ip_network(n, strict=False) for n in cfg.get("client_nets") or ()) or \
             ((self.net,) if self.net else ())
+        self.lan = behind.Behind(cfg.get("behind"))
         self.up_port = int(cfg.get("upstream_port") or PORT)     # не 53 — только в тестах
         # адреса этого DNS: свой DNS правила с таким адресом спрашивал бы сам себя (domain_route его пропускает). И адреса
         # DNS на сервере, где программа сейчас не слушает (cfg self: выключенный протокол, адреса серверов в VPN в режиме
@@ -1061,6 +1064,11 @@ class Proxy:
             return any(a in n for n in nets)
         except ValueError:
             return False
+
+    def client(self, ip: str) -> str | None:
+        """Чей это запрос: адрес клиента; компьютер за роутером-клиентом — адрес роутера, и путь имён, и места у серверов — его (Я14.10).
+        None — не клиент: не отвечать."""
+        return self.lan.owner(ip) or (ip if self.allowed(ip) else None)
 
     async def resolve(self, query: bytes, q: dict, ip: str) -> bytes:
         self.stats["queries"] += 1
@@ -2082,12 +2090,13 @@ class Proxy:
 
     # ---- приём запросов
     async def handle_tcp(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        ip = (writer.get_extra_info("peername") or ("",))[0]
+        self.fresh()
+        addr = (writer.get_extra_info("peername") or ("",))[0]
+        ip = self.client(addr) or addr
         tcp = self.__dict__.setdefault("tcp_conns", {})          # тесты собирают Proxy без __init__
         tcp[ip] = tcp.get(ip, 0) + 1
         try:
-            self.fresh()
-            if not self.allowed(ip) or tcp[ip] > CLIENT_TCP_MAX:
+            if self.client(addr) is None or tcp[ip] > CLIENT_TCP_MAX:
                 return          # один клиент не занимает все дескрипторы: иначе SERVFAIL у всех (П43)
             while True:
                 head = await asyncio.wait_for(reader.readexactly(2), CLIENT_TCP_IDLE)
@@ -2096,7 +2105,7 @@ class Proxy:
                 if not q:
                     return
                 self.fresh()
-                reply = await self.resolve(query, q, ip)
+                reply = await self.resolve(query, q, self.client(addr) or ip)
                 writer.write(struct.pack("!H", len(reply)) + reply)
                 await asyncio.wait_for(writer.drain(), CLIENT_TCP_IDLE)    # клиент не читает ответы — закрыть
         except (asyncio.TimeoutError, asyncio.IncompleteReadError, OSError):
@@ -2158,15 +2167,16 @@ class UDPServer(asyncio.DatagramProtocol):
 
     def datagram_received(self, data, addr):
         self.proxy.fresh()
-        if not self.proxy.allowed(addr[0]):
+        who = self.proxy.client(addr[0])
+        if who is None:
             return
         q = parse_query(data)
         if q:
-            asyncio.get_running_loop().create_task(self._answer(data, q, addr))
+            asyncio.get_running_loop().create_task(self._answer(data, q, addr, who))
 
-    async def _answer(self, data, q, addr):
+    async def _answer(self, data, q, addr, who=None):
         try:
-            reply = await self.proxy.resolve(data, q, addr[0])
+            reply = await self.proxy.resolve(data, q, who or addr[0])
         except Exception:  # noqa: BLE001
             reply = error_reply(data, q, RC_SERVFAIL)
         if self.transport is None or self.transport.is_closing():

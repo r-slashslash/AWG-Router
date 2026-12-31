@@ -755,7 +755,7 @@ class ServerManager:
         for p in sc.peers:
             ud = names.get(p.public_key, {})
             out.append({
-                "public_key": p.public_key, "ip": p.ip, "enabled": p.enabled,
+                "public_key": p.public_key, "ip": p.ip, "enabled": p.enabled, **({"nets": nets} if (nets := p.nets) else {}),
                 "name": ud.get("clientName") or "", "created": ud.get("creationDate") or "",
                 "live": live.get(p.public_key) if p.enabled else None,
                 # есть ли что выдать: у VPN — закрытый ключ, у пользователя SOCKS5 — логин и пароль (этап 3.2, часть 5)
@@ -2639,12 +2639,20 @@ class ServerManager:
             {f"{k}_n": len(v) for k, v in out.items() if isinstance(v, list)} if out else None
 
     def upgrade_masking(self, t: system.Target) -> None:
-        """Один раз на сервер: старый I1 AmneziaVPN → новый DNS-ответ icloud.com."""
+        """Один раз на сервер: старый I1 AmneziaVPN → новый DNS-ответ icloud.com; файл, который приложение, удаляя клиента, испортило бы (или
+        уже испортило, awgserver.stale), — заново (Я6б.01). Клиенты и [Interface] в нём те же, поэтому работающему серверу говорить нечего, а
+        лежащий с ним и поднимется."""
         with self.e.lock:
             sc, _ = self.load(t)
+            srv = server_of(t)
             if awgserver.upgrade_i1(sc):
                 self._write(t, sc)
                 self.e.event("info", Msg("ev.cps_upgraded"))
+            elif awgserver.stale(conf := srv.read_file(srv.conf_path), sc):
+                self.keep_notes(srv, conf)
+                if getattr(srv, "base_kind", srv.kind) == "host" and awgserver.drop_save_config(sc):
+                    self.e.event("warn", Msg("ev.saveconfig_off"))
+                srv.write_file(srv.conf_path, sc.render())
 
     def regenerate_params(self) -> dict[str, str]:
         """Новые параметры обфускации (не применяет — возвращает для формы). Контейнеру, поставленному не панелью, — только те, что в

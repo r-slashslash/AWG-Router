@@ -33,6 +33,8 @@
 Клиент из нескольких устройств (#88; этап 3.2, часть 3б): класс — один на клиента, фильтр — на каждый адрес: устройства делят предел
 точно. Устройства на разных протоколах стоят в разных очередях — их предел делит engine/split.py, меняя классы на ходу (change);
 какие — plan_groups, split.
+
+Сети за клиентом (роутер со своей сетью, второй адрес; app/behind.py) — в его же классе: свой фильтр на каждую, узкие первыми.
 """
 from __future__ import annotations
 
@@ -51,7 +53,8 @@ CLIENT_MINOR = 0x100
 HASH_HT = 2                # номер хеш-таблицы u32
 PROTO_MINOR = 0x10         # ветка протокола на связи маршрутизатора: 0x10 + его номер в protos.PROTOS
 PROTO_REST_MINOR = 0x20    # в ветке — адреса подсети протокола без своего класса
-SUBNET_PRIO = 20           # фильтры подсетей — после фильтра клиентов (prio 10): у клиента свой класс
+LAN_PRIO = 15              # сети за клиентами — после самих клиентов (prio 10): у клиента свой класс
+SUBNET_PRIO = 20           # фильтры подсетей — последними
 
 
 def ifb_for(num: int) -> str:
@@ -134,11 +137,11 @@ def _people(caps: dict[str, float | None], own: dict[str, str], limited: bool) -
 
 
 def client_tree(dev: str, total: float | None, caps: dict[str, float | None], key: str, own: dict | None = None,
-                found: list | None = None) -> list[str]:
+                found: list | None = None, lan=()) -> list[str]:
     """Команды tc -batch для дерева клиентов на dev. total — общий лимит (Мбит/с) или None;
     caps — {IP клиента: личный лимит или None}; key — "dst" (загрузка к клиенту) или "src" (отдача).
     Пустой список — ограничивать нечего. own — {IP: номер клиента из устройств}: класс у них один; found — сюда их классы с личным
-    лимитом: (номер, адреса, лимит, Queue)."""
+    лимитом: (номер, адреса, лимит, Queue). lan — [(сеть, IP клиента)]: сети за клиентами."""
     if not total and not any(caps.values()):
         return []
     root = total or MAX_MBIT
@@ -155,14 +158,24 @@ def client_tree(dev: str, total: float | None, caps: dict[str, float | None], ke
     cmds += [f"{flt} u32",
              f"{flt} handle {HASH_HT}: u32 divisor 256",
              f"{flt} u32 ht 800:: match u32 0 0 hashkey mask 0x000000ff at {off} link {HASH_HT}:"]
+    at: dict[str, int] = {}
     for i, (cid, ips, cap) in enumerate(members):
         minor = CLIENT_MINOR + i
+        at.update(dict.fromkeys(ips, minor))
         ceil = min(cap or root, root)
         cmds += [_class(dev, f"{HANDLE}:1", minor, min(share, ceil), ceil), _leaf(dev, minor)]
         cmds += [_match(flt, ip, key, minor) for ip in ips]
         if cid and cap and found is not None:
             found.append((cid, ips, cap, Queue(dev, f"{HANDLE}:1", minor, min(share, ceil), ceil)))
-    return cmds
+    return cmds + _lans(dev, lan, at, key, DEFAULT_MINOR)
+
+
+def _lans(dev: str, lan, at: dict[str, int], key: str, rest: int) -> list[str]:
+    """Фильтры сетей за клиентами: at — {IP клиента: его класс}; клиент без своего класса внутри чужой сети — в общем (rest)."""
+    if not any(ip in at for _, ip in lan):
+        return []
+    return [f"filter add dev {dev} parent {HANDLE}: protocol ip prio {LAN_PRIO} u32 match ip {key} {net} flowid {HANDLE}:{at.get(ip, rest):x}"
+            for net, ip in lan if net != f"{ip}/32" or ip not in at]
 
 
 def _match(flt: str, ip: str, key: str, minor: int) -> str:
@@ -182,11 +195,12 @@ def redirect(dev: str, ifb: str) -> list[str]:
 
 
 def proto_tree(dev: str, branches: list[tuple[int, str | None, float | None, dict[str, float | None]]],
-               key: str, own: dict | None = None, found: list | None = None) -> list[str]:
+               key: str, own: dict | None = None, found: list | None = None, lan: dict | None = None) -> list[str]:
     """Команды tc -batch для связи маршрутизатора: клиенты нескольких протоколов на одном dev, у каждого протокола своя
     ветка (С12). branches — [(номер протокола, его подсеть, общий лимит или None, {IP клиента: личный лимит или None})];
     ветка — только у протокола, где есть что ограничивать. key — "dst" (загрузка) или "src" (отдача). Пустой список —
-    ограничивать нечего. Корень не ограничивает: ветки не делят один предел, каждая держит свой. own, found — как у client_tree."""
+    ограничивать нечего. Корень не ограничивает: ветки не делят один предел, каждая держит свой. own, found — как у client_tree;
+    lan — сети за клиентами, {номер протокола: [(сеть, IP клиента)]}."""
     live = [(no, net, total, caps) for no, net, total, caps in branches if total or any(caps.values())]
     if not live:
         return []
@@ -203,14 +217,17 @@ def proto_tree(dev: str, branches: list[tuple[int, str | None, float | None, dic
         share = root / (len(members) + 1)
         cmds += [_class(dev, f"{HANDLE}:", top, root, root),
                  _class(dev, f"{HANDLE}:{top:x}", rest, share, root), _leaf(dev, rest)]
+        at: dict[str, int] = {}
         for cid, ips, cap in members:
             minor = CLIENT_MINOR + n
             n += 1
+            at.update(dict.fromkeys(ips, minor))
             ceil = min(cap or root, root)
             cmds += [_class(dev, f"{HANDLE}:{top:x}", minor, min(share, ceil), ceil), _leaf(dev, minor)]
             hashed += [_match(flt, ip, key, minor) for ip in ips]
             if cid and cap and found is not None:
                 found.append((cid, ips, cap, Queue(dev, f"{HANDLE}:{top:x}", minor, min(share, ceil), ceil)))
+        subnets += _lans(dev, (lan or {}).get(no) or (), at, key, rest)
         if net:
             subnets.append(f"filter add dev {dev} parent {HANDLE}: protocol ip prio {SUBNET_PRIO} u32 "
                            f"match ip {key} {net} flowid {HANDLE}:{rest:x}")
@@ -234,7 +251,7 @@ def plan_groups(groups: list[dict], exits: list[dict]) -> dict:
     groups — по протоколу с клиентами: {"dev" — интерфейс, куда приходят его клиенты; "ifb" — ifb его отдачи (ifb_of; None
     — не ограничивать); "no" — номер протокола; "net" — его подсеть, когда на dev клиенты нескольких протоколов (связь
     маршрутизатора; None — интерфейс только его, сервер на хосте); "total" — {"down", "up"} Мбит/с; "clients" — {IP: {"down",
-    "up"}}, у устройства клиента из нескольких ещё "of" — его номер и "on" — включено ли. exits — [{"num", "iface", "down", "up"}]
+    "up"}}, у устройства клиента из нескольких ещё "of" — его номер и "on" — включено ли; "lan" — [(сеть, IP)]: сети за клиентами. exits — [{"num", "iface", "down", "up"}]
     запущенных выходов.
     → {"roots": {интерфейс: [команды]}, "ingress": {интерфейс: ifb}}: корневые очереди (на ifb тоже) и перенаправления
     входящего трафика. Ничего не задано — пустые словари. Есть клиент с личным лимитом на двух протоколах и больше — ещё "split":
@@ -255,11 +272,13 @@ def plan_groups(groups: list[dict], exits: list[dict]) -> dict:
     for dev, gs in by_dev.items():
         ifb = gs[0].get("ifb")
         if len(gs) == 1 and not gs[0].get("net"):
-            down = client_tree(dev, *lim(gs[0], "down"), "dst", own, found["down"])
-            up = client_tree(ifb, *lim(gs[0], "up"), "src", own, found["up"]) if ifb else []
+            lan = gs[0].get("lan") or ()
+            down = client_tree(dev, *lim(gs[0], "down"), "dst", own, found["down"], lan)
+            up = client_tree(ifb, *lim(gs[0], "up"), "src", own, found["up"], lan) if ifb else []
         else:
-            down = proto_tree(dev, [(g["no"], g.get("net"), *lim(g, "down")) for g in gs], "dst", own, found["down"])
-            up = proto_tree(ifb, [(g["no"], g.get("net"), *lim(g, "up")) for g in gs], "src", own, found["up"]) if ifb else []
+            lans = {g["no"]: g.get("lan") for g in gs}
+            down = proto_tree(dev, [(g["no"], g.get("net"), *lim(g, "down")) for g in gs], "dst", own, found["down"], lans)
+            up = proto_tree(ifb, [(g["no"], g.get("net"), *lim(g, "up")) for g in gs], "src", own, found["up"], lans) if ifb else []
         if down:
             roots[dev] = down
         if up:
