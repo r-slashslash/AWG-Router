@@ -126,8 +126,8 @@ def main():
     cpriv = awg("genkey")
     cpub = awg("pubkey", inp=cpriv + "\n")
     sc.peers.append(awgserver.Peer(cpub, awg("genpsk"), f"{sc.next_ip()}/32"))
-    with open(os.path.join(src, "awg0.conf"), "w") as f:
-        f.write(sc.render())
+    with open(os.path.join(src, "awg0.conf"), "wb") as f:
+        f.write("# сервер Васи\n".encode("cp1251") + sc.render().encode())        # подпись старым «Блокнотом»: перенос отказывал (Я8б.08)
     with open(os.path.join(src, "clientsTable"), "w") as f:
         json.dump([{"clientId": cpub, "userData": {"clientName": "Phone"}}], f)
     # конфиг клиента сделан ДО переноса: он и должен заработать с сервером на хосте

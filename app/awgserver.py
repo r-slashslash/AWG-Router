@@ -181,7 +181,8 @@ class ServerConf:
 
     @property
     def network(self) -> ipaddress.IPv4Interface | None:
-        for a in re.split(r"[,\s]+", self.get("Address")):
+        """Первый IPv4 из всех строк Address: awg-quick их складывает, и в файле, написанном руками, IPv6 бывает первой (Я6а.07)."""
+        for a in self._addresses():
             try:
                 i = ipaddress.ip_interface(a)
             except ValueError:
@@ -189,6 +190,17 @@ class ServerConf:
             if i.version == 4:
                 return i
         return None
+
+    def _addresses(self) -> list[str]:
+        return [a for k, v in self.iface if k == "Address" for a in re.split(r"[,\s]+", v) if a]
+
+    def set_network(self, addr: str) -> None:
+        """Подсеть сменили: новый адрес IPv4 — вместо всех прежних, в какой бы строке они ни были (с двумя сервер встал бы сразу с
+        двумя подсетями); IPv6 человека остаётся."""
+        rest = [a for a in self._addresses() if ":" in a]
+        at = next((i for i, (k, _) in enumerate(self.iface) if k == "Address"), len(self.iface))
+        self.iface = [kv for kv in self.iface if kv[0] != "Address"]
+        self.iface.insert(at, ("Address", ", ".join([str(addr), *rest])))
 
     def params(self) -> dict[str, str]:
         return {k: self.get(k) for k in PARAM_ORDER if self.get(k)}
@@ -306,19 +318,18 @@ def parse(text: str) -> ServerConf:
             continue
         if disabled_block:
             body = line.lstrip("#").strip()
-            if body == "[Peer]":
+            if _bare(body) == "[Peer]":
                 peer = Peer(public_key="", enabled=False)
                 continue
             if "=" in body and peer is not None:
-                k, v = (x.strip() for x in body.split("=", 1))
-                _peer_kv(peer, k, v)
+                _peer_kv(peer, *_key_value(body))
                 continue
             close_peer()
             disabled_block = False
             # обычная строка после блока — разбираем ниже
-        if line.startswith("[") and line.endswith("]"):
+        if line.startswith("[") and _bare(line).endswith("]"):       # «[Peer] # Anna» — тоже начало клиента, а не продолжение прошлого
             close_peer()
-            section = line[1:-1].strip().lower()
+            section = _bare(line)[1:-1].strip().lower()
             if section == "peer":
                 peer = Peer(public_key="")
             continue
@@ -329,7 +340,7 @@ def parse(text: str) -> ServerConf:
             continue
         if "=" not in line:
             continue
-        k, v = (x.strip() for x in line.split("=", 1))
+        k, v = _key_value(line)
         if section == "interface":
             if v == "":
                 continue
@@ -340,6 +351,40 @@ def parse(text: str) -> ServerConf:
     return sc
 
 
+RAW_KEYS = {"login", "password"}         # пользователи SOCKS5 (socksbox) — в файле того же вида, а «#» в пароле бывает
+
+
+def _bare(line: str) -> str:
+    """Строка без подписи в конце — так её читают awg и awg-quick."""
+    return line.split("#", 1)[0].strip()
+
+
+def _key_value(line: str) -> tuple[str, str]:
+    """«Ключ = значение # подпись» → ключ и значение: с подписью порт читался нулём, а ключ и адрес клиента не совпадали ни с чем
+    (Я6а.05)."""
+    k, v = (x.strip() for x in line.split("=", 1))
+    return k, v if k.lower() in RAW_KEYS else _bare(v)
+
+
+def has_notes(text: str | None) -> bool:
+    """Есть ли в файле сервера то, чего parse не знает, а render не напишет: подписи («### Client Anna», «… # Anna»), клиент, закрытый
+    решётками. I1–I5 и клиенты, отключённые панелью, — тоже строки с решёткой, но они остаются."""
+    off = False
+    for line in (text or "").replace("\r", "").split("\n"):
+        line = line.strip()
+        if line == DISABLED_MARK or not line:
+            off = bool(line)
+            continue
+        if off and line.startswith("#"):
+            line = line.lstrip("#").strip()
+        elif re.match(r"#\s*I[1-5]\s*=", line):
+            continue
+        note = line[1:] if line[0] in "#;" else "" if line.split("=", 1)[0].strip().lower() in RAW_KEYS else line.partition("#")[2]
+        if re.search(r"\w", note):
+            return True
+    return False
+
+
 def _peer_kv(peer: Peer, k: str, v: str) -> None:
     kl = k.lower()
     if kl == "publickey":
@@ -347,7 +392,7 @@ def _peer_kv(peer: Peer, k: str, v: str) -> None:
     elif kl in ("presharedkey",):
         peer.psk = v
     elif kl == "allowedips":
-        peer.allowed_ips = v
+        peer.allowed_ips = ", ".join(x for x in (peer.allowed_ips, v) if x)      # строк бывает несколько — awg их складывает (Я6а.02)
     else:
         peer.extra.append((canon(k), v))
 
@@ -716,13 +761,11 @@ def nat_hooks(cidr: str) -> tuple[str, str]:
 def retarget_nat(sc: ServerConf, old_cidr: str, new_cidr: str) -> bool:
     """Подсеть сервера на хосте сменилась: NAT в PostUp/PostDown — на новую подсеть.
     True — в хуках была старая подсеть (её правило MASQUERADE нужно убрать вручную:
-    awg-quick down при перезапуске читает уже новый файл)."""
-    hit = False
-    for k in HOOK_KEYS:
-        v = sc.get(k)
-        if v and f"-s {old_cidr} " in v:
-            sc.set(k, v.replace(f"-s {old_cidr} ", f"-s {new_cidr} "))
-            hit = True
+    awg-quick down при перезапуске читает уже новый файл). Строк PostUp бывает много: руководства пишут
+    каждую команду своей, и NAT обычно не в первой (Я6а.09)."""
+    was, now = f"-s {old_cidr} ", f"-s {new_cidr} "
+    hit = any(k in HOOK_KEYS and was in v for k, v in sc.iface)
+    sc.iface = [(k, v.replace(was, now) if k in HOOK_KEYS else v) for k, v in sc.iface]
     return hit
 
 
@@ -790,6 +833,12 @@ def safe_hooks(sc: ServerConf, host_mode: bool) -> None:
     if host_mode and net:
         up, down = nat_hooks(str(net.network))
         sc.iface += [("PostUp", up), ("PostDown", down)]
+
+
+@functools.lru_cache(maxsize=8)
+def port_of(text: str) -> int:
+    """Порт по тексту конфига сервера: присмотр спрашивает его каждый проход (HostTarget.own_port)."""
+    return parse(text).port
 
 
 @functools.lru_cache(maxsize=8)

@@ -874,6 +874,7 @@ def _restore_awg(t, sc, files: dict[str, str], kind: str, off: bool, cur, want: 
         # раньше файлов: оборвись здесь — «последний рабочий» прежнего сервера не вернёт его ключ к клиентам копии. Контейнера
         # нет (его сделает установщик — по конфигу) — прежнего порта тоже нет
         system.awg_off_forget(prev if not t.missing else None)
+    engine.srv.keep_notes(t, t.read_file(t.conf_path))
     # все файлы или ни одного (users: Ч3б.02): новый ключ со старым списком имён хуже прежнего целиком
     t.write_files([(t.conf_path, sc.render(), 0o600),
                    *((f"{t.dir}/{n}", text, 0o644 if n == "clientsTable" else 0o600) for n, text in files.items())])

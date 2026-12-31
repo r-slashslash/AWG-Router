@@ -137,6 +137,10 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
         self._srv_up = True                            # интерфейс сервера был на месте в этом проходе (_watch_server)
         self._srv_tries = 0
         self._srv_next = 0.0
+        self._srv_held: int | None = None              # порт сервера на хосте, занятый другой программой (сказано о нём — один раз)
+        self._listed = False                           # клиентов панель прочитала хоть раз с запуска: до этого правил не менять (Я6а.12)
+        self._unread = False                           # …и ждала этого: первый удачный список — как новая цель (fresh)
+        self._list_fail: str | None = None             # почему клиенты не прочитались (сказано — один раз)
         self.servers: dict[str, str] = {}              # что работает после последнего прохода (note_servers)
         self._down_since: dict[str, float] = {}        # что не работает и с какого времени
         self._res: dict[str, dict] = {}       # тревоги по памяти и процессору (_watch_resources)
@@ -674,15 +678,18 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                     self.srv.upgrade_masking(t)
                 except Exception:  # noqa: BLE001
                     log.exception("masking upgrade")
-            listed = False
+            listed, failed = False, None
             try:
                 self.clients = self.srv.list_clients(t)
-                listed = True
+                listed, self._list_fail = True, None
             except Exception as e:  # noqa: BLE001
                 if system.server_of(t).gone():
                     log.info("clients: %s — its container was restarted meanwhile", e)      # список прежний, проход — снова (_input_gone)
                 else:
-                    self.event("warn", Msg("ev.clients_failed", error=msg_of(e)))
+                    failed = Msg("ev.clients_failed", error=msg_of(e))
+                    if self._list_fail != str(e):       # одна строка на причину: каждые 10 с она вытесняла из «Событий» всё остальное
+                        self._list_fail = str(e)
+                        self.event("warn", failed)
                 try:
                     # личные настройки клиентов (свой выход, «Блокировать», сроки и лимиты) — по конфигу сервера, без
                     # имён: с пустым списком после перезапуска панели клиент со своим выходом шёл бы напрямую (Л10.07)
@@ -690,6 +697,16 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                     listed = True
                 except Exception:  # noqa: BLE001
                     pass                        # и конфиг не читается — прежний список
+            if listed:
+                fresh = fresh or self._unread           # правила «до туннелей» ждали списка — ставятся с ним, как новой цели
+                self._listed, self._unread = True, False
+            elif not self._listed:
+                # прежнего списка нет — панель только что запущена: с пустым встали бы правила без «Блокировать» и своих выходов, и все
+                # шли бы «По умолчанию», хоть и напрямую (Я6а.12). Остаются те, что стоят, — прежней панели или «до панели»; в новой
+                # сети адреса готовности нет — закрыто
+                self._unread = True
+                self.target_error = self.target_error or failed         # сервер лежит, и причина известна, — она важнее
+                return
             if fresh:
                 # в новой сети сервера правил панели нет: ставим их сразу, как только известны клиенты
                 # (их личные правила), — до учёта трафика, лимитов и запуска туннелей. Сервер в контейнере
@@ -1172,7 +1189,7 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                     except Exception:  # noqa: BLE001
                         log.exception("port 53")
                     try:
-                        if had or self.domain_rules_on(st):
+                        if (had or self.domain_rules_on(st)) and getattr(self, "_listed", True):       # клиентов так и не прочли — не трогать (Я6а.12)
                             p = os.path.join(RUN_DIR, "ruleset.nft")
                             with open(p, "w") as f:
                                 f.write(self.build_ruleset(t, st, None, sni_wait=True))

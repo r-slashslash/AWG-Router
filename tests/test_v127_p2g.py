@@ -53,9 +53,7 @@ class ProfileDnsTest(unittest.TestCase):
     """users.profile_dns — что пишется в строку DNS конфига."""
 
     def sc(self, addr="10.8.1.1/24"):
-        sc = mock.Mock()
-        sc.get = lambda k: addr if k == "Address" else ""
-        return sc
+        return awgserver.parse(f"[Interface]\nAddress = {addr}\n")
 
     def test_only_the_servers_address(self):
         s = {"client_dns": CHROME_DOH, "panel_dns": True}

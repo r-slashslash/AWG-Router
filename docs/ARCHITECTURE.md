@@ -143,7 +143,9 @@ with `wg`, and has nothing to do with that engine: it doesn't wait for the Amnez
 is switched. The panel asks the kernel once per target with a probe interface (`TunnelsMixin.wg_kernel`); where there is no
 WireGuard, and with `EXIT_ENGINE=go`, such an exit runs as an AmneziaWG one without masking. If the server's interface disappears while its target is
 still there (for example, the kernel killed `amneziawg-go` when memory ran out), the engine restarts the
-server with growing pauses.
+server with growing pauses. On the host the server works only on the port of its config (`HostTarget.own_port`): `amneziawg-go`
+whose port is taken sometimes comes up on a random one. While another program holds the port, the panel says so once, tries
+once a minute and starts the server as soon as the port is free.
 
 The kernel module is the recommended engine. The installer asks for it on a new install (`kernel_fit`), and
 the panel offers it (`api.server.engine_offer`) with a button that runs `install.sh --install-kernel` on the host
@@ -151,11 +153,12 @@ the panel offers it (`api.server.engine_offer`) with a button that runs `install
 server ends up on `amneziawg-go`: a failed build changes nothing; a module lost after a kernel update is
 reported (`Engine._watch_module`); a server that doesn't come up on a loaded module after `KERNEL_GIVE_UP`
 restarts gets the module blocked and unloaded (`Engine._drop_module`, `kernelmod.block`), because awg-quick
-falls back to `amneziawg-go` only when no module is loaded. The same block is how a manual choice of
+falls back to `amneziawg-go` only when no module is loaded (a taken port is not the module's fault and doesn't count). The same block is how a manual choice of
 `amneziawg-go` works (`Engine.switch_engine`): stop the server, block and unload the module, start the server;
 choosing the module again lifts the block and restarts it (or installs the module first).
 
-On a new target (the container restarted, so its network is empty) a pass puts in the rule set before it
+Until the panel has read its clients once since its start, it changes no rules (`Engine._listed`): the ones that stand stay,
+and with an empty list everybody would go by the Default. On a new target (the container restarted, so its network is empty) a pass puts in the rule set before it
 starts any tunnel, with every exit that has no tunnel yet treated as down (`Engine._hold_rules`); the usual
 apply at the end of the pass replaces it. The panel hears about a container start from Docker's event stream at
 once, and the same "no tunnels yet" rule set is kept next to the server's config so that the panel's own AWG

@@ -782,6 +782,7 @@ def run(procs, exit_conf):
 
     # ---------------------------------------------------------------- 6г. выключатель AmneziaWG (этап 2.3, часть 1б)
     awg_switch_host(eng, passes, wip, aip)
+    file_by_hand(eng, passes, wip, aip)
 
     # ---------------------------------------------------------------- 6д. выключенному — порт и маскировка (этап 2.3, 1г)
     awg_off_changes_host(eng, passes, apk, aip)
@@ -1970,6 +1971,55 @@ def awg_switch_host(eng, passes, wip, aip):
         if system.awg_off_load():
             eng.srv.update_server({"awg_on": True})       # не оставлять выключенным следующим проверкам
             passes(3)
+
+
+def file_by_hand(eng, passes, wip, aip):
+    """Файл сервера правят руками, а порт занимают другие программы (исправления Я, чат 3а). Подпись не в UTF-8: клиенты и их правила на
+    месте (Я6а.12). Сервер слушает чужой порт — так amneziawg-go изредка поднимается на занятом: панель видит это и поднимает его сама;
+    порт держит другая программа — говорит об этом один раз, а как освободился — сразу (Я6а.16)."""
+    path = f"{config.HOST_AWG_DIR}/awg0.conf"
+    with open(path, "rb") as f:
+        old = f.read()
+    port = awgserver.port_of(old.decode())
+    lp = lambda: sh("awg", "show", "awg0", "listen-port", check=False).stdout.strip()  # noqa: E731
+    keys = lambda n0: [getattr(e["msg"], "key", "") for e in eng.events[n0:]]  # noqa: E731
+    n0, n, m = len(eng.events), len(eng.clients), Mark()
+    with open(path, "wb") as f:
+        f.write("# сервер Васи\n".encode("cp1251") + old)
+    eng.target = None                       # как после перезапуска панели
+    eng.clients, eng._listed = [], False
+    passes(3)
+    check("подпись не в UTF-8 в awg0.conf, панель запущена заново: все клиенты на месте, ошибки нет",
+          len(eng.clients) == n and eng.target_error is None and "ev.clients_failed" not in keys(n0), (len(eng.clients), n, eng.target_error, keys(n0)))
+    for who, ns, ip in (("WireGuard", WC_NS, wip), ("AmneziaWG", AC_NS, aip)):
+        got = wait_probe(ns, ok_from(ip), "tcp", S_DIRECT, "8080", secs=40)
+        check(f"…{who} ходит", ok_from(ip)(got), got)
+        got = probe(ns, "tcp", S_BLOCK, "8080")
+        check(f"…{who}: «Блокировать» — отказ", failed(got), got)
+    with open(path, "wb") as f:
+        f.write(old)
+    sh("awg", "set", "awg0", "listen-port", "47999")
+    passes(2)
+    check("awg0 слушает чужой порт: «не работает», но не перезапуск с первого взгляда (служба могла только запускаться)",
+          eng._srv_up is False and lp() == "47999" and eng.servers_now(eng.target, eng.store.snapshot()).get("awg") == "down", (eng._srv_up, lp()))
+    eng._srv_down -= 30
+    passes(3)
+    check("…через полминуты панель подняла его на своём порту", eng._srv_up and lp() == str(port), (lp(), port, keys(n0)))
+    n0, s = len(eng.events), socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sh("systemctl", "stop", "awg-quick@awg0", check=False, timeout=60)
+        s.bind(("0.0.0.0", port))
+        passes(4)
+        said = [str(e["msg"]) for e in eng.events[n0:]]
+        check("порт сервера заняла другая программа: причина названа, и один раз",
+              len([x for x in said if "srv.port_busy" in x]) == 1 and "ev.server_iface_gone" not in keys(n0) and eng._srv_up is False, said)
+    finally:
+        s.close()
+    passes(3)
+    check("…порт свободен — сервер поднят сразу, не дожидаясь следующей попытки", eng._srv_up and lp() == str(port), (lp(), keys(n0)))
+    got = wait_probe(AC_NS, ok_from(aip), "tcp", S_DIRECT, "8080", secs=60)
+    check("…и его клиент ходит", ok_from(aip)(got), got)
+    check("…мимо выхода и в «Блокировать» — 0", m.leaks() == (0, 0), m.leaks())
 
 
 def awg_client_reconf(conf) -> None:

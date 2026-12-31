@@ -40,6 +40,7 @@ class Net:
         self.links = {k: list(v) for k, v in dict(links or {}).items()}
         self.parent, self.units = {}, {}    # на ком интерфейс (macvlan); службы systemd {имя: "active" | "inactive" | …}
         self.index, self.dumps = {}, {}     # номера интерфейсов, если нужны тесту: {имя: номер}; строки `awg show … dump`
+        self.ports = {}                     # какой порт слушает интерфейс сервера: {имя: порт}
         self.tables = {t: "" for t in tables}
         self.rules, self.routes, self.fail, self.lacks, self.seen = {}, {}, [], [], []
 
@@ -62,6 +63,8 @@ class Net:
         elif cmd[0] in ("awg", "wg") and cmd[1] == "show" and cmd[-1] == "dump" and cmd[2] != "all":
             # строка самого сервера — первой, как у настоящей; подключённых — dumps {интерфейс: строки}
             rc, out = (0, "PRIV\tPUB\t51820\toff\n" + self.dumps.get(cmd[2], "")) if cmd[2] in self.links else (1, "")
+        elif cmd[0] in ("awg", "wg") and cmd[1] == "show" and cmd[-1] == "listen-port":
+            rc, out = (0, f"{self.ports.get(cmd[2], 0)}\n") if cmd[2] in self.links else (1, "")      # служба ещё запускается — 0
         elif cmd[:2] == ["systemctl", "is-active"]:
             state = self.units.get(cmd[2], "inactive")
             rc, out = (0 if state == "active" else 3), state + "\n"

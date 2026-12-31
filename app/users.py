@@ -57,14 +57,8 @@ def dns_modes(s: dict) -> list[str]:
 
 def panel_dns_addr(sc: ServerConf) -> str | None:
     """Адрес сервера в туннеле (на нём слушает DNS панели): IPv4 из Address сервера."""
-    for a in re.split(r"[,\s]+", sc.get("Address") or ""):
-        try:
-            ip = ipaddress.ip_interface(a)
-        except ValueError:
-            continue
-        if ip.version == 4:
-            return str(ip.ip)
-    return None
+    net = sc.network
+    return str(net.ip) if net else None
 
 
 def profile_dns(s: dict, sc: ServerConf, live: str | None = None) -> list[str]:
@@ -787,6 +781,7 @@ class ServerManager:
             keep = f"{t.clients_table_path}.broken-{time.strftime('%Y%m%d-%H%M%S')}"
             t.write_file(keep, old_rows, 0o600)
             self.e.event("warn", Msg("ev.clients_table_kept", file=keep))
+        self.keep_notes(t, old_conf)
         if getattr(t, "base_kind", t.kind) == "host" and awgserver.drop_save_config(sc):
             self.e.event("warn", Msg("ev.saveconfig_off"))
         if rows is None:
@@ -846,6 +841,12 @@ class ServerManager:
                 raise
             self._relist(t)
         self.e.trigger()
+
+    def keep_notes(self, t: system.Target, conf: str | None) -> None:
+        """Перед тем как переписать файл сервера: сервер поставлен не панелью, и кто есть кто человек подписал прямо в нём, а панель пишет
+        файл заново без подписей — копия рядом (Я6а.13)."""
+        if awgserver.has_notes(conf):
+            self.e.event("warn", Msg("ev.conf_notes_kept", file=t.keep_copy(t.conf_path)))
 
     def _relist(self, t: system.Target | None = None) -> None:
         """Список движка — сразу по новой записи, не дожидаясь прохода: чьё это устройство теперь (Ю1.05)."""
@@ -2152,7 +2153,7 @@ class ServerManager:
         # выключенный (system.AwgOff) — тем, чем он был бы включённым: его start.sh читается и у остановленного (часть 1г)
         if getattr(t, "base_kind", t.kind) != "container" or config.DRY_RUN:
             return True
-        return "/^Address/" in (t.read_file("/opt/amnezia/start.sh") or "")
+        return "/^Address/" in (t.read_file("/opt/amnezia/start.sh") or "")     # строка нашего start.sh, и прежних образов тоже
 
     # ------------------------------------------------------- настройки по протоколам (этап 2.3, С10)
     def _section_patch(self, proto: str, body: dict, cur: dict) -> dict:
@@ -2425,7 +2426,7 @@ class ServerManager:
                 # ответы ушли бы не тому серверу; и не на сеть связи маршрутизатора
                 i = ipaddress.ip_interface(self._subnet_ok(body["address"], "awg"))
                 old_net = str(sc.network.network) if sc.network else None
-                sc.set("Address", self._server_address(i, sc))
+                sc.set_network(self._server_address(i, sc))
                 # NAT на хосте задан в PostUp для подсети: без замены клиенты новой подсети
                 # остались бы без интернета. У выключенного служба стоит — её NAT убрал PostDown при остановке, убирать нечего
                 if kind == "host" and old_net and old_net != str(i.network) and \
