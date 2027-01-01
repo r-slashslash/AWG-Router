@@ -730,6 +730,7 @@ class BackTest(p5.Shell):
             self.assertEqual((got["status"], got["policy"]), ("running", want))
             self.assertIn(f"docker start {NAME}", ls)
             self.assertNotIn(self.LEAVE, ls)
+        self.assertEqual(self.go(self.app(), f'srv_back {NAME} ""', ROUTER=0)[2]["policy"], "always")      # прежнюю не узнать — чтобы после перезагрузки был
         out, ls, _ = self.go(self.own())
         self.assertNotIn(self.LEAVE, ls)                                      # свой ставит стража сам
 
@@ -854,8 +855,15 @@ class MoveAppTest(p5._MoveBase):
 
     def test_the_reason_is_said(self):
         log = "[#] ip link add awg0 type amneziawg\nLine unrecognized: `Jx=4'\nConfiguration parsing error\n[#] ip link delete dev awg0\n"
+        box = "┌──────┐\n│  Running amneziawg-go is not required  │\n└──────┘\n"                  # её печатает сам amneziawg-go, если ядро умеет
+        out, _ = self.go(AWG_DOWN="sha256:new", QUICK_LOG=box + "Unable to modify interface: Invalid argument\n[#] ip link delete dev awg0\n")
+        self.assertIn("in the panel's container: Unable to modify interface: Invalid argument (see ", out)
+        self.setUp()
         out, _ = self.go(AWG_DOWN="sha256:new", QUICK_LOG=log)
         self.assertIn("in the panel's container: Line unrecognized: `Jx=4' Configuration parsing error (see ", out)
+        self.setUp()
+        out, _ = self.go(AWG_DOWN="sha256:new", QUICK_LOG="first\n" + log + "x" * 300 + "\n")        # последние две строки, и не простыня
+        self.assertRegex(out, r"container: Configuration parsing error x{160,175} \(see ")
         self.setUp()
         self.assertIn("in the panel's container: running exit=0 (see ", self.go(AWG_DOWN="sha256:new")[0])
 
@@ -877,6 +885,14 @@ class MoveAppTest(p5._MoveBase):
         c = self.get_state()
         self.assertIn("amnezia-dns-net", c[NAME]["nets"])
         self.assertEqual(len([n for n in c if n.startswith(f"{OLD}-app-")]), 1)
+
+    def test_no_keys_are_left_in_tmp(self):
+        for env, rc in (({}, 0), ({"AWG_UP": "0"}, 1)):
+            self.setUp()
+            tmp = os.path.join(self.tmp, "t")
+            os.makedirs(tmp)
+            self.assertIn(f"rc={rc}", self.go(TMPDIR=tmp, **env)[0])
+            self.assertEqual(os.listdir(tmp), [])
 
     def test_docker_does_not_join_it(self):
         """Отказ подключить к связи — не отказ: сервер запускается, подключит панель."""
@@ -1029,8 +1045,9 @@ class MoveHostTest(p6._HostBase):
             with self.subTest(c=list(c), note=note):
                 self.setUp()
                 write(os.path.join(self.data, "dns-nets"), note)
-                out, ls, st = self.go(c)
+                out, ls, st = self.go(c, pre='trap \'echo "then: ${#EXTRA_NETS[@]} $SRV_POLICY"\' EXIT\n')
                 self.assertIn("rc=0", out)
+                self.assertIn("then: 0 always", out)                          # следующему контейнеру (вход, новый сервер) — ничего от этого
                 self.assertEqual("amnezia-dns-net" in st[NAME]["nets"], want, ls)
                 if want:
                     self.assertLess(ls.index(f"docker network connect amnezia-dns-net {NAME}"), ls.index(f"docker start {NAME}"))
@@ -1075,6 +1092,20 @@ class DnsNetsTest(p5._DnsBase):
         self.assertFalse(self.heal(None, dns=False))                          # AmneziaDNS удалили — подключать не к чему
         self.assertEqual(self.note(), "amnezia-dns-net\n")                    # а записка цела
         self.assertFalse(self.heal(APP, own=False))                           # контейнер не панелью — его сети не трогаются
+        write(os.path.join(self.data, "dns-nets"), "shop\n")                  # сеть с этим именем теперь чужая
+        self.set_state({NAME: {"status": "running", "mounts": [self.srv], "nets": ["bridge"]}, "shop-db": {"status": "running", "nets": ["shop"]}})
+        r, _ = self.run_sh(self.FUNCS + sh_fn("heal_dns_nets") + self.HEAL)
+        self.assertEqual(self.get_state()[NAME]["nets"], ["bridge"])
+
+    def test_a_switched_off_one_made_again(self):
+        """Выключенный сервер обновление тоже делает заново: сеть — его самого, записки ещё нет."""
+        self.set_state({NAME: {"status": "exited", "policy": "no", "mounts": [self.srv], "nets": ["bridge", "amnezia-dns-net"], "image": "sha256:old", "ports": {"51820/udp": "51820"}},
+                        "amnezia-dns": {"status": "running", "nets": ["amnezia-dns-net"]}})
+        write(os.path.join(self.srv, "awg0.conf"), p5.CONF)
+        r, ls = self.run_sh(self.FUNCS + "saved_port() { echo 51820; }\n" + sh_fn("refresh_off_server") + f'refresh_off_server {NAME} sha256:old; echo "nets=[${{EXTRA_NETS[*]}}]"\n')
+        self.assertNotRegex(r.stderr, "command not found|unbound variable")
+        new = [x for x in ls if x.startswith("docker network connect amnezia-dns-net")]
+        self.assertEqual(len(new), 1, r.stdout + r.stderr + "\n".join(ls))
 
     def test_what_it_is_in_already_is_written_down(self):
         self.assertTrue(self.heal(None, nets=("bridge", "awgr-link", "amnezia-dns-net")))
@@ -1163,21 +1194,47 @@ class RollbackWordsTest(p5.Shell):
 
 
 class KeepTest(ya6b.only(rm.UninstallFlowTest, "_U")):
+    # «enable --now» отвечает 0 и про службу, которая не поднялась (systemd 255, стенд)
+    DOWN = 'systemctl() { [ "$1" != is-active ]; }\n'
+    SAID = ("but it does not run, and its clients have no VPN.%s\n    To start it: systemctl enable --now awg-quick@awg0 (why it does not: "
+            "journalctl -u awg-quick@awg0)\nDone.")
+
     def test_the_server_did_not_start(self):
-        """Я13б.01: «убрать» оборвалось, теперь «оставить», а systemd отказал: «keeps running» не пишется, отметка — для следующей команды."""
+        """Я13б.01: «убрать» оборвалось, теперь «оставить», а сервер не запускается: «keeps running» не пишется, отметка — для следующей команды."""
         mark = self.touch("etc", "amnezia", "amneziawg", "awgr-uninstall-stop", text="")
-        r, _ = self.flow("yes,1,1", host=True, extra='systemctl() { [ "$1" != enable ]; }\n')
+        r, _ = self.flow("yes,1,1", host=True, extra=self.DOWN)
         self.assertIn("rc=0", r.stdout, r.stdout + r.stderr)
         self.assertTrue(os.path.exists(mark))
         self.assertNotIn("keeps running", r.stdout)
         self.assertNotIn("runs again", r.stdout)
-        self.assertIn("but it does not start, and its clients have no VPN. An uninstall cut off earlier had stopped it. To start it: systemctl enable --now awg-quick@awg0", r.stdout)
+        self.assertIn(self.SAID % " An uninstall cut off earlier had stopped it.", r.stdout)
 
-    def test_started(self):
-        self.touch("etc", "amnezia", "amneziawg", "awgr-uninstall-stop", text="")
-        r, _ = self.flow("yes,1,1", host=True)
+    def test_it_does_not_run_anyway(self):
+        """Отметки нет, а служба лежит (остановлена руками, не поднялась): сказать и это; интерфейс, поднятый без службы, — работает."""
+        r, _ = self.flow("yes,1,1", host=True, extra=self.DOWN)
+        self.assertIn(self.SAID % "", r.stdout)
+        self.assertNotIn("keeps running", r.stdout)
+        r, _ = self.flow("yes,1,1", host=True, extra=self.DOWN + "ip() { :; }\n")
         self.assertIn("Done. The AmneziaWG server keeps running on the host", r.stdout)
         self.assertNotIn("no VPN", r.stdout)
+
+    def test_started(self):
+        mark = self.touch("etc", "amnezia", "amneziawg", "awgr-uninstall-stop", text="")
+        r, log = self.flow("yes,1,1", host=True)
+        self.assertFalse(os.path.exists(mark))
+        self.assertTrue([x for x in log if "systemctl enable --now awg-quick@awg0" in x], log)
+        self.assertIn("runs again", r.stdout)
+        self.assertIn("Done. The AmneziaWG server keeps running on the host", r.stdout)
+        self.assertNotIn("no VPN", r.stdout)
+
+    def test_switched_off_and_does_not_start(self):
+        """Выключенный в панели удаление включает; не поднялся — так и сказать, а запись оставить."""
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(system, "AWG_OFF", os.path.join(d, "awg-off.json")), mock.patch.object(config, "DATA_DIR", d):
+            for rc in (0, 3):
+                system.awg_off_save({"mode": "host", "unit": "awg-quick@awg0"})
+                with mock.patch.object(system.HostTarget, "native", lambda s, cmd, **kw: subprocess.CompletedProcess(cmd, rc if "is-active" in cmd else 0, "", "")):
+                    (line,) = system.awg_on_left()
+                self.assertEqual((") started:" in line, "could not be started" in line, bool(system.awg_off_load())), (not rc, bool(rc), bool(rc)), line)
 
     def test_stopped_by_hand(self):
         """Остановленный человеком удаление не запускает — и не говорит, что он работает."""
