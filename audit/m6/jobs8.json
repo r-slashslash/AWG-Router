@@ -1,0 +1,687 @@
+[
+{
+"id": "rec-app",
+"chain": "y8rec",
+"mode": "app"
+},
+{
+"id": "path-c",
+"chain": "y8path",
+"mode": "own",
+"ufw": "1"
+},
+{
+"id": "path-h",
+"chain": "y8path",
+"mode": "host",
+"ufw": "1"
+},
+{
+"id": "path-ctl",
+"chain": "y8path",
+"mode": "own",
+"ufw": "1",
+"var": "ctl"
+},
+{
+"id": "oracle-c",
+"chain": "y8oracle",
+"mode": "own"
+},
+{
+"id": "oracle-h",
+"chain": "y8oracle",
+"mode": "host"
+},
+{
+"id": "nat-c",
+"chain": "y8nat",
+"mode": "own"
+},
+{
+"id": "snap",
+"chain": "y8snap",
+"mode": "own"
+},
+{
+"id": "podman",
+"chain": "y8podman",
+"mode": "own"
+},
+{
+"id": "pw-new-dpkg",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "cuts",
+"cuts": "+new:p:dpkg+--status-fd +new:l:Starting new:ni3",
+"engine": "go"
+},
+{
+"id": "pw-new-d13",
+"chain": "",
+"mode": "host",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "+new:p:dpkg+--status-fd +new:nih1 new:ni4",
+"engine": "go"
+},
+{
+"id": "dir-sp",
+"chain": "y8dir",
+"mode": "own",
+"var": "sp"
+},
+{
+"id": "dir-ru",
+"chain": "y8dir",
+"mode": "own",
+"var": "ru"
+},
+{
+"id": "dir-rel",
+"chain": "y8dir",
+"mode": "own",
+"var": "rel"
+},
+{
+"id": "dir-lnk",
+"chain": "y8dir",
+"mode": "own",
+"var": "lnk"
+},
+{
+"id": "dir-sl",
+"chain": "y8dir",
+"mode": "own",
+"var": "sl"
+},
+{
+"id": "dir-in",
+"chain": "y8dir",
+"mode": "own",
+"var": "in"
+},
+{
+"id": "ora-said-c",
+"chain": "y8ora",
+"mode": "own",
+"var": "said"
+},
+{
+"id": "ora-said-h",
+"chain": "y8ora",
+"mode": "host",
+"var": "said"
+},
+{
+"id": "rec-h",
+"chain": "y8rech",
+"mode": "host"
+},
+{
+"id": "dir-up",
+"chain": "y8dirup",
+"mode": "own"
+},
+{
+"id": "deb11",
+"chain": "y8clean",
+"mode": "own",
+"where": "vm",
+"vm": "bullseye",
+"engine": "go",
+"kind": "new"
+},
+{
+"id": "pw-new-d13b",
+"chain": "",
+"mode": "host",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "+new:p:dpkg+--status-fd +new:nih1 new:ni4",
+"engine": "go"
+},
+{
+"id": "pw-new-d13c",
+"chain": "",
+"mode": "host",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "+new:p:dpkg+--status-fd +new:nih1 new:ni4",
+"engine": "go"
+},
+{
+"id": "pw-new-d13d",
+"chain": "",
+"mode": "host",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "+new:p:dpkg+--status-fd +new:nih1 new:ni4",
+"engine": "go"
+},
+{
+"id": "nocli-d13",
+"chain": "y8nocli",
+"mode": "own",
+"where": "vm",
+"vm": "trixie",
+"kind": "one"
+},
+{
+"id": "torn-zeros-d13",
+"chain": "y8torn",
+"mode": "own",
+"where": "vm",
+"vm": "trixie",
+"kind": "torn",
+"var": "zeros"
+},
+{
+"id": "torn-zeros-d12",
+"chain": "y8torn",
+"mode": "own",
+"where": "vm",
+"vm": "bookworm",
+"kind": "torn",
+"var": "zeros"
+},
+{
+"id": "torn-zeros-u24",
+"chain": "y8torn",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "torn",
+"var": "zeros"
+},
+{
+"id": "torn-empty-d13",
+"chain": "y8torn",
+"mode": "own",
+"where": "vm",
+"vm": "trixie",
+"kind": "torn",
+"var": "empty"
+},
+{
+"id": "torn-empty-d12",
+"chain": "y8torn",
+"mode": "own",
+"where": "vm",
+"vm": "bookworm",
+"kind": "torn",
+"var": "empty"
+},
+{
+"id": "torn-empty-u24",
+"chain": "y8torn",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "torn",
+"var": "empty"
+},
+{
+"id": "pipe-1",
+"chain": "y8pipe",
+"mode": "own",
+"var": "Updating+the+AmneziaWG+container",
+"mv": ""
+},
+{
+"id": "pipe-2",
+"chain": "y8pipe",
+"mode": "own",
+"var": "Starting",
+"mv": ""
+},
+{
+"id": "pipe-3",
+"chain": "y8pipe",
+"mode": "own",
+"var": "Checking+the+system",
+"mv": ""
+},
+{
+"id": "pipe-4",
+"chain": "y8pipe",
+"mode": "host",
+"var": "Starting",
+"mv": ""
+},
+{
+"id": "pipe-5",
+"chain": "y8pipe",
+"mode": "own",
+"var": "Moving+AmneziaWG+from+container",
+"mv": "1"
+},
+{
+"id": "ssh-1",
+"chain": "y8ssh",
+"mode": "own",
+"var": "Updating+the+AmneziaWG+container"
+},
+{
+"id": "ssh-2",
+"chain": "y8ssh",
+"mode": "own",
+"var": "Moving+AmneziaWG+from+container",
+"mv": "1"
+},
+{
+"id": "ssh-3",
+"chain": "y8ssh",
+"mode": "host",
+"var": "Starting"
+},
+{
+"id": "mute-c",
+"chain": "y8mute",
+"mode": "own"
+},
+{
+"id": "mute-h",
+"chain": "y8mute",
+"mode": "host",
+"var": "hard"
+},
+{
+"id": "env-c",
+"chain": "y8env",
+"mode": "own"
+},
+{
+"id": "nopy-26c",
+"chain": "y8nopy",
+"mode": "own",
+"fromv": "26"
+},
+{
+"id": "nopy-27c",
+"chain": "y8nopy",
+"mode": "own"
+},
+{
+"id": "nopy-27h",
+"chain": "y8nopy",
+"mode": "host"
+},
+{
+"id": "nopy-26h",
+"chain": "y8nopy",
+"mode": "host",
+"fromv": "26"
+},
+{
+"id": "cmd-c",
+"chain": "y8cmd",
+"mode": "own"
+},
+{
+"id": "two-c",
+"chain": "y8two",
+"mode": "own"
+},
+{
+"id": "two-h",
+"chain": "y8two",
+"mode": "host"
+},
+{
+"id": "ans-c",
+"chain": "y8ans",
+"mode": "own"
+},
+{
+"id": "int-up1-int",
+"chain": "y8int",
+"mode": "own",
+"var": "int",
+"cut": "up1"
+},
+{
+"id": "int-up1-kill",
+"chain": "y8int",
+"mode": "own",
+"var": "kill",
+"cut": "up1"
+},
+{
+"id": "int-u4-int",
+"chain": "y8int",
+"mode": "own",
+"var": "int",
+"cut": "u4"
+},
+{
+"id": "int-u4-kill",
+"chain": "y8int",
+"mode": "own",
+"var": "kill",
+"cut": "u4"
+},
+{
+"id": "dock-1",
+"chain": "y8dock",
+"mode": "own",
+"var": "Updating+the+AmneziaWG+container"
+},
+{
+"id": "dock-2",
+"chain": "y8dock",
+"mode": "own",
+"var": "Starting",
+"late": "3"
+},
+{
+"id": "dock-4",
+"chain": "y8dock",
+"mode": "host",
+"var": "Starting",
+"late": "2"
+},
+{
+"id": "pw-upd-c",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "cuts",
+"cuts": "base upd:put upd:u2 upd:u3 upd:i2 upd:l:Starting"
+},
+{
+"id": "pw-upd-h",
+"chain": "",
+"mode": "host",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "base upd:put upd:put2 upd:i2 upd:u4 upd:l:Checking+the+system upd:l:Starting"
+},
+{
+"id": "pw-upd-xfs",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "cuts",
+"cuts": "base upd:put upd:u2 upd:u4 upd:l:Preparing+settings upd:l:Starting",
+"xfs": "1"
+},
+{
+"id": "pw-rb-c",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "cuts",
+"cuts": "base rb:r1 rb:r2 rb:r3 rb:r4 rb:r5"
+},
+{
+"id": "pw-rb-h",
+"chain": "",
+"mode": "host",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "base rb:r1 rb:hw1 rb:r5 rb:l:Starting"
+},
+{
+"id": "pw-mode-1",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "cuts",
+"cuts": "base tohost:mh1 tocont:hm1 tohost:mh2 tocont:hm2 tohost:mh3 tocont:hm3"
+},
+{
+"id": "pw-un-c",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "cuts",
+"cuts": "base un:n1 base un:rs2 base un:n2"
+},
+{
+"id": "pw-un-h",
+"chain": "",
+"mode": "host",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "base un:hn1 base un:rs1 base un:hn2 base un:rs2"
+},
+{
+"id": "pw-un-mod",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "cuts",
+"cuts": "base un:rs3 base un:rs4",
+"engine": "kernel"
+},
+{
+"id": "pw-up-c",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "cuts",
+"cuts": "base upd:up1 upd:u4 upd:up2 upd:up3 upd:u4"
+},
+{
+"id": "pw-up-h",
+"chain": "",
+"mode": "host",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "base upd:up1 upd:u4 upd:up2 upd:up3"
+},
+{
+"id": "pw-env-h13",
+"chain": "",
+"mode": "host",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "base upd:l:Docker upd:l:Docker upd:l:Docker upd:l:Docker upd:l:Downloading+the+panel upd:l:Downloading+the+panel upd:l:Downloading+the+panel upd:l:Starting upd:l:Starting"
+},
+{
+"id": "pw-env-c24",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "cuts",
+"cuts": "base upd:l:Docker upd:l:Docker upd:l:Docker upd:l:Docker upd:l:Downloading+the+panel upd:l:Downloading+the+panel upd:l:Downloading+the+panel upd:l:Starting upd:l:Starting"
+},
+{
+"id": "pw-env-rb13",
+"chain": "",
+"mode": "host",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "base rb:l:Starting rb:l:Starting rb:l:Docker rb:l:Starting"
+},
+{
+"id": "pw-env-addh",
+"chain": "",
+"mode": "host",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "base run:y8addenv upd:l:Starting upd:l:Waiting+for+start-up upd:l:Starting"
+},
+{
+"id": "pw-env-add",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "cuts",
+"cuts": "base run:y8addenv upd:l:Starting upd:l:Waiting+for+start-up upd:l:Starting"
+},
+{
+"id": "pw-img-new22",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "jammy",
+"kind": "cuts",
+"cuts": "+new:p:dkms run:y8img",
+"engine": "kernel"
+},
+{
+"id": "pw-img-new24",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "cuts",
+"cuts": "+new:p:dkms run:y8img",
+"engine": "kernel"
+},
+{
+"id": "pw-img-c24",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "cuts",
+"cuts": "run:y8base26 +upd:l:The+router+of run:y8img",
+"engine": "go"
+},
+{
+"id": "pw-img-h13",
+"chain": "",
+"mode": "host",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "run:y8base26 +upd:l:Starting run:y8img",
+"engine": "go"
+},
+{
+"id": "pw-img-c12",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "bookworm",
+"kind": "cuts",
+"cuts": "run:y8base26 +upd:l:Starting run:y8img",
+"engine": "go"
+},
+{
+"id": "pw-code-h13",
+"chain": "",
+"mode": "host",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "run:y8base26 +upd:l:Starting run:y8empty",
+"engine": "go"
+},
+{
+"id": "pw-code-c24",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "cuts",
+"cuts": "run:y8base26 +upd:l:Docker run:y8empty",
+"engine": "go"
+},
+{
+"id": "pw-code-c13",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "run:y8base26 +upd:l:Docker run:y8empty",
+"engine": "go"
+},
+{
+"id": "mute-c2",
+"chain": "y8mute",
+"mode": "own",
+"var": "hard"
+},
+{
+"id": "env-h",
+"chain": "y8env",
+"mode": "host"
+},
+{
+"id": "num-c",
+"chain": "y8num",
+"mode": "own"
+},
+{
+"id": "leave-h",
+"chain": "y8leave",
+"mode": "host"
+},
+{
+"id": "pw-pull-c24",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "cuts",
+"cuts": "run:y8base26 +upd:pl:1 run:y8img",
+"engine": "go"
+},
+{
+"id": "pw-pull-c24b",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "cuts",
+"cuts": "run:y8base26 +upd:pl:3 run:y8img",
+"engine": "go"
+},
+{
+"id": "pw-pull-c26",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "u2604",
+"kind": "cuts",
+"cuts": "run:y8base26 +upd:pl:2 run:y8img",
+"engine": "go"
+},
+{
+"id": "pw-pull-h13",
+"chain": "",
+"mode": "host",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "run:y8base26 +upd:pl:2 run:y8img",
+"engine": "go"
+},
+{
+"id": "pw-pull-n24",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "cuts",
+"cuts": "+new:pl:2 run:y8img",
+"engine": "go"
+}
+]

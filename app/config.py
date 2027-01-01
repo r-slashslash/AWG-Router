@@ -1,6 +1,7 @@
 """Настройки из переменных окружения."""
 import os
 import re
+import sys
 
 
 def _bool(name: str, default: bool = False) -> bool:
@@ -8,6 +9,22 @@ def _bool(name: str, default: bool = False) -> bool:
     if v is None:
         return default
     return v.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _num(name: str, default: int, lo: int = 1, hi: int = 65535) -> int:
+    """Число из .env. Стёрли его или написали слово — панель не запускалась вовсе и перезапускалась по кругу, а RECONCILE_INTERVAL=0
+    занимал ядро целиком (Я8б.14). Теперь — значение по умолчанию и строка в журнале контейнера; пусто — значит, не задано."""
+    v = os.environ.get(name, "").strip()
+    if not v:
+        return default
+    if re.fullmatch(r"[0-9]{1,9}", v) and lo <= int(v) <= hi:
+        return int(v)
+    return _wrong(name, v, default)
+
+
+def _wrong(name: str, v: str, default):
+    print(f"{name}={v[:40]!r} in .env is not valid: {default} is used", file=sys.stderr, flush=True)   # вывод модулей читает установщик
+    return default
 
 
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
@@ -18,7 +35,7 @@ AWG_MODE = os.environ.get("AWG_MODE", "auto").strip().lower() or "auto"
 # Каталог конфигов AWG на хосте (режим host)
 HOST_AWG_DIR = os.environ.get("HOST_AWG_DIR", "/etc/amnezia/amneziawg")
 # Создать сервер на хосте при первом запуске (ставит установщик): UDP-порт
-AWG_INIT_PORT = int(os.environ.get("AWG_INIT_PORT", "0") or 0)
+AWG_INIT_PORT = _num("AWG_INIT_PORT", 0, lo=0)
 AWG_INIT_SUBNET = os.environ.get("AWG_INIT_SUBNET", "10.8.1.0/24")
 
 # Адрес сервера для клиентских конфигов и сертификата (IP или домен)
@@ -29,7 +46,7 @@ TLS_MODE = os.environ.get("TLS_MODE", "off").strip().lower() or "off"
 TLS_DOMAIN = os.environ.get("TLS_DOMAIN", "").strip()       # пусто = PUBLIC_HOST
 ACME_EMAIL = os.environ.get("ACME_EMAIL", "").strip()
 ACME_SERVER = os.environ.get("ACME_SERVER", "https://acme-v02.api.letsencrypt.org/directory")
-ACME_HTTP_PORT = int(os.environ.get("ACME_HTTP_PORT", "80"))
+ACME_HTTP_PORT = _num("ACME_HTTP_PORT", 80)
 # Корень файловой системы хоста, как его видит панель (pid: host). Пусто — свой корень (демо, тесты)
 HOST_ROOT = os.environ.get("HOST_ROOT", "" if DRY_RUN else "/proc/1/root").rstrip("/")
 
@@ -87,12 +104,12 @@ SOCKS_IFACE = "awgs0"
 # userspace (amneziawg-go, по умолчанию) или kernel (модуль amneziawg на хосте)
 # туннели к выходам: auto — выходы AmneziaWG тем же, чем сервер (модуль ядра или amneziawg-go), выходы WireGuard — на
 # WireGuard ядра; go — все на amneziawg-go, kernel — все в ядре, не глядя на сервер
-EXIT_ENGINE = os.environ.get("EXIT_ENGINE", "auto").strip().lower()
+EXIT_ENGINE = os.environ.get("EXIT_ENGINE", "").strip().lower() or "auto"
 if EXIT_ENGINE not in ("auto", "go", "kernel"):
-    EXIT_ENGINE = "auto"
+    EXIT_ENGINE = _wrong("EXIT_ENGINE", EXIT_ENGINE, "auto")
 
 PANEL_HOST = os.environ.get("PANEL_HOST", "0.0.0.0")
-PANEL_PORT = int(os.environ.get("PANEL_PORT", "8080"))
+PANEL_PORT = _num("PANEL_PORT", 8080)
 PANEL_PASSWORD = os.environ.get("PANEL_PASSWORD", "")
 # Секретный префикс URL, например /my-secret-path
 PANEL_BASE_PATH = "/" + os.environ.get("PANEL_BASE_PATH", "").strip("/")
@@ -107,7 +124,7 @@ if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9._-]{0,31}", SSH_USER):
 SSH_PORT = os.environ.get("SSH_PORT", "").strip()
 SSH_PORT = int(SSH_PORT) if SSH_PORT.isdigit() and 0 < int(SSH_PORT) < 65536 and int(SSH_PORT) != 22 else 0
 
-RECONCILE_INTERVAL = int(os.environ.get("RECONCILE_INTERVAL", "10"))
+RECONCILE_INTERVAL = _num("RECONCILE_INTERVAL", 10, hi=86400)
 
 # Нумерация служебных объектов
 IFACE_PREFIX = "awgr"          # awgr1, awgr2 ...
@@ -130,7 +147,7 @@ ADDR_PRIO_BASE = 20300
 ADDR_MAX = 16
 # Правила по доменам (sniproxy.py): порт на адресе сервера в туннеле, куда
 # nftables перенаправляет TCP 80/443 клиентов с такими правилами
-SNI_PROXY_PORT = int(os.environ.get("SNI_PROXY_PORT", "10443"))
+SNI_PROXY_PORT = _num("SNI_PROXY_PORT", 10443)
 # Свои выходы SOCKS5 (socksout.py): порты программы на 127.0.0.1 в сети цели — у каждого выхода свой и ещё по одному на пару
 # «выход, ограничение скорости правила». Занят другой программой (режим хоста) — берётся следующий
 SOX_PORTS = range(10500, 12500)

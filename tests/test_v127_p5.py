@@ -564,7 +564,7 @@ class AppQuestionTest(Shell):
 
     def test_keep_is_remembered(self):
         self.assertIn("MOVE=0 KEEP=keep", self.q("container", env_app="keep"))
-        self.assertIn("AWG_APP=${AWG_APP:-}", SH)                              # пишется в .env
+        self.assertIn("""printf 'AWG_APP=%s\\n' "$AWG_APP" >>"$ENV_NEW\"""", SH)          # пишется в .env (test_v127_ya6b.EnvWriteTest)
 
     def test_own_container_not_offered(self):
         self.set_state({"amnezia-awg2": {"status": "running", "mounts": [self.srv]}})

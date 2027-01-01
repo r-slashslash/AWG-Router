@@ -502,7 +502,7 @@ class LeaveHostMovedTest(unittest.TestCase):
 
 
 # ============================================================ часть 6в (стенд audit-tmp-236c): Н8, Н9, Н10
-MODE_BLOCK = between("# A switch of the mode (Н8)", "HAD_ENV=0")
+MODE_BLOCK = between("# A switch of the mode (Н8)", "# Written beside, and takes its place")
 
 
 class ModeFromTest(_HostBase):
@@ -567,7 +567,7 @@ class ModeFromTest(_HostBase):
 
     def test_order_in_the_installer(self):
         i = SH.index(MODE_BLOCK)
-        self.assertLess(SH.index('cat > "$ENV_FILE" <<EOF', i) - i, 1200)   # перед записью .env
+        self.assertLess(SH.index('cat > "$ENV_NEW" <<EOF', i) - i, 1500)   # перед записью .env
         self.assertLess(SH.index("\nrecover_cut\n"), SH.index('PREV_AWG_MODE="$AWG_MODE"'))
         # Ч4б.02: отметки — до запуска новой панели, не раньше: после отключения посередине вернётся прежняя (always)
         end = SH.index('rm -f "${HOST_MOVE_MARK:-}" "${MODE_FROM:-}"')
@@ -576,7 +576,8 @@ class ModeFromTest(_HostBase):
         self.assertLess(end, SH.index("Waiting for start-up and the certificate"))
         main = SH[SH.index('AWG_MODE="$(envget AWG_MODE)"; ACCESS='):end]
         self.assertEqual(re.findall(r"^.*rm -f.*(?:MODE_FROM|HOST_MOVE_MARK).*$", main, re.M),
-                         ['    rm -f "$HOST_MOVE_MARK"; rm -rf "$tmp"',       # перенос не вышел: всё назад
+                         ['  rm -f "${MODE_FROM:-}"                      # nothing has moved yet',      # .env не записался (Я8а.09)
+                          '    rm -f "$HOST_MOVE_MARK"; rm -rf "$tmp"',       # перенос не вышел: всё назад
                           '  rm -f "${HOST_MOVE_MARK:-}"',                      # начат обратный: первый уже доведён (Ш1.09)
                           '    rm -f "$MODE_FROM"     # nothing has moved: the mode before this run again'])
 
