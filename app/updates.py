@@ -13,14 +13,12 @@ import json
 import logging
 import os
 import re
-import ssl
 import threading
 import time
 import urllib.error
 import urllib.request
 
 from . import srcnet
-from .i18n import Msg
 from .version import VERSION
 
 log = logging.getLogger("awgr.updates")
@@ -31,13 +29,12 @@ URL = f"https://raw.githubusercontent.com/{REPO}/{BRANCH}/app/version.py"
 RELEASE_URL = f"https://github.com/{REPO}/releases/latest"
 API_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
 INTERVAL = 6 * 3600
-TIMEOUT = 8          # с, на каждый адрес: GitHub молчит — «Проверить» ждала 40 секунд (Я8б.18); из России он отвечает за 0,4–1,2 с
 
 
 def release_version() -> str:
     """Версия последнего релиза по адресу, на который переадресует /releases/latest."""
     req = urllib.request.Request(RELEASE_URL, method="HEAD")
-    with srcnet.urlopen(req, TIMEOUT) as r:
+    with srcnet.urlopen(req, 20) as r:
         final = r.geturl()
     m = re.search(r"/releases/tag/v?(\d+(?:\.\d+)+)/?\Z", final)
     if not m:
@@ -53,7 +50,7 @@ def api_release_version() -> str:
     """Версия последнего релиза по api.github.com (поле tag_name); 404 — релизов нет (NoRelease)."""
     req = urllib.request.Request(API_URL, headers={"Accept": "application/vnd.github+json"})
     try:
-        with srcnet.urlopen(req, TIMEOUT) as r:
+        with srcnet.urlopen(req, 20) as r:
             data = json.loads(r.read(2 << 20).decode("utf-8", "replace"))
     except urllib.error.HTTPError as e:
         e.close()
@@ -68,7 +65,7 @@ def api_release_version() -> str:
 
 def branch_version() -> str:
     req = urllib.request.Request(URL, headers={"Cache-Control": "no-cache"})
-    with srcnet.urlopen(req, TIMEOUT) as r:
+    with srcnet.urlopen(req, 20) as r:
         text = r.read(4096).decode("utf-8", "replace")
     m = re.search(r'VERSION\s*=\s*"([\d.]+)"', text)
     if not m:
@@ -100,7 +97,7 @@ class UpdateChecker:
     def __init__(self, on_new=None):
         self.latest: str | None = None
         self.checked: float | None = None
-        self.error: Msg | str | None = None
+        self.error: str | None = None
         self.on_new = on_new          # вызов(версия) — один раз на каждую новую версию
         self._announced: str | None = None
 
@@ -117,12 +114,8 @@ class UpdateChecker:
             self.latest = latest_version()
             self.error = None
         except Exception as e:  # noqa: BLE001
-            # не ответил вовсе — словами (Я8б.18), строка Python — только в журнал. Ответил отказом или не сошёлся его сертификат
-            # (часы сервера) — причина в самой строке
-            silent = isinstance(e, OSError) and not isinstance(e, urllib.error.HTTPError) \
-                and not isinstance(getattr(e, "reason", e), ssl.SSLCertVerificationError)
-            self.error = Msg("err.github_silent") if silent else str(e)[:200]
-            log.info("update check: %s", str(e)[:200])
+            self.error = str(e)[:200]
+            log.info("update check: %s", self.error)
         self.checked = time.time()
         if self.available and self._announced != self.latest and self.on_new:
             self._announced = self.latest

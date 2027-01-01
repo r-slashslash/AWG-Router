@@ -804,7 +804,7 @@ class OwnConnectionsTest(unittest.TestCase):
         root = os.path.join(os.path.dirname(__file__), "..")
         with open(os.path.join(root, "install.sh")) as f:
             sh = f.read()
-        self.assertIn('curl() { command curl --connect-timeout 10 --speed-limit 1 --speed-time 30 ${AWGR_FROM:+--interface "$AWGR_FROM"} "$@"; }', sh)
+        self.assertIn('curl() { command curl ${AWGR_FROM:+--interface "$AWGR_FROM"} "$@"; }', sh)
         pub = sh[sh.index("public_ip() {"):sh.index("\n}\n", sh.index("public_ip() {"))]
         self.assertIn("command curl -4fsS", pub)
 

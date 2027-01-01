@@ -22,7 +22,7 @@ import subprocess
 import threading
 import time
 
-from . import config, hostnet, selfupdate, webfront
+from . import config, selfupdate, webfront
 from .i18n import Msg, MsgError
 
 log = logging.getLogger("awgr.kernelmod")
@@ -136,7 +136,7 @@ def status() -> dict:
             code = int(m.group(1))
             break
     if code is None:
-        state = "failed" if selfupdate.cut_off(s, STALE, LOG) else "running"
+        state = "running" if time.time() - s["started"] < STALE else "failed"
     else:
         state = "done" if code == 0 else "failed"
     out = {"state": state, "started": s["started"], "exit": code}
@@ -158,20 +158,12 @@ def log_lines(n: int = 40) -> list[str]:
     return [ln for ln in selfupdate.log_lines(n + 12, LOG) if not SERVICE.match(ln.strip())][-n:]
 
 
-_start_lock = threading.Lock()            # свой: внутри start() пишет update(), а та берёт _lock
-
-
 def start() -> dict:
-    with _start_lock:                     # два нажатия в одну секунду (Я8б.04)
-        return _start()
-
-
-def _start() -> dict:
     if status()["state"] == "running":
         raise KernelError(Msg("eng.inst_running"))
     if not fit()["ok"]:
         raise KernelError(fit()["why"])
-    job = {"started": time.time(), "boot": hostnet.boot_id()}
+    job = {"started": time.time()}
     if config.DRY_RUN:
         update(job=job)
         _demo_run()
@@ -191,7 +183,8 @@ def _start() -> dict:
         f.write("Kernel module from the panel\n")
     script = (f'cd "{d}" && AWGR_YES=y AWGR_WHY=1 bash "{d}/install.sh" --install-kernel >>"{d}/data/kernel.log" 2>&1; '
               f'echo "exit=$?" >>"{d}/data/kernel.log"')
-    p = selfupdate.run_unit(UNIT, "AWG Router kernel module", script)
+    p = selfupdate._host(["systemd-run", "--unit", UNIT, "--collect", "--quiet",
+                          "--description", "AWG Router kernel module", "/bin/bash", "-c", script])
     if p.returncode != 0:
         update(job=None)
         raise KernelError(Msg("err.update_start", error=(p.stderr or p.stdout).strip()[:300]))

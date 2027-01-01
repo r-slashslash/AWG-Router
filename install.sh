@@ -35,9 +35,7 @@ REPO="${AWGR_REPO:-r-slashslash/AWG-Router}"
 BRANCH="${AWGR_BRANCH:-main}"
 # An update started from the panel downloads from the address the server goes out from (1.25.0, System > "Which
 # address the server itself uses"): the panel passes it as AWGR_FROM. Unset (from the console) - as before.
-# --connect-timeout: GitHub that loses the packets instead of refusing was waited for two minutes a try, nine with the repeats, before the way round
-# was taken (Я8а.29: so it is blocked in Russia and Iran); --speed-*: nor is an answer that stops halfway waited for till --max-time
-curl() { command curl --connect-timeout 10 --speed-limit 1 --speed-time 30 ${AWGR_FROM:+--interface "$AWGR_FROM"} "$@"; }
+curl() { command curl ${AWGR_FROM:+--interface "$AWGR_FROM"} "$@"; }
 
 INSTALL_DIR="${AWGR_DIR:-/opt/awg-router}"
 
@@ -67,72 +65,68 @@ install_lock() {
 
 # Downloads the code from GitHub into the new folder $1 (put_code moves it into the panel's folder later).
 # Branch main: the archive attached to the latest release (GitHub counts its downloads), checked
-# against its .sha256. If github.com fails to serve either of the two (in Russia /releases/download/ sometimes
+# against its .sha256. If github.com fails to serve it (in Russia /releases/download/ sometimes
 # answers HTTP 504), the same files come through api.github.com, which redirects straight to the
 # file storage. The branch archive is used only when the repository has no release yet (HTTP 404
 # from github.com): a network error or a bad checksum stops here, so an update never installs
-# unreleased code instead of the version it announced. A release of this project named in AWGR_SRC_URL (a rollback) comes
-# the very same way: it had none round github.com, and going back was impossible while updating worked (Я8а.06). Another
-# branch or any other address: just that, taken as it is.
+# unreleased code instead of the version it announced. Another branch or AWGR_SRC_URL: just that (a release of this
+# project given in AWGR_SRC_URL is checked against its .sha256 too).
 fetch_code() {
-  local tmp url code sum="" assets api_url api_sum_url api rel="" ok=0 what later="Nothing was changed; try again later."
+  local tmp url sum_url ok=0 code sum assets api_url api_sum_url urls=()
   local accept="Accept: application/octet-stream"
   tmp="$(mktemp -d)" || return 1
-  # $1 the file, $2 seconds for a try, then curl's arguments → "HTTP <code>" of an answer that came whole, otherwise curl's own words about it.
-  # "HTTP 000, try again later" was all that was said of a server without DNS (Я8а.28), and of an archive cut off halfway — that it is corrupted
-  _get() {
-    local c rc
-    c="$(curl -sSL --retry 3 --max-time "$2" -w '%{http_code}' -o "$1" "${@:3}" 2>"$tmp/err")"; rc=$?
-    if [ "$rc" != 0 ]; then c="$(tail -n 1 "$tmp/err" | sed 's/^curl: ([0-9]*) *//' | cut -c1-150)"; echo "${c:-curl: error $rc}"; return "$rc"; fi
-    echo "HTTP $c"
-  }
   if [ -z "${AWGR_SRC_URL:-}" ] && [ "$BRANCH" = main ]; then
-    rel=latest; url="https://github.com/$REPO/releases/latest/download/awg-router.tar.gz"
-  elif [[ "${AWGR_SRC_URL:-}" =~ ^https://github\.com/([^/]+/[^/]+)/releases/download/(v[0-9][0-9.]*)/awg-router\.tar\.gz$ ]] \
-       && [ "${BASH_REMATCH[1],,}" = "${REPO,,}" ]; then
-    rel="tags/${BASH_REMATCH[2]}"; url="$AWGR_SRC_URL"
-  fi
-  if [ -n "$rel" ]; then
-    code="$(_get "$tmp/src.tgz" 300 "$url")"
-    [ "$code" != "HTTP 200" ] || sum="$(_get "$tmp/sum" 60 "$url.sha256")"
-    case "$code|$sum" in
-      "HTTP 200|HTTP 200"|"HTTP 200|HTTP 404"|"HTTP 404|") ;;        # 404 is an answer: there is no such file, and no way round to it
-      *)
-        what="the release"; [ -z "$sum" ] || what="the checksum of the release"
-        echo "github.com did not serve $what (${sum:-$code}), trying api.github.com …" >&2
-        api="$(_get "$tmp/api" 30 "https://api.github.com/repos/$REPO/releases/$rel")"
-        # "name file-url" for each file of the release; grep -o makes it work whatever the JSON layout
-        assets=$([ "$api" != "HTTP 200" ] || grep -oE '"(url|name)": *"[^"]*"' "$tmp/api" \
-          | awk -F'"' '$2 == "url" && $4 ~ /\/releases\/assets\/[0-9]+$/ { u = $4; next }
-                       $2 == "name" && u != "" { print $4, u; u = "" }') || true
-        api_url=$(printf '%s\n' "$assets" | awk '$1 == "awg-router.tar.gz" { print $2; exit }')
-        api_sum_url=$(printf '%s\n' "$assets" | awk '$1 == "awg-router.tar.gz.sha256" { print $2; exit }')
-        if [ -n "$api_url" ] && [ -n "$api_sum_url" ]; then
-          [ "$code" = "HTTP 200" ] || api="$(_get "$tmp/src.tgz" 300 -H "$accept" "$api_url")"
-          [ "$api" != "HTTP 200" ] || api="$(_get "$tmp/sum" 60 -H "$accept" "$api_sum_url")"
-        elif [ "$api" = "HTTP 200" ]; then api="not all files of the release are there"; fi
-        # whole only with both files; and what both addresses answered is said: a 404 here must not be taken for "no release yet" (the branch)
-        if [ "$api" = "HTTP 200" ]; then code="$api"; sum="$api"
-        else sum="${sum:+$sum; api.github.com: $api}"; [ -n "$sum" ] || code="$code; api.github.com: $api"; fi ;;
-    esac
-    if [ "$code" = "HTTP 200" ]; then
-      if [ "$sum" != "HTTP 200" ]; then
-        rm -rf "$tmp"; echo "Could not download the checksum of the release ($sum). $later" >&2; return 1
+    url="https://github.com/$REPO/releases/latest/download/awg-router.tar.gz"
+    sum_url="$url.sha256"
+    code=$(curl -sSL --retry 3 --max-time 300 -w '%{http_code}' -o "$tmp/src.tgz" "$url" 2>/dev/null) || true
+    if [ "$code" != 200 ] && [ "$code" != 404 ]; then
+      echo "github.com did not serve the release (HTTP ${code:-000}), trying api.github.com …" >&2
+      # "name file-url" for each file of the release; grep -o makes it work whatever the JSON layout
+      assets=$(curl -fsSL --retry 2 --max-time 30 "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
+        | grep -oE '"(url|name)": *"[^"]*"' \
+        | awk -F'"' '$2 == "url" && $4 ~ /\/releases\/assets\/[0-9]+$/ { u = $4; next }
+                     $2 == "name" && u != "" { print $4, u; u = "" }') || true
+      api_url=$(printf '%s\n' "$assets" | awk '$1 == "awg-router.tar.gz" { print $2; exit }')
+      api_sum_url=$(printf '%s\n' "$assets" | awk '$1 == "awg-router.tar.gz.sha256" { print $2; exit }')
+      # only 200 counts: a 404 here must not be taken for "no release yet" and install the branch
+      if [ -n "$api_url" ] && [ -n "$api_sum_url" ] && [ "$(curl -sSL --retry 3 --max-time 300 -H "$accept" \
+           -w '%{http_code}' -o "$tmp/src.tgz" "$api_url" 2>/dev/null)" = 200 ]; then
+        code=200; sum_url="$api_sum_url"
       fi
-      if ! echo "$(tr -d '\000' <"$tmp/sum" | awk '{print $1; exit}')  $tmp/src.tgz" | sha256sum -c --status 2>/dev/null \
+    fi
+    if [ "$code" = 200 ]; then
+      sum=$(curl -fsSL --retry 3 --max-time 60 -H "$accept" "$sum_url" 2>/dev/null | awk '{print $1; exit}')
+      if [ -z "$sum" ] || ! echo "$sum  $tmp/src.tgz" | sha256sum -c --status 2>/dev/null \
          || ! tar -tzf "$tmp/src.tgz" >/dev/null 2>&1; then
-        rm -rf "$tmp"; echo "The release archive failed its checksum check. $later" >&2; return 1
+        rm -rf "$tmp"; echo "The release archive failed its checksum check. Try again later." >&2; return 1
       fi
       ok=1
-    elif [ "$code" != "HTTP 404" ] || [ "$rel" != latest ]; then
-      [ "$code" != "HTTP 404" ] || later="There is no such release. Nothing was changed."
-      rm -rf "$tmp"; echo "Could not download ${AWGR_SRC_URL:-the latest release} ($code). $later" >&2; return 1
+    elif [ "$code" != 404 ]; then
+      rm -rf "$tmp"; echo "Could not download the latest release (HTTP ${code:-000}). Try again later." >&2; return 1
     fi
   fi
   if [ "$ok" != 1 ]; then
-    url="${AWGR_SRC_URL:-https://codeload.github.com/$REPO/tar.gz/refs/heads/$BRANCH}"
-    if ! code="$(_get "$tmp/src.tgz" 300 -f "$url")" || ! { code="not an archive"; tar -tzf "$tmp/src.tgz" >/dev/null 2>&1; }; then
-      rm -rf "$tmp"; echo "Could not download $url ($code)" >&2; return 1
+    if [ -n "${AWGR_SRC_URL:-}" ]; then urls=("$AWGR_SRC_URL")
+    else urls=("https://codeload.github.com/$REPO/tar.gz/refs/heads/$BRANCH"); fi
+    for url in "${urls[@]}"; do
+      if curl -fsSL --retry 3 --max-time 300 "$url" -o "$tmp/src.tgz" 2>/dev/null \
+         && tar -tzf "$tmp/src.tgz" >/dev/null 2>&1; then
+        ok=1; break
+      fi
+    done
+  fi
+  if [ "$ok" != 1 ]; then
+    rm -rf "$tmp"; echo "Could not download ${urls[*]:-https://github.com/$REPO}" >&2; return 1
+  fi
+  # AWGR_SRC_URL (a rollback, 1.26.0): a release of this project is checked against the .sha256 next to it, like the
+  # latest one above (releases since 1.10.6 have it). An archive from another address is taken as it is.
+  if [[ "${AWGR_SRC_URL:-}" =~ ^https://github\.com/([^/]+/[^/]+)/releases/download/v[0-9][0-9.]*/awg-router\.tar\.gz$ ]] \
+     && [ "${BASH_REMATCH[1],,}" = "${REPO,,}" ]; then
+    sum=$(curl -fsSL --retry 3 --max-time 60 "$AWGR_SRC_URL.sha256" 2>/dev/null | awk '{print $1; exit}')
+    if [ -z "$sum" ] || ! echo "$sum  $tmp/src.tgz" | sha256sum -c --status 2>/dev/null; then
+      rm -rf "$tmp"
+      echo "The archive failed its check against $AWGR_SRC_URL.sha256 (or that file did not download). Nothing was changed; try again later." >&2
+      return 1
     fi
   fi
   # Installers before 1.25.0 update Docker Compose and buildx to the latest versions from GitHub on every run — not
@@ -839,55 +833,17 @@ ssh_port() {
   return 0
 }
 
-# What is wrong with the panel, for the first line of "awg-router info": "AWG Router is ready" stood there over a stopped panel, one that restarts
-# without end because its port is taken, and a Docker that is down — and it is the command people are sent to when the panel doesn't open
-# (Я8а.04, Я10.35). Nothing printed — the panel works
-panel_problem() {
-  local s rc=0 p who t=() said=0
-  command -v docker >/dev/null || { echo "The panel is not running: there is no Docker on this server"; return 0; }
-  timeout --foreground 5 true 2>/dev/null && t=(timeout --foreground "${AWGR_DOCKER_WAIT:-10}")
-  for _ in $(seq 1 "${AWGR_INFO_WAIT:-30}"); do       # the panel writes its address when its port is open: a few seconds after a start
-    s="$(${t[@]+"${t[@]}"} docker container inspect -f '{{.State.Status}}' "$NAME" 2>&1)"; rc=$?
-    [ "$rc" = 0 ] && [ "$s" = running ] || break
-    [ ! -f "$DIR/data/status.json" ] || return 0
-    [ "$said" = 1 ] || echo "  Waiting for the panel…" >&2
-    said=1; sleep 1
-  done
-  # the panel is stopped and made again by an installer at work: "start it" would be the wrong advice. The awg-router command that has
-  # called us holds the same lock
-  p="$(cat "$INSTALL_LOCK" 2>/dev/null)"
-  if [[ "$p" =~ ^[0-9]+$ ]] && [ "$p" != "$PPID" ] && [ "$(basename "$(readlink "/proc/$p/exe" 2>/dev/null)")" = bash ] \
-     && command -v flock >/dev/null && ! flock -n "$INSTALL_LOCK" true; then
-    echo "An install or an update of AWG Router is running"
-  elif [[ "$s" == *"permission denied"* ]]; then echo "Run as root: sudo awg-router info"
-  elif [ "$rc" != 0 ] && [[ "${s,,}" == *"no such container"* ]]; then echo "The panel's container is gone. To make it again: awg-router update"
-  elif [ "$rc" = 124 ]; then echo "Docker does not answer. Look at: systemctl status docker"      # what it says when cut short is not the reason
-  elif [ "$rc" != 0 ]; then echo "Docker does not answer${s:+ ($(tail -n 1 <<<"$s" | cut -c1-120))}. Look at: systemctl status docker"
-  elif [ "$s" = running ]; then echo "The panel is still starting. What it is doing: awg-router logs"
-  elif [ "$s" = restarting ]; then
-    s="$(${t[@]+"${t[@]}"} docker logs --tail 30 "$NAME" 2>&1 | grep -v '^[[:space:]]*$' | tail -n 1 | cut -c1-160)"
-    if [[ "$s" == *"Address"*"in use"* ]]; then
-      p="$(envget PANEL_PORT)"
-      who="$(ss -Hltnp 2>/dev/null | awk -v p=":$p" 'substr($4, length($4) - length(p) + 1) == p' | sed -n 's/.*users:(("\([^"]*\)".*/\1/p' | head -n 1)"
-      s="port $p is taken${who:+ by $who}"
-    fi
-    echo "The panel does not start: ${s:-look at awg-router logs}"
-  else echo "The panel is not running ($s). To start it: docker start $NAME"; fi
-}
-
 print_info() {
-  local url pass access port tls_line sport lport bad="" c="$G"
-  # the end of an install has just seen the panel answer
-  if [ "${INFO_ONLY:-0}" = 1 ]; then bad="$(panel_problem)"; [ -z "$bad" ] || c="$Y"; fi
+  local url pass access port tls_line sport lport
   pass="$(envget PANEL_PASSWORD)"
   access="$(envget PANEL_ACCESS)"
   port="$(envget PANEL_PORT)"
   url=""
   [ -f "$DIR/data/status.json" ] && url=$(python3 -c "import json;print(json.load(open('$DIR/data/status.json'))['url'])" 2>/dev/null || true)
-  printf '\n%s════════════════════════════════════════════════════════%s\n' "$c" "$N"
-  printf '%s  %s%s\n' "$B" "${bad:-AWG Router is ready}" "$N"
-  printf '%s════════════════════════════════════════════════════════%s\n' "$c" "$N"
-  # no address — a panel that isn't up yet, as the first line says: "Link: ?" told nothing
+  [ -n "$url" ] || url="?"
+  printf '\n%s════════════════════════════════════════════════════════%s\n' "$G" "$N"
+  printf '%s  AWG Router is ready%s\n' "$B" "$N"
+  printf '%s════════════════════════════════════════════════════════%s\n' "$G" "$N"
   if [ "$access" = "ssh" ]; then
     echo "  The panel is reachable only through an SSH tunnel."
     echo "  1) On your phone (Termux) or computer run:"
@@ -896,14 +852,15 @@ print_info() {
     lport="$port"; [ "$port" -ge 1024 ] 2>/dev/null || { lport=$((port + 8000)); url="${url/:$port\//:$lport/}"; }
     printf '     %sssh -N -L %s:127.0.0.1:%s%s %s@%s%s\n' "$C" "$lport" "$port" "${sport:+ -p $sport}" \
       "$(ssh_user)" "$(envget PUBLIC_HOST)" "$N"
-    [ -z "$url" ] || printf '  2) Keep it running and open in the browser:\n     %s%s%s\n' "$C$B" "$url" "$N"
+    echo "  2) Keep it running and open in the browser:"
+    printf '     %s%s%s\n' "$C$B" "$url" "$N"
   else
-    [ -z "$url" ] || printf '  Link:     %s%s%s\n' "$C$B" "$url" "$N"
+    printf '  Link:     %s%s%s\n' "$C$B" "$url" "$N"
   fi
   if [ -f "$DIR/data/panel_password.json" ]; then
     echo "  Password: changed in the panel (reset: awg-router password)"
   else
-    printf '  Password: %s%s%s\n' "$B" "${pass:-not in $ENV_FILE}" "$N"
+    printf '  Password: %s%s%s\n' "$B" "$pass" "$N"
   fi
   if [ -f "$DIR/data/status.json" ] && [ "$access" != "ssh" ]; then
     tls_line=$(python3 - "$DIR/data/status.json" <<'PY' 2>/dev/null
@@ -4132,18 +4089,9 @@ alone() {
   fi
   echo "\$\$" >"\$lock"
 }
-# A word these three don't take: "update 1.26.0" put the latest version in without a word, "uninstall --help" began to uninstall (Я14.23)
-if [ "\$#" -gt 1 ]; then
-  case "\$CMD" in update|reconfigure|uninstall)
-    V="\${2#v}"; [ "\$CMD" = update ] && [[ "\$V" =~ ^[0-9]+(\.[0-9]+)+\$ ]] || no "awg-router \$CMD takes no other words: nothing was changed"
-    no "awg-router update installs only the latest version: nothing was changed. To go to \$V, as root:
-  AWGR_SRC_URL=https://github.com/${REPO:-r-slashslash/AWG-Router}/releases/download/v\$V/awg-router.tar.gz awg-router update" ;;
-  esac
-fi
 case "\$CMD" in
   info)        bash "\$DIR/install.sh" --info ;;
-  # 3 seconds, as after a new password: the address of the start before is still there, and a panel that can't start would look ready
-  restart)     docker_answers; alone; cd "\$DIR" && docker compose restart && sleep 3 && bash "\$DIR/install.sh" --info ;;
+  restart)     docker_answers; alone; cd "\$DIR" && docker compose restart && bash "\$DIR/install.sh" --info ;;
   logs)        docker_answers
                if [ -t 1 ]; then docker logs --tail 100 -f awg-router; else docker logs --tail 2000 awg-router 2>&1; fi ;;
   update)      exec bash "\$DIR/install.sh" --update ;;
