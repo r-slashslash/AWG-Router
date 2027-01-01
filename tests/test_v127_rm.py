@@ -318,11 +318,14 @@ if tool == "docker":
             sys.exit(1)
         print(C[a[-1]].get("status", "running"))
     elif a[:1] == ["ps"]:
+        # остановленные — только с -a, как у настоящего: без этого «docker ps» вместо «docker ps -a» проходило, а у людей
+        # остановленный сервер не нашёлся бы, и ключи ушли бы с папкой без вопроса (Я13б.09)
+        seen = {n: c for n, c in C.items() if "-a" in a or "-aq" in a or c.get("status", "running") == "running"}
         if "--filter" in a:
             anc = a[a.index("--filter") + 1].split("=", 1)[1]
-            print("\n".join(n for n, c in C.items() if c.get("image") == anc))
+            print("\n".join(n for n, c in seen.items() if c.get("image") == anc))
         else:
-            print("\n".join(C))
+            print("\n".join(seen))
     elif a[:1] == ["inspect"]:
         c = C.get(a[-1])
         if c is None:

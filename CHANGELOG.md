@@ -105,6 +105,11 @@ rollback to 1.26.0 takes away is at the end.
   changes nothing, and `AWGR_MOVE=yes` with no container left to move stops instead of making a new, empty server.
   Words are taken in any case (`AWGR_ACCESS=SSH` opened the panel to the whole internet, behind its password only),
   and a word the installer doesn't know stops it with the list of the known ones.
+- **`awg-router reconfigure` without a terminal keeps the answers.** Started from a script or a scheduled task, it had
+  nobody to ask and took the first answer to every question: a panel open only through SSH became open to the internet,
+  and with a container the panel didn't make next to it the server on the host was stopped or that container was moved
+  into the panel's (1.26.0 has it too). Now what isn't named stays as it is, and the `AWGR_…` words act as before; with
+  `AWGR_REPLACE=yes` the new server is made where the old one was.
 
 ### New
 
@@ -605,6 +610,27 @@ rollback to 1.26.0 takes away is at the end.
   and doesn't answer no longer stops the installation. In host mode the AmneziaWG port taken by another program no longer
   makes the panel switch a good module off, and a module that hangs while it is unloaded no longer leaves the server
   down until a reboot (1.26.0 has both).
+- **A new install says what is in its way.** Each of these used to end with "ready" and a panel that doesn't open, or
+  with an error that didn't name the reason:
+  - **The server's own firewall** (Oracle Cloud images let in only SSH). After the link the installer names the closed
+    ports and prints the commands that open them, now and after a reboot; it changes nothing in that firewall itself.
+    The README's advice for Oracle is corrected: `iptables-restore` wiped Docker's rules, and every client lost the VPN
+    until Docker was restarted.
+  - **An inner address.** Behind the hosting's NAT, when the sites that tell the address don't answer, the installer
+    showed `10.…` with a green tick, and every config pointed to it. Now it says so and where to set the public one. A
+    reconfigure no longer replaces a known public address with an inner one.
+  - **A folder that isn't empty or has a name the panel can't work with** (`AWGR_DIR`). The installer wrote over the
+    files there; in a folder with a space or not Latin letters WireGuard, SOCKS5 and **Update** didn't work. Now it
+    stops before downloading anything. A panel that already works in such a folder is updated as before.
+  - **Podman instead of Docker, or Docker from snap.** The installer says what to remove. A working panel on Docker
+    from snap is updated as before; under podman an update stops too, since the panel can't make its router there.
+  - **An installation of packages that was cut off earlier** ("dpkg was interrupted") is finished by the installer
+    itself.
+  - **`su` without a dash.** The system folders weren't in `PATH`, so `ufw` was "not found" and the panel's port stayed
+    closed.
+  - **Debian 11** without Docker: its packages are gone from Debian's servers, and the installer says to update the
+    system.
+  - An answer `01` or `02` to a question of the installer was taken for the last option.
 - **When the disk is full, a client is either added, removed or switched off completely, or not at all.** Before, the
   panel answered with an error and dropped the client from the list while its access stayed.
 - **Old "+10 GB" and "+30 days" buttons in the bot no longer switch a client off.** Pressed under an old notification
