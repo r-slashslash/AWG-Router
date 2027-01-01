@@ -955,8 +955,9 @@ class MoveAppTest(p5._MoveBase):
         end = "[#] ip link delete dev awg0\nCannot find device\n"
         both = "Line unrecognized: `Jx=4' Configuration parsing error"
         for log, want in (("[#] ip link add awg0 type amneziawg\n" + bad + end, both), (go + bad + end, both), (bad, both),
-                          (go + "[#] awg setconf awg0 /dev/fd/63\nUnable to modify interface: Invalid argument\n\n[#] ip -4 address add 10.8.1.0/24 dev awg0\n" + end,
+                          (go + "[#] awg setconf awg0 /dev/fd/63\nUnable to modify interface: Invalid argument\n\n[#] ip -4 address add 10.8.1.0/24 dev awg0\n[#] ip link set up dev awg0\n" + end,
                            "Unable to modify interface: Invalid argument"),
+                          (go + end, "running exit=0"), (go, "running exit=0"),
                           ("[#] x\n" + "y" * 300 + "\n", "y" * 200), ("[#] ip link add awg0\n", "running exit=0"), ("", "running exit=0")):
             with self.subTest(log[-60:]):
                 write(os.path.join(self.data, "awg-new.log"), "running exit=0 \n" + log)
