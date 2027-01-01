@@ -20,6 +20,9 @@
 # (проверка Щ, Щ4.08). Сам по себе он опаздывает не на всякой машине (на трёх из восьми — ни разу за двадцать включений),
 # поэтому первое включение и каждое второе — с опозданием нарочно (late): nft входа ждёт, пока правила поставит панель.
 #
+# E2E_SRC=file://<архив> — поставить готовый архив выпуска так, как его ставит человек впервые: командой из README, без папки
+# рядом; образ — скачанный, из IMAGES внутри (release.yml, задание fresh; Я13б.28: до выпуска проверялось только обновление).
+#
 # Только на одноразовой машине (машина GitHub Actions): ставит панель и сервер AWG в систему.
 #   sudo E2E_MODE=container|host bash tests/e2e/restart.sh
 #   sudo E2E_ONE=1 E2E_ROUNDS=10 bash tests/e2e/restart.sh
@@ -48,8 +51,10 @@ die() {
 [ -e "$DIR" ] && die "$DIR already exists: this test needs a clean machine"
 
 if [ "$MODE" = host ] && command -v nft >/dev/null; then
-  # без nft на хосте служба не может поставить правила «до панели»: установщик должен поставить его сам
-  DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq nftables >/dev/null 2>&1 || true
+  # без nft на хосте служба не может поставить правила «до панели»: установщик должен поставить его сам. Где от него зависит пакет Docker
+  # (машина GitHub с Ubuntu 26.04), его не снять — вместе с ним ушёл бы Docker; людям без nft такая система и не встретится
+  if apt-get -s remove nftables 2>/dev/null | grep -E '^Remv (docker|moby|containerd)' >/dev/null; then echo "  nft stays: Docker's package here needs it"
+  else DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq nftables >/dev/null 2>&1 || true; fi
 fi
 rp_all_before=$(sysctl -n net.ipv4.conf.all.rp_filter)
 rp_def_before=$(sysctl -n net.ipv4.conf.default.rp_filter)
@@ -62,21 +67,34 @@ if [ "${E2E_ONE:-0}" = 1 ]; then          # до установки: на одн
 fi
 
 # ---------------------------------------------------------------- установка из этой копии
-step "Install from this code (AmneziaWG: $MODE)"
-mkdir -p "$DIR"
-tar -C "$SRC" --exclude=.git -cf - . | tar -C "$DIR" -xf -
+ARCHIVE="${E2E_SRC:-}"
+step "Install from ${ARCHIVE:-this code} (AmneziaWG: $MODE)"
 # порт панели 443 (с 1.27.0 можно, если он свободен). Одна машина GitHub из шести сама слушала 443 (2026-12-26, чем — не узнали): там
 # установщик и должен отказать — ставим на другой порт и говорим, кто его занял
 PP=443
 if ss -Hltn | awk '{print $4}' | grep -E '[:.]443$' >/dev/null; then
   PP=4443; echo "  port 443 is taken on this machine, the panel goes to $PP:"; ss -Hltnp | awk '$4 ~ /[:.]443$/'
 fi
-AWGR_INSTALL="$MODE" AWGR_ACCESS=ssh AWGR_PORT="$PP" AWGR_ENGINE=go bash "$DIR/install.sh" </dev/null >"$LOGS/install.log" 2>&1
+export AWGR_INSTALL="$MODE" AWGR_ACCESS=ssh AWGR_PORT="$PP" AWGR_ENGINE=go
+if [ -n "$ARCHIVE" ]; then
+  # как `curl … install.sh | bash`: установщик приходит на вход, папки панели рядом нет — код он берёт сам
+  (cd / && cat "$SRC/install.sh" | AWGR_SRC_URL="$ARCHIVE" bash; exit "${PIPESTATUS[1]}") >"$LOGS/install.log" 2>&1
+else
+  mkdir -p "$DIR"
+  tar -C "$SRC" --exclude=.git -cf - . | tar -C "$DIR" -xf -
+  bash "$DIR/install.sh" </dev/null >"$LOGS/install.log" 2>&1
+fi
 rc=$?
 hide_secrets "$DIR"
 tail -n 15 "$LOGS/install.log"
 [ "$rc" = 0 ] || die "install.sh exit $rc"
 ok "installed"
+if [ -n "$ARCHIVE" ] && tar -tzf "${ARCHIVE#file://}" awg-router/IMAGES >/dev/null 2>&1; then
+  ref=$(tar -xzOf "${ARCHIVE#file://}" awg-router/IMAGES | sed -n 's/^PANEL_IMAGE=//p')
+  docker image inspect -f '{{join .RepoDigests " "}}' "$(docker inspect -f '{{.Image}}' awg-router)" 2>/dev/null | grep -F "${ref#*@}" >/dev/null \
+    && ! grep "Building the panel" "$LOGS/install.log" >/dev/null && ok "the ready image was downloaded, nothing was built: $ref" \
+    || bad "the running panel is not the image from IMAGES (${ref:-none})"
+fi
 grep -qx "PANEL_PORT=$PP" "$DIR/.env" && ss -Hltn | awk '{print $4}' | grep -x "127.0.0.1:$PP" >/dev/null \
   && ok "the panel is on port $PP" || bad "the panel is not on port $PP"
 if [ "$MODE" = host ]; then
@@ -348,7 +366,18 @@ early_in() { # клиент, добавленный до включения, —
   else /usr/local/lib/awg-router/bin/wg show awgw0 peers 2>/dev/null || awg show awgw0 peers; fi 2>/dev/null | grep -xF "$early" >/dev/null
 }
 t=$(wait_for 60 early_in) && ok "the client added while WireGuard was off is on its server now (${t}s)" || bad "WireGuard does not know the client added while it was off"
-for k in "$early" "$first"; do api DELETE "users/$(urlq "$k")" >/dev/null || bad "could not delete a client"; done
+# клиент WireGuard — к уже работающему серверу (Я8а.14: на Ubuntu 26.04 система не давала программе wg прочесть её файл)
+late=$(api POST users '{"name":"e2e-late","proto":"wg"}' | jq_py 'd["public_key"]') || late=""
+[ -n "$late" ] && ok "a client is added to the running WireGuard server" || bad "could not add a client to the running WireGuard server"
+
+step "A real client after a new install"
+client_net || die "could not make the test client"
+real=$(api POST users '{"name":"e2e-real"}' | jq_py 'd["public_key"]') || die "could not add a client"
+client_on "$real" || die "could not start the test client"
+by_vpn() { through && ip netns exec "$CLI" "$CLIW/awg" show e2ec latest-handshakes | awk '$2 > 0 {n = 1} END {exit !n}'; }      # сайт открыт — и по VPN, а не мимо
+t=$(wait_for 60 by_vpn) && ok "a real client gets to the site through the VPN (${t}s)" || bad "a new install, AmneziaWG is on, and a real client has no connection"
+ip netns exec "$CLI" ip link del e2ec 2>/dev/null
+for k in "$early" "$first" $late "$real"; do api DELETE "users/$(urlq "$k")" >/dev/null || bad "could not delete a client"; done
 
 step "Panel and an exit without a connection (fallback: block)"
 wait_panel || die "the panel does not see the AmneziaWG server"

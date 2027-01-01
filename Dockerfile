@@ -29,6 +29,11 @@ WORKDIR /src
 RUN git init -q . && git remote add origin https://github.com/amnezia-vpn/amneziawg-go \
  && git fetch -q --depth 1 origin "${AWG_GO_SHA}" && git checkout -q FETCH_HEAD \
  && test "$(git rev-parse HEAD)" = "${AWG_GO_SHA}"
+# Очереди пакетов — 32 пачки вместо 1024 (Я12.03): буферы в них без предела, и на занятом процессоре одна большая загрузка
+# занимала до полутора гигабайт — на сервере с 1 ГБ ядро убивало программу, и VPN пропадал у всех. Скорость та же. Строк стало не
+# две, вид их другой или файл в сборку не идёт (новая версия программы) — сборка останавливается, а не выходит без этого
+RUN f=queueconstants_default.go && sed -i -E 's/^(.?Queue(In|Out)boundSize +=) 1024$/\1 32/' "device/$f" \
+ && test "$(grep -cE '^.?Queue(In|Out)boundSize += 32$' "device/$f")" = 2 && go list -f '{{.GoFiles}}' ./device | grep -qw "$f"
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/amneziawg-go .
 
 FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS awg-tools
@@ -68,8 +73,10 @@ RUN apk add --no-cache iproute2 iproute2-tc nftables util-linux-misc procps-ng c
 COPY --from=awg-go /out/amneziawg-go /usr/bin/amneziawg-go
 COPY --from=awg-tools /out/awg /usr/bin/awg
 COPY --from=awg-tools /out/awg-quick /usr/bin/awg-quick
-COPY --from=wg-tools /out/wg /usr/bin/wg
-COPY --from=wg-tools /out/wg-quick /usr/bin/wg-quick
+# wg и wg-quick — не в /usr/bin, там только ссылки (Я8а.14): в Ubuntu 26.04 у AppArmor есть свои правила для /usr/bin/wg, по пути
+# самого файла, и контейнер панели под них попадал — читать файлы ей было нельзя, ни выходы WireGuard, ни его клиенты не работали
+COPY --from=wg-tools /out/wg /out/wg-quick /opt/awg-router/bin/
+RUN ln -s /opt/awg-router/bin/wg /opt/awg-router/bin/wg-quick /usr/bin/
 COPY --from=lego /lego /usr/bin/lego
 # скрипты запуска контейнеров серверов (start.sh: свой AmneziaWG, вход WireGuard) и маршрутизатора (router.sh) — на тех же
 # местах, что в образе сервера до этапа 2.5; /opt/amnezia/awg — папка сервера своего контейнера (туда монтируется его папка)

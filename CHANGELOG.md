@@ -539,6 +539,11 @@ rollback to 1.26.0 takes away is at the end.
   connections for everyone; with a few dozen active devices new sites stopped opening and even SSH to the server
   didn't connect. The panel raises the limit to 65,536 at every start (up to 20 MB of memory, only while the
   connections are there); a higher value of your own stays, and nothing is written to the disk.
+- **One big download no longer takes AmneziaWG away from everyone on a server with 1 GB.** Without the kernel module
+  the `amneziawg-go` program keeps received packets in queues that had no limit on memory. When the line was faster
+  than the processor, a speed test of one client took 300–1500 MB, the system killed the program, and every AmneziaWG
+  client lost the VPN for 7–40 seconds (1.26.0 has it too). The queues are shorter now: the program stays within about
+  350 MB, at the same speed.
 - **Host mode: the VPN comes back after a reset of the iptables rules.** `iptables -F` (or a firewall script that does
   the same) removes the forwarding and NAT that the servers' services set up when they start, while the panel's own
   rules stay — with Docker's forwarding policy DROP no client got anywhere, Direct or through an exit, until the
@@ -744,6 +749,10 @@ rollback to 1.26.0 takes away is at the end.
   And `true` is no longer read as 1 Mbit/s or 1 GB.
 - **The question before an update names clients with Block.** With **Send everything direct** they have internet while
   the panel restarts, and nothing said so. The question now has one more sentence — only when there are such clients.
+- **And it no longer says 3–10 minutes.** That was so when the image was built on the server. An update takes about a
+  minute, and the connection drops for a few seconds; the bot's question says the same.
+- **"The server connects to this client by itself" says what it needs**: the client has to have a public IP address. Set
+  for a phone or a router behind the provider's NAT, it left the client without a connection.
 - **The route check says when everything is closed.** While domain rules don't work and **If domain rules don't work,
   block all traffic of their clients** is ticked, the check on **Routing** and the bot's `/route` kept naming an exit
   for a client who had no internet at all. Now they say that the traffic is blocked, and why.

@@ -1060,7 +1060,8 @@ def devices(check, eng, passes, site_ns: str, site_gw: str, clients: dict[str, t
               fell == "stale" and [set(t.got("U")) for t in talks] == [{"-"}, {"-"}] and not any(past()), (fell, past(), tail()))
         rekey(uid, 120)
         back = state_of(uid, "up")
-        got = both([one])
+        # молчавшее TCP повторяет данные всё реже (12,8 с, потом 25,6): сразу после выхода оно не услышит — двадцати секунд бывало мало
+        got = both([one], 45)
         rekey(rest, 120)
         state_of(rest, "up")
         check("своя балансировка: первый вернулся — оба снова через него", back == "up" and got == one and not any(past()), (back, past(), tail()))
