@@ -891,6 +891,12 @@ dpkg_finish() {
   [ -z "$(dpkg --audit 2>/dev/null)" ] || echo "  Finishing an installation of packages that was cut off earlier…"
   DEBIAN_FRONTEND=noninteractive dpkg --force-confdef --force-confold --configure -a </dev/null >>"$log" 2>&1 || true
 }
+# The same cut tears or empties the lists of packages apt had just downloaded. "apt-get update" compares only the release files, finds them
+# unchanged and leaves the lists as they are, so every next run ended the same way, for weeks (the stand 2027-01-01). They are only a cache
+lists_torn() { # $1 what apt said → 0: that was it, the lists are removed, and the next update downloads them anew
+  grep -E '^E: (The package (cache|lists) |Unable to (locate package|correct problems)|Package .* has no installation candidate)' <<<"$1" >/dev/null || return 1
+  rm -rf "${AWGR_APT_LISTS:-/var/lib/apt/lists}"/*
+}
 
 # "apt-get update" fails when any source of packages on the server does not answer — an old PPA of somebody else's, a mirror that is being
 # synced — and every other list is fresh all the same. Taken for "no", it left the server on amneziawg-go with all the module needs at
@@ -899,6 +905,7 @@ KERNEL_APT=""                         # what the last update said when it failed
 kernel_apt_update() {
   local out
   out="$(apt-get update -qq -o DPkg::Lock::Timeout=300 2>&1 >/dev/null)" && { KERNEL_APT=""; return 0; }
+  if lists_torn "$out"; then out="$(apt-get update -qq -o DPkg::Lock::Timeout=300 2>&1 >/dev/null)" && { KERNEL_APT=""; return 0; }; fi
   printf '%s\n' "$out" >&2
   KERNEL_APT="apt-get update: $(grep -m1 '^E: ' <<<"$out" | cut -c4-123)"
 }
@@ -2101,7 +2108,12 @@ apt_update() {
     DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 update -qq >>"$APT_LOG" 2>&1; APT_UPDATED=1; }
 }
 apt_install() {
+  local at
   apt_update || return 1
+  at="$(stat -c %s "$APT_LOG" 2>/dev/null || echo 0)"
+  DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq "$@" >>"$APT_LOG" 2>&1 && return 0
+  lists_torn "$(tail -c "+$((at + 1))" "$APT_LOG" 2>/dev/null)" || return 1
+  APT_UPDATED=0; apt_update
   DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq "$@" >>"$APT_LOG" 2>&1
 }
 # The answer is read whole, not through "| grep -q": apt-cache writes it in several pieces, grep -q left after the

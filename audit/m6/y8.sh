@@ -196,6 +196,12 @@ PY
       sed -i '1a # \xcc\xee\xe9 \xf1\xe5\xf0\xe2\xe5\xf0' "$k"; base; res "y8utf: a comment in CP1251 in $(basename "$k"), no restart yet"; log="$LOGS/y8utf.log"
       AWGR_SRC_URL="file://$LOGS/bpx.tgz" awg-router update </dev/null >"$log" 2>&1; rc=$?; hide_secrets "$DIR"; y8_nc "$log" | tail -n 14 | sed 's/^/says: /'
       sleep 45; res "y8utf from ${FROMV:-27} ($MODE): the update rc=$rc, the panel $(ver)"; win "y8utf: 45 s after the update"; y8_cs "y8utf" ;;
+    y8torn)    # списки пакетов порваны или пусты, как после потери питания; VAR — zeros, empty
+      apt-get -o DPkg::Lock::Timeout=300 update -qq; n0=0
+      for k in /var/lib/apt/lists/*_Packages /var/lib/apt/lists/*_Translation-en; do [ -s "$k" ] || continue; n0=$((n0+1)); w=$(stat -c %s "$k"); if [ "${VAR:-zeros}" = empty ]; then : >"$k"; else truncate -s $((w / 2)) "$k"; truncate -s "$w" "$k"; fi; done; rm -f /var/cache/apt/*.bin
+      res "y8torn ${VAR:-zeros}: $n0 lists spoiled; apt-get update rc=$(apt-get update -qq >/dev/null 2>&1; echo $?); then apt-get install docker.io: $(apt-get install -s -qq docker.io 2>&1 | grep '^E:' | head -2 | tr '\n' '|' | cut -c1-200)"
+      c5_unpack; log="$LOGS/y8torn.log"; c5_run "$log" env AWGR_INSTALL=container AWGR_ACCESS=ssh AWGR_ENGINE=go bash "$DIR/install.sh"; rc=$?; hash -r; y8_nc "$log" | tail -n 16 | sed 's/^/says: /'
+      res "y8torn ${VAR:-zeros}: rc=$rc; docker [$(command -v docker)]"; [ "$rc" = 0 ] && prep 1.27.0; return 0 ;;
     y8nocli)   # Debian 13: служба Docker стоит, а команды docker (пакет docker-cli) нет — как после обрыва между двумя пакетами
       DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq --no-install-recommends docker.io >/dev/null 2>&1; hash -r
       res "y8nocli: before: the docker command [$(command -v docker)], dockerd [$(command -v dockerd)], the service $(systemctl is-active docker)"

@@ -119,6 +119,9 @@ jobs:
       - name: Only the install
         if: matrix.j.kind == 'new'
         run: bash audit/ya8a/vm.sh run "$E" y8clean
+      - name: Torn lists of packages
+        if: matrix.j.kind == 'torn'
+        run: bash audit/ya8a/vm.sh run "$E VAR=${{ matrix.j.var }}" y8torn
       - name: One chain
         if: matrix.j.kind == 'one'
         run: bash audit/ya8a/vm.sh tools; bash audit/ya8a/vm.sh run "$E FROMV=${{ matrix.j.fromv }}" ${{ matrix.j.chain }}

@@ -172,5 +172,59 @@
 "where": "vm",
 "vm": "trixie",
 "kind": "one"
+},
+{
+"id": "torn-zeros-d13",
+"chain": "y8torn",
+"mode": "own",
+"where": "vm",
+"vm": "trixie",
+"kind": "torn",
+"var": "zeros"
+},
+{
+"id": "torn-zeros-d12",
+"chain": "y8torn",
+"mode": "own",
+"where": "vm",
+"vm": "bookworm",
+"kind": "torn",
+"var": "zeros"
+},
+{
+"id": "torn-zeros-u24",
+"chain": "y8torn",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "torn",
+"var": "zeros"
+},
+{
+"id": "torn-empty-d13",
+"chain": "y8torn",
+"mode": "own",
+"where": "vm",
+"vm": "trixie",
+"kind": "torn",
+"var": "empty"
+},
+{
+"id": "torn-empty-d12",
+"chain": "y8torn",
+"mode": "own",
+"where": "vm",
+"vm": "bookworm",
+"kind": "torn",
+"var": "empty"
+},
+{
+"id": "torn-empty-u24",
+"chain": "y8torn",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "torn",
+"var": "empty"
 }
 ]
