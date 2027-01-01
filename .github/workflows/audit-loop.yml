@@ -1,0 +1,40 @@
+# ВРЕМЕННЫЙ стенд исправлений Я, чат 6д: одна проверка по кругу. Удалить вместе с веткой audit-tmp-yafix-6e-loop
+name: audit-yafix-6e-loop
+on:
+  push:
+    branches: [audit-tmp-yafix-6e-loop]
+permissions:
+  contents: read
+jobs:
+  loop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [new, q1024, old]
+        n: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.15"
+      - name: Tools
+        env:
+          KIND: ${{ matrix.kind }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables ufw conntrack tcpdump >/dev/null
+          sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall 2>/dev/null || {
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null
+            sudo modprobe -a ifb sch_htb sch_fq_codel act_mirred cls_u32 cls_matchall
+          }
+          mkdir -p "$RUNNER_TEMP/bin"
+          f=Dockerfile; [ "$KIND" = new ] || f="Dockerfile.$KIND"
+          for stage in awg-go awg-tools wg-tools; do
+            docker build -q -f "$f" --target "$stage" -t "e2e-$stage" . >/dev/null
+            id=$(docker create "e2e-$stage"); docker cp "$id:/out/." "$RUNNER_TEMP/bin/"; docker rm "$id" >/dev/null
+          done
+          uname -r
+      - name: Loop
+        run: sudo env LOOP=1500 PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/host_e2e.py

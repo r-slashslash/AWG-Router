@@ -699,6 +699,11 @@ def run(procs, exit_conf):
     procs += [peer_listener(WC_NS), peer_listener(WC2_NS), peer_listener(AC_NS)]
     note(f"клиенты: WireGuard {wip}, {wip2}; AmneziaWG {aip}")
 
+    if os.environ.get("LOOP"):
+        for ns, ip in ((WC_NS, wip), (AC_NS, aip)):
+            print("way", wait_probe(ns, ok_from(ip), "tcp", S_DIRECT, "8080", secs=60))
+        exit_srv.loop6e(check, eng, passes, SITE_NS, S_DIRECT, {"awg": (AC_NS, "awgc"), "wg": (WC_NS, "wgc")}, HOST2)
+        return
     # ---------------------------------------------------------------- 2. пути трафика
     m = Mark()
     for who, ns, ip in (("WireGuard", WC_NS, wip), ("AmneziaWG", AC_NS, aip)):

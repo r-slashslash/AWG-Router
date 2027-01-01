@@ -1117,6 +1117,176 @@ def devices(check, eng, passes, site_ns: str, site_gw: str, clients: dict[str, t
             nx(ns, "ip", "route", "del", f"{X_SITE}/32", "dev", dev, check=False)
 
 
+
+def loop6e(check, eng, passes, site_ns: str, site_gw: str, clients: dict[str, tuple[str, str]], second: str, on: str = "") -> None:
+    """Клиент из двух устройств (#88; этап 3.2, часть 3б): телефон на AmneziaWG и роутер на WireGuard. Выход, правила и балансировка —
+    клиента: оба устройства идут вместе, смена обрывает соединения обоих, мимо — ничего; своя балансировка клиента (#93). second, on —
+    как у road_changes."""
+    was, said, wan, probe = eng.store.snapshot(), list(eng.events), eng._wan, eng._addr_probe
+    procs, exits, talks = [], [], []
+    ip_of = {p: nx(ns, "ip", "-o", "-4", "addr", "show", "dev", dev).stdout.split("inet ")[1].split("/")[0] for p, (ns, dev) in clients.items()}
+    pk = {p: next(c["public_key"] for c in eng.clients if c.get("ip") == ip) for p, ip in ip_of.items()}
+
+    def save(fn, n=2):
+        """Как «Сохранить» в панели (api.routing.mutate_paths): открытые соединения, чей путь сменился, обрываются."""
+        old = eng.store.snapshot()
+        got = eng.store.mutate(fn)
+        eng.note_change(old, eng.store.snapshot())
+        passes(n)
+        return got
+
+    def rekey(uid, v):
+        eng.parsed(next(u for u in eng.store.snapshot()["upstreams"] if u["id"] == uid)).rekey_after = v
+
+    def state_of(uid, want, secs=40):
+        end = time.time() + secs
+        while time.time() < end and (eng.health.get(uid) or {}).get("state") != want:
+            passes(1)
+        return (eng.health.get(uid) or {}).get("state")
+
+    def own(**kw):
+        return lambda s: s["clients"].__setitem__(cid, {"rules_mode": "inherit", "rules": [], "note": "", "name": "Ivan", **kw})
+
+    def both(want, secs=20):
+        """Обоим устройствам отвечает один и тот же из want. → имя | """""
+        end = time.time() + secs
+        while time.time() < end:
+            for x in want:
+                if all(t.got(k)[-3:] == [x] * 3 for t in talks for k in "UT"):
+                    return x
+            time.sleep(0.3)
+        return ""
+
+    def tail():
+        return [(t.got("U")[-3:], t.got("T")[-3:]) for t in talks]
+
+    def cut():
+        return [any(x.startswith("END") for x in t.got("T")) for t in talks]
+
+    def mark():
+        for t in talks:
+            t.mark()
+
+    def past():
+        return [t.got(k).count("PAST") for t in talks for k in "UT"]
+    try:
+        nx(site_ns, "ip", "addr", "add", f"{X_SITE}/32", "dev", "lo", check=False)
+        sh("ip", "route", "replace", f"{X_SITE}/32", "via", site_gw)
+        for ns, dev in clients.values():
+            nx(ns, "ip", "route", "replace", f"{X_SITE}/32", "dev", dev)
+        w, a = Exit(9, "DWG", False), Exit(10, "DAWG", True)
+        exits += [w.up(), a.up()]
+        for ns, name in ((site_ns, "PAST"), (w.ns, w.name), (a.ns, a.name)):
+            procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{ns}", "--", sys.executable, "-c", ECHO, name, X_SITE]))
+        procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{site_ns}", "--", sys.executable, os.path.join(HERE, "e2e_servers.py"),
+                                       "http", "PAST", X_SITE]))
+
+        def join(s):
+            for uid, x in (("ux9", w), ("ux10", a)):
+                s["upstreams"].append({"id": uid, "name": x.name, "num": Store.free_num(s), "config": x.conf(), "enabled": True,
+                                       "fallback": "direct", "created": time.time(), "bind": ""})
+            s["routing"].update(default="direct", rules=[])
+            s["routing"].pop("balance", None)
+            protos.set_route(s, "wg", "direct")
+            c = groups.make(s, pk["awg"], "Ivan", "Phone")
+            groups.add(s, c, pk["wg"], "Router")
+            return c
+        cid = save(join)
+        save(own(outbound="up:ux9"))
+        ups = state_of("ux9", "up"), state_of("ux10", "up")
+        talks += [Talk(ns) for ns, _ in clients.values()]
+        got = both(["DWG"])
+        check("устройства: у клиента свой выход — через него и телефон (AmneziaWG), и роутер (WireGuard)", got == "DWG" and ups == ("up", "up"), (ups, tail()))
+        import json as _j
+        res = []
+        t_end = time.time() + float(os.environ["LOOP"])
+        while time.time() < t_end:
+            k = len(res)
+            dumps = []
+            for ns, dev, nm in [(n_, d_, n_) for n_, d_ in clients.values()] + [(w.ns, "any", "DWGns"), ("", "any", "host")]:
+                cmd = (["nsenter", f"--net=/var/run/netns/{ns}", "--"] if ns else []) + ["tcpdump", "-tt", "-n", "-l", "-i", dev, "tcp port 5354"]
+                f_ = open(f"/tmp/cap-{nm}.txt", "w")
+                dumps.append(subprocess.Popen(cmd, stdout=f_, stderr=subprocess.DEVNULL))
+            mark()
+            save(own(outbound="up:ux10"))
+            got = both(["DAWG"])
+            check("устройства: выход клиента сменили — соединения обоих оборвались и открыты через новый, мимо — 0", got == "DAWG" and all(cut())
+                  and not any(past()), (cut(), past(), tail()))
+            mark()
+            save(own(outbound="block"))
+            time.sleep(3)
+            mark()
+            time.sleep(5)
+            # прежнее TCP не обрывается, а ждёт без ответа: пакеты молча отбрасываются — ответить отказом некому
+            quiet = [set(t.got("U")) for t in talks], [{x for x in t.got("T") if not x.startswith("END")} - {"-"} for t in talks]
+            check("устройства: клиенту «Блокировать» — ни одно устройство не проходит, мимо — 0", quiet == ([{"-"}, {"-"}], [set(), set()]) and not any(past()),
+                  (quiet, past()))
+
+            # ---- своя балансировка клиента (#93): один выход на оба устройства, упал — вместе на другой, упали оба — её резерв
+            mark()
+            save(own(outbound="up:ux9", balance=["ux9", "ux10"], balance_fb="block"))
+            one = both(["DWG", "DAWG"])
+            check("своя балансировка: оба устройства — через один и тот же выход", bool(one) and len(set(eng.own_bal.values())) == 1, (eng.own_bal, tail()))
+            uid, other = ("ux9", "DAWG") if one == "DWG" else ("ux10", "DWG")
+            mark()
+            rekey(uid, -69)
+            fell = state_of(uid, "stale")
+            got = both([other])
+            check("своя балансировка: выход упал — оба вместе на другом, соединения открыты заново, мимо — 0", fell == "stale" and got == other and all(cut())
+                  and not any(past()), (fell, cut(), past(), tail()))
+            rest = "ux10" if uid == "ux9" else "ux9"
+            rekey(rest, -69)
+            fell = state_of(rest, "stale")
+            time.sleep(2)
+            mark()
+            time.sleep(4)
+            check("своя балансировка: лежат оба, «Если все выходы недоступны» — «Блокировать»: не «Напрямую», хоть резерв самих выходов — он",
+                  fell == "stale" and [set(t.got("U")) for t in talks] == [{"-"}, {"-"}] and not any(past()), (fell, past(), tail()))
+            rekey(uid, 120)
+            back = state_of(uid, "up")
+            # молчавшее TCP повторяет данные всё реже (12,8 с, потом 25,6): сразу после выхода оно не услышит — двадцати секунд бывало мало
+            t1 = time.time(); got = both([one], 90); took = time.time() - t1
+            rekey(rest, 120)
+            state_of(rest, "up")
+            check("своя балансировка: первый вернулся — оба снова через него", back == "up" and got == one and not any(past()), (back, past(), tail()))
+
+
+            for x_ in dumps:
+                x_.terminate()
+                x_.wait()
+            res.append(round(took, 1))
+            print("LOOP", k, round(t1, 2), round(took, 1), got, flush=True)
+            if took > 9 or not got:
+                print("SLOW", k, "up at", round(t1, 2), flush=True)
+                for t_, n_ in zip(talks, clients):
+                    print("TALK", n_, [ln.strip() for ln in open(t_.log) if t1 - 12 < float(ln.split()[0]) < t1 + took + 1 and ln.split()[1] == "T"], flush=True)
+                for nm in [n_ for n_, _ in clients.values()] + ["DWGns", "host"]:
+                    L_ = [ln.rstrip() for ln in open(f"/tmp/cap-{nm}.txt") if t1 - 10 < float(ln.split()[0]) < t1 + took + 1]
+                    print("CAP", nm, len(L_))
+                    print("\n".join(L_[:400]), flush=True)
+                print(sh("conntrack", "-L", "-d", X_SITE, check=False).stdout, flush=True)
+            mark()
+        print("RESULT", _j.dumps(res), "max", max(res), "slow", sum(x > 9 for x in res), "of", len(res), flush=True)
+    finally:
+        eng._wan, eng._addr_probe = wan, probe
+        for x in talks:
+            if x.p.poll() is None:
+                x.stop()
+        eng.store.mutate(lambda s: (s.clear(), s.update(was)))
+        eng.addr_rt().clear()
+        passes(3)
+        eng.events[:] = said
+        for p in procs:
+            p.kill()
+        for x in exits:
+            x.down()
+        sh("ip", "addr", "del", f"{second}/32", "dev", on or "lo", check=False)
+        sh("ip", "route", "del", f"{X_SITE}/32", check=False)
+        nx(site_ns, "ip", "addr", "del", f"{X_SITE}/32", "dev", "lo", check=False)
+        for ns, dev in clients.values():
+            nx(ns, "ip", "route", "del", f"{X_SITE}/32", "dev", dev, check=False)
+
+
 class Device:
     """Устройство с белым адресом (роутер, другой сервер — и панель A), которому сервер панели звонит сам: конфиг — тот, что выдала панель
     (без Endpoint, с ListenPort), разобран тем же разбором, каким его берёт панель A обратным выходом (awgconf.parse_upstream → setconf).
