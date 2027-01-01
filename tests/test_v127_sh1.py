@@ -618,15 +618,21 @@ elif a[:2] == ["release", "view"]:
     else:
         print("draft" if S["rel"][0]["draft"] else "published")
 elif a[:2] == ["release", "create"]:
-    S["rel"].append({"draft": True, "files": [], "sha": a[a.index("--target") + 1]})
+    S["rel"].append({"draft": "--draft" in a, "files": [], "sha": a[a.index("--target") + 1]})      # без --draft — сразу опубликован
     if S.get("upload_fails"):
         rc = 1
     else:
         S["rel"][-1]["files"] = [x for x in a if "tar.gz" in x]
 elif a[:2] == ["release", "edit"]:
     S["rel"][0]["sha"] = a[a.index("--target") + 1]
+    S["rel"][0]["draft"] = S["rel"][0]["draft"] and "--draft=false" not in a
 elif a[:2] == ["release", "upload"]:
-    S["rel"][0]["files"] = [x for x in a if "tar.gz" in x]
+    new = [x for x in a if "tar.gz" in x]
+    if "--clobber" not in a and set(new) & set(S["rel"][0]["files"]):
+        rc = 1
+        print("asset under the same name already exists: " + new[0], file=sys.stderr)
+    else:
+        S["rel"][0]["files"] = new
 json.dump(S, open(p, "w"))
 sys.exit(rc)
 """
@@ -668,7 +674,17 @@ class DraftStepTest(unittest.TestCase):
         self.assertEqual((rc, made, len(rel)), (1, False, 1))
         rc, made, rel = self.go(upload_fails=False)
         self.assertEqual((rc, made, len(rel)), (0, True, 1), self.said)
-        self.assertEqual(rel[0]["files"], ["awg-router.tar.gz", "awg-router.tar.gz.sha256"])
+        self.assertEqual(rel[0], {"draft": True, "files": ["awg-router.tar.gz", "awg-router.tar.gz.sha256"], "sha": "new"})
+        rc, made, rel = self.go(head="next", sha="next")                   # следующий пуш: файлы в черновике уже есть
+        self.assertEqual((rc, made, len(rel)), (0, True, 1), self.said)
+        self.assertEqual(rel[0], {"draft": True, "files": ["awg-router.tar.gz", "awg-router.tar.gz.sha256"], "sha": "next"})
+
+    def test_a_draft_never_a_release(self):
+        """Публикует только владелец: новый — черновиком, и правка его им оставляет (Я13б.08: поддельный gh любой выпуск звал черновиком)."""
+        _, made, rel = self.go()
+        self.assertEqual((made, rel[0]["draft"]), (True, True))
+        _, made, rel = self.go()
+        self.assertEqual((made, rel[0]["draft"]), (True, True))
 
     def test_an_old_run_again(self):
         """Черновик уже сделал следующий прогон: повтор старого не меняет в нём ничего и списка состава к нему не прикладывает."""

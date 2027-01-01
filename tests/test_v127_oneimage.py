@@ -97,8 +97,10 @@ class ImageTest(unittest.TestCase):
         for prog, pkg in NEEDS.items():
             if prog in ("dumb-init", "bash") or re.search(rf"\b{re.escape(prog)}\b", scripts):
                 self.assertIn(pkg, pk, prog)
-        for b in ("amneziawg-go", "awg", "awg-quick", "wg", "wg-quick"):
+        for b in ("amneziawg-go", "awg", "awg-quick"):
             self.assertIn(f"/usr/bin/{b}", " ".join(x for x in self.stage if x.startswith("COPY --from=")), b)
+        # wg и wg-quick — ссылками: сами файлы не в /usr/bin (Я8а.14; tests/test_v127_ya6e.py)
+        self.assertIn("RUN ln -s /opt/awg-router/bin/wg /opt/awg-router/bin/wg-quick /usr/bin/", self.stage)
 
     def test_everything_the_server_image_had(self):
         # пакеты образа сервера до этапа 2.5 (awg-server/Dockerfile убран частью 3: образ один) — все в образе панели
