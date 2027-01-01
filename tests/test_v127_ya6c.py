@@ -85,9 +85,10 @@ class RouteTest(ya6b.only(v1106.FetchCodeTest, "_F")):
 
     def test_a_rollback_is_checked_on_both_ways(self):
         for codes in ("", f"{self.OLD}=504", f"{self.OLD}.sha256=504"):
-            ok, _, err = self.back(codes, sum="0" * 64)
-            self.assertFalse(ok)
-            self.assertIn("The release archive failed its checksum check. Nothing was changed", err)
+            for wrong in ("0" * 64, "<html>"):                                # и страница провайдера вместо суммы
+                ok, _, err = self.back(codes, sum=wrong)
+                self.assertFalse(ok)
+                self.assertIn("The release archive failed its checksum check. Nothing was changed", err)
 
     def test_only_the_checksum_did_not_come(self):
         """Сумма — запасной дорогой, архив второй раз не качается; её нет нигде — так и сказать, а не «архив испорчен»."""
@@ -208,6 +209,10 @@ class RealCurlTest(ya6b.only(v1106.FetchCodeTest, "_F")):
         c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 50000\r\n\r\n" + b"x" * 100)
         time.sleep(60)
 
+    def test_something_else_in_place_of_the_checksum(self):
+        ok, said, _, _ = self.fetch(self.routes(**{self.LATEST + ".sha256": b"\x1f\x8b\0\0binary"}))
+        self.assertEqual((ok, said), (False, "The release archive failed its checksum check. Nothing was changed; try again later.\n"))
+
     def test_whole(self):
         ok, said, net, _ = self.fetch(self.routes(), fast=False)
         self.assertEqual((ok, said, net.seen), (True, "", [self.LATEST, self.LATEST + ".sha256"]))
@@ -292,7 +297,7 @@ class InfoTest(ya6b.Tmp):
         super().setUp()
         write(os.path.join(self.t, ".env"), "PANEL_PASSWORD=pw123\nPANEL_ACCESS=public\nPANEL_PORT=4821\nPUBLIC_HOST=198.51.100.5\n")
         self.status = os.path.join(self.t, "data", "status.json")
-        self.fake("docker", 'echo "docker $*" >>"$T/log"\n[ "${SAY:-}" != hung ] || { trap "kill \$!; echo error during connect >&2; exit 1" TERM; /bin/sleep 60 >/dev/null 2>&1 & wait; }\n'
+        self.fake("docker", 'echo "docker $*" >>"$T/log"\n[ "${SAY:-}" != hung ] || { trap "kill \\$!; echo error during connect >&2; exit 1" TERM; /bin/sleep 60 >/dev/null 2>&1 & wait; }\n'
                             'case "$1 $2" in\n'
                             '  "container inspect") n=$(($(cat "$T/n" 2>/dev/null || echo 0) + 1)); echo $n >"$T/n"\n'
                             '    s=$(sed -n "${n}p" "$T/states"); [ -n "$s" ] || s=$(tail -n 1 "$T/states")\n'
@@ -781,6 +786,9 @@ class CheckTest(unittest.TestCase):
         with mock.patch.object(updates.srcnet, "urlopen", urlopen), self.assertLogs("awgr.updates", "INFO") as log:
             uc.check()
         self.assertEqual(uc.latest, "1.25.0")
+        for e in errors:
+            if isinstance(e, urllib.error.HTTPError):
+                e.close()
         return uc.error, seen, log.output
 
     def test_silent(self):

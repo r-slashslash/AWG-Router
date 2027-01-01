@@ -119,7 +119,7 @@ fetch_code() {
       if [ "$sum" != "HTTP 200" ]; then
         rm -rf "$tmp"; echo "Could not download the checksum of the release ($sum). $later" >&2; return 1
       fi
-      if ! echo "$(awk '{print $1; exit}' "$tmp/sum")  $tmp/src.tgz" | sha256sum -c --status 2>/dev/null \
+      if ! echo "$(tr -d '\000' <"$tmp/sum" | awk '{print $1; exit}')  $tmp/src.tgz" | sha256sum -c --status 2>/dev/null \
          || ! tar -tzf "$tmp/src.tgz" >/dev/null 2>&1; then
         rm -rf "$tmp"; echo "The release archive failed its checksum check. $later" >&2; return 1
       fi
