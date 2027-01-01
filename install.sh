@@ -4053,14 +4053,16 @@ HELPER=/usr/local/bin/awg-router
 cat > "$HELPER.new" <<EOF && chmod 755 "$HELPER.new" && mv -f "$HELPER.new" "$HELPER" || { rm -f "$HELPER.new"; warn "Could not write $HELPER"; }
 #!/usr/bin/env bash
 # AWG Router helper
-DIR="$DIR"
+DIR="$DIR"; CMD="\${1:-info}"
 no() { echo "\$1" >&2; exit 1; }
 root() { [ "\$(id -u)" = 0 ] || no "Run as root: sudo awg-router \$1"; }
 # Docker that hangs or is down is said, not waited for without end
 docker_answers() { # \$1 what didn't happen
   local t=() e
   timeout --foreground 5 true 2>/dev/null && t=(timeout --foreground "\${AWGR_DOCKER_WAIT:-20}")
-  e="\$(\${t[@]+"\${t[@]}"} docker version 2>&1 >/dev/null)" || no "\${1:-}Docker does not answer\${e:+ (\$(tail -n 1 <<<"\$e"))}. Look at: systemctl status docker"
+  e="\$(\${t[@]+"\${t[@]}"} docker version 2>&1 >/dev/null)" && return 0
+  [[ "\$e" != *"permission denied"* ]] || root "\$CMD"       # not root and not of the docker group: Docker itself is all right
+  no "\${1:-}Docker does not answer\${e:+ (\$(tail -n 1 <<<"\$e"))}. Look at: systemctl status docker"
 }
 # The installer changes the same container: both at once broke an update halfway, with the panel left under a wrong name. Only a live
 # installer counts, as in install_lock: without systemd a daemon an earlier run started can hold the descriptor
@@ -4078,7 +4080,7 @@ alone() {
   fi
   echo "\$\$" >"\$lock"
 }
-case "\${1:-info}" in
+case "\$CMD" in
   info)        bash "\$DIR/install.sh" --info ;;
   restart)     docker_answers; alone; cd "\$DIR" && docker compose restart && bash "\$DIR/install.sh" --info ;;
   logs)        docker_answers

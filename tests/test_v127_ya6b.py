@@ -622,7 +622,7 @@ class HelperTest(only(ch4.HelperTest, "_H")):
         self.make()
         self.path = os.path.join(self.t, "bin")
         for name, body in (("docker", 'echo "docker $*" >>"$T/log"\n'
-                            'case "$1" in version) case "${DOCKER:-}" in hung) exec /bin/sleep 60 ;; down) echo "Cannot connect to the Docker daemon" >&2; exit 1 ;; esac ;;\n'
+                            'case "$1" in version) case "${DOCKER:-}" in hung) exec /bin/sleep 60 ;; down) echo "Cannot connect to the Docker daemon" >&2; exit 1 ;; not) echo "permission denied while trying to connect" >&2; exit 1 ;; esac ;;\n'
                             '  compose) cp "$T/.env" "$T/env.up" 2>/dev/null; [ -z "${HOLD:-}" ] || { flock -n "$AWGR_LOCK" true && echo FREE >>"$T/log"; tr "\\0" " " <"/proc/$(cat "$AWGR_LOCK")/cmdline" >>"$T/log"; }\n'
                             '           [ -z "${UP:-}" ] || { echo "first"; echo "no space left on device" >&2; exit 1; } ;; esac'),
                            ("sleep", "exit 0"), ("id", 'echo "${WHO:-0}"')):
@@ -695,6 +695,9 @@ class HelperTest(only(ch4.HelperTest, "_H")):
         self.assertIn("Two-factor sign-in is off", r.stdout)
         self.assertFalse(os.path.exists(os.path.join(self.t, "data", "totp.json")))
         self.assertEqual(self.go("logs", WHO="1000")[1][-1], "docker logs --tail 2000 awg-router")      # журнал — и группе docker
+        for c in ("logs", "restart"):                                     # не из неё: дело не в Docker
+            r, _ = self.go(c, WHO="1000", DOCKER="not")
+            self.assertEqual((r.returncode, r.stderr), (1, f"Run as root: sudo awg-router {c}\n"))
 
     def test_docker_silent_is_said(self):
         for c in ("restart", "logs"):
