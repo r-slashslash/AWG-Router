@@ -246,7 +246,7 @@ class PanelPauseTest(p5.Shell):
 
     def test_server_moves_to_the_host_with_the_panel_coming_back(self):
         self.set_state({NAME: {"status": "running", "policy": "always"}}, {NAME: {"awg0.conf": p5.CONF}})
-        _, ls = self.run_sh('MODE_FROM="$DIR/data/mode-from"; AMN_STOPPED=""\n' + sh_fn("hooks_note") + sh_fn("move_server")
+        _, ls = self.run_sh('MODE_FROM="$DIR/data/mode-from"; AMN_STOPPED=""\n' + sh_fn("hooks_note") + p5.BACK + p5.DNS + sh_fn("move_server")
                             + f"move_server {NAME}\n")
         self.assertLess(ls.index("docker update --restart always awg-router"), ls.index(f"docker stop {NAME}"))
 
@@ -372,7 +372,7 @@ class CutMoveToHostTest(unittest.TestCase):
         return {"State": {"Status": "running" if running else "exited", "Running": running, "FinishedAt": stamp}, "Created": stamp,
                 "HostConfig": {"RestartPolicy": {"Name": policy}, "PortBindings": {"4712/udp": [{"HostPort": "4712"}]}}, "Mounts": []}
 
-    START = [f"/containers/{NAME}/update always", f"/containers/{NAME}/start"]
+    START = [f"/containers/{NAME}/start", f"/containers/{NAME}/update always"]           # автозапуск — после запуска: не вышло — пробует снова (Я13б.02)
 
     def test_set_aside_comes_back(self):
         self.cs = {MOVED: self.box(), "awg-router-net": self.box(running=True)}
@@ -737,7 +737,7 @@ class HooksSaidTest(p6._HostBase):
 
     def test_container_to_host(self):
         self.set_state({NAME: {"status": "running", "policy": "always"}}, {NAME: {"awg0.conf": p5.CONF}})
-        r, _ = self.run_sh(self.module(True) + 'AMN_STOPPED=""\n' + sh_fn("hooks_note") + sh_fn("move_server") + f"move_server {NAME}\n")
+        r, _ = self.run_sh(self.module(True) + 'AMN_STOPPED=""\n' + sh_fn("hooks_note") + p5.BACK + p5.DNS + sh_fn("move_server") + f"move_server {NAME}\n")
         self.assertRegex(r.stdout, rf"commands didn't move: they stay in the config of container {NAME}-moved-\d+")
 
 

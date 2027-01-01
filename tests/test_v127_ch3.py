@@ -232,7 +232,7 @@ class MoveMarkTest(p6._HostBase):
         self.set_state({"amnezia-awg2": {"status": "running", "policy": "unless-stopped"}}, files={"amnezia-awg2": {"awg0.conf": "x"}})
         self.write("container", "host", "amnezia-awg2")
         # установщик убит на первом же изменении контейнера
-        self.run_sh(self.vars() + 'AMN_STOPPED=""\n' + sh_fn("move_server")
+        self.run_sh(self.vars() + 'AMN_STOPPED=""\n' + p5.BACK + p5.DNS + sh_fn("move_server")
                     + 'docker() { [ "$1" = update ] && [ "${!#}" = amnezia-awg2 ] && kill -9 $$; command docker "$@"; }\nmove_server amnezia-awg2\n')
         with open(self.mode_from) as f:
             self.assertEqual(f.read(), "container\namnezia-awg2 unless-stopped\n")
