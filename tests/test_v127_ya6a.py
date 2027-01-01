@@ -239,14 +239,14 @@ class DockerKindTest(unittest.TestCase):
     """Я8а.21, 24: podman под именем docker и Docker из snap — отказ словами до вопросов, а не «ready» и не «read-only file system»."""
     BLOCK = sh_fn("docker_kind") + 'ensure_daemon() { echo DAEMON; }\n' + block("HAVE_DOCKER=0\nif command -v docker")
 
-    def go(self, version="Docker version 29.1.3, build x", link="/usr/bin/docker", state=False):
+    def go(self, version="Docker version 29.1.3, build x", link="/usr/bin/docker", state=False, at="bin"):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
-        write(f"{d}/bin/docker", f'#!/bin/sh\necho "Emulate Docker CLI using podman" >&2\n[ "$1" != --version ] || echo "{version}"\n', 0o755)
+        write(f"{d}/{at}/docker", f'#!/bin/sh\necho "Emulate Docker CLI using podman" >&2\n[ "$1" != --version ] || echo "{version}"\n', 0o755)
         write(f"{d}/bin/readlink", f'#!/bin/sh\necho "{link}"\n', 0o755)
         if state:
             write(f"{d}/data/state.json", "{}")
-        return sh(f'DIR="{d}"\n' + self.BLOCK + 'echo "HAVE=$HAVE_DOCKER"\n', path=f"{d}/bin:{os.environ['PATH']}").stdout
+        return sh(f'DIR="{d}"\n' + self.BLOCK + 'echo "HAVE=$HAVE_DOCKER"\n', path=f"{d}/bin:{d}/{at}:{os.environ['PATH']}").stdout
 
     def test_docker_itself(self):
         self.assertEqual(self.go(), "DAEMON\nHAVE=1\n")
@@ -259,11 +259,13 @@ class DockerKindTest(unittest.TestCase):
             self.assertNotIn("DAEMON", out)
 
     def test_snap(self):
-        for link in ("/usr/bin/snap", "/snap/docker/2963/bin/docker"):
-            out = self.go(link=link)
+        # Ubuntu 24.04 (стенд 2027-01-01): /snap/bin/docker → /usr/bin/snap → /usr/lib/snapd/snapd; прежде кончалось на /usr/bin/snap
+        for link, at in (("/usr/lib/snapd/snapd", "snap/bin"), ("/usr/lib/snapd/snapd", "bin"), ("/usr/bin/snap", "bin"),
+                         ("/snap/docker/2963/bin/docker", "bin"), ("/opt/x", "var/lib/snapd/snap/bin")):
+            out = self.go(link=link, at=at)
             self.assertIn("snap remove docker (its containers go too)", out)
             self.assertNotIn("DAEMON", out)
-            self.assertEqual(self.go(link=link, state=True), "DAEMON\nHAVE=1\n")      # уже работает — обновление не останавливать
+            self.assertEqual(self.go(link=link, at=at, state=True), "DAEMON\nHAVE=1\n")      # уже работает — обновление не останавливать
 
 
 class DebianElevenTest(unittest.TestCase):
@@ -731,6 +733,60 @@ class StoppedServerTest(only(tm.InstallerMoveTest, "_V")):
         out, log = self.run_sh(self.uninstall_block(), answers="yes,1")
         self.assertIn("The AmneziaWG server in container amnezia-awg2", out)
         self.assertNotIn("docker rm -f amnezia-awg2", log)
+
+
+class StoppedNextTest(only(ch4b._Mode, "_N")):
+    """То же в вопросах о сервере и при создании своего контейнера."""
+
+    def stopped(self, name, **kw):
+        self.container(name, **kw)
+        os.unlink(os.path.join(self.state, "run", name))
+
+    def test_the_name_is_taken_by_a_stopped_one(self):
+        self.stopped("amnezia-awg2")
+        out, log = self.run_sh(self.mode_block()[:self.mode_block().index("# The server is on the host and stays there")]
+                               + sh_fn("ask_install") + "HAVE_DOCKER=1; AWG_MODE=container; AWGR_INSTALL=container; ask_install; echo GO\n")
+        self.assertIn("DIE Container amnezia-awg2 has the name the new one needs: nothing was changed", out)
+        self.untouched(log)
+
+    def test_a_stopped_old_one_is_renamed(self):
+        """Имя занято остановленным: прежде чем создать новый, его убирают в сторону, а не падают на создании."""
+        self.stopped("amnezia-awg2")
+        out, log = self.run_sh(between("""  if docker ps -a --format '{{.Names}}' | grep -x "$SRV_NAME" """, "  # the guard closed until the router answers")
+                               + "echo GO\n")
+        self.assertRegex(out, r"WARN The old container was kept as amnezia-awg2-old-\d{8}-\d{6} \(stopped\)\nGO")
+        self.assertIn("docker rename amnezia-awg2 amnezia-awg2-old-", log)
+
+    def test_the_same_move_again(self):
+        """Перенесли на хост, прежний контейнер остановлен и отложен, рядом второй: та же команда ещё раз ничего не переносит."""
+        self.stopped("amnezia-awg2-moved-20261204-131313")
+        self.container("amnezia-awg")
+        self.host()
+        out, log = self.mode(env_mode="host", RECONF="1", AWGR_MODE="host", AWGR_MOVE="yes")
+        self.assertIn("is on the host already", out)
+        self.assertIn("MODE=host MOVE= INSTALL=\n", out)
+        self.untouched(log)
+
+    def test_nothing_to_move_but_a_kept_one(self):
+        self.stopped("amnezia-awg2-app-20261204-131313")
+        out, _ = self.mode(env_mode="container", AWGR_MODE="host", AWGR_MOVE="yes")
+        self.assertIn("An AmneziaWG container is kept stopped: amnezia-awg2-app-20261204-131313. To run it: docker rename", out)
+        self.assertIn("there is no AmneziaWG container to move", out)
+
+
+class StoppedDnsTest(unittest.TestCase):
+    """AmneziaDNS остановлен: сеть всё равно его — без неё адрес DNS из конфигов клиентов не ответит, когда он запустится."""
+    DOCKER = ('docker() { case "$*" in *Mounts*) echo "/opt/awg-router/awg-server/data" ;; inspect*) echo "bridge awgr-link dnsnet other" ;;\n'
+              '  "ps -a --filter network=dnsnet "*) echo amnezia-dns ;; esac; }\nLINK_NET=awgr-link\n')
+
+    def test_nets_are_kept(self):
+        r = sh(self.DOCKER + sh_fn("dns_nets_of") + "dns_nets_of amnezia-awg2\n")
+        self.assertEqual(r.stdout, "dnsnet\n")
+
+    def test_a_rollback_names_them(self):
+        r = sh(self.DOCKER + "f() {\n" + between('  local srv="${SRV_NAME:-amnezia-awg2}" n\n', "  return 0\n") + "}\nf /opt/awg-router 1.26.0\n")
+        self.assertIn("After the rollback: docker network connect dnsnet amnezia-awg2", r.stdout)
+        self.assertNotIn("other", r.stdout)
 
 
 class StoppedCopiesTest(only(rm.Shell, "_R")):

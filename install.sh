@@ -2211,8 +2211,9 @@ docker_kind() {
   case "$(docker --version 2>/dev/null)" in
     podman*) die "The docker command here is podman, and the panel needs Docker itself: apt remove podman-docker, then run the same command again" ;;
   esac
-  case "$(readlink -f "$(command -v docker)")" in
-    /snap/*|/usr/bin/snap) [ -f "$DIR/data/state.json" ] \
+  local at; at="$(command -v docker)"
+  case "$at $(readlink -f "$at")" in
+    */snap/bin/docker\ *|*\ /snap/*|*/bin/snap|*/snapd) [ -f "$DIR/data/state.json" ] \
       || die "Docker from snap can't see the panel's folder. If nothing else runs in it: snap remove docker (its containers go too), then run the same command again" ;;
   esac
 }
