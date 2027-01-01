@@ -294,6 +294,32 @@ class DebianElevenTest(unittest.TestCase):
         self.assertIn("GO", self.go("debian", "11", 0))
 
 
+class DockerCommandTest(unittest.TestCase):
+    """Debian 13: команда docker — отдельный пакет docker-cli, docker.io его только советует. Обрыв между ними (стенд 2027-01-01) или система
+    без «советуемых» — служба работает, а команды нет; повтор «apt-get install docker.io» её уже не ставит никогда."""
+    BLOCK = block("if ! command -v docker >/dev/null; then\n  echo \"  Installing Docker")
+
+    def go(self, *brings, cli=0):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(f"{d}/bin")
+            for n in ("tail", "cat", "chmod"):
+                os.symlink(shutil.which(n), f"{d}/bin/{n}")
+            write(f"{d}/apt.log", "E: no such package\n")
+            r = subprocess.run([shutil.which("bash"), "--norc", "-uo", "pipefail", "-c", SAY + f'APT_LOG="{d}/apt.log"; OS_ID=debian; OS_VER=13\n'
+                                f'apt_install() {{ echo "apt $*"; [ "$*" != docker-cli ] || [ {cli} = 0 ] || return 1\n'
+                                f'  case " {" ".join(brings)} " in *" $* "*) echo "#!/bin/sh" >{d}/bin/docker; chmod 755 {d}/bin/docker ;; esac; }}\n'
+                                + self.BLOCK + 'echo "HAVE=$HAVE_DOCKER"\n'], env={"PATH": f"{d}/bin", "SHLVL": "2"}, capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.stderr, "")
+            return r.stdout.splitlines()[1:]
+
+    def test_the_command_is_brought_too(self):
+        self.assertEqual(self.go("docker.io"), ["apt docker.io", "HAVE=1"])                       # Ubuntu, Debian 12 и целая установка на 13
+        self.assertEqual(self.go("docker-cli"), ["apt docker.io", "apt docker-cli", "HAVE=1"])
+        out = self.go(cli=1)
+        self.assertEqual(out[:3], ["apt docker.io", "apt docker-cli", "E: no such package"])
+        self.assertRegex(out[3], r"^DIE Failed to install Docker, see ")
+
+
 # ============================================================================ оборванная установка пакетов
 class DpkgTest(unittest.TestCase):
     """Я8а.34: «dpkg was interrupted» — установщик доделывает сам; раньше отказывал, сколько ни повторяй."""

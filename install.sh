@@ -2899,6 +2899,11 @@ if ! command -v docker >/dev/null; then
       || die "Failed to install Docker: Debian 11 is no longer supported and its packages are gone. Update the system to Debian 12 or newer, then run the same command again"
     die "Failed to install Docker, see $APT_LOG"
   fi
+  # Debian 13 keeps the docker command in a package of its own, docker-cli, and docker.io only recommends it. Cut off between the two (or with
+  # recommended packages switched off) the service runs and the command isn't there, and for docker.io apt has nothing left to do: every
+  # next run said "the Docker service does not start" under the lines of a service that had started (the stand 2027-01-01, Я8а.34)
+  command -v docker >/dev/null || apt_install docker-cli \
+    || { tail -n 15 "$APT_LOG" 2>/dev/null; die "Failed to install Docker, see $APT_LOG"; }
   HAVE_DOCKER=1
 fi
 ensure_daemon
