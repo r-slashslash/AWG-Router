@@ -333,15 +333,24 @@ docker_up() { # → 124: it is there and doesn't answer
 # without an answer they all look gone — an uninstall took the server's keys without a word (Ч4а.01), a rollback in host mode left
 # the SOCKS5 input with its open port next to a panel that knows nothing of it (Ч6.14)
 start_daemon() { # → 1: it does not start (the end of its log is shown)
-  local rc pan="" end
+  local rc pan="" end late=0
   docker_up && return 0; rc=$?
+  # Late isn't hanging, and a restart takes everybody's connection: asked three times, and for a minute and a half while the service is still
+  # starting — right after a boot its socket already takes the question and holds it
+  while [ "$rc" = 124 ] && [ "$late" -lt 8 ]; do
+    [ "$late" -lt 2 ] || [ "$(systemctl is-active docker 2>/dev/null)" = activating ] || break
+    late=$((late + 1))
+    docker_up && return 0; rc=$?
+  done
   if [ "$rc" != 124 ]; then
     echo "  Starting the Docker service…"
     systemctl reset-failed docker >/dev/null 2>&1 || true
     systemctl enable --now docker >/dev/null 2>&1 || service docker start >/dev/null 2>&1 || true
+    late=0
     for _ in $(seq 1 15); do
       docker_up && return 0; rc=$?
-      [ "$rc" != 124 ] || break
+      [ "$rc" != 124 ] || late=$((late + 1))
+      [ "$late" -lt 3 ] || break
       sleep 1
     done
   fi

@@ -883,5 +883,15 @@
 "kind": "cuts",
 "cuts": "+new:pl:2 run:y8img",
 "engine": "go"
+},
+{
+"id": "late-c",
+"chain": "y8late",
+"mode": "own"
+},
+{
+"id": "late-h",
+"chain": "y8late",
+"mode": "host"
 }
 ]

@@ -40,7 +40,7 @@ SAY = 'step() { :; }; ok() { echo "OK $1"; }; warn() { echo "WARN $1"; }; die() 
 DOCKER = "# ------------------------------------------------------------------ Docker"
 ENV_PIECE = between("# Written beside, and takes its place", DOCKER)
 START = between('rm -f "$DIR/data/status.json"\n', "# The previous panel image is not used any more")
-OUTPUT = sh_fn("relay_to") + sh_fn("keep_output") + sh_fn("relay_done")
+OUTPUT = between('RELAY=""\n', "relay_to() {") + sh_fn("relay_to") + sh_fn("keep_output") + sh_fn("relay_done")
 
 
 def only(cls, name):
@@ -90,7 +90,7 @@ class EnvWriteTest(Tmp):
         if old is not None:
             write(self.env_file, old)
         # /dev/full читается без конца: сломанная правка съела бы память машины
-        return self.sh(f'ulimit -v 2000000; ENV_FILE="$DIR/.env"\n{self.VARS}AWG_APP={app}\n{pre}{ENV_PIECE}echo WRITTEN\n')
+        return self.sh(f'ulimit -v 2000000; ENV_FILE="$DIR/.env"\n{self.VARS}AWG_APP={app}\n{pre}{ENV_PIECE}echo WRITTEN; umask >&2\n')
 
     def now(self):
         return dict(x.split("=", 1) for x in read(self.env_file).splitlines() if "=" in x and not x.startswith("#"))
@@ -145,6 +145,7 @@ class EnvWriteTest(Tmp):
         self.assertEqual(said[1], f"MV -f {self.new} {self.env_file}")
         self.assertRegex(said[2], "^SYNC -f ")                       # и само переименование
         self.assertEqual(said[-1], "WRITTEN")
+        self.assertEqual(r.stderr, "0022\n")                          # что дальше пишет установщик — не только для root
         now = self.now()
         self.assertEqual((now["PANEL_PASSWORD"], now["EXIT_ENGINE"], now["ACME_HTTP_PORT"]), ("pw", "go", "8080"))
         self.assertEqual(read(self.bak), self.OLD)                    # копия — прежний файл
@@ -400,9 +401,11 @@ class DockerHangsTest(Tmp):
 
     def setUp(self):
         super().setUp()
-        self.fake("docker", 'echo "docker $*" >>"$T/log"\ncase "$1" in info) case "$(cat "$T/state")" in up) exit 0 ;; hung) exec /bin/sleep 60 ;; *) exit 1 ;; esac ;; esac')
-        self.fake("systemctl", 'echo "systemctl $*" >>"$T/log"\ncase "$1" in enable) [ -z "${START:-}" ] || echo "$START" >"$T/state" ;; '
+        self.fake("docker", 'echo "docker $*" >>"$T/log"\ncase "$1" in info) s=$(cat "$T/state"); case "$s" in [1-9]) echo "${s/#1/up}" | tr 2-9 1-8 >"$T/state"; exit 1 ;; '
+                            'late*) s=${s#late}; [ "$s" -gt 1 ] && echo "late$((s - 1))" >"$T/state" || echo up >"$T/state"; exec /bin/sleep 60 ;; up) exit 0 ;; hung) exec /bin/sleep 60 ;; *) exit 1 ;; esac ;; esac')
+        self.fake("systemctl", '[ "$1" != is-active ] || { echo "${ACTIVE:-active}"; exit; }; echo "systemctl $*" >>"$T/log"\ncase "$1" in enable) [ -z "${START:-}" ] || echo "$START" >"$T/state" ;; '
                                'restart) [ -z "${RESTART:-}" ] || echo "$RESTART" >"$T/state" ;; esac')
+        self.fake("service", 'echo "service $*" >>"$T/log"')
         self.fake("pgrep", 'echo "pgrep $*" >>"$T/log"; [ "${PANEL:-1}" = 1 ]')
         self.fake("journalctl", "echo why")
 
@@ -419,6 +422,16 @@ class DockerHangsTest(Tmp):
         said, log, _ = self.go("hung", RESTART="up")
         self.assertEqual(said, ["  Docker does not answer: restarting it, up to 2 minutes (clients lose the connection for a moment)…", "rc=0"])
         self.assertEqual(log, [r"pgrep -f ^python3 -m app\.main$", "systemctl restart docker", "docker start awg-router"])
+
+    def test_late_is_not_hanging(self):
+        """Ответил не сразу (сервер занят) или служба ещё запускается (сокет вопрос уже принял и держит) — Docker не перезапускать: это рвёт
+        связь у всех."""
+        self.assertEqual(self.go("late2")[:2], (["rc=0"], []))
+        self.assertEqual(self.go("late6", ACTIVE="activating")[:2], (["rc=0"], []))
+        said, log, _ = self.go("late3", RESTART="up")                          # трижды промолчал — завис
+        self.assertEqual((said[0][:24], log[1]), ("  Docker does not answer", "systemctl restart docker"))
+        _, log, _ = self.go("down", START="late2")                             # и после запуска — так же
+        self.assertNotIn("systemctl restart docker", log)
 
     def test_a_panel_that_was_stopped_stays_so(self):
         _, log, _ = self.go("hung", RESTART="up", PANEL="0")
@@ -438,6 +451,15 @@ class DockerHangsTest(Tmp):
         said, log, _ = self.go("down")
         self.assertEqual(said, ["  Starting the Docker service…", "    why", "rc=1"])
         self.assertEqual(log[-1], "systemctl restart docker")
+
+    def test_it_takes_a_while(self):
+        """Поднимается не с первой попытки — после запуска и после перезапуска зависшего; без systemd — через service."""
+        said, log, _ = self.go("down", START="7")
+        self.assertEqual((said[-1], log.count("systemctl restart docker")), ("rc=0", 0))
+        said, log, _ = self.go("hung", RESTART="7")
+        self.assertEqual((said[-1], log[-1]), ("rc=0", "docker start awg-router"))
+        self.fake("systemctl", "exit 1")
+        self.assertIn("service docker start", self.go("down")[1])
 
     def test_started_and_hangs(self):
         """Служба запустилась и молчит: не пятнадцать попыток по десять секунд, а сразу перезапуск — и тоже сказанный."""
@@ -473,7 +495,7 @@ class DockerHangsTest(Tmp):
 class PipeTest(Tmp):
     """Я8а.08: ssh без терминала, `| tee` — читатель ушёл, и первая же строка убивала установщик на полпути, молча."""
 
-    HEAD = "RELAY=\"\"\n" + OUTPUT
+    HEAD = OUTPUT
 
     def start(self, body, **kw):
         kw.setdefault("stdout", subprocess.PIPE)
@@ -839,7 +861,8 @@ class LeaveRefusedTest(unittest.TestCase):
             self.assertIn("Nothing was rolled back", out)
 
     def test_done_in_this_order(self):
-        rc, _ = self.go()
+        rc, out = self.go()
+        self.assertEqual(out.splitlines()[0], "gone")                   # что убрано — сказано
         self.assertEqual((rc, self.did), (0, ["socks", "wg service", "AmneziaWG on", "switch on", "dns", "reverse exits", "own ports", "cable", "exits",
                                               "wg input", "router"]))
 

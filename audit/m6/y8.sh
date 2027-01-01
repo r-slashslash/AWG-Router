@@ -132,6 +132,11 @@ while True:
       y8_stop; n0=$(date +%s); timeout -k 5 240 python3 "$HERE/ptyrun.py" "$LOGS/y8mute-un.log" 230 "awg-router uninstall" 'Type yes: =>yes\n' 'Enter a number \[1\]: =>1\n'; rc=$?; y8_cont; pkill -9 -f install.sh
       res "y8mute: Docker hangs: uninstall: rc=$rc after $(( $(date +%s) - n0 ))s; says: $(y8_nc "$LOGS/y8mute-un.log" | grep -v ptyrun | tail -n 4 | tr '\n' '|' | cut -c1-200)"
       sleep 10; c5_after "y8mute: Docker answers again" 90; y8_cs "y8mute: end" ;;
+    y8late)    # исправления Я, 6б: Docker ещё запускается (как сразу после загрузки: сокет вопрос уже принял) — не перезапускать его, а дождаться
+      y8_up || return 1; mkdir -p /etc/systemd/system/docker.service.d; printf '[Service]\nExecStartPre=/bin/sleep %s\n' "${LATE:-45}" >/etc/systemd/system/docker.service.d/slow.conf; systemctl daemon-reload
+      systemctl restart --no-block docker; sleep 5; res "y8late: the service is $(systemctl is-active docker), the socket $(systemctl is-active docker.socket)"; log="$LOGS/y8late.log"; n0=$(date +%s)
+      AWGR_SRC_URL="file://$LOGS/bpx.tgz" timeout 900 awg-router update </dev/null >"$log" 2>&1; rc=$?; hide_secrets "$DIR"; y8_nc "$log" | head -n 20 | sed 's/^/says: /'
+      res "y8late: the update rc=$rc in $(( $(date +%s) - n0 ))s, restarted by the installer: $(grep -c 'restarting it' "$log"), starts of Docker: $(journalctl -u docker --since "@$n0" --no-pager | grep -c 'Starting docker')"; c5_after "y8late" 120; y8_cs "y8late" ;;
     y8num)     # исправления Я, 6б (Я8б.14): негодное число в .env — панель работает, причина в её журнале
       y8_up || return 1
       for w in "ACME_HTTP_PORT=" "RECONCILE_INTERVAL=" "SNI_PROXY_PORT=auto" "RECONCILE_INTERVAL=0" "EXIT_ENGINE=amneziawg" "PANEL_PORT=99999" "AWG_INIT_PORT=x"; do
