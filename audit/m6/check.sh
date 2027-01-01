@@ -27,7 +27,8 @@ case $n in
  two-*) ok $n "the installer is held" "«awg-router password» during an update: rc=1: An install or an update" "«awg-router restart» during an update: rc=1: An install or an update" "the update itself rc=0" "opens the panel: True" "the same command again rc=0" ;;
  cmd-c) ok $n "not root: 2fa-off: rc=1 0s: Run as root" "not root: password: rc=1 0s: Run as root" "not root: restart: rc=1 0s: Run as root" "STILL THERE" "Docker stopped: password: rc=1: The password was not changed" "after it: the same" "no .env: password: rc=1" ;;
  ans-c) ok $n "← «Yes»: rc=254" "← «YES»: rc=254" "← «y»: rc=1" "installer rc=0" ;;
- int-*) ok $n "try 1: rc=0" "the AmneziaWG client reaches S2"; case $n in *-int) no $n "the panel NONE" ;; esac ;;      # убит (kill -9) — панели нет до той же команды dock-*) ok $n "y8dock: the update rc=0" "the same command again rc=0" ;;
+ int-*) ok $n "try 1: rc=0" "the AmneziaWG client reaches S2"; case $n in *-int) no $n "the panel NONE" ;; esac ;;      # убит (kill -9) — панели нет до той же команды
+ dock-*) ok $n "y8dock: the update rc=0" "the same command again rc=0" ;;
  num-c) ok $n "«RECONCILE_INTERVAL=0»: the panel 1.27.0" "«ACME_HTTP_PORT=»: the panel 1.27.0" "10 is used" "auto is used" "8080 is used"; no $n "restarts 9" ;;
  leave-h) ok $n "could not be: rc=1" "after: awg0 down, its port 0, off mark there, the WireGuard service active" "then the rollback rc=0: awg0 up" ;;
  pw-pull-rb*) ok $n "power lost at pl" "again rb: rc=0" "again rb: the AmneziaWG client reaches S2"; no $n "the FIRST time" ;;
