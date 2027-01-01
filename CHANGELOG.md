@@ -625,7 +625,8 @@ rollback to 1.26.0 takes away is at the end.
   - **Podman instead of Docker, or Docker from snap.** The installer says what to remove. A working panel on Docker
     from snap is updated as before; under podman an update stops too, since the panel can't make its router there.
   - **An installation of packages that was cut off earlier** ("dpkg was interrupted") is finished by the installer
-    itself.
+    itself. And Debian 13 no longer ends up with Docker running and no `docker` command: it is in a package of its own
+    there.
   - **`su` without a dash.** The system folders weren't in `PATH`, so `ufw` was "not found" and the panel's port stayed
     closed.
   - **Debian 11** without Docker: its packages are gone from Debian's servers, and the installer says to update the

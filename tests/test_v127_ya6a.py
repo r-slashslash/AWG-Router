@@ -468,8 +468,22 @@ exec {shutil.which("apt-get")} -o Dir::Etc::SourceList={self.d}/sources -o Dir::
                            ("E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem.", False),
                            ("E: Failed to fetch http://x/docker.io.deb  404  Not Found", False), ("W: The package lists are old", False), ("", False)):
             write(f"{self.d}/lists/a", "")
-            r = sh(sh_fn("lists_torn") + 'lists_torn "$SAID" && echo TORN; :\n', SAID=said, AWGR_APT_LISTS=f"{self.d}/lists")
+            r = sh(sh_fn("lists_torn") + 'lists_torn 100 "$SAID" && echo TORN; :\n', SAID=said, AWGR_APT_LISTS=f"{self.d}/lists")
             self.assertEqual((r.stdout == "TORN\n", os.path.exists(f"{self.d}/lists/a")), (torn, not torn), said)
+
+    def test_apt_that_crashes(self):
+        """Ubuntu 24.04 (стенд 2027-01-01): от порванного списка apt-get падает (134) и не говорит ничего."""
+        self.go("apt_install awgr-bar\n")
+        with open(f"{self.d}/bin/apt-get") as f:
+            real = f.read()
+        write(f"{self.d}/bin/apt-get", real.replace("a=(", f'[ -e {self.d}/lists/torn ] && {{ [ "$SIG" = TERM ] && exit 143; kill -$SIG $$; }}\na=('), 0o755)
+        for sig, body, want in (("ABRT", "apt_install awgr-bar", "rc=0\n"), ("SEGV", "apt_install awgr-bar", "rc=0\n"), ("ABRT", "kernel_apt_update", "rc=0\n"),
+                                ("TERM", "apt_install awgr-bar", "rc=1\n")):                       # остановили снаружи — списки ни при чём
+            write(f"{self.d}/lists/torn", "")
+            self.assertEqual(self.go(f"export SIG={sig}\n{body}\n")[0], want, (sig, body))
+            self.assertEqual(os.path.exists(f"{self.d}/lists/torn"), sig == "TERM")
+            shutil.rmtree(f"{self.d}/lists")
+            os.makedirs(f"{self.d}/lists")
 
     def test_for_the_module_too(self):
         self.go("apt_install awgr-bar\n")
