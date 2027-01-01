@@ -134,5 +134,43 @@
 "vm": "bullseye",
 "engine": "go",
 "kind": "new"
+},
+{
+"id": "pw-new-d13b",
+"chain": "",
+"mode": "host",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "+new:p:dpkg+--status-fd +new:nih1 new:ni4",
+"engine": "go"
+},
+{
+"id": "pw-new-d13c",
+"chain": "",
+"mode": "host",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "+new:p:dpkg+--status-fd +new:nih1 new:ni4",
+"engine": "go"
+},
+{
+"id": "pw-new-d13d",
+"chain": "",
+"mode": "host",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "+new:p:dpkg+--status-fd +new:nih1 new:ni4",
+"engine": "go"
+},
+{
+"id": "nocli-d13",
+"chain": "y8nocli",
+"mode": "own",
+"where": "vm",
+"vm": "trixie",
+"kind": "one"
 }
 ]

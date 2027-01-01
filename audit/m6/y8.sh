@@ -196,6 +196,11 @@ PY
       sed -i '1a # \xcc\xee\xe9 \xf1\xe5\xf0\xe2\xe5\xf0' "$k"; base; res "y8utf: a comment in CP1251 in $(basename "$k"), no restart yet"; log="$LOGS/y8utf.log"
       AWGR_SRC_URL="file://$LOGS/bpx.tgz" awg-router update </dev/null >"$log" 2>&1; rc=$?; hide_secrets "$DIR"; y8_nc "$log" | tail -n 14 | sed 's/^/says: /'
       sleep 45; res "y8utf from ${FROMV:-27} ($MODE): the update rc=$rc, the panel $(ver)"; win "y8utf: 45 s after the update"; y8_cs "y8utf" ;;
+    y8nocli)   # Debian 13: служба Docker стоит, а команды docker (пакет docker-cli) нет — как после обрыва между двумя пакетами
+      DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq --no-install-recommends docker.io >/dev/null 2>&1; hash -r
+      res "y8nocli: before: the docker command [$(command -v docker)], dockerd [$(command -v dockerd)], the service $(systemctl is-active docker)"
+      c5_unpack; log="$LOGS/y8nocli.log"; c5_run "$log" env AWGR_INSTALL=container AWGR_ACCESS=ssh AWGR_ENGINE=go bash "$DIR/install.sh"; rc=$?; hash -r; y8_nc "$log" | tail -n 30 | sed 's/^/says: /'
+      res "y8nocli: rc=$rc; the docker command [$(command -v docker)]"; prep 1.27.0; y8_cs "y8nocli" ;;
     y8snap)
       y8_nodocker; for k in /usr/libexec/docker /usr/local/lib/docker /home/runner/.docker /root/.docker; do [ -e "$k" ] && mv "$k" "$k.away"; done
       snap install docker 2>&1 | tail -1; sleep 10; hash -r; ls -l /snap/bin/docker /usr/bin/snap /snap/bin | head -12; res "y8snap: readlink: [$(readlink -f "$(command -v docker)")] root [$(docker info -f '{{.DockerRootDir}}' 2>&1 | tail -1 | cut -c1-80)] PATH [$PATH]"; res "y8snap: docker is $(command -v docker), server $(docker version -f '{{.Server.Version}}' 2>&1 | tail -1 | cut -c1-60)"

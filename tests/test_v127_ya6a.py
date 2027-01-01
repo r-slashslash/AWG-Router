@@ -74,7 +74,7 @@ class ChooseTest(unittest.TestCase):
                               ("x,1", "1", 2), ("08", "8", 9)):              # «08» — не ошибка счёта в восьмеричных
             r = sh('B=; N=; ANS="$SAID,"\nask() { REPLY="${ANS%%,*}"; ANS="${ANS#*,}"; }\n' + sh_fn("choose")
                    + 'choose Q $(seq $OPTS); echo "CHOICE=$CHOICE"\n', SAID=said, OPTS=str(n))
-            self.assertEqual(r.stdout.splitlines()[-1], f"CHOICE={want}", said)
+            self.assertEqual((r.stdout.splitlines()[-1], r.stderr), (f"CHOICE={want}", ""), said)
 
 
 # ============================================================================ папка панели
@@ -104,7 +104,7 @@ class FolderTest(only(ch4.BlockBase, "_B")):
             self.fill(*files)
             was = tree(self.mine)
             for pipe, args in ((True, ()), (False, ())):
-                r = self.run_it(*args, pipe=True, AWGR_DIR=self.mine) if pipe else self.run_saved(AWGR_DIR=self.mine)
+                r = self.run_it(*args, pipe=True, AWGR_DIR=self.mine) if pipe else self.run_saved(cwd=self.t, AWGR_DIR=self.mine)
                 self.refused(r, f"{self.mine} is not empty, and what is in it is not the panel's")
                 self.assertEqual(tree(self.mine), was)
             shutil.rmtree(self.mine)
@@ -292,6 +292,32 @@ class DebianElevenTest(unittest.TestCase):
             self.assertRegex(out, r"DIE Failed to install Docker, see /\S+/apt.log\n")
             self.assertNotIn("no longer supported", out)
         self.assertIn("GO", self.go("debian", "11", 0))
+
+
+class DockerCommandTest(unittest.TestCase):
+    """Debian 13: команда docker — отдельный пакет docker-cli, docker.io его только советует. Обрыв между ними (стенд 2027-01-01) или система
+    без «советуемых» — служба работает, а команды нет; повтор «apt-get install docker.io» её уже не ставит никогда."""
+    BLOCK = block("if ! command -v docker >/dev/null; then\n  echo \"  Installing Docker")
+
+    def go(self, *brings, cli=0):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(f"{d}/bin")
+            for n in ("tail", "cat", "chmod"):
+                os.symlink(shutil.which(n), f"{d}/bin/{n}")
+            write(f"{d}/apt.log", "E: no such package\n")
+            r = subprocess.run([shutil.which("bash"), "--norc", "-uo", "pipefail", "-c", SAY + f'APT_LOG="{d}/apt.log"; OS_ID=debian; OS_VER=13\n'
+                                f'apt_install() {{ echo "apt $*"; [ "$*" != docker-cli ] || [ {cli} = 0 ] || return 1\n'
+                                f'  case " {" ".join(brings)} " in *" $* "*) echo "#!/bin/sh" >{d}/bin/docker; chmod 755 {d}/bin/docker ;; esac; }}\n'
+                                + self.BLOCK + 'echo "HAVE=$HAVE_DOCKER"\n'], env={"PATH": f"{d}/bin", "SHLVL": "2"}, capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.stderr, "")
+            return r.stdout.splitlines()[1:]
+
+    def test_the_command_is_brought_too(self):
+        self.assertEqual(self.go("docker.io"), ["apt docker.io", "HAVE=1"])                       # Ubuntu, Debian 12 и целая установка на 13
+        self.assertEqual(self.go("docker-cli"), ["apt docker.io", "apt docker-cli", "HAVE=1"])
+        out = self.go(cli=1)
+        self.assertEqual(out[:3], ["apt docker.io", "apt docker-cli", "E: no such package"])
+        self.assertRegex(out[3], r"^DIE Failed to install Docker, see ")
 
 
 # ============================================================================ оборванная установка пакетов
@@ -536,6 +562,12 @@ class AddressTest(only(tch.InstallerTest, "_I")):
         v, out = self.run_part("198.51.100.7", domain="", reconf=1)
         self.assertEqual(v["PUBLIC_HOST"], "198.51.100.7")
         self.assertNotIn("WARN", out)
+
+    def test_another_inner_address_is_taken(self):
+        """Внутренний адрес сервера сменился: прежний, тоже внутренний, держать незачем."""
+        v, out = self.run_part("10.9.9.9", domain="", reconf=1)
+        self.assertEqual(v["PUBLIC_HOST"], self.INNER)
+        self.assertIn(f"WARN The public address is not known: {self.INNER} is an inner one", out)
 
     def test_a_domain_is_better_than_an_inner_address(self):
         """Свой домен, адрес которого сверить не с чем: ни «указывает не туда», ни совета вписать в конфиги внутренний."""
