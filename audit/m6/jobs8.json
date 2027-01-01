@@ -917,7 +917,8 @@
  {
   "id": "mod-oom",
   "chain": "yvmod",
-  "mode": "own"
+  "mode": "own",
+  "var": "all"
  },
  {
   "id": "btn-ok-c",
@@ -989,5 +990,23 @@
   "vm": "trixie",
   "kind": "btn",
   "cut": "Starting"
+ },
+ {
+  "id": "mod-oom1",
+  "chain": "yvmod",
+  "mode": "own",
+  "var": "one"
+ },
+ {
+  "id": "btn-oom1-c",
+  "chain": "y9btn",
+  "mode": "own",
+  "var": "oom1"
+ },
+ {
+  "id": "btn-oom1-h",
+  "chain": "y9btn",
+  "mode": "host",
+  "var": "oom1"
  }
 ]

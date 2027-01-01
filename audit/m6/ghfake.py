@@ -1,6 +1,6 @@
 """ВРЕМЕННО, исправления Я, чат 6в: github.com, который отдаёт выпуск не целиком. ghfake.py <сертификат> <ключ> <настоящий архив> <файл с видом>.
 Вид: 504 — оба файла; sum — 504 только на .sha256; cut — половина архива и обрыв; stall — половина и тишина; ok."""
-import http.server, ssl, sys, time
+import hashlib, http.server, ssl, sys, time
 CERT, KEY, TGZ, MODE = sys.argv[1:5]
 DATA = open(TGZ, "rb").read()
 
@@ -14,6 +14,13 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_response(504)
             self.send_header("Content-Length", "0")
             self.end_headers()
+            return
+        if su:
+            body = (hashlib.sha256(DATA).hexdigest() + "  awg-router.tar.gz\n").encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
             return
         self.send_response(200)
         self.send_header("Content-Length", str(len(DATA)))

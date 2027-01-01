@@ -65,10 +65,12 @@ yv_chain() {
     yvmod)
       export DEBIAN_FRONTEND=noninteractive; y8_up || return 1; base; wgbase; t=$(date +%s); res "mod: pressed: $(api POST engine/install '{}' | cut -c1-120)"
       res "mod: the job's OOMPolicy: $(systemctl show -p OOMPolicy awg-router-kernel.service)"
-      for k in $(seq 1 1200); do pgrep -x cc1 >/dev/null && break; systemctl is-active -q awg-router-kernel || break; sleep 0.25; done
-      systemctl set-property --runtime awg-router-kernel.service MemoryMax=12M MemorySwapMax=0; res "mod: 12 MB at «$(tail -n 1 "$DIR/data/kernel.log")», compilers $(pgrep -xc cc1)"
+      for k in $(seq 1 2400); do grep -q "Building the module" "$DIR/data/kernel.log" && pgrep -f "dkms" >/dev/null && break; systemctl is-active -q awg-router-kernel || break; sleep 0.25; done; sleep 3
+      k=2M; [ "$VAR" = one ] && k=40M; systemctl set-property --runtime awg-router-kernel.service MemoryMax=$k MemorySwapMax=0
+      if [ "$VAR" = one ]; then p="/sys/fs/cgroup$(systemctl show -p ControlGroup --value awg-router-kernel.service)"; for w in $(seq 1 3000); do [ "$(sed -n 's/^oom_kill //p' "$p/memory.events" 2>/dev/null)" != 0 ] && break; sleep 0.02; done; systemctl set-property --runtime awg-router-kernel.service MemoryMax=infinity; fi
+      res "mod: $k at «$(tail -n 1 "$DIR/data/kernel.log")»"
       for k in $(seq 1 600); do w=$(api GET engine/install | jqp 'd["state"]'); [ "$w" = running ] || break; sleep 1; done
-      res "mod: $w in $(( $(date +%s) - t ))s; kernel.log ends with: $(tail -n 2 "$DIR/data/kernel.log" | tr '\n' '|' | cut -c1-300)"; journalctl -k --no-pager -o cat | grep -iE 'killed process' | tail -n 3 | cut -c1-160 | sed 's/^/kernel: /'
+      res "mod: $w in $(( $(date +%s) - t ))s; the unit $(systemctl is-active awg-router-kernel); kernel.log ends with: $(tail -n 2 "$DIR/data/kernel.log" | tr '\n' '|' | cut -c1-300)"; journalctl -k --no-pager -o cat | grep -iE 'killed process' | tail -n 3 | cut -c1-160 | sed 's/^/kernel: /'
       res "mod: $(t=$(wait_s2 60) && echo "the AmneziaWG client reaches S2 (${t}s)" || echo "the AmneziaWG client does NOT reach S2"); press again: $(api POST engine/install '{}' | cut -c1-120)" ;;
   esac
 }
