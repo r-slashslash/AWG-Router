@@ -322,17 +322,15 @@ class AwgGoneTest(GoneFixture):
 
     def test_there_is_one(self):
         self.files()
-        for n in ("amnezia-awg2", "amnezia-awg2-prev-20261215-101010"):
+        for n in ("amnezia-awg2", "amnezia-awg2-prev-20261215-101010", "amnezia-awg2-app-20261215-101010"):
             self.names = [n]
             self.assertIsNone(system.awg_gone(), n)                      # упал, перезапускается, оборванное обновление
-        for n in ("empty", "app"):                                       # отложенный нарочно и оставшийся от переноса (Я13а.14) сервером уже не будет
-            self.names = [f"amnezia-awg2-{n}-20261215-101010", "web"]
-            self.assertIsNotNone(system.awg_gone())
-        for n in ("old", "app"):
-            self.names = [f"amnezia-awg2-{n}-20261215-101010"]
-            with mock.patch.object(system, "_port_mark_get", return_value={"old": self.names[0]}):
-                self.assertIsNone(system.awg_gone())                     # оборванная смена порта или перенос: вернёт recover_renamed
-            self.assertIsNotNone(system.awg_gone())
+        self.names = ["amnezia-awg2-empty-20261215-101010", "web"]       # отложенный нарочно сервером уже не будет
+        self.assertIsNotNone(system.awg_gone())
+        with mock.patch.object(system, "_port_mark_get", return_value={"old": "amnezia-awg2-old-20261215-101010"}):
+            self.names = ["amnezia-awg2-old-20261215-101010"]
+            self.assertIsNone(system.awg_gone())                         # оборванная смена порта: вернёт recover_renamed
+        self.assertIsNotNone(system.awg_gone())
 
     def test_the_installer_is_making_it(self):
         self.files()

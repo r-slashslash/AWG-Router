@@ -41,7 +41,7 @@ sys.path.insert(0, HERE)
 
 from app import protos, store, system, users  # noqa: E402
 from app.engine.server import ServerMixin  # noqa: E402
-from test_v127_p5 import BACK, CONF, DNS, SH, WHY, Shell, block, sh_fn  # noqa: E402
+from test_v127_p5 import CONF, SH, Shell, block, sh_fn  # noqa: E402
 
 KEY = "A" * 43 + "="
 
@@ -376,7 +376,8 @@ class NewInstallShellTest(Shell):
         self.assertLess(SH.index("\nnew_install_off\n"), SH.index('if [ "$INSTALL_AWG" = container ]; then'))
 
     # ---------------------------------------------------- свой контейнер новой установки
-    FUNCS = (BACK + DNS + WHY + sh_fn("run_server_container") + sh_fn("saved_port") + sh_fn("router_up") + sh_fn("awg_off_to_container")
+    FUNCS = (sh_fn("run_server_container") + sh_fn("saved_port") + sh_fn("our_container") + sh_fn("dns_nets_of")
+             + sh_fn("app_left") + sh_fn("router_up") + sh_fn("awg_off_to_container")
              + 'link_input_ip() { echo 10.255.255.243; }\n')
 
     def make(self, off):

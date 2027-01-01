@@ -27,7 +27,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, HERE)
 
 from app import awgserver, movehost, system  # noqa: E402
-from test_v127_p5 import BACK, CONF, DNS, KEY, SH, WHY, Shell, at, between, block, sh_fn  # noqa: E402
+from test_v127_p5 import CONF, KEY, SH, Shell, at, between, block, sh_fn  # noqa: E402
 
 DISABLED = f"\n#awgr:disabled\n#[Peer]\n#PublicKey = {'C' * 43}=\n#AllowedIPs = 10.8.1.3/32\n"
 HOST_CONF = (CONF.replace("Address = 10.8.1.0/24", "Address = 10.8.1.1/24")
@@ -84,8 +84,8 @@ class _HostBase(Shell):
         return os.path.join(self.data, "mode-from")
 
 
-MOVE = (sh_fn("host_server_files") + sh_fn("host_server_aside") + sh_fn("host_unit_off") + sh_fn("hooks_note") + WHY + sh_fn("move_host") + sh_fn("run_server_container") + sh_fn("router_up") + DNS
-        + BACK + sh_fn("awg_off_to_container") + sh_fn("router_made_go")
+MOVE = (sh_fn("host_server_files") + sh_fn("host_server_aside") + sh_fn("host_unit_off") + sh_fn("hooks_note") + sh_fn("own_log") + sh_fn("move_host") + sh_fn("run_server_container") + sh_fn("router_up") + sh_fn("dns_nets_of")
+        + sh_fn("link_mine") + sh_fn("has_1270") + sh_fn("awg_off_mode") + sh_fn("awg_off_to_container") + sh_fn("router_made_go")
         + sh_fn("port_busy") + sh_fn("udp_busy") + 'link_input_ip() { echo 10.255.255.243; }\n')
 
 
@@ -232,8 +232,8 @@ class MoveAppCheckOwnTest(Shell):
 
 
 # ============================================================ обрыв: следующий запуск доводит или возвращает
-RECOVER = (BACK + sh_fn("envget") + sh_fn("awg_off_to_container")
-           + sh_fn("router_made_go") + sh_fn("host_server_files") + sh_fn("host_server_aside") + sh_fn("host_unit_off") + sh_fn("recover_cut")
+RECOVER = (sh_fn("our_container") + sh_fn("envget") + sh_fn("awg_off_mode") + sh_fn("awg_off_to_container")
+           + sh_fn("link_mine") + sh_fn("router_made_go") + sh_fn("host_server_files") + sh_fn("host_server_aside") + sh_fn("host_unit_off") + sh_fn("recover_cut")
            + between("# A move or a switch of the mode cut off midway — put right before", 'AMN_STOPPED=""'))
 
 
@@ -386,7 +386,7 @@ class FreshAfterHostModeTest(_HostBase):
         self.assertNotIn("PORT=21892", r.stdout)
 
     def test_install_sets_the_old_files_aside(self):
-        body = (sh_fn("run_server_container") + sh_fn("router_up") + DNS + BACK + WHY
+        body = (sh_fn("run_server_container") + sh_fn("router_up") + sh_fn("dns_nets_of") + sh_fn("app_left")
                 + 'link_input_ip() { echo 10.255.255.243; }\nIMAGE=awg-router:latest; AWG_PORT=4321\n'
                 + 'INSTALL_AWG=container; SRV_FRESH=1\n' + block('if [ "$INSTALL_AWG" = container ]; then'))
         r, ls = self.run_sh(body)

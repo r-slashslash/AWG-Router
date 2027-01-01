@@ -130,10 +130,6 @@ def installer_running() -> bool:
         age = time.time() - os.path.getmtime(INSTALLING)
     except OSError:
         return False
-    if age < 0:
-        # часы с тех пор перевели назад: возраст ничего не говорит, и отметка оборванного установщика держала бы отложенный сервер, пока часы
-        # не догонят, — верить только живому процессу (Я8б.12)
-        return _installer_alive() is True
     up = hostnet.uptime()                 # отметка старше загрузки системы — установщик оборвался выключением
     if not (age < STALE and (up is None or age < up)):
         return False
@@ -149,7 +145,7 @@ def status() -> dict:
     if st["state"] == "running" or not installer_running():
         return st
     # новая панель уже отвечает, а установщик, которого запустила кнопка, ещё прибирает за собой: это не второе обновление
-    if st["state"] == "done" and st["exit"] is None and job_age(_read_state()) < STALE:
+    if st["state"] == "done" and st["exit"] is None and time.time() - st["started"] < STALE:
         return st
     return {"state": "running", "cli": True}
 
@@ -177,34 +173,19 @@ def _status() -> dict:
             "started": s["started"], "exit": code}
 
 
-def job_now() -> dict:
-    """Запись о задаче, которую начинает кнопка: когда и при какой загрузке системы."""
-    return {"started": time.time(), "boot": hostnet.boot_id(), "up": hostnet.uptime()}
-
-
-def job_age(job: dict) -> float:
-    """Сколько секунд назад началась задача: по времени работы системы, пока она та же, — часы переводят, и «идёт» стояло бы, пока они не
-    догонят (Я8б.12). Записи прежней версии — по часам; ушли назад — «минуту»: решит, жив ли установщик."""
-    up = hostnet.uptime()
-    if up is not None and isinstance(job.get("up"), (int, float)) and job.get("boot") and job["boot"] == hostnet.boot_id():
-        return up - job["up"]
-    age = time.time() - job["started"]
-    return age if age >= 0 else 60
-
-
 def cut_off(job: dict, stale: float = STALE, journal: str | None = None) -> bool:
     """Задача без строки `exit=` оборвалась? Писать конец больше некому, а кнопка ждала его 45 минут (Я8б.02):
     * сервер с тех пор загрузился заново — по номеру загрузки, а не по часам: их переводят (номера нет — запись прежней версии: не знаем);
     * установщика нет — убит вместе со всей задачей (не хватило памяти, `systemctl stop`). Он берёт замок первым делом, но не мгновенно, а `exit=`
       оболочка пишет сразу после него: минута на начало и молчащий журнал на конец;
     * вышел срок."""
-    boot, age = hostnet.boot_id(), job_age(job)
+    boot, age = hostnet.boot_id(), time.time() - job["started"]
     if age >= stale or job.get("boot") and boot and job["boot"] != boot:
         return True
     if age < 60 or _installer_alive() is not False:
         return False
     try:
-        return not 0 <= time.time() - os.path.getmtime(journal or LOG) <= 5
+        return time.time() - os.path.getmtime(journal or LOG) > 5
     except OSError:
         return True
 
@@ -240,7 +221,7 @@ def start(current: str, target: str | None) -> dict:
 def _start(current: str, target: str | None) -> dict:
     if status()["state"] == "running":
         raise UpdateError(Msg("err.update_running"))
-    s = {**job_now(), "from": current, "to": target}
+    s = {"started": time.time(), "boot": hostnet.boot_id(), "from": current, "to": target}
     if config.DRY_RUN:
         _write_state(s)
         _demo_run()

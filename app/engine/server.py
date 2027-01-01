@@ -1967,5 +1967,5 @@ class ServerMixin:
             s.restart()
             self._settle = (why, clock())
             self._srv_down, self._srv_tries, self._srv_next, self._srv_held = None, 0, 0.0, None
-            self.kernel_fallback = self.server_engine = None    # на хосте Target.key не меняется: модуль пробуем снова здесь
+            self.kernel_fallback = None     # на хосте Target.key не меняется: модуль пробуем снова здесь
         self.trigger()

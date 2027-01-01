@@ -379,13 +379,6 @@ class TunnelsMixin:
             return "kernel"
         return "kernel" if self.server_engine == "kernel" else "go"
 
-    @staticmethod
-    def _srv_born(srv: system.Target) -> str:
-        """Тот же ли это запуск сервера. У контейнера новый запуск — новый key, а на хосте он прежний: после «Перезапустить» и сохранения
-        настроек панель до минуты писала «перейдёт на модуль после перезапуска», и люди рвали связь ещё раз (Я8б.11)."""
-        n = system.HostTarget.starts.get(srv.iface, 0) if srv.kind == "host" else 0
-        return f"{srv.key}#{n}" if n else srv.key
-
     def _watch_engine(self, t: system.Target) -> None:
         """Чем работает интерфейс сервера (тип ссылки: amneziawg/wireguard — ядро, tun — amneziawg-go) и не
         загружен ли модуль старше KERNEL_MIN при конфиге 3.1: awg-quick сам берёт модуль, если он есть, и
@@ -404,17 +397,17 @@ class TunnelsMixin:
             self.server_engine = "kernel" if self.module_info()["loaded"] else "go"
             self._srv_iface = True
             self._srv_engine_at = (srv.key, now)
-        elif self._srv_engine_at[0] != (key := self._srv_born(srv)) or now - self._srv_engine_at[1] >= SERVER_ENGINE_EVERY \
+        elif self._srv_engine_at[0] != srv.key or now - self._srv_engine_at[1] >= SERVER_ENGINE_EVERY \
                 or self.server_engine is None:
             p = srv.ns(["ip", "-d", "link", "show", srv.iface], check=False, timeout=10)
             out = p.stdout if p.returncode == 0 else ""
             self._srv_iface = p.returncode == 0
             seen = link_kind(out)
-            if seen is not None or self._srv_engine_at[0] != key:
+            if seen is not None or self._srv_engine_at[0] != srv.key:
                 self.server_engine = seen     # не прочиталось у той же цели — прежнее, выходы не дёргаем
-            if self._srv_engine_at[0] != key and self._srv_engine_at[0]:
+            if self._srv_engine_at[0] != srv.key and self._srv_engine_at[0]:
                 self.kernel_fallback = None   # сервер перезапущен (новая цель): модуль пробуем снова
-            self._srv_engine_at = (key, now)
+            self._srv_engine_at = (srv.key, now)
         m = self.module_info()
         old = bool(m["loaded"] and m["version"]) and not m["ok"]     # версию не узнать — не пугаем
         if not old:

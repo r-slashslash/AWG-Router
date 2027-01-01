@@ -285,7 +285,7 @@ elif cmd == "inspect" or (cmd == "container" and args[1:2] == ["inspect"]):
         sys.exit(1)
     fmt = opt("-f") or ""
     if cmd == "container":
-        if fmt and (IMG is not None or fmt == "{{.State.Running}}" or "Labels" in fmt):
+        if fmt and (IMG is not None or fmt == "{{.State.Running}}"):
             out(fmt_container(name, fmt) + "\n")
         sys.exit(0)
     if "exit=" in fmt:
@@ -341,10 +341,6 @@ elif cmd == "rm":
 elif cmd == "cp":
     src, dst = args[1], args[2]
     name, path = src.split(":", 1)
-    if name in C and path == "/tmp/awg-quick.log" and os.environ.get("QUICK_LOG"):       # что сказал awg-quick в своём контейнере
-        with open(dst, "w") as f:
-            f.write(os.environ["QUICK_LOG"])
-        sys.exit(0)
     d = os.path.join(os.path.dirname(ST), "files", name)
     if name not in C or not os.path.isdir(d) or path != "/opt/amnezia/awg/.":        # не любой путь: файлы сервера — здесь
         err(f"Error response from daemon: Could not find the file {path} in container {name}")
@@ -359,8 +355,8 @@ elif cmd == "exec":
     c = C.get(args[1]) or {}
     if c.get("status") != "running":
         sys.exit(1)
-    if "ip link show awg0" in " ".join(args):              # AWG_DOWN — образы, на которых сервер не поднимается
-        sys.exit(0 if os.environ.get("AWG_UP", "1") == "1" and c.get("image") not in os.environ.get("AWG_DOWN", "").split() else 1)
+    if "ip link show awg0" in " ".join(args):
+        sys.exit(0 if os.environ.get("AWG_UP", "1") == "1" else 1)
     if "cat" in " ".join(args):
         out(c.get("conf", "") + "\n")
     sys.exit(0)
@@ -376,8 +372,6 @@ elif cmd == "network":
     if name not in C:
         sys.exit(1)
     nets = C[name].setdefault("nets", [])
-    if sub == "connect" and net in os.environ.get("CONNECT_FAILS", "").split():
-        err("Error response from daemon: Address already in use")
     if sub == "connect" and net not in nets:
         nets.append(net)
     if sub == "disconnect" and net in nets:
@@ -473,10 +467,9 @@ elif cmd == "compose":
         sys.exit(0)
     if "app.leave --start" in line:
         name = args[-1]
-        if name not in C or name in os.environ.get("START_FAILS", "").split():        # как app.leave: остался остановленным — код 3
-            sys.exit(3)
-        C[name]["status"] = "running"
-        save()
+        if name in C:
+            C[name]["status"] = "running"
+            save()
         sys.exit(0)
     if "app.leave --host" in line:
         out("stopped the host server\n")
