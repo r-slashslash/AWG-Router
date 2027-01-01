@@ -855,7 +855,7 @@ class MoveAppTest(p5._MoveBase):
 
     def test_the_reason_is_said(self):
         log = "[#] ip link add awg0 type amneziawg\nLine unrecognized: `Jx=4'\nConfiguration parsing error\n[#] ip link delete dev awg0\n"
-        box = "┌──────┐\n│  Running amneziawg-go is not required  │\n└──────┘\n"                  # её печатает сам amneziawg-go, если ядро умеет
+        box = "┌──────┐\n│  Running amneziawg-go is not required  │\n|  https://github.com/…  │\n└──────┘\n"                  # её печатает сам amneziawg-go, если ядро умеет
         out, _ = self.go(AWG_DOWN="sha256:new", QUICK_LOG=box + "Unable to modify interface: Invalid argument\n[#] ip link delete dev awg0\n")
         self.assertIn("in the panel's container: Unable to modify interface: Invalid argument (see ", out)
         self.setUp()

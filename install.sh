@@ -3335,7 +3335,7 @@ own_log() {
   rm -f "$q"
 }
 own_why() { # the reason in it, one line: what awg-quick said besides its commands (the last of those is its clean-up) and amneziawg-go's box
-  local w; w="$(sed 1d "$DIR/data/awg-new.log" 2>/dev/null | grep -vE '^(\[#\]|┌|│|└|[[:space:]]*$)' | tail -n 2 | paste -sd ' ' | cut -c1-200)"
+  local w; w="$(sed 1d "$DIR/data/awg-new.log" 2>/dev/null | grep -vE '^(\[#\]|┌|└|[[:space:]]*$)|│' | tail -n 2 | paste -sd ' ' | cut -c1-200)"
   echo "${w:-$(head -n 1 "$DIR/data/awg-new.log" 2>/dev/null | sed 's/ *$//')}"
 }
 run_server_container() { # our own AmneziaWG container from the image $SRV_NAME, port $AWG_PORT; --guard: a new server
