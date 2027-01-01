@@ -1,9 +1,9 @@
-# ВРЕМЕННЫЙ стенд исправлений Я, часть 6б (по стенду 6а): сценарии установщика проверки (часть 8а) на новом коде. «go:<id>,…;» или «go:all;» в сообщении коммита
-# (audit/m6/jobs8.json). Удалить с ветками audit-tmp-yafix-6b-*; метки audit-ya-8a-n* в ghcr.io — прежние.
-name: audit-yafix-6b
+# ВРЕМЕННЫЙ стенд исправлений Я, чат 6в (по стендам 6а и 6б): сценарии установщика проверки (часть 8а) на новом коде. «go:<id>,…;» или «go:all;» в сообщении коммита
+# (audit/m6/jobs8.json). Удалить с ветками audit-tmp-yafix-6c-*; метки audit-ya-8a-n* в ghcr.io — прежние.
+name: audit-yafix-6c
 on:
   push:
-    branches: [audit-tmp-yafix-6b-st, audit-tmp-yafix-6b-ctl]
+    branches: [audit-tmp-yafix-6c-st, audit-tmp-yafix-6c-ctl]
 permissions:
   contents: read
 jobs:
@@ -18,6 +18,7 @@ jobs:
       panel: ${{ steps.b.outputs.npanel }}
       panelx: ${{ steps.b.outputs.npanelx }}
       nopy: ${{ steps.b.outputs.nopy }}
+      old: ${{ steps.b.outputs.old }}
       jobs: ${{ steps.p.outputs.jobs }}
       vm: ${{ steps.p.outputs.vm }}
     steps:
@@ -51,7 +52,10 @@ jobs:
           # nopy: python3 в образе нет — контейнер панели не запускается вовсе («up» отвечает отказом сразу)
           printf 'FROM %s\nRUN p=$(command -v python3); for f in $(ls -d $p $(readlink -f $p)); do mv "$f" "$f.away"; done\n' "$r:audit-ya-8a-npanel" | docker build -q -t "$r:audit-ya-8a-nopy" -
           docker run --rm --entrypoint sh "$r:audit-ya-8a-nopy" -c 'command -v python3 || echo "no python3 in nopy, as wanted"'
-          for t in npanel npanelx nopy; do
+          # old — тот же код под номером 1.25.9: для «Обновить» есть «новая» 1.26.0
+          printf 'FROM %s\nRUN sed -i "s/^VERSION = .*/VERSION = \\"1.25.9\\"/" app/version.py && python3 -m compileall -q app\n' "$r:audit-ya-8a-npanel" | docker build -q -t "$r:audit-ya-8a-old" -
+          docker run --rm --entrypoint python3 "$r:audit-ya-8a-old" -c 'from app.version import VERSION; assert VERSION == "1.25.9"'
+          for t in npanel npanelx nopy old; do
             for i in 1 2 3; do docker push -q "$r:audit-ya-8a-$t" >/dev/null && break; sleep 10; done
             echo "$t=$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$r:audit-ya-8a-$t" | grep awg-router@ | head -1)" >>"$GITHUB_OUTPUT"
           done
@@ -70,7 +74,7 @@ jobs:
     name: ${{ matrix.j.id }}
     env:
       ST0: sudo env MODE=${{ matrix.j.mode }} CHAIN=${{ matrix.j.id }} VAR=${{ matrix.j.var }} MV=${{ matrix.j.mv || '0' }} LATE=${{ matrix.j.late }} CUT=${{ matrix.j.cut }} FIXUP=${{ matrix.j.fixup || '0' }} FROMV=${{ matrix.j.fromv }} UFW=${{ matrix.j.ufw }} ENGINE=${{ matrix.j.engine || 'go' }} F2_LOGS=/root/y8
-      REFS: PANEL_REF=${{ needs.images.outputs.panel }} PANELX_REF=${{ needs.images.outputs.panelx }} PANELNOPY_REF=${{ needs.images.outputs.nopy }}
+      REFS: PANEL_REF=${{ needs.images.outputs.panel }} PANELX_REF=${{ needs.images.outputs.panelx }} PANELNOPY_REF=${{ needs.images.outputs.nopy }} PANELO_REF=${{ needs.images.outputs.old }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: Machine
@@ -101,6 +105,7 @@ jobs:
     env:
       PANEL_REF: ${{ needs.images.outputs.panel }}
       PANELX_REF: ${{ needs.images.outputs.panelx }}
+      PANELO_REF: ${{ needs.images.outputs.old }}
       E: MODE=${{ matrix.j.mode }} CHAIN=${{ matrix.j.id }} ENGINE=${{ matrix.j.engine || 'go' }} FIXUP=${{ matrix.j.fixup || '0' }}
       XFS: ${{ matrix.j.xfs }}
     steps:
@@ -125,6 +130,9 @@ jobs:
       - name: One chain
         if: matrix.j.kind == 'one'
         run: bash audit/ya8a/vm.sh tools; bash audit/ya8a/vm.sh run "$E FROMV=${{ matrix.j.fromv }}" ${{ matrix.j.chain }}
+      - name: The button and a power cut
+        if: matrix.j.kind == 'btn'
+        run: bash audit/ya8a/vm.sh tools; bash audit/ya8a/vm.sh btn "$E CUT=${{ matrix.j.cut }}"
       - name: Power cuts
         if: matrix.j.kind == 'cuts'
         run: |

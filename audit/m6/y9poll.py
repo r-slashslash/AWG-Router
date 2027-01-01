@@ -33,6 +33,8 @@ while time.time() - T0 < limit:
     except Exception as e:  # noqa: BLE001
         now, st = f"no answer ({type(e).__name__})", None
     if now != last: say(now); last = now
-    if act != "poll" and seen and st in ("done", "failed", "idle"): break
+    if act != "poll" and seen and st in ("done", "failed", "idle"):       # 6в: и дальше — «идёт» больше не появляется, пока установщик прибирает
+        END = globals().setdefault("END", time.time() + 25)
+        if time.time() > END: break
     time.sleep(0.5)
 say("end:", last)

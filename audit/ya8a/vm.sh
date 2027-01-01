@@ -6,7 +6,7 @@
 #   vm.sh boot                     — настоящая перезагрузка (reboot)
 #   vm.sh cuts "<ПЕРЕМЕННЫЕ>" "<команда>:<шаг> …" — обрыв питания на каждом шаге: обрыв, загрузка, взгляд, та же команда ещё раз, взгляд
 S="ssh -i key -p 2222 -o StrictHostKeyChecking=no -o LogLevel=ERROR -o ConnectTimeout=5 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 root@127.0.0.1"
-REFS="PANEL_REF=${PANEL_REF:-} PANELX_REF=${PANELX_REF:-}"
+REFS="PANEL_REF=${PANEL_REF:-} PANELX_REF=${PANELX_REF:-} PANELO_REF=${PANELO_REF:-}"
 step() { # $1 переменные, $2 цепочка; вывод — в файл: пробы стенда держали бы ssh открытым
   timeout 5400 $S "cd /root/src && env PATH=/root/wrap:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin F2_LOGS=/root/y8 $REFS $1 bash audit/m6/st.sh chain $2 >/root/st.out 2>&1 </dev/null; echo \"chain $2: rc=\$?\"; cat /root/st.out"
 }
@@ -39,6 +39,7 @@ V
   run) step "$2" "$3" ;;
   logs) timeout 600 $S "cd /root/src && env PATH=/root/wrap:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin F2_LOGS=/root/y8 $2 bash audit/m6/st.sh logs >/root/logs.out 2>&1 </dev/null; cat /root/logs.out" ;;
   boot) b=$(bid); $S 'sync; systemctl reboot' || true; up "$b" ;;
+  btn) b=$(bid); step "$2" "${3:-y9vmbtn}"; grep -a '^CUT ' serial.log | tail -1 | sed 's/^/RESULT /'; up "$b" || exit 1; step "$2" "${4:-y9vmsee}" ;;      # проверка Я, 8б
   cuts)
     for x in $3; do
       one=0; [ "${x:0:1}" = + ] && { one=1; x=${x:1}; }      # «+» — после обрыва не повторять: следующий обрыв в списке — уже повтор

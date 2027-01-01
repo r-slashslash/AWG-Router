@@ -1877,6 +1877,8 @@ chain() {
     sx*|mx*) sx_chain "$c" ;;      # этап 3.1, часть 3г — audit/s31h/sx.sh
     s1*) s1_chain "$c" ;;      # проверка Ш, часть 1 — audit/m6/sh1.sh
     y8*) y8_chain "$c" ;;      # проверка Я, часть 8а — audit/m6/y8.sh
+    y9*) y9_chain "$c" ;;      # проверка Я, часть 8б — audit/m6/y9.sh
+    yv*) yv_chain "$c" ;;      # исправления Я, 6в — audit/m6/yv.sh
     *) echo "no chain $c"; return 2 ;;
   esac
 }
@@ -1907,6 +1909,8 @@ install_from_rel() {
 . "$SRC/audit/s31h/sx.sh"  # этап 3.1, часть 3г
 # shellcheck source=/dev/null
 . "$HERE/y8.sh"        # проверка Я, часть 8а
+. "$HERE/y9.sh"        # проверка Я, часть 8б
+. "$HERE/yv.sh"        # исправления Я, 6в
 
 case "${1:-}" in
   chain) chain "$2" ;;
