@@ -401,8 +401,9 @@ class DockerHangsTest(Tmp):
 
     def setUp(self):
         super().setUp()
-        self.fake("docker", 'echo "docker $*" >>"$T/log"\ncase "$1" in info) s=$(cat "$T/state"); case "$s" in [1-9]) echo "${s/#1/up}" | tr 2-9 1-8 >"$T/state"; exit 1 ;; up) exit 0 ;; hung) exec /bin/sleep 60 ;; *) exit 1 ;; esac ;; esac')
-        self.fake("systemctl", 'echo "systemctl $*" >>"$T/log"\ncase "$1" in enable) [ -z "${START:-}" ] || echo "$START" >"$T/state" ;; '
+        self.fake("docker", 'echo "docker $*" >>"$T/log"\ncase "$1" in info) s=$(cat "$T/state"); case "$s" in [1-9]) echo "${s/#1/up}" | tr 2-9 1-8 >"$T/state"; exit 1 ;; '
+                            'late*) s=${s#late}; [ "$s" -gt 1 ] && echo "late$((s - 1))" >"$T/state" || echo up >"$T/state"; exec /bin/sleep 60 ;; up) exit 0 ;; hung) exec /bin/sleep 60 ;; *) exit 1 ;; esac ;; esac')
+        self.fake("systemctl", '[ "$1" != is-active ] || { echo "${ACTIVE:-active}"; exit; }; echo "systemctl $*" >>"$T/log"\ncase "$1" in enable) [ -z "${START:-}" ] || echo "$START" >"$T/state" ;; '
                                'restart) [ -z "${RESTART:-}" ] || echo "$RESTART" >"$T/state" ;; esac')
         self.fake("service", 'echo "service $*" >>"$T/log"')
         self.fake("pgrep", 'echo "pgrep $*" >>"$T/log"; [ "${PANEL:-1}" = 1 ]')
@@ -421,6 +422,16 @@ class DockerHangsTest(Tmp):
         said, log, _ = self.go("hung", RESTART="up")
         self.assertEqual(said, ["  Docker does not answer: restarting it, up to 2 minutes (clients lose the connection for a moment)…", "rc=0"])
         self.assertEqual(log, [r"pgrep -f ^python3 -m app\.main$", "systemctl restart docker", "docker start awg-router"])
+
+    def test_late_is_not_hanging(self):
+        """Ответил не сразу (сервер занят) или служба ещё запускается (сокет вопрос уже принял и держит) — Docker не перезапускать: это рвёт
+        связь у всех."""
+        self.assertEqual(self.go("late2")[:2], (["rc=0"], []))
+        self.assertEqual(self.go("late6", ACTIVE="activating")[:2], (["rc=0"], []))
+        said, log, _ = self.go("late3", RESTART="up")                          # трижды промолчал — завис
+        self.assertEqual((said[0][:24], log[1]), ("  Docker does not answer", "systemctl restart docker"))
+        _, log, _ = self.go("down", START="late2")                             # и после запуска — так же
+        self.assertNotIn("systemctl restart docker", log)
 
     def test_a_panel_that_was_stopped_stays_so(self):
         _, log, _ = self.go("hung", RESTART="up", PANEL="0")
