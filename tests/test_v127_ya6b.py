@@ -308,11 +308,13 @@ class OnTheDiskTest(Tmp):
         out = read(p).splitlines() if os.path.exists(p) else []
         if out:
             os.unlink(p)
-        return [x for x in out if not x.startswith(("docker info", "docker image", "docker builder"))]
+        skip = ("docker info", "docker image inspect", "docker image ls", "docker builder", f"sync {self.t}/pulling")
+        return [x for x in out if not x.startswith(skip)]
 
     def setUp(self):
         super().setUp()
-        self.fake("docker", 'echo "docker $*" >>"$T/log"\ncase "$1" in info) echo "${ARCH:-amd64}" ;; image) echo amd64 ;; pull|build) exit "${RC:-0}" ;; esac')
+        self.fake("docker", 'echo "docker $*" >>"$T/log"\n[ "$1" != pull ] || { [ ! -f "$T/pulling" ] || cp "$T/pulling" "$T/during"; grep -c pulling "$T/log" >"$T/synced"; } 2>/dev/null\n'
+                            'case "$1" in info) echo "${ARCH:-amd64}" ;; image) echo amd64 ;; pull|build) exit "${RC:-0}" ;; esac')
         self.fake("sync", 'echo "sync $*" >>"$T/log"')
 
     def test_before_the_name(self):
@@ -324,6 +326,39 @@ class OnTheDiskTest(Tmp):
             r = self.sh(self.PULL + 'pull_image ref x "$T/pull.log"; echo "rc=$?"\n', AWGR_PULL_PAUSE="0", **env)
             self.assertEqual(r.stdout, "rc=1\n")
             self.assertNotIn("sync ", self.log())
+
+    def pull(self, mark=None, pre="", **env):
+        """Скачивание с запиской от прежнего раза: → код, команды Docker, осталась ли записка."""
+        path = os.path.join(self.t, "pulling")
+        if mark is not None:
+            write(path, mark)
+        r = self.sh(self.PULL + pre + 'pull_image ref name "$T/pull.log"; echo "rc=$?"\n', AWGR_PULL_PAUSE="0", **env)
+        return r.stdout, self.log(), os.path.exists(path)
+
+    BOOT = read("/proc/sys/kernel/random/boot_id")
+    ONCE = ["docker pull ref", "sync ", "docker tag ref name"]
+    ANEW = ["docker pull ref", "docker image rm -f ref", "docker image prune -f --filter label=awg-router=none"]
+
+    def test_cut_off_in_the_middle(self):
+        """Питание пропало посреди скачивания (стенд: Debian 12 и 13, Ubuntu 22.04, 24.04, 26.04): слои есть, файлы в них пустые, и повтор берёт
+        их же. Записка от другой загрузки — образ прочь вместе со слоями и заново; prune — без него Docker 29 держит их восемь часов."""
+        for mark in ("11111111-2222-3333-4444-555555555555\n", ""):          # и пустая: сама записка на диск не успела
+            self.assertEqual(self.pull(mark), ("rc=0\n", self.ANEW + self.ONCE, False))
+            self.assertEqual(read(os.path.join(self.t, "during")), self.BOOT)
+        self.assertEqual(self.pull(self.BOOT), ("rc=0\n", self.ONCE, False))  # прервали Ctrl+C, питание не пропадало: скачанное цело
+        self.assertEqual(self.pull("other\n", RC="1")[::2], ("rc=1\n", True))  # сети нет: выбросить порванное ещё предстоит
+        self.assertEqual(read(os.path.join(self.t, "pulling")), "other\n")
+        self.assertEqual(self.pull("other\n", pre="rm() { :; }\n")[1], self.ANEW + self.ONCE)   # записку не стереть — не по кругу
+
+    def test_marked_while_it_downloads(self):
+        self.assertEqual(self.pull(), ("rc=0\n", self.ONCE, False))
+        self.assertEqual(read(os.path.join(self.t, "during")), self.BOOT)
+        self.assertEqual(read(os.path.join(self.t, "synced")), "1\n")           # на диске раньше первого слоя
+        self.assertEqual(self.pull(RC="1")[::2], ("rc=1\n", True))             # не скачалось — записка ждёт: питание может пропасть и после
+
+    def test_no_room_for_the_mark(self):
+        os.symlink("/dev/full", os.path.join(self.t, "pulling"))
+        self.assertEqual(self.pull()[:2], ("rc=0\n", self.ONCE))
 
     def test_built_here(self):
         fns = "".join(sh_fn(n) for n in ("image_ids", "nameless_images", "build_leftovers", "build_image")) + "buildx_ver() { echo 1; }\n"

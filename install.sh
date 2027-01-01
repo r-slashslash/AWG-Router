@@ -243,7 +243,13 @@ docker_arch() { # this server's CPU in Docker's words (amd64, arm64 …)
 # cancelled at this very step went on to the end and took WireGuard and SOCKS5 away (Ч4а.04). Not every timeout knows it (busybox).
 pull_image() { # $1 reference, $2 local tag (empty — only downloaded), $3 log → 130: cancelled (Ctrl+C)
   [ -n "$1" ] || return 1
-  local rc=1 want got try left cut=0 fg=() max="${AWGR_PULL_TIMEOUT:-600}" t0=$SECONDS t1
+  local rc=1 want got try left cut=0 fg=() max="${AWGR_PULL_TIMEOUT:-600}" t0=$SECONDS t1 mark="${3%/*}/pulling" boot torn=0
+  # A download cut off by a power loss leaves layers that Docker takes for whole ones, with empty files in them: it never fetched them again, and the
+  # panel made of them didn't start, however many times the command was repeated (a new install: nor did the servers). So a mark stays from
+  # the start of a download until its files are on the disk. Found after another boot: see below, "torn"
+  boot="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
+  if [ -f "$mark" ] && [ "$(cat "$mark" 2>/dev/null)" != "$boot" ] && [ "${4:-}" != again ]; then torn=1
+  else echo "$boot" >"$mark"; sync "$mark"; fi 2>/dev/null
   [[ "$max" =~ ^[0-9]+$ ]] || max=600
   timeout --foreground 5 true 2>/dev/null && fg=(--foreground)
   trap 'cut=1' INT
@@ -269,12 +275,19 @@ pull_image() { # $1 reference, $2 local tag (empty — only downloaded), $3 log 
   kill -0 "$$" 2>/dev/null || cut=1
   [ "$cut" = 0 ] && [ "$rc" != 130 ] || return 130
   [ "$rc" = 0 ] || return 1
+  # Only now does an image hold these layers, and they go with it. Docker that keeps images in containerd (29) also holds what a cut download
+  # brought for eight hours, and lets go of it on a prune; the filter fits no image — others' without a name are not the panel's to remove
+  if [ "$torn" = 1 ]; then
+    { docker image rm -f "$1"; docker image prune -f --filter label=awg-router=none; } >/dev/null 2>&1
+    rm -f "$mark"; pull_image "$1" "$2" "$3" again; return
+  fi
   # an image of one CPU is pulled by digest on another too, and the container then restarts in a loop: built here instead
   want="$(docker_arch)"; got="$(docker image inspect -f '{{.Architecture}}' "$1" 2>/dev/null)"
   if [ -n "$got" ] && [ "$got" != "$want" ]; then
     echo "the ready image is for $got, this server is $want" >>"$3"; return 1
   fi
   sync                                        # see build_image: a rollback's images too — the older installer doesn't do it
+  rm -f "$mark"
   [ -z "$2" ] || docker tag "$1" "$2" >>"$3" 2>&1
 }
 

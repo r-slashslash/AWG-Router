@@ -379,11 +379,12 @@ def cond():
         seen.setdefault("l", time.time())
         return time.time() - seen["l"] >= float(late or 0)
     if POINT.startswith("pl:"):       # исправления Я, 6б: посреди скачивания образа — столько слоёв docker pull уже распаковал (и ещё скачивает)
-        try:
-            with open("/opt/awg-router/data/pull.log", errors="replace") as f:
-                n = f.read().count("Pull complete")
-        except OSError:
-            n = 0
+        n = 0
+        for f in ("pull.log", "old-pull.log"):         # old-pull.log — образы прежней версии перед откатом
+            p = "/opt/awg-router/data/" + f
+            if os.path.exists(p) and time.time() - os.path.getmtime(p) < 60:
+                with open(p, errors="replace") as g:
+                    n = max(n, g.read().count("Pull complete"))
         return n >= int(POINT[3:]) and subprocess.run(["pgrep", "-f", "docker pull"], capture_output=True).returncode == 0
     if POINT.startswith("p:"):        # …или работает программа с такими словами в команде (dpkg, dkms) — и уже 2 с
         got = [ln for ln in subprocess.run(["pgrep", "-af", POINT[2:].replace("+", " ")], capture_output=True, text=True).stdout.splitlines()

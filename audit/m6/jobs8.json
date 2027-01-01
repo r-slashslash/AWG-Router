@@ -833,5 +833,45 @@
 "kind": "cuts",
 "cuts": "+new:pl:4 run:y8heal",
 "engine": "go"
+},
+{
+"id": "pw-pull-n12",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "bookworm",
+"kind": "cuts",
+"cuts": "+new:pl:1 run:y8img",
+"engine": "go"
+},
+{
+"id": "pw-pull-n13",
+"chain": "",
+"mode": "host",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "+new:pl:1 run:y8img",
+"engine": "go"
+},
+{
+"id": "pw-pull-rb24",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "cuts",
+"cuts": "base rb:pl:2",
+"engine": "go"
+},
+{
+"id": "pw-pull-rb13",
+"chain": "",
+"mode": "host",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "base rb:pl:1",
+"engine": "go"
 }
 ]
