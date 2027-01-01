@@ -22,7 +22,7 @@ ARG LEGO_IMAGE=goacme/lego:v5.10.3@sha256:0fa29493509862be957ae838f71b1694dc62f5
 
 FROM ${LEGO_IMAGE} AS lego
 
-FROM golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS awg-go
+FROM golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS awg-go
 ARG AWG_GO_SHA
 RUN apk add --no-cache git
 WORKDIR /src
@@ -62,7 +62,7 @@ RUN git init -q . && git remote add origin https://github.com/WireGuard/wireguar
  && install -D -m 0755 /src/src/wg /out/wg \
  && install -D -m 0755 /src/src/wg-quick/linux.bash /out/wg-quick
 
-FROM python:3.15-alpine@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd
+FROM python:3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
 # по этой метке GHCR связывает готовый образ с репозиторием
 LABEL org.opencontainers.image.source="https://github.com/r-slashslash/AWG-Router"
 # для контейнеров серверов и маршрутизатора (как в образе сервера до этапа 2.5): dumb-init — их первый процесс, iptables — NAT
