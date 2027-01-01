@@ -682,20 +682,21 @@ class BeforeReleaseTest(unittest.TestCase):
                  '[ "$FAILS" = 0 ] || die']
         self.assertEqual([part.index(x) for x in steps], sorted(part.index(x) for x in steps))
         off = sh.index('/cpu/online)" = 0 ] || die')
-        self.assertLess(off, sh.index('step "Install from this code'))               # одно ядро — и во время установки
+        self.assertLess(off, sh.index('step "Install from '))               # одно ядро — и во время установки
         self.assertIn("nothing was checked", sh[sh.index("one_check() {"):])       # опоздания не вышло — красный, а не «всё хорошо»
 
     def test_the_archive_itself_before_the_draft(self):
-        """Черновик — только после того, как его архив поставили, откатили и удалили на обеих архитектурах."""
+        """Черновик — только после того, как его архив поставили, откатили и удалили на обеих архитектурах, а новая установка прошла
+        (fresh — tests/test_v127_ya6e.py)."""
         wf = read(".github", "workflows", "release.yml")
         t, ready = job(wf, "try"), job(wf, "ready")
         self.assertIn("needs: draft", t)
-        self.assertIn("os: [ubuntu-24.04, ubuntu-24.04-arm]", t)
+        self.assertIn("os: [ubuntu-24.04, ubuntu-24.04-arm, ubuntu-26.04]", t)
         self.assertIn("mode: [container, host]", t)
         for x in ("E2E_BACK=1", 'E2E_TO_SRC="file://$PWD/awg-router.tar.gz"', "sha256sum -c awg-router.tar.gz.sha256"):
             self.assertIn(x, t)
         self.assertNotIn("continue-on-error", t)
-        self.assertIn("needs: [draft, try]", ready)
+        self.assertIn("needs: [draft, try, fresh]", ready)
         self.assertNotIn("always()", ready)
         self.assertIn("sha256sum -c awg-router.tar.gz.sha256", ready)
         self.assertEqual(wf.count("gh release create"), 1)
