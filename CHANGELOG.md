@@ -632,6 +632,38 @@ rollback to 1.26.0 takes away is at the end.
   - **Debian 11** without Docker: its packages are gone from Debian's servers, and the installer says to update the
     system.
   - An answer `01` or `02` to a question of the installer was taken for the last option.
+- **An update that is cut off or goes wrong no longer leaves the server without a panel.** The VPN kept working in each of
+  these, but the panel was gone or had lost something (1.26.0 has them too):
+  - **The new panel can't be started at all.** The installer stopped at "Failed to start" and left it so. Now the
+    previous panel is started again, as it already was when a new one starts and doesn't answer.
+  - **Power lost, or Ctrl+C, while the panel is being replaced.** The same command waited for five minutes, said "The
+    panel did not start" and worked only from the second or the third time. Now it works at once, and after a power loss
+    the previous panel usually comes back with the boot.
+  - **Power lost while the new version was being downloaded, or right after.** Docker took the files that had not reached
+    the disk for good ones, and the new version (a new install: nothing at all) didn't start any more, however many times
+    the command was repeated. In the same way the panel's own files ended up empty, and every `awg-router` command said
+    nothing. Now the installer goes on only when they are on the disk, and a download cut off by a power loss starts
+    anew.
+  - **Power lost during a rollback.** The end of `.env` came back as zeros, and the panel was set up as a new one: with
+    another password and port, and one hidden behind SSH could open to the internet.
+  - **The disk is full.** The lines added to `.env` by hand were lost, or the password, with "ready" at the end. Now the
+    file is replaced only as a whole; without room for it the installer stops and the settings stay as they were.
+  - **`ssh server "awg-router update"` or `| tee`, and the connection drops.** The installer died at the next line it
+    printed: the servers updated, the panel not. Now it goes on to the end, as it does in a terminal.
+  - **Docker hangs.** An update and an uninstall waited for it without end and without a word. Now the installer says so
+    and restarts Docker (clients lose the connection for a moment), and `awg-router restart`, `logs` and `password`
+    say that Docker doesn't answer.
+- **`awg-router password` shows a new password only when the panel has it.** With Docker down it printed a password the
+  panel didn't take. Now, when the panel can't be started with the new one, the previous stays. Without root, `password`
+  and `2fa-off` say so (`2fa-off` answered "off" and left the code on). While an update is running, `password` and
+  `restart` change nothing and say why: both at once could break the update off halfway.
+- **An uninstall cut off near its end can be finished.** The `awg-router` command went first, so after a power loss the
+  panel's folder with the password stayed, and there was nothing to finish with. Now the command goes last. "Yes" with a
+  capital letter, as a phone types it, is taken too.
+- **A wrong number in `.env` no longer keeps the panel from starting.** With `ACME_HTTP_PORT=` left empty or a word in
+  place of a number the panel restarted over and over, and `RECONCILE_INTERVAL=0` took a whole CPU core. Now the panel
+  takes the usual value and says so in its log (`awg-router logs`). The last line of `.env`, added by hand without a
+  line break at its end, is no longer glued to its neighbour by the next update.
 - **When the disk is full, a client is either added, removed or switched off completely, or not at all.** Before, the
   panel answered with an error and dropped the client from the list while its access stayed.
 - **Old "+10 GB" and "+30 days" buttons in the bot no longer switch a client off.** Pressed under an old notification

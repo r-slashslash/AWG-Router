@@ -17,8 +17,9 @@ import shlex
 import threading
 import time
 
-from . import config, hostnet, srcnet, system
+from . import config, hostnet, srcnet, system, updates
 from .i18n import Msg, MsgError
+from .version import VERSION
 
 log = logging.getLogger("awgr.selfupdate")
 
@@ -141,9 +142,12 @@ def status() -> dict:
     """{state: idle|running|failed|done, to, started, exit}. Без журнала — он большой. Установщик запущен не из
     панели (консоль) — {"state": "running", "cli": True}."""
     st = _status()
-    if st["state"] != "running" and installer_running():
-        return {"state": "running", "cli": True}
-    return st
+    if st["state"] == "running" or not installer_running():
+        return st
+    # новая панель уже отвечает, а установщик, которого запустила кнопка, ещё прибирает за собой: это не второе обновление
+    if st["state"] == "done" and st["exit"] is None and time.time() - st["started"] < STALE:
+        return st
+    return {"state": "running", "cli": True}
 
 
 def _status() -> dict:
@@ -156,12 +160,34 @@ def _status() -> dict:
         if m:
             code = int(m.group(1))
             break
-    if code is None:
-        state = "running" if time.time() - s["started"] < STALE else "failed"
+    if s.get("to") and updates.parse(s["to"]) <= updates.parse(VERSION):
+        # эта версия уже работает, что бы ни говорил журнал. «Идёт» — и открытая страница перезагружалась двадцать раз в секунду, пока
+        # установщик не допишет последнюю строку (Я8б.01); «не удалось» — и через месяц это стояло вместо новости о следующей версии,
+        # хотя обновились из консоли (Я8б.03). «Ничего не было» тоже нельзя: бот не сказал бы, что обновление кончилось
+        state = "done"
+    elif code is None:
+        state = "failed" if cut_off(s) else "running"
     else:
         state = "done" if code == 0 else "failed"
     return {"state": state, "to": s.get("to"), "from": s.get("from"),
             "started": s["started"], "exit": code}
+
+
+def cut_off(job: dict, stale: float = STALE) -> bool:
+    """Задача без строки `exit=` оборвалась? Сервер с тех пор загрузился заново — да, сразу: писать конец больше некому, а кнопка ждала его
+    45 минут (Я8б.02). По номеру загрузки, а не по часам: их переводят. Номера нет (запись прежней версии) — только по сроку."""
+    boot = hostnet.boot_id()
+    return bool(job.get("boot") and boot and job["boot"] != boot) or time.time() - job["started"] >= stale
+
+
+def run_unit(unit: str, text: str, script: str):
+    """Строка оболочки отдельной задачей systemd на хосте. OOMPolicy=continue: не хватило памяти и система убила одну программу — systemd по
+    умолчанию останавливает всю задачу, посреди замены контейнеров, и `exit=` писать некому; так установщик видит отказ и возвращает
+    прежнее сам (Я8б.02). Свойство есть с systemd 243; прежний его не знает и не запускает ничего — тогда без него."""
+    cmd = ["systemd-run", "--unit", unit, "--collect", "--quiet"]
+    tail = ["--description", text, "/bin/bash", "-c", script]
+    p = _host(cmd + ["--property=OOMPolicy=continue"] + tail)
+    return _host(cmd + tail) if p.returncode != 0 and "OOMPolicy" in (p.stderr or "") else p
 
 
 def _ipv4(s) -> bool:
@@ -174,10 +200,18 @@ def _ipv4(s) -> bool:
     return True
 
 
+_start_lock = threading.Lock()
+
+
 def start(current: str, target: str | None) -> dict:
+    with _start_lock:                # два нажатия в одну секунду: второе видит «уже идёт», а не отказ systemd, и записи первого не стирает (Я8б.04)
+        return _start(current, target)
+
+
+def _start(current: str, target: str | None) -> dict:
     if status()["state"] == "running":
         raise UpdateError(Msg("err.update_running"))
-    s = {"started": time.time(), "from": current, "to": target}
+    s = {"started": time.time(), "boot": hostnet.boot_id(), "from": current, "to": target}
     if config.DRY_RUN:
         _write_state(s)
         _demo_run()
@@ -198,8 +232,7 @@ def start(current: str, target: str | None) -> dict:
     pre = f"AWGR_FROM={shlex.quote(src)} " if _ipv4(src) else ""
     script = (f'cd "{d}" && {pre}bash "{d}/install.sh" --update >>"{d}/data/update.log" 2>&1; '
               f'echo "exit=$?" >>"{d}/data/update.log"')
-    p = _host(["systemd-run", "--unit", UNIT, "--collect", "--quiet",
-               "--description", "AWG Router update", "/bin/bash", "-c", script])
+    p = run_unit(UNIT, "AWG Router update", script)
     if p.returncode != 0:
         _write_state({})
         raise UpdateError(Msg("err.update_start", error=(p.stderr or p.stdout).strip()[:300]))
