@@ -431,6 +431,7 @@ class InstallerMoveTest(unittest.TestCase):
         # «убрать всё» (этап 2.4, часть 6б) трогает систему — модуль ядра, источник пакетов, ufw, kernel.panic: в тестах только
         # подделки и пути, которых нет (тесты идут и от root на машинах, где модуль и его источник стоят по-настоящему)
         return (SAFE_SYSTEM + self.part("docker_up() {", "# Is anything of 1.27.0 here that only")
+                + self.part('RELAY=""\n', "# Host mode, and next to the server there a stopped")
                 + self.part("our_container() {", "if [ \"$UNINSTALL\" = 1 ]") + "uninstall\n")
 
     def test_uninstall_keeps_own_server_and_warns_about_folder(self):
