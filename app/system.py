@@ -625,8 +625,14 @@ class HostTarget(Target):
             sc = _host_conf(self)
             _drop_rules(self.native, awgserver.hook_rules(sc, self.iface) if sc is not None else [])
 
-    def restart(self) -> None:
+    starts: dict[str, int] = {}         # интерфейс → сколько раз панель запускала его службу: у хоста key при перезапуске прежний (Я8б.11)
+
+    def _starting(self) -> None:
         self._lost_rules()
+        HostTarget.starts[self.iface] = HostTarget.starts.get(self.iface, 0) + 1
+
+    def restart(self) -> None:
+        self._starting()
         unit = self.unit
         if self.native(["systemctl", "cat", unit], check=False).returncode == 0:
             self.native(["systemctl", "restart", unit], timeout=60)
@@ -653,7 +659,7 @@ class HostTarget(Target):
             self.native(["awg-quick", "down", self.iface], check=False, timeout=30)
 
     def start(self) -> None:
-        self._lost_rules()
+        self._starting()
         unit = self._unit()
         if unit:
             self.native(["systemctl", "start", unit], timeout=60)
@@ -1252,6 +1258,12 @@ def awg_place(t) -> str | None:
 AWG_OFF = os.path.join(config.DATA_DIR, "awg-off.json")
 
 
+def _fsync_dir(path: str) -> None:
+    """Папка файла — на диск: без этого после пропажи питания может не оказаться самого файла."""
+    from .store import fsync_dir          # store импортирует system: здесь — при вызове
+    fsync_dir(os.path.dirname(path))
+
+
 def awg_off_load() -> dict:
     try:
         with open(AWG_OFF) as f:
@@ -1269,6 +1281,7 @@ def awg_off_save(rec: dict) -> None:
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, AWG_OFF)
+    _fsync_dir(AWG_OFF)
 
 
 def awg_off_drop() -> None:
@@ -1658,7 +1671,11 @@ def awg_on_left() -> list[str]:
                 done.append(f"AmneziaWG container {rec['name']} started: it was off only in the panel")
         elif rec.get("mode") == "host":
             unit = rec.get("unit") or f"awg-quick@{config.AWG_IFACE or 'awg0'}"
-            HostTarget(config.AWG_IFACE or "awg0").native(["systemctl", "enable", "--now", unit], timeout=60)
+            t = HostTarget(config.AWG_IFACE or "awg0")
+            t.native(["systemctl", "enable", "--now", unit], timeout=60)
+            # «enable --now» отвечает «готово» и про службу, которая не поднялась (Я13б.01): спросить её саму
+            if t.native(["systemctl", "is-active", "--quiet", unit], check=False, timeout=20).returncode:
+                raise SysError(f"{unit} did not start (journalctl -u {unit})")
             done.append(f"AmneziaWG server ({unit}) started: it was off only in the panel")
     except (SysError, OSError, subprocess.SubprocessError) as e:
         done.append(f"AmneziaWG was off in the panel and could not be started: {e}")
@@ -2157,6 +2174,7 @@ def _port_mark(mark: dict | None) -> str | None:
             f.flush()
             os.fsync(f.fileno())
         os.replace(p + ".tmp", p)
+        _fsync_dir(p)
         return None
     except OSError as e:
         log.warning("port change mark: %s", e)
@@ -2172,7 +2190,8 @@ def _port_mark_done(name: str) -> None:
     перезагрузки сервер не поднимался. Такому — прежний конфиг и автозапуск (`_undo_cut`), отметка — только потом."""
     mark = _port_mark_get()
     m = _RENAMED.fullmatch(str(mark.get("old") or ""))
-    if not (m and m.group(1) == name):
+    # перенос контейнера приложения кончается своим контейнером, как бы ни назывался прежний (amnezia-awg)
+    if not m or m.group(1) != name and not ("-app-" in mark["old"] and name == "amnezia-awg2"):
         return
     from . import selfupdate          # selfupdate импортирует system: здесь — при вызове
     if selfupdate.installer_running():
@@ -2183,8 +2202,10 @@ def _port_mark_done(name: str) -> None:
         return                        # не знаем, что с контейнером, — отметку не трогаем
     if _cut_before_stop(name, info, mark):
         _undo_cut(name, mark)
-    else:
-        _port_mark(None)
+        return
+    if m.group(1) != name:
+        app_autostart_forget(m.group(1))          # контейнера с прежним именем больше нет: его строку убирает конец переноса, а он оборвался
+    _port_mark(None)
 
 
 def _cut_before_stop(name: str, info: dict, mark: dict) -> bool:
@@ -2263,12 +2284,13 @@ def _iface_in(name: str, iface: str) -> bool:
 # RECOVER_AFTER (идущую замену так не спутать с прерванной). Так же — контейнер приложения, который перенос его сервера в
 # свой контейнер (установщик, move_app; этап 2.3, часть 5а) оставил переименованным (`<имя>-app-<время>`), а своего под
 # обычным именем нет: перенос оборвался между переименованием и созданием своего — назад, как при неудаче переноса (стенд
-# части 5б: без этого VPN не было до повторного запуска команды). Удавшийся перенос тоже оставляет его — но свой контейнер
-# под обычным именем тогда есть, и возврата нет.
+# части 5б: без этого VPN не было до повторного запуска команды). Оборван ли — говорит та же отметка port-change.json, а не
+# имя: удавшийся перенос оставляет его тоже, навсегда, и это сервер того дня — со старыми клиентами и без новых. Панель поднимала
+# его, стоило своему контейнеру остановиться (прежнее имя — amnezia-awg) или пропасть (Я13а.14).
 RECOVER_AFTER = 60
 _RENAMED = re.compile(r"(amnezia-awg2?)-(?:old|prev|app)-\d{8}-\d{6}")
 # отложены нарочно, сервером им уже не быть (awg_gone); «-next-» — новый контейнер выключенного, которому обновление не успело дать имя
-_ASIDE = re.compile(r"amnezia-awg2?-(?:old|empty|moved|next)-\d{8}-\d{6}")
+_ASIDE = re.compile(r"amnezia-awg2?-(?:old|empty|moved|next|app)-\d{8}-\d{6}")
 recovered: list[str] = []          # что вернули (движок пишет это в журнал событий)
 undone: list[str] = []             # кому вернули прежний конфиг после смены порта, оборванной до остановки (Л4.07)
 
@@ -2280,6 +2302,12 @@ def _docker_time(s) -> float:
         return float(calendar.timegm(time.strptime(str(s)[:19], "%Y-%m-%dT%H:%M:%S")))
     except (ValueError, OverflowError):
         return 0.0
+
+
+def _just(s) -> bool:
+    """По времени Docker — меньше RECOVER_AFTER назад: дело может ещё идти. «Ещё не наступило» — часы с тех пор перевели назад, ждать нечего:
+    отложенный сервер стоял, пока часы не догонят (Я8б.12)."""
+    return 0 <= time.time() - _docker_time(s) < RECOVER_AFTER
 
 
 _MOVED = re.compile(r"amnezia-awg2?-moved-\d{8}-\d{6}")
@@ -2341,8 +2369,15 @@ def recover_renamed(start: bool = True) -> str | None:
         return None
     if not start and not moving and not (mf and "-prev-" in mark["old"] and mark["old"] in names and mf.group(1) not in names):
         return None
-    cands = sorted((n for n in names if _RENAMED.fullmatch(n) and ("-prev-" in n or "-app-" in n or n == mark.get("old"))),
-                   key=lambda n: n[-15:])
+    cands = sorted((n for n in names if _RENAMED.fullmatch(n) and ("-prev-" in n or n == mark.get("old"))), key=lambda n: n[-15:])
+    usual = [n for n in ("amnezia-awg2", "amnezia-awg") if n in names]
+
+    def base(n: str) -> str:
+        return _RENAMED.fullmatch(n).group(1)
+
+    # вернуть можно только на свободное место: рядом с остатком давнего обновления или переноса панель не доводила ничего другого — ни
+    # смену порта, оборванную до переименования. Контейнеру приложения место занимает и свой, как бы он сам ни назывался
+    free = [n for n in cands if not (usual if "-app-" in n else base(n) in names)]
     if not start and not moving:
         old, name = mark["old"], mf.group(1)
     elif moving:
@@ -2351,36 +2386,37 @@ def recover_renamed(start: bool = True) -> str | None:
                                              key=lambda n: n[-15:], default=None)
         if old is None or old == name and not start:
             return None
-    elif cands:
-        old = cands[-1]
-        name = _RENAMED.fullmatch(old).group(1)
-        if name in names:
-            # контейнер с обычным именем есть: выключенный — не трогаем, а созданный и ни разу не запущенный (обрыв SSH
-            # между созданием и запуском при обновлении или смене порта) — запускаем: порт и конфиг у него уже свои
-            return _start_created(name)
+    elif free:
+        old = free[-1]
+        name = base(old)
     elif mf and mf.group(1) in names and mark["old"] not in names:
-        old = name = mf.group(1)                     # смену прервали до переименования
+        old = name = mf.group(1)                     # смену или перенос прервали до переименования
+    elif any(base(n) in names for n in cands):
+        # контейнер с обычным именем есть: выключенный — не трогаем, а созданный и ни разу не запущенный (обрыв SSH
+        # между созданием и запуском при обновлении или смене порта) — запускаем: порт и конфиг у него уже свои
+        return _start_created(next(base(n) for n in reversed(cands) if base(n) in names))
     else:
         # Н35 (этап 2.5, часть 4б; владелец 2026-12-14 «делай как лучше»): свой контейнер с обычным именем создан и ни разу не
         # запущен, а прежней копии рядом нет — новая установка, оборванная между созданием и запуском (сервер с сохранённым
         # конфигом: новый пишет запись «выключен» раньше конфига). Без записи «выключен» его никто не запускал, и панель
         # писала «сервера нет», пока его не запустят руками. Запускаем так же — только свой (папка сервера — папка установки),
         # не выключенный и не посреди перехода режима (его доводит следующий запуск установщика)
-        name = next((n for n in ("amnezia-awg2", "amnezia-awg") if n in names), None)
+        name = next(iter(usual), None)
         if not name or awg_off_load().get("mode") == "container" or _mode_move_marked():
             return None
         return _start_created(name, own_only=True)
     by_mark = old == mark.get("old") or (old == name and bool(mf))
-    q = urllib.parse.quote
+    app = by_mark and "-app-" in mark["old"]
+    q, auto, shut = urllib.parse.quote, {"RestartPolicy": {"Name": "always"}}, []
     try:
         info = docker_get(f"/containers/{q(old)}/json") or {}
         st = info.get("State") or {}
-        if st.get("Running") or time.time() - _docker_time(st.get("FinishedAt")) < RECOVER_AFTER:
+        if st.get("Running") or _just(st.get("FinishedAt")):
             return None
         if old == name and ((info.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name") != "no":
             return None                              # выключен руками, а не сменой порта: автозапуск у него остался
-        if start:
-            _gate_app(name, info)                    # раньше всех изменений: не закрылись — следующий проход начнёт с того же места
+        if start:                                    # раньше всех изменений: не закрылись — следующий проход начнёт с того же места
+            shut = _gate_app(name, info, app)
         if by_mark and isinstance(mark.get("conf"), str) and mark.get("dir") and mark.get("iface"):
             # в нём уже конфиг с новым портом, а Docker открывает прежний: без возврата конфига VPN бы не заработал
             docker_api("PUT", f"/containers/{q(old)}/archive?path={q(mark['dir'])}",
@@ -2394,10 +2430,13 @@ def recover_renamed(start: bool = True) -> str | None:
             if by_mark:
                 _port_mark(None)
             return name
-        docker_api("POST", f"/containers/{q(name)}/update", body={"RestartPolicy": {"Name": "always"}})
-        docker_api("POST", f"/containers/{q(name)}/start", timeout=40)
+        marked = by_mark or bool(moving)             # отметка есть — автозапуск после запуска: не вышло — следующий проход пробует снова
+        for what, body in (("start", None), ("update", auto)) if marked else (("update", auto), ("start", None)):
+            docker_api("POST", f"/containers/{q(name)}/{what}", body=body, timeout=40)
     except (SysError, OSError) as e:
         log.warning("container %s left off, could not bring it back: %s", old, e)
+        if shut and isinstance(e, SysError):
+            gate_open(ports=shut)                    # порт держит чужая программа: закрывать его ей незачем (Ч6.24)
         return None
     log.warning("container %s was left off by an interrupted port change, update or move: brought back as %s and started",
                 old, name)
@@ -2415,11 +2454,15 @@ def _host_move_undo() -> None:
         movehost.undo()
 
 
-def _gate_app(name: str, info: dict) -> None:
-    """Контейнер приложения (его запускает панель, app-autostart.json) после оборванной смены порта поднимается при
-    запуске панели — через ворота порта, как любой её запуск такого контейнера (У7). Свой контейнер ставит правила сам."""
-    if name in _app_saved():
-        gate_need(_udp_ports(info))
+def _gate_app(name: str, info: dict, app: bool = False) -> list[int]:
+    """Контейнер приложения (его запускает панель, app-autostart.json; app — известно и без записи) после оборванной смены порта
+    поднимается при запуске панели — через ворота порта, как любой её запуск такого контейнера (У7). Свой контейнер ставит правила
+    сам. → закрытые порты."""
+    if not app and name not in _app_saved():
+        return []
+    ports = _udp_ports(info)
+    gate_need(ports)
+    return ports
 
 
 def _own_mount(info: dict) -> bool:
@@ -2446,8 +2489,7 @@ def _start_created(name: str, own_only: bool = False) -> str | None:
     q = urllib.parse.quote
     try:
         info = docker_get(f"/containers/{q(name)}/json") or {}
-        if (info.get("State") or {}).get("Status") != "created" \
-                or time.time() - _docker_time(info.get("Created")) < RECOVER_AFTER:
+        if (info.get("State") or {}).get("Status") != "created" or _just(info.get("Created")):
             return None
         if own_only and not _own_mount(info):
             return None
@@ -2492,7 +2534,12 @@ def _app_save(d: dict[str, str]) -> None:
     tmp = APP_AUTOSTART + ".tmp"
     with open(tmp, "w") as f:
         json.dump(d, f)
+        # на диск раньше, чем Docker выключит автозапуск: питание пропадало в первые секунды — файл оставался пустым, «no» считалось
+        # выбором человека, и контейнер не запускал уже никто, ни после перезагрузки, ни после удаления панели (Я8б.05)
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, APP_AUTOSTART)
+    _fsync_dir(APP_AUTOSTART)
 
 
 def app_autostart_off(name: str) -> bool:
@@ -2564,7 +2611,7 @@ def start_app_container(ready=None) -> str | None:
     запуска (режим контейнера: маршрутизатор, Ф1-01); его ошибка — наверх, контейнер не запускается. → имя или None."""
     q = urllib.parse.quote
     for name in _app_saved():
-        if time.time() - _app_kicked.get(name, 0.0) < APP_KICK_EVERY:
+        if name in _app_kicked and time.monotonic() - _app_kicked[name] < APP_KICK_EVERY:
             continue
         try:
             info = docker_get(f"/containers/{q(name)}/json")
@@ -2580,7 +2627,7 @@ def start_app_container(ready=None) -> str | None:
         if gate_close(ports) is False:
             continue                    # порт открыт — не запускать: клиенты прошли бы его NAT мимо выходов и «Блокировать» (Я1б.12); следующий проход — снова
         try:
-            _app_kicked[name] = time.time()
+            _app_kicked[name] = time.monotonic()
             docker_api("POST", f"/containers/{q(name)}/start", timeout=40)
         except (SysError, OSError) as e:
             log.warning("container %s: could not start it: %s", name, e)

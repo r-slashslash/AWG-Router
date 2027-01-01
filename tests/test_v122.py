@@ -657,7 +657,8 @@ case "$1" in
   rename) exit "${RENAME_RC:-0}" ;;
   run|create) exit "${RUN_RC:-0}" ;;
   build) exit 0 ;;
-  exec) exit "${UP_RC:-0}" ;;
+  exec) [ "$(grep -E "docker (create|rename amnezia-awg2-prev)" "$DOCKER_LOG" | tail -1 | cut -d" " -f2)" = create ] || exit "${OLD_RC:-0}"     # кто под этим именем
+        exit "${UP_RC:-0}" ;;
   image) case "$2" in
            inspect) case "$*" in
                       *Architecture*) echo "${IMG_ARCH:-amd64}" ;;
@@ -723,8 +724,8 @@ class RefreshOwnServerTest(unittest.TestCase):
             die() {{ echo "DIE $1"; exit 1; }}; buildx_ver() {{ :; }}
             """) + "".join(self.fn(n) for n in ("our_container", "image_ref", "no_ready_image", "docker_arch", "pull_image",
                                                  "build_image", "last_line", "with_spinner", "saved_port", "panel_image",
-                                                 "server_image", "router_up", "run_server_container",
-                                                 "refresh_own_server")) + steps
+                                                 "server_image", "router_up", "run_server_container", "dns_nets_of", "app_left",
+                                                 "awg_up", "own_log", "own_why", "refresh_own_server")) + steps
         r = subprocess.run(["bash", "-uo", "pipefail", "-c", script], env={**self.env, **env},
                            capture_output=True, text=True, timeout=30)
         with open(self.log) as f:
@@ -1606,12 +1607,12 @@ class RecoverRenamedTest(unittest.TestCase):
         self.assertEqual([(m, p.split("?")[0]) for m, p, _ in calls],
                          [("PUT", "/containers/amnezia-awg2-old-20261119-045800/archive"),
                           ("POST", "/containers/amnezia-awg2-old-20261119-045800/rename"),
-                          ("POST", "/containers/amnezia-awg2/update"), ("POST", "/containers/amnezia-awg2/start")])
+                          ("POST", "/containers/amnezia-awg2/start"), ("POST", "/containers/amnezia-awg2/update")])      # автозапуск — после запуска
         self.assertIn("path=/opt/amnezia/awg", calls[0][1].replace("%2F", "/"))
         with tarfile.open(fileobj=io.BytesIO(calls[0][2])) as tf:
             self.assertEqual(tf.extractfile("awg0.conf").read(), b"OLD CONF")     # прежний конфиг — прежний порт
         self.assertIn("name=amnezia-awg2", calls[1][1])
-        self.assertEqual(calls[2][2], {"RestartPolicy": {"Name": "always"}})
+        self.assertEqual(calls[3][2], {"RestartPolicy": {"Name": "always"}})
         self.assertEqual(system.recovered, ["amnezia-awg2"])
         self.assertEqual(system._port_mark_get(), {})                           # отметка смены порта снята
         system.recovered.clear()
@@ -1648,8 +1649,8 @@ class RecoverRenamedTest(unittest.TestCase):
         name, calls = self.run_recover(["amnezia-awg2"], mark=mk)
         self.assertEqual(name, "amnezia-awg2")
         self.assertEqual([(m, p.split("?")[0]) for m, p, _ in calls],
-                         [("PUT", "/containers/amnezia-awg2/archive"), ("POST", "/containers/amnezia-awg2/update"),
-                          ("POST", "/containers/amnezia-awg2/start")])
+                         [("PUT", "/containers/amnezia-awg2/archive"), ("POST", "/containers/amnezia-awg2/start"),
+                          ("POST", "/containers/amnezia-awg2/update")])
         from app import system
         system.recovered.clear()
         for kw in (dict(policy="always"), dict(mark=None), dict(finished_ago=10)):

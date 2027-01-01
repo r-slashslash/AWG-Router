@@ -480,9 +480,10 @@ rollback to 1.26.0 takes away is at the end.
   clients with an exit had no internet until Docker was back. The tunnels and rules now stay as they are, and a
   program of DNS on the server or of the domain rules that dies meanwhile is started again without Docker. When Docker
   is updated without stopping the containers, the panel finds it again by itself.
-- **A fallen server is started in time when the server's clock is set back.** A VPS may boot with its clock hours ahead
-  and correct it a minute later. An AmneziaWG server that fell after that was started again as many hours late, and in
-  host mode its forwarding and NAT weren't checked for as long.
+- **The server's clock set back no longer holds the VPN up.** A VPS may boot with its clock hours ahead and correct it a
+  minute later. An AmneziaWG server that fell after that was started again as many hours late, and in host mode its
+  forwarding and NAT weren't checked for as long. In the same way a server that a cut-off update had set aside wasn't
+  put back, and the page said "Updating…", until the clock had caught up.
 - **A server file written by hand is read the way AmneziaWG reads it.** A comment after a value (`ListenPort = 51820 #
   main`) gave every new client a config with port 0. An `Address` line with IPv6 before the one with IPv4 left the
   server without a subnet, and no client could be added. With every `PostUp` command on a line of its own, a new subnet
@@ -585,7 +586,20 @@ rollback to 1.26.0 takes away is at the end.
   moment the panel was looking at it, the panel took it for a container it had not made, turned its Docker autostart
   off and forgot about it: after a reboot or a Docker restart it stayed stopped until someone started it by hand
   (since 1.26.0). It gets its autostart back, also on a server where that had already happened. So does a kept
-  container the panel didn't make when the panel is switched to host mode.
+  container the panel didn't make when the panel is switched to host mode. And when the power was lost in the first
+  seconds after an install or an update, the panel's note of such a container's autostart could be empty on the disk:
+  there was no VPN after any reboot, and nothing said why (since 1.26.0). The note is now on the disk before the
+  autostart is turned off.
+- **Host mode: one Restart is enough after Install the module.** The panel kept asking to restart the AmneziaWG server
+  for up to a minute after it had been restarted, and every extra press disconnected everybody once more (1.26.0 has it
+  too).
+- **The page opens when the server's own system is stuck.** With a hung disk `systemd-detect-virt` may not answer, and
+  **Server** ended with an error after ten seconds, every time (1.26.0 has it too). Now the panel waits for it five
+  seconds, asks again only in five minutes, and everything except **Install the module** works.
+- **The installer says "running" of an AmneziaWG server that runs.** When the server hadn't worked before an update either
+  (a masking value AmneziaWG refuses), it still said "the old one is running again", and there was no VPN (1.26.0 has it
+  too). Now it says so, with the reason in AmneziaWG's own words; the same goes for "AmneziaWG is running" after an
+  install.
 - **"Remove them too" removes everything.** With "Remove them too" for the AmneziaWG server, `awg-router uninstall`
   also removes the copies of the server the installer set aside earlier — the host's server folder after a move or a
   new server, the containers and files kept by moves and updates — and the keys of the panel's own container; the

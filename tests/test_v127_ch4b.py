@@ -340,7 +340,7 @@ class ReplaceOnTheHostTest(p6._HostBase):
 
     NAME = "amnezia-awg2"
     FNS = (p5.UFW + sh_fn("conf_port") + sh_fn("module_version") + sh_fn("module_new_enough") + sh_fn("host_server_files") + sh_fn("host_server_aside")
-           + sh_fn("host_unit_off") + sh_fn("retire_host_server") + sh_fn("host_server_back") + sh_fn("hooks_note") + sh_fn("move_server") + 'AMN_STOPPED=""\n')
+           + sh_fn("host_unit_off") + sh_fn("retire_host_server") + sh_fn("host_server_back") + sh_fn("hooks_note") + p5.BACK + p5.DNS + sh_fn("move_server") + 'AMN_STOPPED=""\n')
 
     def setUp(self):
         super().setUp()

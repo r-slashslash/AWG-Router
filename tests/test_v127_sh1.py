@@ -243,7 +243,7 @@ class MarkOfAnEarlierMoveTest(cb.without_tests(type("_M", (c3.RecoverMoveTest,),
         """Вторая команда: обратно на хост — и снова обрыв. cut — оболочка, которая его делает."""
         body = (self.vars() + "IMAGE=awg-router:latest\n" + p5.UFW + sh_fn("conf_port") + sh_fn("link_mine") + sh_fn("has_1270") + sh_fn("recover_move") + p6.RECOVER
                 + f'AWG_MODE=host; MOVE_FROM={NAME}\n' + p6.MODE_BLOCK + 'sed -i "s/^AWG_MODE=.*/AWG_MODE=host/" "$ENV_FILE"\n'
-                + sh_fn("hooks_note") + sh_fn("move_server") + cut + f"move_server {NAME}; echo DONE\n")
+                + sh_fn("hooks_note") + p5.BACK + p5.DNS + sh_fn("move_server") + cut + f"move_server {NAME}; echo DONE\n")
         r, _ = self.run_sh(body)
         self.assertNotIn("DONE", r.stdout, r.stdout + r.stderr)
 
