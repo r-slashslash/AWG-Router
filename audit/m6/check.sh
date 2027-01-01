@@ -5,6 +5,17 @@ no() { if grep -a "^RESULT" "$D/$1" | grep -aE -- "$2" >/dev/null; then echo "BA
 gh run view $R --json jobs -q '.jobs[] | select(.name|test("images|matrix")|not) | "\(.databaseId) \(.name) \(.status)"' >$D/list
 while read -r j n st; do [ "$st" = completed ] || { echo "WAIT $n"; continue; }; [ -s $D/$n ] || gh api repos/r-slashslash/AWG-Router/actions/jobs/$j/logs 2>/dev/null | sed 's/^[0-9T:.-]*Z //' >$D/$n; [ -s $D/$n ] || { echo "WAIT $n"; continue; }
 case $n in
+ info-*) ok $n "info [works]: rc=0" "info [stopped]: rc=0" "«The panel is not running (exited). To start it: docker start awg-router»" "is taken by python3»" "info [Docker hangs]: rc=0 in 10s: «Docker does not answer. Look" "info [Docker stopped]: rc=0" "info [during an update, the panel away]: rc=0 in 0s: «An install or an update" "«The panel's container is gone. To make it again: awg-router update»" "«update --help»: rc=1" "the command it printed: rc=0, the panel 1.26.0" "after it the AmneziaWG client reaches S2"
+   grep -aE "info \[(works|restart|the advice done at once|the port free again|Docker started|after it|during an update, the panel up)\]" $D/$n | grep -av "«AWG Router is ready»; address 1" && { echo "BAD  $n"; bad=1; }; no $n "the port taken.*ready|stopped\]:.*ready|«\?» [1-9]" ;;
+ roll-*) ok $n "roll silent: rc=0" "the panel 1.26.0" "fetch [504, a rollback]: rc=0" "fetch [sum, a rollback]: rc=0" "did not serve the checksum of the release (HTTP 504)" "fetch [cut, a rollback]: rc=0" "bytes remaining to read" "fetch [stall, a rollback]: rc=0" "fetch [both silent]: rc=1" "There is no such release" "no DNS: rc=1" "Could not resolve host: github.com"; no $n "does NOT reach" ;;
+ btn-ok-*) ok $n "update=done to=1.26.0 exit=None" "update=done to=1.26.0 exit=0"; grep -a "sees:.*panel 1.27.0.*update=running" $D/$n && { echo "BAD  $n: новая панель говорит «идёт»"; bad=1; } ;;
+ btn-two-*) ok $n 'err.update_running' '"to": "1.26.0"}] units:'; no $n "update.json=\[\{\}\]" ;;
+ btn-oom1-*) ok $n "the unit got 12M" "the client: S2"; grep -aE "update=(done|failed) to=1.26.0 exit=(0|1|137)" $D/$n >/dev/null || { echo "BAD  $n"; bad=1; } ;;
+ btn-oom-*) ok $n "the unit got 2M" "update=failed to=1.26.0 exit=None" 'press again: {"state": "running"' "the client: S2" ;;
+ btn-mute-*) ok $n '"err.github_silent"' "after 16s" ;; btn-fail-*) ok $n "update=failed to=1.26.0 exit=1" '"update": {"state": "done", "to": "1.26.0", "from": "1.25.9"' ;;
+ vm-btn-*) ok $n '"state": "failed", "to": "1.26.0"' 'press «Update» again: {"state": "running"' "two minutes later: {\"state\": \"done\"" ;;
+ mod-oom*) ok $n "OOMPolicy=continue" "mod: failed in" 'press again: {"state": "running"' "the AmneziaWG client reaches S2" ;;
+ black-c) ok $n "y8black [no Compose here, github.com silent]: rc=0" "trying api.github.com" ;; sur-dns) ok $n "Could not resolve host" ;;
  snap) ok $n "✗ Docker from snap can't see" "y8snap: rc=1" "y8snap: containers=[]" ;;
  podman) ok $n "✗ The docker command here is podman" "y8podman: rc=1" ;;
  dir-sp) ok $n "can't be /opt/my panel" "rc=1; containers:  mounts:" ;; dir-ru) ok $n "can't be /opt/панель" "rc=1; containers:  mounts:" ;; dir-in) ok $n "/opt/mine is not empty" "others' files: 3" ;;
