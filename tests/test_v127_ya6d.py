@@ -219,6 +219,7 @@ class RecoverTest(ya1.DockerFixture):
         """«-prev-» — и без отметки; из двух — последний; чужие имена с «-app-» рядом не мешают; на хосте при этом ничего не трогается."""
         old, new = self.box(f"{NAME}-prev-20261101-101010"), self.box(f"{NAME}-prev-20261230-101010")
         self.box("nextcloud-app-1")
+        self.box("shop-prev-20261231-101010")
         with mock.patch.object(system, "_host_move_undo") as undo:
             self.assertEqual(system.recover_renamed(), NAME)
         undo.assert_not_called()
@@ -231,6 +232,45 @@ class RecoverTest(ya1.DockerFixture):
         with mock.patch.object(system, "_just", return_value=False):
             self.assertEqual(system.recover_renamed(), NAME)
         self.assertTrue(c["pid"])
+
+    def test_the_latest_of_two_names(self):
+        """Отложены двое, с разными именами: возвращается тот, что отложен последним."""
+        late, old = self.box(f"{OLD}-prev-20261230-101010"), self.box(f"{NAME}-prev-20261101-101010")
+        self.assertEqual(system.recover_renamed(), OLD)
+        self.assertEqual((late["name"], bool(late["pid"]), old["pid"]), (OLD, True, 0))
+
+    def test_no_mark_no_question(self):
+        """Отметки нет, то есть почти всегда: ни ошибки, ни запроса к Docker."""
+        self.own(running=True)
+        self.d.log.clear()
+        system._port_mark_done(NAME)
+        self.assertEqual(self.d.log, [])
+
+    def test_a_move_going_on_is_left_alone(self):
+        """Установщик посреди переноса на хост: упавший контейнер панель не поднимает — два сервера с одним ключом."""
+        c = self.own(policy="always")
+        write(os.path.join(self.data, "mode-from"), f"container\n{NAME} always\n")
+        self.assertIsNone(system.awg_down())
+        self.assertEqual((c["pid"], self.posts()), (0, []))
+
+    def test_is_the_server_on_the_host_in_service(self):
+        """Имя интерфейса не задано — awg0; служба включена — да, нет — нет; не узнать — да: хуже поднять второй рядом."""
+        asked = []
+
+        def native(s, cmd, **kw):
+            asked.append(cmd[-1])
+            if code is None:
+                raise OSError("no answer")
+            if kw.get("check", True) and code:
+                raise system.SysError("failed")
+            return subprocess.CompletedProcess(cmd, code, "", "")
+        with mock.patch.object(config, "AWG_IFACE", ""), mock.patch.object(config, "HOST_AWG_DIR", self.data), mock.patch.object(config, "HOST_ROOT", "", create=True), \
+                mock.patch.object(system.HostTarget, "native", native), mock.patch.object(system.HostTarget, "exists", True, create=True):
+            for code, want in ((0, True), (1, False), (None, True)):
+                with mock.patch.object(system.HostTarget, "__init__", lambda s, iface: setattr(s, "iface", iface)), \
+                        mock.patch.object(system.HostTarget, "unit", property(lambda s: f"awg-quick@{s.iface}")):
+                    self.assertEqual(system._served_by_host(), want, code)
+        self.assertEqual(set(asked), {"awg-quick@awg0"})
 
     def test_made_a_moment_ago(self):
         """Создан только что: его, может быть, запускает тот, кто создал."""
@@ -559,6 +599,55 @@ class ModulesTest(unittest.TestCase):
             self.assertEqual(len(slept), naps, sts)
             self.assertIn(f"(status: {sts[-1]})", said.call_args_list[0].args[0])
 
+    def test_the_server_takes_a_second(self):
+        """Отложенный запуск: сервер в контейнере виден со второго раза — откат идёт дальше; не виден никогда — кончается, а не висит."""
+        clock = [0.0]
+        for answers, got, naps in (([system.SysError("not yet"), "target"], "target", 1), ([system.SysError("not yet")] * 999, None, 20)):
+            slept = []
+
+            def nap(s):
+                slept.append(s)
+                clock[0] += s
+            with mock.patch.object(system, "docker_get", return_value={"State": {"Status": "running"}}), mock.patch.object(system, "docker_api"), \
+                    mock.patch.object(system, "gate_close", return_value=True), mock.patch.object(system, "gate_open"), mock.patch("builtins.print"), \
+                    mock.patch.object(leave.time, "sleep", nap), mock.patch.object(leave.time, "monotonic", lambda: clock[0]), \
+                    mock.patch.object(system, "_container_target", side_effect=answers):
+                self.assertEqual(leave.start_input("x"), got)
+            self.assertLessEqual(len(slept), 200)
+            self.assertGreaterEqual(len(slept), naps)
+
+    def test_the_rules_before_the_panel_know_the_clients(self):
+        """Правила «до панели» нового места — с личными правилами клиентов; имена не прочлись — по конфигу сервера."""
+        import app.engine
+        from app import store
+        for torn in (False, True):
+            asked, wrote = [], {}
+
+            class Srv:
+                def list_clients(self, t, **kw):
+                    asked.append(kw)
+                    if torn and kw.get("names", True):
+                        raise ValueError("clientsTable is torn")
+                    return ["by the config" if torn else "with names"]
+            eng = SimpleNamespace(srv=Srv(), clients=None, target=None)
+            eng.hold_ruleset = lambda t, st, e=eng: f"rules for {e.clients}"
+            t = SimpleNamespace(iface="awg0", write_file=lambda p, text, mode: wrote.update({p: text}))
+            with mock.patch.object(app.engine, "Engine", lambda st, e=eng: e), mock.patch.object(store, "Store", lambda: SimpleNamespace(snapshot=lambda: {"settings": {}})), \
+                    mock.patch.object(config, "HOST_AWG_DIR", self.d):
+                self.assertEqual(movehost.write_hold(t), "rules")
+            self.assertEqual(asked, [{"live": False}, {"names": False, "live": False}][:1 + torn])
+            self.assertIn(f"rules for {['by the config' if torn else 'with names']}", wrote.values())
+
+    def test_called_as_the_installer_does(self):
+        """`python3 -m app.movehost undo` и `check` — доводы из командной строки; «undo» — в самом деле отмена."""
+        with mock.patch.object(movehost, "undo") as undo, mock.patch.object(sys, "argv", ["movehost", "undo"]):
+            self.assertEqual(movehost.main(), 0)
+        undo.assert_called_once_with()
+        with mock.patch.object(movehost, "check", return_value="port=1") as check, mock.patch.object(sys, "argv", ["movehost", "check", "/move", "own"]), \
+                mock.patch("builtins.print"):
+            self.assertEqual(movehost.main(), 0)
+        check.assert_called_once_with("/move", own=True)
+
     def source(self, **files):
         src = tempfile.mkdtemp(dir=self.d)
         for n, text in files.items():
@@ -577,15 +666,20 @@ class ModulesTest(unittest.TestCase):
         movehost.read_source(self.source(awg0=good.replace("51820", "65535")))
 
     def test_a_rollback_without_the_names(self):
-        """Имена клиентов не читаются — личные правила всё равно: по конфигу сервера."""
+        """Откат ставит правила с личными правилами клиентов; имена не читаются — по конфигу сервера."""
+        for torn in (False, True):
+            with self.subTest(torn=torn):
+                self.rollback(torn)
+
+    def rollback(self, torn):
         asked = []
 
         class Srv:
             def list_clients(self, srv, **kw):
                 asked.append(kw)
-                if kw.get("names", True):
+                if torn and kw.get("names", True):
                     raise ValueError("clientsTable is torn")
-                return ["by the config"]
+                return ["by the config" if torn else "with names"]
         eng = SimpleNamespace(srv=Srv(), hold_ruleset=lambda srv, st: f"rules for {eng.clients}", target=None)
         srv = SimpleNamespace(iface="awg0", name=NAME)
         from app import routernet, socksbox, store, wginput
@@ -601,8 +695,8 @@ class ModulesTest(unittest.TestCase):
                 mock.patch.object(config, "AWG_MODE", "container"), mock.patch.object(eng_server, "v6_ruleset", return_value="v6"), \
                 mock.patch.object(routernet, "dismantle", put), mock.patch.object(leave.signal, "signal"), mock.patch("builtins.print"):
             self.assertEqual(leave.main([]), 0)
-        self.assertEqual(asked, [{}, {"names": False}])
-        self.assertIn(("rules for ['by the config']", "v6"), [*put.call_args.args, *put.call_args.kwargs.values()])
+        self.assertEqual(asked, [{}, {"names": False}][:1 + torn])
+        self.assertIn((f"rules for {['by the config' if torn else 'with names']}", "v6"), [*put.call_args.args, *put.call_args.kwargs.values()])
 
 
 # ============================================================================ «Обновить» и модуль ядра (Я8б.21)
@@ -866,6 +960,15 @@ class MoveAppTest(p5._MoveBase):
         self.assertRegex(out, r"container: Configuration parsing error x{160,175} \(see ")
         self.setUp()
         self.assertIn("in the panel's container: running exit=0 (see ", self.go(AWG_DOWN="sha256:new")[0])
+
+    def test_why_the_container_did_not_start(self):
+        """Порт занят: причина — в конце длинной фразы Docker, а не первые двести знаков её."""
+        long = "created exit=128 failed to set up container networking: driver failed programming external connectivity on endpoint amnezia-awg2 (" + "08" * 32 + "): "
+        for said, want in ((long + "failed to bind host port for 0.0.0.0:4711:172.17.0.2:4711/udp: address already in use\n",
+                            "failed to bind host port for 0.0.0.0:4711:172.17.0.2:4711/udp: address already in use"),
+                           ("exited exit=1 \n\n", "exited exit=1"), ("dead exit=1 " + "x" * 400, "dead exit=1 " + "x" * 188)):
+            write(os.path.join(self.data, "awg-new.log"), said)
+            self.assertEqual(self.run_sh(sh_fn("own_why") + "own_why\n")[0].stdout.strip(), want)
 
     def test_another_container_has_the_name_of_ours(self):
         """Рядом со старым amnezia-awg стоит остановленный amnezia-awg2 — с ключами внутри: неудавшийся перенос его удалял."""
