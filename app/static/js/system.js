@@ -355,7 +355,7 @@ function bindUpdate() {
     try {
       const r = await api("POST", "update/check", {});
       S.version = { ...S.version, ...r };
-      if (r.error) toast(t("sy.check_failed", { error: r.error }), true);
+      if (r.error) toast(t("sy.check_failed", { error: tm(r.error) }), true);
       else if (!r.available) toast(t("sy.up_to_date"));
       renderKeep();
     } catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); b.disabled = false; }

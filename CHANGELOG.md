@@ -664,6 +664,25 @@ rollback to 1.26.0 takes away is at the end.
   place of a number the panel restarted over and over, and `RECONCILE_INTERVAL=0` took a whole CPU core. Now the panel
   takes the usual value and says so in its log (`awg-router logs`). The last line of `.env`, added by hand without a
   line break at its end, is no longer glued to its neighbour by the next update.
+- **A rollback works while github.com doesn't answer.** An update took the way round through api.github.com, but going back
+  to an earlier version ended with "Could not download …". Now both go the same way, and both check the `.sha256`.
+  - **GitHub that stays silent** (this is how it is blocked in Russia and Iran) was waited for nine minutes before the way
+    round was taken. Now it takes less than a minute, and a download that stops halfway isn't waited for either.
+  - **"The release archive failed its checksum check"** was said of an archive cut off halfway, and when only the small
+    checksum file didn't come. Now the other way is taken, and these words are left for an archive that really differs.
+  - **Why it didn't download** is said: "Could not resolve host: github.com" instead of "HTTP 000".
+- **`awg-router info` says what is wrong with the panel.** It printed "AWG Router is ready" whatever had become of it. Now it
+  says that the panel is stopped and how to start it, that it can't start because its port is taken and by which program,
+  that Docker doesn't answer, or that an update is running. Right after a start it waits for the address instead of
+  printing "?".
+- **The Update button.** The page no longer reloads again and again while the installer finishes: once is enough. An update
+  that was cut off is a failed one at once after a reboot, and in a minute when the server ran out of memory: before, the
+  panel said "Updating…" for 45 minutes, and the button was gone. One program killed for lack of memory no longer takes the
+  whole update with it. A failed update is forgotten once its version runs, instead of standing in place of the news about
+  the next one. Pressed on two devices at once, the second says "An update is already running". The same goes for
+  **Install the module**. **Check for updates** waits for a silent GitHub for 16 seconds, not 40, and says so in words.
+- **`awg-router update 1.26.0` no longer installs the latest version without a word.** It says how to go to that version and
+  changes nothing. `uninstall` and `reconfigure` with an extra word change nothing either.
 - **When the disk is full, a client is either added, removed or switched off completely, or not at all.** Before, the
   panel answered with an error and dropped the client from the list while its access stayed.
 - **Old "+10 GB" and "+30 days" buttons in the bot no longer switch a client off.** Pressed under an old notification
