@@ -438,6 +438,7 @@ rel_ref() { tar -xzOf "$LOGS/rel.tgz" awg-router/IMAGES 2>/dev/null | sed -n "s/
 app_container() { # контейнер «как у приложения» — до установки панели (аргументы прежних цепочек не нужны): образ сервера
   # 1.26.0 под именем amnezia-awg2 — так своё имя даёт образу приложение («одно имя у двух» и у образа), конфиг —
   # app.initserver образа панели 1.26.0. Его Id — в $LOGS/app-image: имя amnezia-awg2 у образа должно остаться его
+  command -v docker >/dev/null || { apt-get update -qq >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker.io >/dev/null 2>&1; systemctl start docker; sleep 3; }   # 8б: чистая система
   local srv pan cn=${APPNAME:-amnezia-awg2}      # 6г: прежнее имя — amnezia-awg
   rel_tgz || { res "app container: no 1.26.0 archive"; return 1; }
   srv=$(rel_ref SERVER_IMAGE); pan=$(rel_ref PANEL_IMAGE)

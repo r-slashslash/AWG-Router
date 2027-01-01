@@ -76,7 +76,7 @@ jobs:
     timeout-minutes: 120
     name: ${{ matrix.j.id }}
     env:
-      ST0: sudo env MODE=${{ matrix.j.mode }} CHAIN=${{ matrix.j.id }} VAR=${{ matrix.j.var }} MV=${{ matrix.j.mv || '0' }} LATE=${{ matrix.j.late }} CUT=${{ matrix.j.cut }} FIXUP=${{ matrix.j.fixup || '0' }} FROMV=${{ matrix.j.fromv }} UFW=${{ matrix.j.ufw }} ENGINE=${{ matrix.j.engine || 'go' }} F2_LOGS=/root/y8
+      ST0: sudo env MODE=${{ matrix.j.mode }} CHAIN=${{ matrix.j.id }} VAR=${{ matrix.j.var }} MV=${{ matrix.j.mv || '0' }} LATE=${{ matrix.j.late }} CUT=${{ matrix.j.cut }} CUTHOW=${{ matrix.j.cuthow || 'kill' }} AFTER=${{ matrix.j.after }} CUT2=${{ matrix.j.cut2 }} PRE=${{ matrix.j.pre }} OFFAWG=${{ matrix.j.offawg }} FIXUP=${{ matrix.j.fixup || '0' }} FROMV=${{ matrix.j.fromv }} UFW=${{ matrix.j.ufw }} ENGINE=${{ matrix.j.engine || 'go' }} F2_LOGS=/root/y8
       REFS: PANEL_REF=${{ needs.images.outputs.panel }} PANELX_REF=${{ needs.images.outputs.panelx }} PANELNOPY_REF=${{ needs.images.outputs.nopy }} PANELO_REF=${{ needs.images.outputs.old }} SERVERBAD_REF=${{ needs.images.outputs.sbad }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7

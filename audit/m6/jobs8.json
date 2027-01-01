@@ -1229,5 +1229,128 @@
   "id": "bad26-c",
   "chain": "y8bad",
   "mode": "own"
+ },
+ {
+  "id": "hmcut-hm2",
+  "chain": "hmcut",
+  "mode": "own",
+  "cut": "hm2",
+  "after": "reboot"
+ },
+ {
+  "id": "hmcut-hm4",
+  "chain": "hmcut",
+  "mode": "own",
+  "cut": "hm4",
+  "after": "reboot"
+ },
+ {
+  "id": "hmcut-hm6",
+  "chain": "hmcut",
+  "mode": "own",
+  "cut": "hm6",
+  "after": "reboot"
+ },
+ {
+  "id": "hmbusy",
+  "chain": "hmbusy",
+  "mode": "own"
+ },
+ {
+  "id": "hmoff",
+  "chain": "hmoff",
+  "mode": "own"
+ },
+ {
+  "id": "back-mh2-a",
+  "chain": "c5back",
+  "mode": "app",
+  "cut": "mh2",
+  "after": "reboot"
+ },
+ {
+  "id": "back-mh2-c",
+  "chain": "c5back",
+  "mode": "own",
+  "cut": "mh2",
+  "after": "reboot"
+ },
+ {
+  "id": "back-mh4-a-upd",
+  "chain": "c5back",
+  "mode": "app",
+  "cut": "mh4",
+  "after": "reboot",
+  "var": "update"
+ },
+ {
+  "id": "back-mh3-a-upd",
+  "chain": "c5back",
+  "mode": "app",
+  "cut": "mh3",
+  "after": "no",
+  "var": "update"
+ },
+ {
+  "id": "back-mh2-off",
+  "chain": "c5back",
+  "mode": "own",
+  "cut": "mh2",
+  "after": "reboot",
+  "offawg": "1"
+ },
+ {
+  "id": "back-mh2-a-un",
+  "chain": "c5back",
+  "mode": "app",
+  "cut": "mh2",
+  "after": "reboot",
+  "var": "uninst"
+ },
+ {
+  "id": "back-mh4-c-un",
+  "chain": "c5back",
+  "mode": "own",
+  "cut": "mh4",
+  "after": "reboot",
+  "var": "uninst"
+ },
+ {
+  "id": "both-mh2",
+  "chain": "c5both",
+  "mode": "host",
+  "cut": "mh2"
+ },
+ {
+  "id": "mvt",
+  "chain": "c5mvt",
+  "mode": "app"
+ },
+ {
+  "id": "s1rr-a",
+  "chain": "s1rr",
+  "mode": "app",
+  "cut": "mh3",
+  "after": "no"
+ },
+ {
+  "id": "s1rr-start-a",
+  "chain": "s1rr",
+  "mode": "app",
+  "cut": "mh2",
+  "cut2": "o:app.leave+--start",
+  "after": "no"
+ },
+ {
+  "id": "hmchain-d29",
+  "chain": "hmchain",
+  "mode": "own",
+  "docker": "29"
+ },
+ {
+  "id": "upcut-hm7",
+  "chain": "c5upcut",
+  "mode": "host",
+  "cut": "hm7"
  }
 ]
