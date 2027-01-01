@@ -73,7 +73,7 @@ yd_chain() {
       y8_up || return 1; k=/etc/amnezia/amneziawg/awgr-uninstall-stop
       if [ "$MODE" = host ]; then
         docker stop awg-router >/dev/null; : >$k; systemctl disable --now awg-quick@awg0 >/dev/null 2>&1; yd_noserv on
-        y9_un "$LOGS/un.log"; res "ydun: uninstall «keep» after a cut one, the service does not start: rc=$?, the mark $([ -f $k ] && echo there || echo gone), the service $(systemctl is-active awg-quick@awg0)"; y8_nc "$LOGS/un.log" | tail -n 5 | sed 's/^/says: /'
+        y9_un "$LOGS/un.log"; res "ydun: uninstall «keep» after a cut one, the service does not start: rc=$?, the mark $([ -f $k ] && echo there || echo gone), the service $(systemctl is-active awg-quick@awg0)"; y8_nc "$LOGS/un.log" | tail -n 7 | sed "s/^/says: /"
         yd_noserv off; systemctl enable --now awg-quick@awg0 >/dev/null 2>&1; res "ydun: the command it printed: rc=$?, the service $(systemctl is-active awg-quick@awg0)"
       else
         docker stop -t 3 amnezia-awg2 >/dev/null; sleep 5; y9_un "$LOGS/un.log"; res "ydun: uninstall «keep», our container stopped by hand: rc=$?, it is $(cst amnezia-awg2)"; y8_nc "$LOGS/un.log" | tail -n 4 | sed 's/^/says: /'

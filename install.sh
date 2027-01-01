@@ -3335,8 +3335,9 @@ own_log() {
   rm -f "$q"
 }
 own_why() { # the reason in it, one line: what awg-quick said besides its commands (the last of those is its clean-up) and amneziawg-go's box
-  local w; w="$(sed 1d "$DIR/data/awg-new.log" 2>/dev/null | grep -vE '^(\[#\]|┌|│|└|[[:space:]]*$)' | tail -n 2 | paste -sd ' ' | cut -c1-200)"
-  echo "${w:-$(head -n 1 "$DIR/data/awg-new.log" 2>/dev/null | sed 's/ *$//')}"
+  local w; w="$(sed 1d "$DIR/data/awg-new.log" 2>/dev/null | grep -vE '^(\[#\]|┌|└|[[:space:]]*$)|│' | tail -n 2 | paste -sd ' ' | cut -c1-200)"
+  # nothing from it: the container itself did not start — Docker's reason is at the end, after the name and the 64 digits of an endpoint
+  echo "${w:-$(head -n 1 "$DIR/data/awg-new.log" 2>/dev/null | sed -E 's/.* on endpoint [^ ]+ \([0-9a-f]+\): //; s/ *$//' | cut -c1-200)}"
 }
 run_server_container() { # our own AmneziaWG container from the image $SRV_NAME, port $AWG_PORT; --guard: a new server
   local ip v6=() name="${SRV_AS:-$SRV_NAME}"        # SRV_AS — made beside the one that has the name (refresh_off_server)
