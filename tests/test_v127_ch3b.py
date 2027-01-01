@@ -234,7 +234,9 @@ class PanelPauseTest(p5.Shell):
         # свою политику возвращает запуск новой панели; руками — только откат ниже 1.27.0 (дальше работает прежний установщик)
         self.assertEqual([x for x in SH.splitlines() if "--restart unless-stopped" in x and "$NAME" in x or
                           "--restart unless-stopped awg-router" in x],
-                         ["  docker update --restart unless-stopped awg-router >/dev/null 2>&1"])
+                         ["  docker update --restart unless-stopped awg-router >/dev/null 2>&1",
+                          # Compose отказал сразу, и прежняя панель осталась (Я8а.16): остановленной ради переезда серверов — не раньше его конца
+                          '    [ "${PANEL_PAUSED:-0}" = 1 ] || docker update --restart unless-stopped "$NAME" >/dev/null 2>&1'])
         self.assertIn("--restart unless-stopped awg-router", sh_fn("leave_router"))
         self.assertGreaterEqual(len(re.findall(r"^\s*panel_pause\b(?!\()", SH, re.M)), 9)
 
@@ -244,7 +246,7 @@ class PanelPauseTest(p5.Shell):
 
     def test_server_moves_to_the_host_with_the_panel_coming_back(self):
         self.set_state({NAME: {"status": "running", "policy": "always"}}, {NAME: {"awg0.conf": p5.CONF}})
-        _, ls = self.run_sh('MODE_FROM="$DIR/data/mode-from"; AMN_STOPPED=""\n' + sh_fn("hooks_note") + sh_fn("move_server")
+        _, ls = self.run_sh('MODE_FROM="$DIR/data/mode-from"; AMN_STOPPED=""\n' + sh_fn("hooks_note") + p5.BACK + p5.DNS + sh_fn("move_server")
                             + f"move_server {NAME}\n")
         self.assertLess(ls.index("docker update --restart always awg-router"), ls.index(f"docker stop {NAME}"))
 
@@ -291,7 +293,7 @@ class PanelPauseTest(p5.Shell):
 
     def test_uninstall_mark_goes_with_a_new_run(self):
         i = SH.index('rm -f "$DIR/data/uninstall-failed"      #')
-        self.assertLess(SH.index('if [ "$UNINSTALL" = 1 ]; then uninstall'), i)
+        self.assertLess(SH.index('\nif [ "$UNINSTALL" = 1 ]; then '), i)
         self.assertLess(i, SH.index("\nrecover_cut\n"))
 
 
@@ -305,7 +307,7 @@ class RecoverMoveWithoutTheContainerTest(p6._HostBase):
         with open(self.mode_from, "w") as f:
             f.write(f"container\n{NAME} always\n")
         self.set_state({})
-        r, ls = self.run_sh(self.vars() + "IMAGE=awg-router:latest\n" + p5.UFW + sh_fn("conf_port") + sh_fn("has_1270")
+        r, ls = self.run_sh(self.vars() + "IMAGE=awg-router:latest\n" + p5.UFW + sh_fn("conf_port") + sh_fn("link_mine") + sh_fn("has_1270")
                             + sh_fn("recover_move") + p6.RECOVER + 'echo "MODE=$AWG_MODE PREV=$PREV_AWG_MODE"\n')
         self.assertIn("MODE=host PREV=host", r.stdout, r.stdout + r.stderr)
         self.assertIn("it is finished now\n", r.stdout)
@@ -370,7 +372,7 @@ class CutMoveToHostTest(unittest.TestCase):
         return {"State": {"Status": "running" if running else "exited", "Running": running, "FinishedAt": stamp}, "Created": stamp,
                 "HostConfig": {"RestartPolicy": {"Name": policy}, "PortBindings": {"4712/udp": [{"HostPort": "4712"}]}}, "Mounts": []}
 
-    START = [f"/containers/{NAME}/update always", f"/containers/{NAME}/start"]
+    START = [f"/containers/{NAME}/start", f"/containers/{NAME}/update always"]           # автозапуск — после запуска: не вышло — пробует снова (Я13б.02)
 
     def test_set_aside_comes_back(self):
         self.cs = {MOVED: self.box(), "awg-router-net": self.box(running=True)}
@@ -525,7 +527,7 @@ class ReplacedGoneTest(p6._HostBase):
 
     def test_after_the_image_and_the_module(self):
         gone = MAIN.index('[ "$INSTALL_AWG" = host ] || [ -n "$MOVE_FROM" ] || replaced_gone')
-        for before in ("\npanel_image\n", "KERNEL_SOFT=1 install_kernel", "trap '' HUP", 'cat > "$ENV_FILE" <<EOF'):
+        for before in ("\npanel_image\n", "KERNEL_SOFT=1 install_kernel", "trap '' HUP", 'cat > "$ENV_NEW" <<EOF'):
             self.assertLess(MAIN.index(before), gone, before)
         self.assertLess(gone, MAIN.index('step "Installing AmneziaWG into container $SRV_NAME"'))
         for x in ("retire_host_server", "retire_broken"):               # нигде раньше
@@ -735,7 +737,7 @@ class HooksSaidTest(p6._HostBase):
 
     def test_container_to_host(self):
         self.set_state({NAME: {"status": "running", "policy": "always"}}, {NAME: {"awg0.conf": p5.CONF}})
-        r, _ = self.run_sh(self.module(True) + 'AMN_STOPPED=""\n' + sh_fn("hooks_note") + sh_fn("move_server") + f"move_server {NAME}\n")
+        r, _ = self.run_sh(self.module(True) + 'AMN_STOPPED=""\n' + sh_fn("hooks_note") + p5.BACK + p5.DNS + sh_fn("move_server") + f"move_server {NAME}\n")
         self.assertRegex(r.stdout, rf"commands didn't move: they stay in the config of container {NAME}-moved-\d+")
 
 

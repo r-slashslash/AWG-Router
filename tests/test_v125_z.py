@@ -219,7 +219,7 @@ class WebBlockPlacesTest(unittest.TestCase):
                 mock.patch.object(self.e, "_stop_dns", side_effect=lambda: order.append("dns")), \
                 mock.patch.object(self.e, "_policies", return_value=({"rules": [], "default": "direct",
                                                                        "domain": [(["dz2"], 1)]}, {})):
-            self.e.clients = []
+            self.e.clients, self.e._listed = [], True          # клиентов эта панель уже читала
             self.e.shutdown()
         self.assertEqual(order, ["rules", "sni", "dns"])
 

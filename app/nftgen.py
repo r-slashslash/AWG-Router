@@ -517,6 +517,19 @@ def proto_lines(client_map: dict[str, str], groups) -> list[tuple[str, str]]:
     return out
 
 
+def behind_lines(client_map: dict[str, str], groups, behind, by_iface: bool) -> list[tuple[str, str]]:
+    """Сети за клиентами (app/behind.py) → [(условие, имя политики их клиента)]. by_iface — интерфейсов клиентов несколько (режим хоста): сеть —
+    только со своего, такой же адрес у клиента другого протокола — его собственный."""
+    iface = {p: f'iifname "{v}" ' for p, how, v in groups or () if how == "iface"} if by_iface else {}
+    return [(f"{iface.get(p, '')}ip saddr {net} ", client_map.get(ip) or client_map.get("@" + p) or "p_global") for net, ip, p in behind or ()]
+
+
+def private_behind(behind, own=()) -> list[str]:
+    """Частные сети за клиентами, кроме адресов из своих подсетей серверов (own)."""
+    inside = lambda n, nets: any(n.subnet_of(ipaddress.ip_network(x, strict=False)) for x in nets)  # noqa: E731
+    return sorted({n for n, _, _ in behind or () if inside(x := ipaddress.ip_network(n), LOCAL_NETS) and not inside(x, own)})
+
+
 def sniff_marks(policies: dict, slots: dict | None = None) -> dict[str, int]:
     """Метки соединений sniproxy.py для политик с правилами по доменам.
     slots — {политика: номер} движка между проходами (меняется здесь): у политики тот же номер, пока она есть.
@@ -756,7 +769,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
              limits: dict[int, tuple[int, int]] | None = None, addrs: dict[int, dict] | None = None,
              dns_to: str | dict | None = None, sni_wait: bool = False, docker: dict | None = None,
              link: dict | None = None, c2c=True, closed_ifaces=(), own_nets=(), hold: bool = False, groups=(), late=(),
-             bal_wait=(), sox_reject: bool = True, host_nft: bool = False, shared=()) -> str:
+             bal_wait=(), sox_reject: bool = True, host_nft: bool = False, shared=(), behind=()) -> str:
     """wg_iface — интерфейс, с которого приходят клиенты: интерфейс сервера (хост, демо) или интерфейс связи
     маршрутизатора (режим контейнера с 1.27.0; link — {"subnets": [подсети клиентов], "net": подсеть связи}): тогда с
     него пропускаются только подсети клиентов (c_link: всё, что прошло, — трафик клиентов), и клиентам, которые идут
@@ -808,6 +821,8 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     программа DNS слушает адреса всех серверов (один DNS на все протоколы — этап 2.4, часть 2б), запросы клиентов с
     интерфейса — к адресу его сервера; адреса пока нет (None) — к первому известному. Одинаковые адреса у всех — прежний
     текст.
+    behind — [(сеть, адрес клиента, протокол)] (app/behind.py): сети за клиентами — роутер со своей сетью, второй адрес — туда же, куда их
+    клиент. Строками после личных политик, узкие первыми; таких клиентов нет — текст прежний.
     upstreams — {"num", "snat", "mtu", "no_quic"}; выход SOCKS5 — ещё "sox" (sox_chains; sox_reject — её reject).
     host_nft — режим хоста: таблицу панели читает и nft самой системы, а прежние его выпуски (Debian 11 и 12: 0.9.8, 1.0.6) падают —
     целиком, на любой команде, — на карте вердиктов и на наборах `type ipv4_addr`, записанных новым nft из образа. Служба сервера
@@ -830,6 +845,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     alive = sorted(n for n in balance if n in up_nums)
     policies, client_map = layout(global_policy, client_policies, up_nums, balance)
     by_proto = proto_lines(client_map, groups)
+    lan = behind_lines(client_map, groups, behind, len(names) > 1)
     client_map = {ip: n for ip, n in client_map.items() if not ip.startswith("@")}
     addrs = {int(k): v for k, v in (addrs or {}).items() if 1 <= int(k) <= config.ADDR_MAX}
     addr_ks = sorted({o.k for p in policies.values() for o in [p["default"], *(o for _, o in p["rules"])]
@@ -857,7 +873,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
                 if j in shared:
                     out += ["\t" + _limit_object(f"rs_{j}_{d}", bps), f"\tcounter rp_{j}_{d} {{\n\t}}", f"\tcounter rd_{j}_{d} {{\n\t}}"]
         if j in shared and any(pair):
-            out.append(f"\tset rc_{j} {{\n\t\ttype ipv4_addr\n\t\tsize 4096\n\t\tflags dynamic,timeout\n\t\ttimeout {SHARE_SEEN}s\n\t}}")
+            out.append(f"\tset rc_{j} {{\n\t\t{key}\n\t\tsize 4096\n\t\tflags dynamic,timeout\n\t\ttimeout {SHARE_SEEN}s\n\t}}")
 
     if not host_nft:
         to_policy = "\t\tip saddr vmap @clients\n"
@@ -890,7 +906,7 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
                  f"\t\tudp dport 443 meta mark != 0x0 "
                  f"meta mark != {config.QUIC_PASS_MARK:#x} "
                  f"ct mark set meta mark | {config.QUIC_CT_BIT:#x} accept\n") if quic else ""
-    proto_goto = "".join(f"\t\t{who}goto {n}\n" for who, n in by_proto)
+    proto_goto = "".join(f"\t\t{who}goto {n}\n" for who, n in [*lan, *by_proto])
     out.append(f"""\tchain c_prerouting {{
 \t\ttype filter hook prerouting priority mangle + 10; policy accept;
 \t\tiifname != {w} return{f' comment "{HOLD_MARK}"' if hold else ""}
@@ -942,6 +958,10 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     fwd = [
         "\tchain c_forward {",
         "\t\ttype filter hook forward priority filter; policy accept;",
+        # с выхода — только к клиентам, раньше всего (Я1а.01, Я1а.02): сменился путь, запись соединения убрали, а сайт ещё шлёт — без
+        # записи нет и обратной подмены адреса, и его пакеты (с содержимым) ядро пересылало по основной таблице в сеть хостинга; так же
+        # выходной сервер слал в интернет с нашего адреса. На хосте это прикрывала только чужая политика FORWARD DROP от Docker
+        f'\t\tiifname "{config.IFACE_PREFIX}*" oifname != {w} drop',
         # выключенный сервер (режим хоста, С7): его клиенты — никуда, раньше любых решений. И тот, что в names: выключены
         # оба сервера — набору нужен интерфейс клиентов, им остаётся awg0, и он закрыт (этап 2.3, часть 1б)
         *(f'\t\tiifname "{c}" reject with icmp type admin-prohibited' for c in ifaces(closed_ifaces)),
@@ -1000,11 +1020,11 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
         queue = f"queue num {config.QUIC_QUEUE} bypass"
         sets = {"q_skip": skip} if "p_global" in marks else {"q_take": take}
         lines = [("ip saddr != @q_skip " if "p_global" in marks else "ip saddr @q_take ") + queue]
-        if by_proto:
-            # у протоколов свои общие политики: сначала личные (обе стороны), потом протокол, потом общая AmneziaWG
+        if by_proto or lan:
+            # у протоколов свои общие политики: сначала личные (обе стороны), потом сети за клиентами, протокол и общая AmneziaWG
             sets = {"q_skip": skip, "q_take": take}
             lines = [f"ip saddr @q_take {queue}", "ip saddr @q_skip return",
-                     *(f"{who}{queue if n in marks else 'return'}" for who, n in by_proto),
+                     *(f"{who}{queue if n in marks else 'return'}" for who, n in [*lan, *by_proto]),
                      *([queue] if "p_global" in marks else [])]
         quic_who = "".join(f"\t\t{x}\n" for x in lines)
         for sname, elems in sets.items():
@@ -1123,6 +1143,11 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
 
     if link:
         out += link_chains(names[0], link)
+    elif nets := private_behind(behind, own_nets):
+        # «Напрямую» из сети за клиентом: NAT сервера бывает только для его подсети (PostUp с «-s»), и с частным адресом компьютера ответ не
+        # вернулся бы. Подмены выходов и адресов — раньше (srcnat - 1), внутренние сети видят адрес как есть
+        out.append("\tchain c_lan_nat {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n"
+                   f'\t\tip saddr {{ {", ".join(nets)} }} ip daddr != {{ {", ".join(LOCAL_NETS)} }} oifname != "{config.IFACE_PREFIX}*" masquerade\n\t}}')
 
     post = ["\tchain c_postrouting {",
             "\t\ttype nat hook postrouting priority srcnat - 1; policy accept;"]
@@ -1139,12 +1164,16 @@ def generate(wg_iface, lists: dict[str, list[str]], upstreams: list[dict],
     # сброс от самого ядра: программа панели (посредник, DNS на сервере) и туннель перезапустились вместе, сайт шлёт дальше, а сокета уже
     # нет. У такого пакета метки нет, и он уходил основной таблицей — мимо выхода, с адресом туннеля (этап 3.1, часть 4; так было и до
     # 1.27.0). Чьё это соединение, видно по адресу туннеля, которым оно подменено: сброс — туда же, и сайт его получает. Отказ панели
-    # клиенту (reject) сюда не попадает: у него ct state related
+    # клиенту (reject) сюда не попадает: у него ct state related. Так же — ошибки ICMP самого сервера сайту («пакет велик», «узла нет»;
+    # Я1а.10): мимо выхода хостинг видел адрес сайта, а сайт ошибки не получал и слал большие пакеты дальше. Только в сторону сайта
+    # (ct direction original): такая же ошибка клиенту о его пакете — у того же соединения, и её место у клиента
     marks_of = {ip: mark_for(n) for n, ip in sorted(late, reverse=True)}
     if marks_of:
         out.append("\tchain c_late {\n\t\ttype route hook output priority mangle - 2; policy accept;\n"
-                   + "\n".join(f"\t\tmeta mark 0x0 tcp flags & rst == rst ct state established ct reply ip daddr {ip} meta mark set {m:#x}"
-                               for ip, m in sorted(marks_of.items(), key=lambda x: x[1])) + "\n\t}")
+                   + "\n".join(f"\t\tmeta mark 0x0 {what} ct reply ip daddr {ip} meta mark set {m:#x}"
+                               for ip, m in sorted(marks_of.items(), key=lambda x: x[1])
+                               for what in ("tcp flags & rst == rst ct state established",
+                                            "meta l4proto icmp ct state related ct direction original")) + "\n\t}")
 
     out.append("}")
     return "\n".join(out) + "\n"

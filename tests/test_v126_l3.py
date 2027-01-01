@@ -163,7 +163,7 @@ class SmallThingsTest(unittest.TestCase):
         # Л5.03 (с этапа 2.5 — через image_gone: -f по Id, только когда образом не пользуется ни один контейнер)
         self.assertIn('image_gone "$img"', sh.split("\nuninstall() {", 1)[1].split("\n}\n", 1)[0])
         self.assertIn('  docker image rm -f "$1" >/dev/null 2>&1', sh.split("\nimage_gone() {", 1)[1].split("\n}\n", 1)[0])
-        self.assertIn('grep -E "^$1=" "$ENV_FILE" 2>/dev/null', sh)                        # info не от root
+        self.assertIn('grep -aE "^$1=" "$ENV_FILE" 2>/dev/null', sh)                        # info не от root
         self.assertIn("punycode", sh.split("DOMAIN_EG=", 1)[1].split("\n", 1)[0])         # кириллический домен
         self.assertNotIn("like AmneziaVPN, the app will see it too", sh)                   # ВЛ5
 
@@ -202,7 +202,7 @@ class SmallThingsTest(unittest.TestCase):
         self.assertEqual(re.findall(r'type="number"[^>]*step="any"', js), [])
         self.assertGreaterEqual(js.count('inputmode="decimal"'), 11)
         self.assertIn('if (el.inputMode !== "decimal" || !/[,٫]/.test(el.value)) return;', read("app", "static", "js", "core.js"))
-        self.assertIn('quota_gb: q === "" ? null : q,', read("app", "static", "js", "clients.js"))
+        self.assertRegex(read("app", "static", "js", "clients.js"), r'put\("quota_gb", q, .*, q \|\| null\);')
         from app import checks
         from app.web import HTTPError
         for f, v in ((checks.quota_gb, "1e"), (checks.rate, "1e"), (checks.quota_gb, "1,5")):

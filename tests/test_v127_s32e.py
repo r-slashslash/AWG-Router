@@ -450,11 +450,10 @@ class ClientWindowTest(unittest.TestCase):
         return page(f'editClient("Ka", "route"); {code}\nawait press("#c-save"); return [LOG.filter((x) => x[0] === "PUT"), TOASTS()];', s, srv=CONF + "return {};", **kw)
 
     def test_save_keeps_own_balancing(self):
-        """Часть 3б: окно этих полей не слало, и «Сохранить» убирало балансировку клиента."""
+        """Часть 3б: «Сохранить» с другой заметкой балансировку клиента не трогает — не посылает её вовсе (Я1а.05), панель берёт прежнюю."""
         s = st([row("Ka", "Анна", policy=self.BAL)])
         got = self.saved('set("#c-note", "другая");', s)
-        self.assertEqual(got[0], [["PUT", "clients/Ka", {"who": "Ka", "outbound": "up:u1", "balance": ["u1", "u2"], "balance_fb": "direct", "rules_mode": "inherit",
-                                                       "rules": [], "note": "другая"}]])
+        self.assertEqual(got[0], [["PUT", "clients/Ka", {"who": "Ka", "note": "другая"}]])
         self.assertEqual(page('editClient("Ka", "route"); return [$("#c-out").value, $("#c-bal").hidden, $("#c-bal-fb").value];', s), ["balance", False, "direct"])
 
     def test_choose_and_drop_balancing(self):
@@ -480,7 +479,7 @@ class ClientWindowTest(unittest.TestCase):
 
     def test_the_common_goes_to_the_client(self):
         """Из окна клиента с устройствами общее — под его номером, а не под ключом одного устройства."""
-        got = page('''editClient("Kb", "manage"); set("#c-name", "Пётр"); set("#c-quota", "5"); await press("#c-save"); await wait(20);
+        got = page('''editClient("Kb", "manage"); set("#c-name", "Пётр"); set("#c-quota", "5"); set("#c-note", "з"); await press("#c-save"); await wait(20);
           editClient("c_iv", "manage"); await press("#c-toggle"); await wait(20);
           editClient("c_iv", "manage"); const p = press("#c-delete"); await wait(5); const q = $("#modal .ask-text").textContent; await press('#modal [data-ask="1"]'); await p;
           return [LOG.filter((x) => x[0] !== "GET").map((x) => [x[0], x[1]]), q];''', ivan(), srv=CONF + "return {};")
@@ -652,7 +651,7 @@ class ClientRulesTest(unittest.TestCase):
         own = {**self.OWN, "outbound": "up:u1", "balance": ["u1", "u2"], "balance_fb": "direct"}
         got = self.run_('''await saveClientRules(customClients()[0], { rules: [] }); await saveClientRules(customClients()[0], { outbound: "up:u3" });
           return LOG.map((x) => [x[1], x[2].outbound, x[2].balance, x[2].balance_fb]);''', ivan(policy=own))
-        self.assertEqual(got, [["clients/c_iv", "up:u1", ["u1", "u2"], "direct"], ["clients/c_iv", "up:u3", None, None]])
+        self.assertEqual(got, [["clients/c_iv", None, None, None], ["clients/c_iv", "up:u3", None, None]])      # не прислано — прежнее (put_client)
 
     def test_balancing_is_chosen_in_the_window(self):
         own = {**self.OWN, "outbound": "up:u1", "balance": ["u1", "u2"], "balance_fb": "direct"}

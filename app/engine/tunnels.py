@@ -77,31 +77,39 @@ class TunnelsMixin:
         CLIENT_SPEED_EVERY: панель никто не смотрит — сервер не опрашивается. Без движения — клиента нет в ответе.
         Замер идёт в своём потоке, и опрос ждёт его не дольше CLIENT_SPEED_WAIT: `awg show` завис (сбой
         amneziawg-go, модуля) — панель не кажется отключённой, а остальные опросы берут прежний ответ сразу
-        (проверка 1.23.0)."""
-        now = time.time()
+        (проверка 1.23.0). У каждого сервера VPN замер свой (Я0.01): один завис или выключен — скорость клиентов
+        другого есть. У пользователей SOCKS5 её нет: их счётчики панель читает раз в проход."""
+        now, t, ths = time.time(), self.target, []
         with _speed_lock:
-            s = self.__dict__.setdefault("_cspeed", {"at": 0.0, "prev": None, "rates": {}, "busy": False})
-            if s["busy"] or now - s["at"] < CLIENT_SPEED_EVERY:
-                return s["rates"]
-            t = self.target
-            if t is None or not t.exists:
-                s["rates"] = {}
-                return s["rates"]
-            s["at"], s["busy"] = now, True
-        th = threading.Thread(target=self._speed_sample, args=(s, t, now), name="client-speed", daemon=True)
-        th.start()
-        th.join(CLIENT_SPEED_WAIT)
-        return s["rates"]
+            every = self.__dict__.setdefault("_cspeed", {})
+            for p in protos.CONFIGS:
+                s = every.setdefault(p, {"at": 0.0, "prev": None, "rates": {}, "busy": False})
+                if s["busy"] or now - s["at"] < CLIENT_SPEED_EVERY:
+                    continue
+                srv = system.server_of(t, p) if t is not None and t.exists else None
+                if srv is None:
+                    s["rates"] = {}
+                    continue
+                s["at"], s["busy"] = now, True
+                ths.append(threading.Thread(target=self._speed_sample, args=(s, srv, now), name="client-speed", daemon=True))
+        for th in ths:
+            th.start()
+        till = time.monotonic() + CLIENT_SPEED_WAIT
+        for th in ths:
+            th.join(max(0.0, till - time.monotonic()))
+        return {pk: v for s in every.values() for pk, v in s["rates"].items()}
 
     def _speed_sample(self, s: dict, t, now: float) -> None:
+        """Один замер одного сервера t (в режиме контейнера — вход, 1.27.0)."""
         try:
-            live = system.server_of(t).dump()          # клиенты — на сервере (в режиме контейнера — во входе, 1.27.0)
-        except Exception:  # noqa: BLE001  — сервер перезапускается или не отвечает: скорость подождёт
+            live = t.dump()
+        except Exception:  # noqa: BLE001  — сервер выключен, перезапускается или не отвечает
             live = None
         with _speed_lock:
             s["busy"] = False
             if live is None:
                 s["at"] = time.time() + CLIENT_SPEED_PAUSE - CLIENT_SPEED_EVERY
+                s["rates"] = {}                 # прежняя скорость стояла бы у клиента вечно: сервер выключили (Я0.02)
                 return
             cur = {pk: (p["rx"], p["tx"]) for pk, p in live.items()}
             prev, s["prev"] = s["prev"], (now, t.key, cur)
@@ -371,6 +379,13 @@ class TunnelsMixin:
             return "kernel"
         return "kernel" if self.server_engine == "kernel" else "go"
 
+    @staticmethod
+    def _srv_born(srv: system.Target) -> str:
+        """Тот же ли это запуск сервера. У контейнера новый запуск — новый key, а на хосте он прежний: после «Перезапустить» и сохранения
+        настроек панель до минуты писала «перейдёт на модуль после перезапуска», и люди рвали связь ещё раз (Я8б.11)."""
+        n = system.HostTarget.starts.get(srv.iface, 0) if srv.kind == "host" else 0
+        return f"{srv.key}#{n}" if n else srv.key
+
     def _watch_engine(self, t: system.Target) -> None:
         """Чем работает интерфейс сервера (тип ссылки: amneziawg/wireguard — ядро, tun — amneziawg-go) и не
         загружен ли модуль старше KERNEL_MIN при конфиге 3.1: awg-quick сам берёт модуль, если он есть, и
@@ -389,17 +404,17 @@ class TunnelsMixin:
             self.server_engine = "kernel" if self.module_info()["loaded"] else "go"
             self._srv_iface = True
             self._srv_engine_at = (srv.key, now)
-        elif self._srv_engine_at[0] != srv.key or now - self._srv_engine_at[1] >= SERVER_ENGINE_EVERY \
+        elif self._srv_engine_at[0] != (key := self._srv_born(srv)) or now - self._srv_engine_at[1] >= SERVER_ENGINE_EVERY \
                 or self.server_engine is None:
             p = srv.ns(["ip", "-d", "link", "show", srv.iface], check=False, timeout=10)
             out = p.stdout if p.returncode == 0 else ""
             self._srv_iface = p.returncode == 0
             seen = link_kind(out)
-            if seen is not None or self._srv_engine_at[0] != srv.key:
+            if seen is not None or self._srv_engine_at[0] != key:
                 self.server_engine = seen     # не прочиталось у той же цели — прежнее, выходы не дёргаем
-            if self._srv_engine_at[0] != srv.key and self._srv_engine_at[0]:
+            if self._srv_engine_at[0] != key and self._srv_engine_at[0]:
                 self.kernel_fallback = None   # сервер перезапущен (новая цель): модуль пробуем снова
-            self._srv_engine_at = (srv.key, now)
+            self._srv_engine_at = (key, now)
         m = self.module_info()
         old = bool(m["loaded"] and m["version"]) and not m["ok"]     # версию не узнать — не пугаем
         if not old:
@@ -1209,7 +1224,7 @@ class TunnelsMixin:
             if ifn.startswith(pfx) and ifn[len(pfx):].isdigit():
                 return by_num.get(int(ifn[len(pfx):]))   # выход удалён — не считаем
             return "direct"
-        pk_of = {c["ip"]: c["public_key"] for c in self.led if c.get("ip")}
+        pk_of = self.pk_by_ip()
         self.traffic.update_outs(counters, out_of, pk_of, fresh=fresh, now=now, own=self._own_traffic(), lost=self._lost["outs"])
 
     def _acct_sox(self, t: system.Target, data: dict, now: float) -> None:
@@ -1234,7 +1249,7 @@ class TunnelsMixin:
         берутся из настроек сейчас: после перестановки правил открытые соединения ещё со старым номером — их остаток
         уйдёт в правило, которое теперь на этом месте."""
         cache: dict[str, tuple | None] = {}
-        pk_of = {c["ip"]: c["public_key"] for c in self.led if c.get("ip")}
+        pk_of = self.pk_by_ip()
 
         def of(ip: str, slot: int):
             if ip not in cache:
@@ -1297,7 +1312,7 @@ class TunnelsMixin:
                 counters = {}
                 self._lost["rules"].clear()
         self.racct_state = "ok"
-        pk_of = {c["ip"]: c["public_key"] for c in self.led if c.get("ip")}
+        pk_of = self.pk_by_ip()
         self.traffic.update_rules(counters, self.rule_keys(st), pk_of, fresh=fresh, now=now, own=self._own_traffic(), lost=self._lost["rules"])
 
     @staticmethod

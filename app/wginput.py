@@ -71,8 +71,7 @@ def conf_text(hd: str | None = None) -> str | None:
     if not hd:
         return None
     try:
-        with open(_panel(hd, f"{config.WG_IFACE}.conf")) as f:
-            return f.read()
+        return system.read_text(_panel(hd, f"{config.WG_IFACE}.conf"))
     except OSError:
         return None
 
@@ -290,16 +289,15 @@ def set_server(hd: str, port: int | None = None, net: str | None = None, host_mo
     PostUp на новую подсеть (стандартный панели). Файлы стража входа с прежней подсетью — прочь: новый контейнер получит
     стража новой подсети до запуска (ensure). → прежний текст конфига (вернуть, если сервер не поднялся)."""
     path = _panel(hd, f"{config.WG_IFACE}.conf")
-    with open(path) as f:
-        old = f.read()
+    old = system.read_text(path)
     sc = awgserver.parse(old)
     if port:
         sc.set("ListenPort", str(int(port)))
     if net:
         n = ipaddress.ip_network(net, strict=False)
         cur = sc.network
-        sc.set("Address", str(n) if cur is not None and cur.ip == cur.network.network_address
-               else f"{next(n.hosts())}/{n.prefixlen}")
+        sc.set_network(str(n) if cur is not None and cur.ip == cur.network.network_address
+                       else f"{next(n.hosts())}/{n.prefixlen}")
         if host_mode:
             awgserver.safe_hooks(sc, host_mode=True)
         for g in (routernet.GUARD_NAME, routernet.GUARD6_NAME):
@@ -409,6 +407,8 @@ def _conf(hd: str, awg_net: str | None, busy, avoid, done: list) -> awgserver.Se
             return None
         sc = new_server(hd, awg_net, busy() if callable(busy) else busy, avoid() if callable(avoid) else avoid)
         done.append("created")
+    if not 1 <= sc.port <= 65535:       # строку порта стёрли или испортили: среди опубликованных его нет никогда, и вход пересоздавался без конца (Я6а.06)
+        raise system.SysError(Msg("sys.wg_bad_conf", file=os.path.join(hd, f"{config.WG_IFACE}.conf")))
     return sc
 
 

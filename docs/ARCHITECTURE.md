@@ -57,7 +57,9 @@ Since 1.27.0 (stage 2.1) the target of the engine is the *routing network*: in c
 `tc`, accounting and the outgoing address networks. The AmneziaWG container is its input (`RouterTarget.server`): the
 server, its port and a small guard (`routernet.guard_ruleset`) that lets clients' traffic only to the router. They are
 connected by the internal macvlan Docker network `awgr-link` with fixed addresses; the router takes its *ready address*
-only after its rules, and the input sends clients only there. Where the kernel has no macvlan (OpenVZ, LXC:
+only after its rules, and the input sends clients only there. The network is the panel's by its label (`awg-router=link`,
+`routernet.link_ours`, `link_mine` in the installer), not by its name: another one of this name is never joined or removed. When
+Docker refuses to join the AmneziaWG input to it, the pass goes on for the other servers (`RouterTarget.link_refused`). Where the kernel has no macvlan (OpenVZ, LXC:
 `routernet.macvlan_ok`) the panel lays the link itself (`routernet.ensure_veth`, every pass): a bridge in the router with
 its address (`ensure_bridge`) and a veth pair from every input to it (its port `awlp<input>` in the bridge, its end in the
 input with the input's fixed address), so the router keeps one link interface whatever the number of inputs; Docker
@@ -121,9 +123,10 @@ interface restart; a new port of a server in a container re-creates the containe
 when it is created): `Target.change_port` → `system.recreate_with_port`, with the old container brought back
 if the new one doesn't come up. A change or an update of the panel's own container cut off midway leaves the
 server stopped under another name; `system.recover_renamed` (from `discover`) brings it back with its old config
-(`data/port-change.json`) — and so a move of an app container's server into ours cut off midway (`<name>-app-<time>`: the
+(`data/port-change.json`) — and so a move of an app container's server into ours cut off midway (`<name>-app-<time>`, only
+with that mark: a move that succeeded leaves one too, and it stays stopped; the
 app's container back behind the gate, or ours made and not started yet started; the installer keeps ours in the app's
-AmneziaDNS network on every making of it — `dns_nets_of`, `heal_dns_nets`), and so a move of the container's server to
+AmneziaDNS network on every making of it — `dns_nets_all`, `data/dns-nets`, `heal_dns_nets`), and so a move of the container's server to
 the host cut off before the server there is in service (`_cut_move_name`: the name is in the second line of the installer's
 `data/mode-from`; the container is stopped under its own name or set aside as `<name>-moved-<time>`) — when the service on
 the host is already enabled (`_served_by_host`), no container is started and the next run of the installer finishes the move.
@@ -141,7 +144,9 @@ with `wg`, and has nothing to do with that engine: it doesn't wait for the Amnez
 is switched. The panel asks the kernel once per target with a probe interface (`TunnelsMixin.wg_kernel`); where there is no
 WireGuard, and with `EXIT_ENGINE=go`, such an exit runs as an AmneziaWG one without masking. If the server's interface disappears while its target is
 still there (for example, the kernel killed `amneziawg-go` when memory ran out), the engine restarts the
-server with growing pauses.
+server with growing pauses. On the host the server works only on the port of its config (`HostTarget.own_port`): `amneziawg-go`
+whose port is taken sometimes comes up on a random one. While another program holds the port, the panel says so once, tries
+once a minute and starts the server as soon as the port is free.
 
 The kernel module is the recommended engine. The installer asks for it on a new install (`kernel_fit`), and
 the panel offers it (`api.server.engine_offer`) with a button that runs `install.sh --install-kernel` on the host
@@ -149,18 +154,24 @@ the panel offers it (`api.server.engine_offer`) with a button that runs `install
 server ends up on `amneziawg-go`: a failed build changes nothing; a module lost after a kernel update is
 reported (`Engine._watch_module`); a server that doesn't come up on a loaded module after `KERNEL_GIVE_UP`
 restarts gets the module blocked and unloaded (`Engine._drop_module`, `kernelmod.block`), because awg-quick
-falls back to `amneziawg-go` only when no module is loaded. The same block is how a manual choice of
+falls back to `amneziawg-go` only when no module is loaded (a taken port is not the module's fault and doesn't count). The same block is how a manual choice of
 `amneziawg-go` works (`Engine.switch_engine`): stop the server, block and unload the module, start the server;
 choosing the module again lifts the block and restarts it (or installs the module first).
 
-On a new target (the container restarted, so its network is empty) a pass puts in the rule set before it
+Until the panel has read its clients once since its start, it changes no rules (`Engine._listed`): the ones that stand stay,
+and with an empty list everybody would go by the Default. On a new target (the container restarted, so its network is empty) a pass puts in the rule set before it
 starts any tunnel, with every exit that has no tunnel yet treated as down (`Engine._hold_rules`); the usual
 apply at the end of the pass replaces it. The panel hears about a container start from Docker's event stream at
 once, and the same "no tunnels yet" rule set is kept next to the server's config so that the panel's own AWG
-container and the host service apply it themselves before the server comes up (`Engine._save_hold`). AWG exits wait while the 3.x module is loaded and the server's
+container and the host service apply it themselves before the server comes up (`Engine._save_hold`). It is written again after
+every change of the settings: two of them can give the same rules in force and different ones there. Neither starts a server
+without rules: the container puts in a closed guard, the host service (`system.UNIT_TEXT`) fails, and the panel, once its own
+rules are in, starts it (`Engine._watch_server`) — `/run/awgr-rules` tells the service so where the host has no working `nft`.
+A container the panel didn't make is started only behind its closed port (`system.gate_need`): no gate, no start. AWG exits wait while the 3.x module is loaded and the server's
 interface is not up yet (`Engine.engine_pending`), so they don't start on `amneziawg-go` first. If
-`awg syncconf` fails, the server's files are put back (`users._put_back`), so the files always match the
-interface.
+`awg syncconf` fails, or the server doesn't come up with new masking, the server's files are put back (`users._put_back`), so the files always
+match the interface. A restarted container is another process, and its files are reached through that one, or through Docker when the whole
+container is gone (`users._after_restart`).
 
 ## Routing
 
@@ -205,6 +216,13 @@ row per switched-on protocol — one row without a name while at most one is on.
 AmneziaWG's, a client the rules don't name — also a client the panel hasn't seen yet — is matched by its protocol: the
 subnet in the router, the interface on the host (`nftgen.proto_lines`), `net_policy` in `sniproxy.py`, `nets` in
 `dnsproxy.py`. When none differs, the ruleset and both configs are byte for byte what they were.
+
+A client may be a router with a network behind it: more than one address in its `AllowedIPs`, and the packets come from any of
+them (1.27.0). `app/behind.py` makes one table out of the clients' lists — network → the client's own address, the narrowest
+first — and everyone who tells clients apart by the source address asks it: the ruleset (`nftgen.behind_lines`), `sniproxy.py`,
+`dnsproxy.py`, the closing of connections (`ctflush.py`, `socksout.py`), the accounting by exit and rule and the speed limits
+(`shaping._lans`). With no such client nothing is written anywhere, and the ruleset is byte for byte what it was. In container
+mode the router takes only addresses of the inputs' subnets, so there it is a client's second address that counts.
 
 Traffic by rule (1.24.0): every line of a policy chain sets a conntrack label with the rule's number — its place
 among the client's enabled rules, `RULE_DEFAULT_SLOT` for Default — and the table `awgr_racct`
@@ -444,7 +462,7 @@ with users too, its State and wrong passwords a day (`socksKv`), and no MTU, kee
 | `dnsaddr.py` | Entries of DNS servers, a rule's own and the shared ones (IPv4, DoH, DoT, `#address`): parsing, service names, the disk form older panels understand |
 | `dohttp.py` | DoH over HTTP/2 (own frames over `ssl`, chosen by ALPN) and over HTTP/3 (`h3://`: QUIC of the system's OpenSSL 3.2+ through `ctypes`, in its own threads) for `dnsproxy.py` |
 | `selfupdate.py`, `updates.py` | Update check and self-update from GitHub releases |
-| `awgconf.py`, `awgserver.py`, `cps.py` | AmneziaWG configs and the I1–I5 masking templates |
+| `awgconf.py`, `awgserver.py`, `cps.py` | AmneziaWG configs and the I1–I5 masking templates. Another program may add and delete clients in the server's file: it cuts the text at every `[` and appends to the end, so `ServerConf.render` writes switched-off clients first, closes each with `#[end]` and leaves the highest address in use where such a program looks for it (`#awgr:last`) |
 | `tgreq.py` | A request through an exit (Telegram, list downloads, a name's address), run inside the engine target's network (the router container or the host) with the exit's mark |
 | `totp.py` | Two-factor sign-in codes (RFC 6238); the secret is in `data/totp.json` |
 | `qr.py`, `static/qrcode.js` | QR codes: PNG for Telegram (no third-party library), the browser's own for the panel and the client's page |
@@ -463,6 +481,10 @@ with users too, its State and wrong passwords a day (`socksKv`), and no MTU, kee
 `python3 -m unittest discover tests` runs without root. The network tests (`tests/*_e2e.py`) need
 root and run real nftables, tunnels and `tc` in network namespaces; CI (`net-tests.yml`) runs them for every change
 to `main`, except `addrs_docker_e2e.py` (an address's Docker network on any Docker version), which is run by hand.
+A draft release is made only after its own archive was installed by the real installer (`release.yml`): as an update from the latest
+release with a rollback and an uninstall (`try`, `tests/e2e/upgrade.sh`) and as a first install by the README's command (`fresh`,
+`tests/e2e/restart.sh` with `E2E_SRC`), in both modes, on both CPUs and on Ubuntu 26.04, whose AppArmor guards `/usr/bin/wg` — that is why
+the image keeps `wg` in `/opt/awg-router/bin`.
 The container mode of 1.27.0 is checked by `router_e2e.py` (both inputs — AmneziaWG and plain WireGuard — → link →
 router in namespaces, both kinds of link) and by `container_e2e.py` on real Docker with a real AmneziaWG client and a real
 kernel WireGuard client (the `veth` job of `net-tests.yml` forbids macvlan); `wg_compat_e2e.py` checks that the plain

@@ -20,8 +20,9 @@ os.environ.setdefault("PANEL_PASSWORD", "test-password")
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 
-from app import sniproxy  # noqa: E402
+from app import hostnet, sniproxy  # noqa: E402
 
+hostnet.FORWARD = os.devnull           # проход не меняет net.ipv4.ip_forward машины, на которой идут тесты
 A = "198.51.100.7"
 
 
@@ -530,8 +531,8 @@ class InstallerEnvTest(unittest.TestCase):
             self.sh = f.read()
 
     def test_env_mode_fixed(self):
-        a = self.sh.index("HAD_ENV=0\n")
-        b = self.sh.index("# Everything else the previous .env had")
+        a = self.sh.index("# Written beside, and takes its place")
+        b = self.sh.index("# ------------------------------------------------------------------ Docker", a)
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         env = os.path.join(d, ".env")
@@ -721,7 +722,7 @@ class HoldFilesTest(unittest.TestCase):
 
     def test_unit_has_separate_ipv6_command(self):
         from app import system
-        pre = [ln for ln in system.UNIT_TEXT.splitlines() if ln.startswith("ExecStartPre=-")]
+        pre = [ln for ln in system.UNIT_TEXT.splitlines() if ln.startswith("ExecStartPre=")]
         self.assertEqual(len(pre), 2)
         self.assertIn("awgr-hold-%i.nft", pre[0])
         self.assertIn("awgr-hold6-%i.nft", pre[1])
@@ -1707,7 +1708,7 @@ class TraceFixTest(unittest.TestCase):
         from app.i18n import Msg
         self.assertNotEqual(uitext.text("ru", Msg("tr.cloud_meta", ip="169.254.169.254")), "tr.cloud_meta")
         src = _read("app", "tgbot.py")
-        self.assertIn('s.key == "tr.cloud_meta"', src)
+        self.assertIn('s.key in ("tr.cloud_meta", "rt.strict_now")', src)
 
 
 class UninstallDisabledTest(unittest.TestCase):

@@ -15,12 +15,16 @@ os.environ.setdefault("DRY_RUN", "1")
 os.environ.setdefault("PANEL_PASSWORD", "test-password")
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app import config, nftgen, routernet, system, users  # noqa: E402
+import fakecmd  # noqa: E402
+from app import config, hostnet, nftgen, routernet, system, users  # noqa: E402
 from app.engine import Engine  # noqa: E402
 from app.engine import common as engine_common  # noqa: E402
 
+hostnet.FORWARD = os.devnull           # проход не меняет net.ipv4.ip_forward машины, на которой идут тесты
 LAY = routernet.layout("10.255.255.240/28")
+GUARD = "ip " + routernet.GUARD_TABLE
 CONF = "[Interface]\nAddress = 10.8.1.0/24\nListenPort = 51820\nPrivateKey = x\n"
 
 
@@ -38,63 +42,56 @@ def addr_json(ifname, ip, prefix=28):
 
 
 class FakeSrv(system.ContainerTarget):
-    """Вход: контейнер AmneziaWG. ns и файлы — в память."""
+    """Вход: контейнер AmneziaWG. Сеть — общая подделка (fakecmd.Net): «убрать то, чего нет» — отказ, как у ядра (Я13б.14);
+    calls — всё, что в ней спрашивали. Файлы — в память."""
 
     def __init__(self, name="amnezia-awg2", pid=11, started="s1", own=False, link_if="eth1"):
         super().__init__(name, pid, "awg0", "/opt/amnezia/awg/awg0.conf", started)
         self._own = own
         self.files = {self.conf_path: CONF}
-        self.calls = []
-        self.link_if = link_if
-        self.fail_nft = False
-        self.tables, self.rules = set(), set()       # таблицы nft и приоритеты ip rule в сети входа — как у ядра
-        self.guard = ""                              # что в таблице стража: последнее, что поставили (Щ4.08)
-        self.routes = []                             # маршруты таблицы стража (7000)
+        self.net = fakecmd.Net({"awg0": ["10.8.1.0/24"]})
+        self.calls = self.net.seen
+        self.link_if, self.ifindex = link_if, 7
+
+    link_if = property(lambda self: self._link_if)
+    ifindex = property(lambda self: self.net.index.get(self._link_if))
+    fail_nft = property(lambda self: bool(self.net.fail))
+    tables = property(lambda self: self.net.tables)
+    rules = property(lambda self: self.net.rules)
+    guard = property(lambda self: self.net.tables.get(GUARD, ""))       # что в таблице стража (Щ4.08)
+    routes = property(lambda self: self.net.routes.get(str(routernet.GUARD_RT), []))
+
+    @link_if.setter
+    def link_if(self, name):
+        """Интерфейс связи с постоянным адресом входа; None — входа в связи нет."""
+        self.net.links.pop(getattr(self, "_link_if", None), None)
+        self._link_if = name
+        if name:
+            self.net.links[name] = [LAY["awg"] + "/28"]
+
+    @ifindex.setter
+    def ifindex(self, n):
+        self.net.index = {self._link_if: n}
+
+    @fail_nft.setter
+    def fail_nft(self, on):
+        self.net.fail = [("/guard.nft", 1)] if on else []
+
+    @guard.setter
+    def guard(self, text):
+        self.net.tables = self.net.load(text)
+
+    @routes.setter
+    def routes(self, rows):
+        self.net.routes[str(routernet.GUARD_RT)] = list(rows)
 
     def ns(self, cmd, **kw):
-        self.calls.append(list(cmd))
-        if cmd[:3] == ["nft", "list", "table"]:
-            return cp(self.guard if cmd[4] == routernet.GUARD_TABLE else "", rc=0 if cmd[4] in self.tables else 1)
-        if cmd[:3] == ["nft", "delete", "table"]:
-            self.tables.discard(cmd[4])
-        if cmd[:3] == ["ip", "rule", "list"]:
-            return cp(f"{cmd[4]}:\tfrom 10.8.1.0/24 iif awg0 lookup {cmd[4]}\n" if int(cmd[4]) in self.rules else "")
-        if cmd[:5] == ["ip", "route", "show", "table", str(routernet.GUARD_RT)]:
-            return cp("".join(r + " \n" for r in self.routes))
-        if cmd[:2] == ["nft", "-f"] and cmd[2] == "-":
-            self.calls[-1].append(kw.get("input", ""))
-            self.tables.add(routernet.GUARD_TABLE)
-            self.guard = self.calls[-1][-1]
-        if cmd[:3] == ["ip", "-j", "-4"]:
-            if not self.link_if:
-                return cp("[]")
-            got = json.loads(addr_json(self.link_if, LAY["awg"]))
-            got[0]["ifindex"] = getattr(self, "ifindex", 7)
-            return cp(json.dumps(got))
-        if cmd[:2] == ["nft", "-f"] and self.fail_nft and cmd[2].endswith("guard.nft"):
-            raise system.SysError("nft: boom")
-        if cmd[:2] == ["nft", "-f"] and cmd[2] != "-":
-            with open(cmd[2]) as f:
-                self.calls[-1].append(f.read())
-            if f"table ip {routernet.GUARD_TABLE} {{" in self.calls[-1][-1]:
-                self.tables.add(routernet.GUARD_TABLE)
-                self.guard = self.calls[-1][-1]
-        if cmd[:3] == ["ip", "-force", "-batch"]:
-            with open(cmd[3]) as f:
-                self.calls[-1].append(f.read())
-            for ln in self.calls[-1][-1].splitlines():
-                w = ln.split()
-                if w[:3] == ["rule", "add", "pref"]:
-                    self.rules.add(int(w[3]))
-                elif w[:3] == ["rule", "del", "pref"]:
-                    self.rules.discard(int(w[3]))
-                elif w[:2] == ["route", "flush"]:
-                    self.routes = []
-                elif w[:3] == ["route", "replace", "default"]:
-                    self.routes.append(" ".join(w[2:w.index("table")]))
-        return cp()
+        return self.net(cmd, **kw)
 
     native = ns
+
+    def gone(self):
+        return False
 
     def read_file(self, p):
         return self.files.get(p)
@@ -108,26 +105,24 @@ class FakeSrv(system.ContainerTarget):
 
 
 class FakeRouter(system.RouterTarget):
+    """Маршрутизатор: своя сеть — та же подделка; ready — адрес готовности уже стоит."""
+
     def __init__(self, srv, pid=21, started="r1", iface="eth1", ready=False):
         super().__init__(config.ROUTER_NAME, pid, iface, started, srv, dict(LAY))
         self.files = {}
-        self.calls = []
-        self.ready = ready
+        self.net = fakecmd.Net()
+        self.calls, self.ready = self.net.seen, ready
+
+    @property
+    def ready(self):
+        return LAY["ready"] + "/28" in self.net.links[self.iface]
+
+    @ready.setter
+    def ready(self, on):
+        self.net.links[self.iface] = [LAY["router"] + "/28"] + ([LAY["ready"] + "/28"] if on else [])
 
     def ns(self, cmd, **kw):
-        self.calls.append(list(cmd))
-        if cmd[:3] == ["ip", "-j", "-4"]:
-            addrs = [{"family": "inet", "local": LAY["router"], "prefixlen": 28}]
-            if self.ready:
-                addrs.append({"family": "inet", "local": LAY["ready"], "prefixlen": 28})
-            return cp(json.dumps([{"ifname": self.iface, "addr_info": addrs}]))
-        if cmd[:3] == ["ip", "-force", "-batch"]:
-            with open(cmd[3]) as f:
-                self.calls[-1].append(f.read())
-        if cmd[:2] == ["nft", "-f"]:
-            with open(cmd[2]) as f:
-                self.calls[-1].append(f.read())
-        return cp()
+        return self.net(cmd, **kw)
 
     native = ns
 
@@ -179,10 +174,14 @@ class LinkNetworkTest(unittest.TestCase):
         self.assertEqual(routernet.pick_subnet(["10.8.1.0/24"]), "10.255.255.240/28")
 
     def test_foreign_network_of_the_same_name(self):
-        self.assertIsNone(routernet.link_from_info({"IPAM": {"Config": [{"Subnet": "10.255.255.240/28",
-                                                                       "AuxiliaryAddresses": {"ready": "1.2.3.4"}}]}}))
-        got = routernet.link_from_info({"Driver": "macvlan", "Internal": True, "IPAM": {"Config": [
-            {"Subnet": "10.255.255.240/28", "AuxiliaryAddresses": {"ready": "10.255.255.254"}}]}})
+        """Своя — по метке: такую же, но без неё, панель не берёт и не трогает (Я1б.14)."""
+        self.assertIsNone(routernet.link_from_info({"Labels": {"awg-router": "link"}, "IPAM": {"Config": [{
+            "Subnet": "10.255.255.240/28", "AuxiliaryAddresses": {"ready": "1.2.3.4"}}]}}))
+        net = {"Driver": "macvlan", "Internal": True, "IPAM": {"Config": [
+            {"Subnet": "10.255.255.240/28", "AuxiliaryAddresses": {"ready": "10.255.255.254"}}]}}
+        for labels in ({}, None, {"awg-router": "router"}):
+            self.assertIsNone(routernet.link_from_info({**net, "Labels": labels}))
+        got = routernet.link_from_info({**net, "Labels": {"awg-router": "link"}})
         self.assertEqual(got["router"], "10.255.255.242")
 
     def test_router_container(self):
@@ -397,7 +396,7 @@ class LinkFallbackTest(unittest.TestCase):
     def test_old_macvlan_network_is_removed(self):
         """Контейнер, подключённый к сети, которую ядро сделать не может, Docker не запустит: сеть связи прочь."""
         # работающих в ней нет (их и не запустить): иначе сама сеть — доказательство, что macvlan есть (Ф1б-01, ниже)
-        info = {"Driver": "macvlan", "Internal": True, "Containers": {},
+        info = {"Driver": "macvlan", "Internal": True, "Containers": {}, "Labels": {"awg-router": "link"},
                 "IPAM": {"Config": [{"Subnet": "10.255.255.240/28", "AuxiliaryAddresses": {"ready": "10.255.255.254"}}]}}
         api = mock.Mock(return_value={})
         with mock.patch.object(routernet, "macvlan_ok", return_value=False), \
@@ -410,17 +409,18 @@ class LinkFallbackTest(unittest.TestCase):
         self.assertEqual(paths[-1], ("DELETE", f"/networks/{config.LINK_NAME}"))
 
     def test_foreign_network_is_left(self):
+        """Запасному способу сеть Docker не нужна: чужая с тем же именем ему не мешает (Я1б.14)."""
         with mock.patch.object(routernet, "macvlan_ok", return_value=False), \
                 mock.patch.object(system, "docker_get", return_value={"Driver": "bridge", "IPAM": {"Config": [
                     {"Subnet": "10.1.0.0/16", "AuxiliaryAddresses": {"ready": "1.2.3.4"}}]}}), \
                 mock.patch.object(system, "docker_api") as api, \
                 mock.patch.object(system, "docker_nets", return_value=([], [])):
-            self.assertRaises(system.SysError, routernet.ensure_link)
+            self.assertEqual(routernet.ensure_link()["driver"], "veth")
         api.assert_not_called()
 
     def test_back_to_macvlan_is_noted(self):
         routernet._save_mark("veth", "10.255.255.240/28")
-        info = {"Driver": "macvlan", "Internal": True, "IPAM": {"Config": [
+        info = {"Driver": "macvlan", "Internal": True, "Labels": {"awg-router": "link"}, "IPAM": {"Config": [
             {"Subnet": "10.255.255.240/28", "AuxiliaryAddresses": {"ready": "10.255.255.254"}}]}}
         with mock.patch.object(routernet, "macvlan_ok", return_value=True), \
                 mock.patch.object(system, "docker_get", return_value=info), \
@@ -431,7 +431,7 @@ class LinkFallbackTest(unittest.TestCase):
 
     def test_router_not_connected_to_docker_link_in_veth_mode(self):
         lay = {**LAY, "driver": "veth"}
-        info = {"State": {"Running": True, "Pid": 21}, "NetworkSettings": {"Networks": {}}}
+        info = {"State": {"Running": True, "Pid": 21}, "NetworkSettings": {"Networks": {"bridge": {}}}}
         with mock.patch.object(system, "docker_get", return_value=info), \
                 mock.patch.object(system, "docker_api") as api:
             routernet.ensure_router(lay)
@@ -690,13 +690,13 @@ class DiscoverTest(unittest.TestCase):
                 return nets["n"]
             if path == f"/containers/{config.ROUTER_NAME}/json":
                 return {"State": {"Running": True, "Pid": 21, "StartedAt": "r1"},
-                        "NetworkSettings": {"Networks": {config.LINK_NAME: {"IPAMConfig": {"IPv4Address": LAY["router"]}}}}}
+                        "NetworkSettings": {"Networks": {"bridge": {}, config.LINK_NAME: {"IPAddress": LAY["router"]}}}}
             if path == "/containers/amnezia-awg2/json":
                 return {"NetworkSettings": {"Networks": {"amnezia-dns-net": {}}}}
             return None
 
         def created_net(*a, **k):
-            nets["n"] = {"Driver": "macvlan", "Internal": True, "IPAM": {"Config": [
+            nets["n"] = {"Driver": "macvlan", "Internal": True, "Labels": {"awg-router": "link"}, "IPAM": {"Config": [
                 {"Subnet": "10.255.255.240/28", "AuxiliaryAddresses": {"ready": "10.255.255.254"}}]}}
             return {}
         with mock.patch.object(system, "docker_get", side_effect=get), \
@@ -888,7 +888,7 @@ class EngineRouterTest(unittest.TestCase):
         order = []
         g = self.gate()
         g.side_effect = lambda *a, **k: order.append("gate")
-        self.srv.ns = mock.Mock(side_effect=lambda cmd, **kw: (order.append(" ".join(cmd[:2])), FakeSrv.ns(self.srv, cmd))[1])
+        self.srv.ns = mock.Mock(side_effect=lambda cmd, **kw: (order.append(" ".join(cmd[:2])), FakeSrv.ns(self.srv, cmd, **kw))[1])
         self.e._sync_guard(self.t, st())
         self.assertIn("nft -f", order)
         self.assertLess(order.index("nft -f"), order.index("gate"))
@@ -1066,7 +1066,7 @@ class ScriptsTest(unittest.TestCase):
             with open(os.path.join(r, "awgr-hold.nft"), "w") as f:
                 f.write('table ip awgr {\n\tiifname "@LINK@" drop\n}\n')
         with open(os.path.join(r, "routes"), "w") as f:
-            f.write("10.8.1.0/24 10.255.255.243\n")
+            f.write(routernet.routes_text([("10.8.1.0/24", "10.255.255.243", 1420), ("10.8.2.0/24", "10.255.255.244", None)]))
         return self.run_sh("router.sh", AWGR_DIR=r, AWGR_LINK_IP="10.255.255.242", AWGR_READY_IP="10.255.255.254",
                            AWGR_LINK_PREFIX="28", NFT_RC=rc,
                            FAKE_ADDRS="1: lo    inet 127.0.0.1/8 scope host lo\n"
@@ -1076,7 +1076,8 @@ class ScriptsTest(unittest.TestCase):
         log = self.router()
         self.assertIn('iifname "eth2" drop', log)                   # имя связи подставлено по адресу
         self.assertNotIn("@LINK@", log)
-        i_rules, i_route = log.index('iifname "eth2" drop'), log.index("ip route replace 10.8.1.0/24 via 10.255.255.243 dev eth2")
+        i_rules, i_route = log.index('iifname "eth2" drop'), log.index("ip route replace 10.8.1.0/24 via 10.255.255.243 dev eth2 mtu lock 1420\n")
+        self.assertIn("ip route replace 10.8.2.0/24 via 10.255.255.244 dev eth2\n", log)      # размер не прочитался — без него
         i_ready = log.index("ip addr add 10.255.255.254/28 dev eth2")
         self.assertLess(i_rules, i_route)
         self.assertLess(i_route, i_ready)

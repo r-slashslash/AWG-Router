@@ -55,18 +55,21 @@ def addr(name, cidr):
     ask(NEWADDR, CREATE | REPLACE, struct.pack("BBBBi", 2, p, 0, 0, socket.if_nametoindex(name)) + attr(2, a) + attr(1, a))
 
 
-def route(dst="0.0.0.0/0", via=None, dev=None, table=254, kind=1, src=None, metric=0, typ=NEWROUTE):
+def route(dst="0.0.0.0/0", via=None, dev=None, table=254, kind=1, src=None, metric=0, typ=NEWROUTE, mtu=0):
     a, p = net(dst)
     b = struct.pack("BBBBBBBBI", 2, p, 0, 0, table if table < 256 else 0, 4, 0 if via or kind == 7 else 254 if kind == 2 else 253, kind, 0)
     b += attr(15, struct.pack("I", table)) + (attr(1, a) if p else b"") + (attr(5, socket.inet_aton(via)) if via else b"")
     b += attr(4, struct.pack("i", socket.if_nametoindex(dev))) if dev else b""
     b += attr(7, socket.inet_aton(src)) if src else b""
+    b += attr(8, attr(1, struct.pack("I", 1 << 2)) + attr(2, struct.pack("I", mtu))) if mtu else b""      # `mtu lock N`
     ask(typ, CREATE | REPLACE if typ == NEWROUTE else 0, b + (attr(6, struct.pack("I", metric)) if metric else b""))
 
 
-def rule(typ, prio, table=254, mark=None, to=None):
+def rule(typ, prio, table=254, mark=None, to=None, src=None, iif=None):
     a, p = net(to) if to else (b"", 0)
-    b = struct.pack("BBBBBBBBI", 2, p, 0, 0, table if table < 256 else 0, 0, 0, 1, 0) + attr(15, struct.pack("I", table))
+    f, n = net(src) if src else (b"", 0)
+    b = struct.pack("BBBBBBBBI", 2, p, n, 0, table if table < 256 else 0, 0, 0, 1, 0) + attr(15, struct.pack("I", table))
+    b += (attr(2, f) if src else b"") + (attr(3, iif.encode() + b"\0") if iif else b"")
     b += attr(6, struct.pack("I", prio)) + (attr(1, a) if to else b"") + (attr(10, struct.pack("I", mark)) if mark is not None else b"")
     ask(typ, CREATE | EXCL if typ == NEWRULE else 0, b)
 
@@ -93,9 +96,13 @@ def rules():
 def batch(line):
     """Одна строка `ip -batch`, какие пишет Engine._sync_rules."""
     w = line.split()
-    opt = {k: w[i + 1] for i, k in enumerate(w[:-1]) if k in ("to", "fwmark", "lookup", "table", "priority", "dev", "src", "metric")}
+    opt = {k: w[i + 1] for i, k in enumerate(w[:-1]) if k in ("to", "fwmark", "lookup", "table", "priority", "pref", "from", "iif", "via", "dev",
+                                                              "src", "metric")}
+    opt.setdefault("priority", opt.get("pref"))
     table = opt.get("table") or opt.get("lookup") or "main"
     table = NETS.get(table) or int(table)
+    if w[:2] == ["addr", "add"]:
+        return addr(opt["dev"], w[2])
     if w[0] == "rule":
         if w[1] == "del":
             for r in rules():
@@ -104,7 +111,8 @@ def batch(line):
                     return rule(DELRULE, r["priority"], t, int(r["fwmark"], 0) if "fwmark" in r else None,
                                 f"{r['dst']}/{r.get('dstlen', 32)}" if "dst" in r else None)
             raise OSError("no such rule")
-        return rule(NEWRULE, int(opt["priority"]), table, int(opt["fwmark"], 0) if "fwmark" in opt else None, opt.get("to"))
+        return rule(NEWRULE, int(opt["priority"]), table, int(opt["fwmark"], 0) if "fwmark" in opt else None, opt.get("to"),
+                    opt.get("from"), opt.get("iif"))
     if w[1] == "flush":
         for kind, dev in ((7, None), (2, "lo")):
             try:
@@ -113,14 +121,18 @@ def batch(line):
                 pass
         return None
     kind = {"unreachable": 7, "local": 2}.get(w[2], 1)
-    return route(dev=opt.get("dev"), table=table, kind=kind, src=opt.get("src"), metric=int(opt.get("metric", 0)),
-                 typ=DELROUTE if w[1] == "del" else NEWROUTE)
+    dst = "0.0.0.0/0" if kind != 1 or w[2] == "default" else w[2]
+    return route(dst, opt.get("via"), opt.get("dev"), table, kind, opt.get("src"), int(opt.get("metric", 0)),
+                 DELROUTE if w[1] == "del" else NEWROUTE, int(w[w.index("lock") + 1]) if "lock" in w else 0)
 
 
 def ip(args, text=None):
     """`ip …` → CompletedProcess."""
     bad, out = [], ""
     if "-batch" in args:
+        if text is None:                        # команды — файлом, а не на вход
+            with open(args[-1], encoding="utf-8") as f:
+                text = f.read()
         for ln in (text or "").splitlines():
             try:
                 batch(ln)

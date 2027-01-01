@@ -31,6 +31,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from .. import awgconf, config, inaddr, nftgen, protos, srcaddr, system
+from ..hostnet import boot_id
 from ..i18n import Msg
 from .common import APP_DIR, log
 
@@ -60,14 +61,6 @@ def rec_path() -> str:
 
 def own_path() -> str:
     return os.path.join(config.DATA_DIR, "own-addrs")
-
-
-def boot_id() -> str:
-    try:
-        with open("/proc/sys/kernel/random/boot_id") as f:
-            return f.read().strip()
-    except OSError:
-        return ""
 
 
 def label_for(dev: str) -> str | None:

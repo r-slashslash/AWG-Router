@@ -137,6 +137,10 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
         self._srv_up = True                            # интерфейс сервера был на месте в этом проходе (_watch_server)
         self._srv_tries = 0
         self._srv_next = 0.0
+        self._srv_held: int | None = None              # порт сервера на хосте, занятый другой программой (сказано о нём — один раз)
+        self._listed = False                           # клиентов панель прочитала хоть раз с запуска: до этого правил не менять (Я6а.12)
+        self._unread = False                           # …и ждала этого: первый удачный список — как новая цель (fresh)
+        self._list_fail: str | None = None             # почему клиенты не прочитались (сказано — один раз)
         self.servers: dict[str, str] = {}              # что работает после последнего прохода (note_servers)
         self._down_since: dict[str, float] = {}        # что не работает и с какого времени
         self._res: dict[str, dict] = {}       # тревоги по памяти и процессору (_watch_resources)
@@ -432,7 +436,7 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
         После смены движка и перезапуска сервера из панели (_settle) — engine / server_restart до первого удачного
         прохода с поднятым интерфейсом, но не дольше SETTLE_SECS: проходы, пока сервер поднимается на новом
         движке, могут падать (около 30 с «Ошибки» в шапке, владелец 2026-11-19), а это не поломка."""
-        now = time.time()
+        now = clock()
         settle = getattr(self, "_settle", None)
         if settle and now - settle[1] >= SETTLE_SECS:
             settle = None                 # так и не заработал — дальше шапка показывает то, что есть (ошибку)
@@ -480,11 +484,8 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
             if not rules:
                 return
             # оболочка, как у awg-quick (адрес WAN в NAT панели — подстановкой); строки — из PostUp, который она и так
-            # выполняет от root при каждом запуске (из копии PostUp не берётся: safe_hooks)
-            # pipefail: у `iptables -C … | logger` ответ — от logger (всегда 0), и правило казалось «уже стоит» (Т5)
-            script = "set -o pipefail\n" + "\n".join(
-                f"if ! {{ {chk} ; }} >/dev/null 2>&1; then {{ {add} ; }} >/dev/null 2>&1 && echo AWGR_BACK; fi"
-                for add, chk in rules)
+            # выполняет от root при каждом запуске (из копии PostUp не берётся: safe_hooks). Каждая — своей (system.rule_cmd)
+            script = "\n".join(f"if ! {system.rule_cmd(chk)}; then {system.rule_cmd(add)} && echo AWGR_BACK; fi" for add, chk in rules)
             back = t.native(["bash", "-c", script], check=False, timeout=30).stdout.count("AWGR_BACK")
         except Exception:  # noqa: BLE001
             log.exception("host NAT after a flush")
@@ -498,7 +499,7 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
         только после сброса всех правил, Л1.05). Docker ставит пересылке DROP: клиенты обоих серверов без интернета — и
         «Напрямую», и через выходы, — пока службы не перезапустят (этап 2.2, часть 3б, сетевая проверка). Раз в
         HOST_NAT_EVERY — та же проверка `-C` у поднятых серверов (не пока служба запускается: её PostUp ещё идёт, У3)."""
-        now = time.time()
+        now = clock()
         if now < getattr(self, "_nat_watch_at", 0.0):
             return
         self._nat_watch_at = now + HOST_NAT_EVERY
@@ -508,8 +509,11 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                     self._host_nat_back(s)
             except Exception:  # noqa: BLE001
                 log.exception("host NAT check")
-        if self.sox is not None:
-            self._sox_input(t, "add")           # входящие программы выходов SOCKS5 стирает тот же сброс
+        # разрешения INPUT для посредника, DNS на сервере и программы выходов стирает тот же сброс — и пока файрвола нет, этого не видно:
+        # включили ufw потом — у всех пропадали имена сайтов, а панель оставалась зелёной (Я1б.13)
+        back = self._input_rules_follow(t, again=True)
+        if back:
+            self.event("warn", Msg("ev.host_nat_back", n=back))
         # вход SOCKS5 на хосте (этап 2.4, часть 3в2): его пересылка и NAT — не PostUp службы, а панели (_socks_host_up) —
         # тем же взглядом, пока его кабель лежит
         if getattr(t, "socks", None) is not None and getattr(t, "socks_net", None) and \
@@ -522,6 +526,37 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
             except Exception:  # noqa: BLE001
                 log.exception("host NAT check of the SOCKS5 input")
 
+    def _watch_forwarding(self, st: dict) -> None:
+        """Пересылка пакетов на хосте — каждый проход (Я1б.05): раньше панель ставила её только новой цели, и выключенная потом оставляла
+        всех без интернета с зелёной шапкой. Выключены все протоколы — не трогать: пересылать нечего. Сказать — один раз на каждое
+        выключение; включить нельзя — серверы «не работают» (servers_now) и причина."""
+        got = hostnet.forwarding() if any(protos.is_on(st, p) for p in protos.PROTOS) else None
+        if got == "":
+            self.event("warn", Msg("ev.forward_back"))
+        elif got and got != getattr(self, "_no_forward", None):
+            self.event("error", Msg("ev.forward_off", error=got))
+        self._no_forward = got or None
+
+    def _rules_note(self, t) -> None:
+        """Правила панели на хосте стоят — отметка для службы сервера (system.RULES_MARK): без неё там, где nft хоста нет или он не
+        работает, сервер не запустился бы и при панели (Я1б.04). Один раз за запуск панели: /run переживает её, а не перезагрузку."""
+        if t.kind != "host" or config.DRY_RUN or getattr(self, "_rules_noted", False):
+            return
+        try:
+            t.write_file(system.RULES_MARK, "", 0o644)
+            self._rules_noted = True
+        except OSError as e:
+            log.warning("%s: %s", system.RULES_MARK, e)
+
+    def _rules_unnote(self, t) -> None:
+        """Правил панели на хосте больше нет (teardown) — и отметки о них."""
+        self._rules_noted = False
+        if t.kind == "host" and not config.DRY_RUN:
+            try:
+                os.unlink(t.host_path(system.RULES_MARK))
+            except OSError:
+                pass
+
     def reconcile(self) -> None:
         try:
             self._watch_resources()
@@ -531,7 +566,10 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
             self._ct_ok = hostnet.conntrack_room()      # один раз за запуск, когда таблица соединений ядра уже есть (Ч1а.11)
         with self.lock:
             self._drop_upto = getattr(self, "_drop_gen", 0)     # раньше снимка: эти смены пути в нём уже есть (_run_drops)
+            self._st_rev = self.store.rev       # тоже раньше: правка между ними — следующему проходу, а не «уже записана» (_save_hold)
             st = self.store.snapshot()
+            if not config.DRY_RUN:
+                self._watch_forwarding(st)
             self._pol_memo = None
             try:
                 # выключатель AmneziaWG (этап 2.3, часть 1б): выключен — цель без его работающего сервера (system.AwgOff)
@@ -640,12 +678,18 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                     self.srv.upgrade_masking(t)
                 except Exception:  # noqa: BLE001
                     log.exception("masking upgrade")
-            listed = False
+            listed, failed = False, None
             try:
                 self.clients = self.srv.list_clients(t)
-                listed = True
+                listed, self._list_fail = True, None
             except Exception as e:  # noqa: BLE001
-                self.event("warn", Msg("ev.clients_failed", error=msg_of(e)))
+                if system.server_of(t).gone():
+                    log.info("clients: %s — its container was restarted meanwhile", e)      # список прежний, проход — снова (_input_gone)
+                else:
+                    failed = Msg("ev.clients_failed", error=msg_of(e))
+                    if self._list_fail != str(e):       # одна строка на причину: каждые 10 с она вытесняла из «Событий» всё остальное
+                        self._list_fail = str(e)
+                        self.event("warn", failed)
                 try:
                     # личные настройки клиентов (свой выход, «Блокировать», сроки и лимиты) — по конфигу сервера, без
                     # имён: с пустым списком после перезапуска панели клиент со своим выходом шёл бы напрямую (Л10.07)
@@ -653,6 +697,16 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                     listed = True
                 except Exception:  # noqa: BLE001
                     pass                        # и конфиг не читается — прежний список
+            if listed:
+                fresh = fresh or self._unread           # правила «до туннелей» ждали списка — ставятся с ним, как новой цели
+                self._listed, self._unread = True, False
+            elif not self._listed:
+                # прежнего списка нет — панель только что запущена: с пустым встали бы правила без «Блокировать» и своих выходов, и все
+                # шли бы «По умолчанию», хоть и напрямую (Я6а.12). Остаются те, что стоят, — прежней панели или «до панели»; в новой
+                # сети адреса готовности нет — закрыто
+                self._unread = True
+                self.target_error = self.target_error or failed         # сервер лежит, и причина известна, — она важнее
+                return
             if fresh:
                 # в новой сети сервера правил панели нет: ставим их сразу, как только известны клиенты
                 # (их личные правила), — до учёта трафика, лимитов и запуска туннелей. Сервер в контейнере
@@ -771,7 +825,10 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
             # вместо набора панели стоят правила «до панели»: таблицу панели убрали, и служба сервера, запущенная до
             # следующего прохода, загрузила свой файл (выходы в блок) — тот же текст панели ядро тогда не получило бы
             # никогда (стенд части 1в этапа 2.3: выходы и DNS через выход не работали до любой смены правил)
-            present = cur.returncode == 0 and nftgen.HOLD_MARK not in (getattr(cur, "stdout", "") or "")
+            # И стоит ли в цепочке хоть что-то: `nft flush table` стирает строки, а цепочки оставляет — ответ «есть», правил нет, и все
+            # клиенты, и «Блокировать», шли прямо с сервера, пока кто-нибудь не нажмёт кнопку (Я1а.14)
+            chain = getattr(cur, "stdout", "") or ""
+            present = cur.returncode == 0 and "goto p_global" in chain and nftgen.HOLD_MARK not in chain
             # таблица стояла на этой цели и пропала — правила на хосте сбросили целиком (служба nftables, чужой скрипт)
             flushed = not present and bool(self.applied_hash)
             if h != self.applied_hash or not present:
@@ -818,6 +875,7 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                 if self.applied_hash and present:
                     self.event("info", Msg("ev.rules_applied"))
                 self.applied_hash = h
+                self._rules_note(t)
                 self.last_apply = time.time()
                 self._applied_ifaces = ifs
                 self._applied_closed = tuple(system.closed_ifaces(t))   # режим хоста: закрытые (выключенные) — не «стоят»
@@ -835,7 +893,7 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                 if t.kind == "host" and not system.awg_is_off(t) and \
                         (flushed or (fresh and t.is_up() and not getattr(t, "starting", bool)())):
                     self._host_nat_back(t)          # выключенному AmneziaWG — нет: его PostUp поставит включение
-                    self._nat_watch_at = time.time() + HOST_NAT_EVERY
+                    self._nat_watch_at = clock() + HOST_NAT_EVERY
                 # сервер WireGuard на хосте (этап 2.2, часть 3): его PostUp — тоже (Л1.05). Его служба уже поднята — у
                 # только что запущенной PostUp ещё идёт: проверка сама поставила бы правила дважды (У3)
                 w = getattr(t, "wg", None)
@@ -843,6 +901,7 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                     self._host_nat_back(w)
                 if flushed:
                     self._socks_hooks_key = None    # и пересылку входа SOCKS5 на хосте (часть 3в2) — заново, по факту
+                    self._input_ifs = None          # и разрешения INPUT (Я1б.13): тот же сброс стёр и их
             self._pol_memo = None
             self._save_hold(t, st)
             try:
@@ -922,13 +981,20 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
     def _docker_silent(self, e: BaseException) -> bool:
         """Режим контейнера: Docker не ответил, а маршрутизатор прежней цели жив (Ч6.11) — выходы, правила и серверы работают и без
         Docker: проход кончается, ничего не трогая. До 1.27.0 один ответ позже 10 с значил «сервера нет» — панель останавливала
-        все выходы, и у клиентов с выходом не было интернета, пока Docker не ответит. Сказать — один раз на молчание."""
-        if not isinstance(e, (OSError, http.client.HTTPException)) or not self._router_lives():
+        все выходы, и у клиентов с выходом не было интернета, пока Docker не ответит. Ответ «ошибка» (5xx: Docker перегружен) и команда,
+        не ответившая за срок, — то же молчание (Я1б.03). Отказ по делу (4xx: адрес маршрутизатора в связи занят) — выходы тоже не
+        трогать, но VPN, может быть, и не работает: причина — в шапку и событием «сервер недоступен». Сказать — один раз."""
+        code = getattr(e, "docker", 0)
+        if not (code or isinstance(e, (OSError, http.client.HTTPException, subprocess.TimeoutExpired))) or not self._router_lives():
             return False
-        self.target_error = Msg("ev.docker_silent", error=str(e)[:200])
+        refused = 0 < code < 500
+        self.target_error = msg_of(e) if refused else Msg("ev.docker_silent", error=msg_of(e)[:200])
         if not getattr(self, "_docker_quiet", False):
             self._docker_quiet = True
-            self.event("warn", self.target_error)
+            if refused:
+                self.event("error", Msg("ev.target_lost", error=self.target_error))
+            else:
+                self.event("warn", self.target_error)
         return True
 
     def _router_lives(self) -> bool:
@@ -1022,6 +1088,7 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
             if t:
                 self._clear_shaping(t)
                 self._drop_hold(t)
+                self._rules_unnote(t)
                 if not config.DRY_RUN:
                     try:
                         system.app_autostart_back()     # контейнер приложения AmneziaVPN снова запускается сам (Л10.01)
@@ -1095,12 +1162,14 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
         self.stop_ev.set()
         self.wake.set()
         self.traffic.save()
+        rev = self.store.rev
         st = self.store.snapshot()
         restore = st["settings"].get("on_stop") == "restore"
-        if self._hold_key and self._hold_key[1] != restore and self.target and self.target.exists:
-            # выбор только что сменили, и прохода с ним ещё не было: файл правил «до панели» — по нему, иначе после перезагрузки сервера
-            # клиенты до запуска панели шли бы напрямую (Ю2.03) или, наоборот, сидели без интернета
+        if self._hold_key and (self._hold_key[1], self._hold_key[-1]) != (restore, rev) and self.target and self.target.exists:
+            # настройки только что сменили, и прохода с ними ещё не было: файл правил «до панели» — по ним, иначе после перезагрузки сервера
+            # клиенты до запуска панели шли бы напрямую (Ю2.03, Я1б.01) или, наоборот, сидели без интернета
             with self.lock:
+                self._st_rev = rev
                 self._save_hold(self.target, st)
         if restore:
             self.teardown(stay=st)
@@ -1120,7 +1189,7 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                     except Exception:  # noqa: BLE001
                         log.exception("port 53")
                     try:
-                        if had or self.domain_rules_on(st):
+                        if (had or self.domain_rules_on(st)) and getattr(self, "_listed", True):       # клиентов так и не прочли — не трогать (Я6а.12)
                             p = os.path.join(RUN_DIR, "ruleset.nft")
                             with open(p, "w") as f:
                                 f.write(self.build_ruleset(t, st, None, sni_wait=True))

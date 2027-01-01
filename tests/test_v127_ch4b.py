@@ -340,7 +340,7 @@ class ReplaceOnTheHostTest(p6._HostBase):
 
     NAME = "amnezia-awg2"
     FNS = (p5.UFW + sh_fn("conf_port") + sh_fn("module_version") + sh_fn("module_new_enough") + sh_fn("host_server_files") + sh_fn("host_server_aside")
-           + sh_fn("host_unit_off") + sh_fn("retire_host_server") + sh_fn("host_server_back") + sh_fn("hooks_note") + sh_fn("move_server") + 'AMN_STOPPED=""\n')
+           + sh_fn("host_unit_off") + sh_fn("retire_host_server") + sh_fn("host_server_back") + sh_fn("hooks_note") + p5.BACK + p5.DNS + sh_fn("move_server") + 'AMN_STOPPED=""\n')
 
     def setUp(self):
         super().setUp()
@@ -417,7 +417,7 @@ class ReplaceOnTheHostTest(p6._HostBase):
         self.container_is_back()
 
     def recover(self, **env):
-        return self.run_sh(self.vars() + "IMAGE=awg-router:latest\n" + p5.UFW + sh_fn("conf_port") + sh_fn("has_1270") + sh_fn("recover_move")
+        return self.run_sh(self.vars() + "IMAGE=awg-router:latest\n" + p5.UFW + sh_fn("conf_port") + sh_fn("link_mine") + sh_fn("has_1270") + sh_fn("recover_move")
                            + sh_fn("host_server_back") + p6.RECOVER + 'echo "MODE=$AWG_MODE PREV=$PREV_AWG_MODE"\n', **env)
 
     def test_cut_at_every_step(self):
@@ -682,20 +682,21 @@ class BeforeReleaseTest(unittest.TestCase):
                  '[ "$FAILS" = 0 ] || die']
         self.assertEqual([part.index(x) for x in steps], sorted(part.index(x) for x in steps))
         off = sh.index('/cpu/online)" = 0 ] || die')
-        self.assertLess(off, sh.index('step "Install from this code'))               # одно ядро — и во время установки
+        self.assertLess(off, sh.index('step "Install from '))               # одно ядро — и во время установки
         self.assertIn("nothing was checked", sh[sh.index("one_check() {"):])       # опоздания не вышло — красный, а не «всё хорошо»
 
     def test_the_archive_itself_before_the_draft(self):
-        """Черновик — только после того, как его архив поставили, откатили и удалили на обеих архитектурах."""
+        """Черновик — только после того, как его архив поставили, откатили и удалили на обеих архитектурах, а новая установка прошла
+        (fresh — tests/test_v127_ya6e.py)."""
         wf = read(".github", "workflows", "release.yml")
         t, ready = job(wf, "try"), job(wf, "ready")
         self.assertIn("needs: draft", t)
-        self.assertIn("os: [ubuntu-24.04, ubuntu-24.04-arm]", t)
+        self.assertIn("os: [ubuntu-24.04, ubuntu-24.04-arm, ubuntu-26.04]", t)
         self.assertIn("mode: [container, host]", t)
         for x in ("E2E_BACK=1", 'E2E_TO_SRC="file://$PWD/awg-router.tar.gz"', "sha256sum -c awg-router.tar.gz.sha256"):
             self.assertIn(x, t)
         self.assertNotIn("continue-on-error", t)
-        self.assertIn("needs: [draft, try]", ready)
+        self.assertIn("needs: [draft, try, fresh]", ready)
         self.assertNotIn("always()", ready)
         self.assertIn("sha256sum -c awg-router.tar.gz.sha256", ready)
         self.assertEqual(wf.count("gh release create"), 1)

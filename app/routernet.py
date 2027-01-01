@@ -102,9 +102,16 @@ def pick_subnet(busy) -> str:
     raise RuntimeError("no free subnet for the link network")
 
 
+def link_ours(info: dict | None) -> bool:
+    """Сеть Docker с именем связи сделала панель (её метка, create_body). Чужую с тем же именем не занимать и не удалять: связь на чужом
+    мосту не работала с непонятной ошибкой Docker, а удаление панели, откат и переход на пару veth стирали сеть человека — его контейнеры
+    оставались без сети (Я1б.14)."""
+    return ((info or {}).get("Labels") or {}).get("awg-router") == "link"
+
+
 def link_from_info(info: dict) -> dict | None:
     """Сеть связи по ответу Docker (`GET /networks/<имя>`): адреса, вид сети. Не та сеть — None."""
-    if not info:
+    if not link_ours(info):
         return None
     for c in ((info.get("IPAM") or {}).get("Config") or []):
         try:
@@ -154,11 +161,15 @@ def connect_body(name: str, ip: str) -> dict:
 
 
 def link_ip_of(info: dict) -> str | None:
-    """Адрес контейнера в сети связи по `docker inspect`: None — не подключён."""
+    """Адрес контейнера в сети связи по `docker inspect`: None — не подключён. У работающего — выданный, а не заказанный (Я1б.09): Docker,
+    отказав в подключении (адрес занят), заказ запоминает (до 29-й версии), и панель считала вход подключённым, пока его не перезапустят
+    — его клиенты без связи, а шапка «Работает». У стоящего и между перезапусками выданного нет — заказанный: его Docker даст при запуске."""
     nw = ((info.get("NetworkSettings") or {}).get("Networks") or {}).get(config.LINK_NAME)
     if not nw:
         return None
-    return (nw.get("IPAMConfig") or {}).get("IPv4Address") or nw.get("IPAddress") or None
+    st = info.get("State") or {}
+    want = None if st.get("Pid") else (nw.get("IPAMConfig") or {}).get("IPv4Address")
+    return want or nw.get("IPAddress") or None
 
 
 def iface_of(addr_json: str, ip: str) -> str | None:
@@ -251,10 +262,7 @@ def ensure_link(busy=()) -> dict:
     он сменился (router_target убирает концы прежней пары)."""
     from . import system
     q = urllib.parse.quote(config.LINK_NAME)
-    try:
-        info = system.docker_get(f"/networks/{q}")
-    except system.SysError:
-        info = None
+    info = system.docker_get(f"/networks/{q}")      # Docker ответил ошибкой — не «сети нет»: вторую не создавать (Я1б.03)
     was = link_mark().get("kind")
     taken = busy
 
@@ -285,9 +293,9 @@ def ensure_link(busy=()) -> dict:
                 {**layout(subnet), "driver": "macvlan", "internal": True, "id": ""}
         _save_mark("macvlan", lay["subnet"])
         return {**lay, **({"from": was} if was and was != "macvlan" else {})}
+    if not link_ours(info):
+        info = None                         # чужая сеть с этим именем паре veth не мешает — пусть живёт
     if info:
-        if not link_from_info(info):
-            raise system.SysError(Msg("sys.link_foreign", name=config.LINK_NAME))
         drop_docker_link(info)
     nets = [n for n in docker_nets() if not (info and _same(n, info))]
     mark = link_mark()
@@ -492,6 +500,12 @@ def ensure_router(lay: dict, image: str | None = None) -> dict:
         info = system.docker_get(f"/containers/{name}/json") or {}
     if lay.get("driver") != "veth" and link_ip_of(info) != lay["router"]:
         connect(config.ROUTER_NAME, lay["router"], info)
+    nets = (info.get("NetworkSettings") or {}).get("Networks")
+    if isinstance(nets, dict) and "bridge" not in nets:
+        # его дорога в интернет (router_body): отключили уборкой сетей (Portainer, чужой скрипт) — без неё интернета нет ни у кого, а
+        # панель была зелёной и не чинила (Я1б.06). Маршрут по умолчанию Docker ставит сам
+        system.docker_api("POST", "/networks/bridge/connect", body={"Container": config.ROUTER_NAME})
+        log.warning("router container %s had lost its network bridge: connected again", config.ROUTER_NAME)
     if not (info.get("State") or {}).get("Running"):
         system.docker_api("POST", f"/containers/{name}/start", timeout=60)
     return system.docker_get(f"/containers/{name}/json") or {}
@@ -499,7 +513,8 @@ def ensure_router(lay: dict, image: str | None = None) -> dict:
 
 def connect(name: str, ip: str, info: dict | None = None) -> None:
     """Подключить контейнер к связи с постоянным адресом (подключён с другим — переподключить). Docker помнит это
-    подключение и сам восстанавливает его при каждом запуске контейнера — после перезагрузки связь есть и без панели."""
+    подключение и сам восстанавливает его при каждом запуске контейнера — после перезагрузки связь есть и без панели. Записан, но без
+    адреса (Docker отказал в прошлый раз) — просто подключить: отключить такого Docker отказывается («is not connected», 500)."""
     from . import system
     if info is None:
         info = system.docker_get(f"/containers/{urllib.parse.quote(name)}/json") or {}
@@ -548,7 +563,12 @@ def guard_ruleset(server_iface: str, lay: dict, subnet: str, dns_to: str | None 
     трафику некуда идти. Исключение — DNS приложения AmneziaVPN (direct_dns, порт 53: его вписывает своим клиентам
     приложение, а маршрутизатор не в его сети). dns_to — «DNS на сервере» включён: запросы клиентов к любому адресу на
     порт 53 — в DNS на сервере в маршрутизаторе (одна программа на клиентов всех протоколов, порт 53). Из связи — только
-    ответы клиентам. Своя подмена адреса отправителя на «себя» раньше чужого NAT: правило MASQUERADE контейнера приложения (eth1) иначе подменило бы адрес клиента на адрес
+    ответы клиентам и новые соединения самого маршрутизатора (Я4б.15: выход SOCKS5 — прокси на устройстве клиента; клиенты других
+    протоколов приходят оттуда со своими адресами — им по-прежнему нельзя). Размер сегментов TCP — по туннелю клиентов (Я4б.14): у
+    компьютера за роутером-клиентом они по 1460, сервер слал такие же, а «пакет велик» вход отвечал своей сетью Docker — сайты
+    «Напрямую», через SOCKS5 и по имени не открывались. И сами такие ответы — ошибки ICMP о соединениях клиентов — в сеть Docker
+    входа не выходят (g_out, Я1а.10): хостинг видел бы, с каким сайтом говорят, а сайту с внутренним адресом они бесполезны; размер
+    знает маршрутизатор (Engine._router_routes). Своя подмена адреса отправителя на «себя» раньше чужого NAT: правило MASQUERADE контейнера приложения (eth1) иначе подменило бы адрес клиента на адрес
     входа, и маршрутизатор не отличал бы клиентов. link — имя интерфейса связи или LINK_TOKEN (файл для start.sh).
     c2c — «Клиенты видят друг друга» (проверка Ф, Ф1-04): клиент к клиенту этого сервера — прямо во входе, мимо
     маршрутизатора (как до 1.27.0); выключено — отказ сразу. Из связи к клиентам — по-прежнему только ответы.
@@ -557,7 +577,9 @@ def guard_ruleset(server_iface: str, lay: dict, subnet: str, dns_to: str | None 
     start.sh со стражем своего NAT не ставит, а у контейнера приложения подменяет его MASQUERADE; этап 2.3, часть 5а)."""
     w, ready = server_iface, lay["ready"]
     me = input_ip or lay["awg"]
-    fwd = [f'\t\tiifname "{w}" oifname "{w}" ip daddr {subnet} accept' if c2c else
+    # первой: дальше — accept, до конца цепочки первый пакет соединения не доходит. Ядро только уменьшает
+    fwd = ["\t\ttcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu",
+           f'\t\tiifname "{w}" oifname "{w}" ip daddr {subnet} accept' if c2c else
            f'\t\tiifname "{w}" ip daddr {subnet} reject with icmp type admin-prohibited',
            f'\t\tiifname "{w}" oifname "{link}" rt ip nexthop {ready} accept']
     post = [f'\t\toifname "{link}" ip saddr {subnet} snat to ip saddr']
@@ -569,7 +591,9 @@ def guard_ruleset(server_iface: str, lay: dict, subnet: str, dns_to: str | None 
                         'th dport 53 masquerade')
     fwd += [f'\t\tiifname "{w}" reject with icmp type admin-prohibited',
             f'\t\tiifname "{link}" oifname "{w}" ct state established,related accept',
+            f'\t\tiifname "{link}" oifname "{w}" ip saddr {lay["router"]} ct state new accept',
             f'\t\tiifname "{link}" drop']
+    icmp = f'\t\toifname != {{ "{link}", "{w}" }} meta l4proto icmp'
     dns = ""
     if dns_to:
         dns = ("\tchain g_dns {\n\t\ttype nat hook prerouting priority dstnat - 1; policy accept;\n"
@@ -583,6 +607,9 @@ def guard_ruleset(server_iface: str, lay: dict, subnet: str, dns_to: str | None 
             "\tchain g_input {\n\t\ttype filter hook input priority filter - 2; policy accept;\n"
             f'\t\tiifname "{link}" ct state established,related accept\n'
             f'\t\tiifname "{link}" drop\n\t}}\n'
+            "\tchain g_out {\n\t\ttype filter hook output priority filter - 2; policy accept;\n"
+            # записи нет (вход перезапускали, а сайт ещё шлёт): первый такой пакет новое ядро числит начатым сайтом, другие — ничьим
+            + "".join(f"{icmp} {x} drop\n" for x in (f"ct original ip saddr {subnet}", f"ct original ip daddr {subnet}", "ct state invalid")) + "\t}\n"
             "\tchain g_post {\n\t\ttype nat hook postrouting priority srcnat - 10; policy accept;\n"
             + "\n".join(post) + "\n\t}\n"
             + dns + "}\n")
@@ -733,8 +760,8 @@ def restore_ruleset(link: str = LINK_TOKEN) -> str:
 
 
 def routes_text(routes) -> str:
-    """Файл маршрутов к подсетям клиентов для router.sh: «подсеть адрес_входа» построчно."""
-    return "".join(f"{net} {via}\n" for net, via in routes)
+    """Файл маршрутов к подсетям клиентов для router.sh: «подсеть адрес_входа [размер пакета]» построчно."""
+    return "".join(" ".join(str(x) for x in r if x) + "\n" for r in routes)
 
 
 # --------------------------------------------------------------------------------- установщик: обновление, откат, удаление
@@ -766,7 +793,7 @@ def present() -> bool:
         return True
     try:
         return bool(system.docker_get(f"/containers/{q(config.ROUTER_NAME)}/json")
-                    or system.docker_get(f"/networks/{q(config.LINK_NAME)}")
+                    or link_ours(system.docker_get(f"/networks/{q(config.LINK_NAME)}"))
                     or system.docker_get(f"/containers/{q(config.WG_NAME)}/json")
                     or system.docker_get(f"/containers/{q(config.SOCKS_NAME)}/json"))
     except (system.SysError, OSError):
@@ -1066,7 +1093,9 @@ def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, r
                     os.unlink(os.path.join(d, n.format(iface=iface)))
                 except FileNotFoundError:
                     pass
-    if name:
+    link = system.docker_get(f"/networks/{q(config.LINK_NAME)}")
+    foreign = bool(link) and not link_ours(link)        # чужая сеть с этим именем — не наша: ни входов из неё, ни её саму (Я1б.14)
+    if name and not foreign:
         try:
             system.docker_api("POST", f"/networks/{q(config.LINK_NAME)}/disconnect",
                               body={"Container": name, "Force": True})
@@ -1080,7 +1109,7 @@ def dismantle(name: str | None, srv=None, hold: tuple[str, str] | None = None, r
         system.docker_api("DELETE", f"/volumes/{q(ROUTER_VOLUME)}", timeout=30)
     except system.SysError as e:
         log.info("router volume: %s", e)
-    info = system.docker_get(f"/networks/{q(config.LINK_NAME)}")
+    info = None if foreign else system.docker_get(f"/networks/{q(config.LINK_NAME)}")
     if info:
         drop_docker_link(info, "the router is gone")
         done.append(f"the link network {config.LINK_NAME} is removed")

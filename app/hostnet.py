@@ -90,6 +90,28 @@ def conntrack_room(need: int = CT_MIN, base: str = "/proc/sys/net/netfilter") ->
     return True
 
 
+FORWARD = "/proc/sys/net/ipv4/ip_forward"
+
+
+def forwarding(path: str | None = None) -> str | None:
+    """Пересылка чужих пакетов (net.ipv4.ip_forward) в сети хоста, где живёт и панель: без неё VPN подключён, а не открывается ничего, в
+    обоих режимах (Я1б.05). Её выключают правила «усиления безопасности» в sysctl.d и чужие скрипты настройки. → None — включена
+    (или файла не прочитать); "" — была выключена, теперь снова включена; иначе — почему включить нельзя."""
+    path = path or FORWARD
+    try:
+        with open(path) as f:
+            if f.read().strip() != "0":
+                return None
+    except OSError:
+        return None
+    try:
+        with open(path, "w") as f:
+            f.write("1")
+    except OSError as e:
+        return str(e)[:200] or "?"
+    return ""
+
+
 def uptime(path: str = "/proc/uptime") -> int | None:
     """Сколько секунд работает сервер (pid: host — /proc общий с хостом)."""
     try:
@@ -97,6 +119,15 @@ def uptime(path: str = "/proc/uptime") -> int | None:
             return int(float(f.read().split()[0]))
     except (OSError, ValueError, IndexError):
         return None
+
+
+def boot_id(path: str = "/proc/sys/kernel/random/boot_id") -> str:
+    """Номер загрузки сервера (pid: host — /proc общий с хостом): другой — сервер с тех пор загружался заново. Не прочитался — ""."""
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
 
 
 def memory(path: str = "/proc/meminfo") -> tuple[int, int] | None:

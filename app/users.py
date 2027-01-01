@@ -57,14 +57,8 @@ def dns_modes(s: dict) -> list[str]:
 
 def panel_dns_addr(sc: ServerConf) -> str | None:
     """Адрес сервера в туннеле (на нём слушает DNS панели): IPv4 из Address сервера."""
-    for a in re.split(r"[,\s]+", sc.get("Address") or ""):
-        try:
-            ip = ipaddress.ip_interface(a)
-        except ValueError:
-            continue
-        if ip.version == 4:
-            return str(ip.ip)
-    return None
+    net = sc.network
+    return str(net.ip) if net else None
 
 
 def profile_dns(s: dict, sc: ServerConf, live: str | None = None) -> list[str]:
@@ -761,7 +755,7 @@ class ServerManager:
         for p in sc.peers:
             ud = names.get(p.public_key, {})
             out.append({
-                "public_key": p.public_key, "ip": p.ip, "enabled": p.enabled,
+                "public_key": p.public_key, "ip": p.ip, "enabled": p.enabled, **({"nets": nets} if (nets := p.nets) else {}),
                 "name": ud.get("clientName") or "", "created": ud.get("creationDate") or "",
                 "live": live.get(p.public_key) if p.enabled else None,
                 # есть ли что выдать: у VPN — закрытый ключ, у пользователя SOCKS5 — логин и пароль (этап 3.2, часть 5)
@@ -787,6 +781,7 @@ class ServerManager:
             keep = f"{t.clients_table_path}.broken-{time.strftime('%Y%m%d-%H%M%S')}"
             t.write_file(keep, old_rows, 0o600)
             self.e.event("warn", Msg("ev.clients_table_kept", file=keep))
+        self.keep_notes(t, old_conf)
         if getattr(t, "base_kind", t.kind) == "host" and awgserver.drop_save_config(sc):
             self.e.event("warn", Msg("ev.saveconfig_off"))
         if rows is None:
@@ -801,7 +796,7 @@ class ServerManager:
                 if t.kind != "container":           # контейнер сам вернул прежний конфиг вместе с собой
                     self._put_back(t, old_conf, None)
                     t.restart()
-                if getattr(e.msg, "key", None) == "srv.port_mark":     # отметку не записать — смены не было (Л0.01)
+                if getattr(e.msg, "key", None) in ("srv.port_mark", "sys.gate_failed"):     # отметку не записать (Л0.01), порт не закрыть — смены не было
                     raise UserError(e.msg) from None
                 raise UserError(Msg("srv.port_failed", port=port[1])) from None
             if isinstance(t, system.HostTarget):
@@ -820,13 +815,16 @@ class ServerManager:
                 # «поднялся и упал»: без этой ветки прежние настройки не возвращались, VPN лежал у всех (Т9)
                 if old_conf is None:
                     raise
+                if getattr(getattr(e, "msg", None), "key", None) == "sys.gate_failed":
+                    self._put_back(t, old_conf, old_rows)       # контейнер не трогали: работает на прежних настройках — и файлы прежние (Я1б.12)
+                    raise UserError(e.msg) from None
                 log.warning("restart with the new settings: %s", e)
                 up = False
             if old_conf is not None and not up:
                 # новые настройки сервер не принял (значение, которое AmneziaWG не берёт, Л4.08): прежние обратно, как у
                 # смены порта, — иначе VPN не работал ни у кого, а панель перезапускала сервер по кругу
                 log.warning("the AWG server did not come up with the new settings: the previous config is back")
-                self._put_back(t, old_conf, old_rows)
+                self._put_back(self._after_restart(t), old_conf, old_rows)
                 try:
                     t.restart()
                 except Exception as e:  # noqa: BLE001
@@ -839,10 +837,16 @@ class ServerManager:
             except Exception:
                 # Интерфейс остался прежним — прежними возвращаем и файлы: иначе панель показывала бы клиента
                 # отключённым (или удалённым), а его пир работал бы дальше до перезапуска сервера.
-                self._put_back(t, old_conf, old_rows)
+                self._put_back(self._after_restart(t), old_conf, old_rows)
                 raise
             self._relist(t)
         self.e.trigger()
+
+    def keep_notes(self, t: system.Target, conf: str | None) -> None:
+        """Перед тем как переписать файл сервера: сервер поставлен не панелью, и кто есть кто человек подписал прямо в нём, а панель пишет
+        файл заново без подписей — копия рядом (Я6а.13)."""
+        if awgserver.has_notes(conf):
+            self.e.event("warn", Msg("ev.conf_notes_kept", file=t.keep_copy(t.conf_path)))
 
     def _relist(self, t: system.Target | None = None) -> None:
         """Список движка — сразу по новой записи, не дожидаясь прохода: чьё это устройство теперь (Ю1.05)."""
@@ -850,6 +854,18 @@ class ServerManager:
             self.e.clients = self.list_clients(self.e.target or t)     # клиенты обоих серверов
         except Exception:  # noqa: BLE001
             pass
+
+    def _after_restart(self, t: system.Target) -> system.Target:
+        """Файлы сервера, который только что перезапускали: у контейнера уже другой процесс, и прежний путь к ним никуда не ведёт —
+        «вернула прежние настройки» было неправдой, а сервер лежал с негодными (Я6а.04). Контейнер упал целиком — процесса нет
+        вовсе: через Docker, как у выключенного."""
+        now = self._alive(t)
+        if isinstance(now, system.ContainerTarget) and now.proto == "awg" and now.gone():
+            try:
+                return system.awg_off_container(now.name)
+            except (system.SysError, OSError, http.client.HTTPException) as e:
+                log.warning("the files of %s: %s", now.name, e)
+        return now
 
     @staticmethod
     def _put_back(t: system.Target, conf: str | None, rows: str | None) -> None:
@@ -937,7 +953,9 @@ class ServerManager:
                 for _, _, pk, priv, _ in made:
                     if priv:
                         st.setdefault("keys", {})[pk] = priv
-                    st.setdefault("await_first", {})[pk] = now      # сообщить, когда подключится впервые (limits.first_seen)
+                    # сообщить, когда подключится впервые (limits.first_seen); сменили протокол — клиент тот же: только если ещё ни разу (Я6б.10)
+                    if not swap or to in st.get("await_first", {}):
+                        st.setdefault("await_first", {})[pk] = now
                 cid, rest = made[0][2], made[1:]
                 if to:
                     cid, rest = groups.of(st, to), made
@@ -2149,7 +2167,7 @@ class ServerManager:
         # выключенный (system.AwgOff) — тем, чем он был бы включённым: его start.sh читается и у остановленного (часть 1г)
         if getattr(t, "base_kind", t.kind) != "container" or config.DRY_RUN:
             return True
-        return "/^Address/" in (t.read_file("/opt/amnezia/start.sh") or "")
+        return "/^Address/" in (t.read_file("/opt/amnezia/start.sh") or "")     # строка нашего start.sh, и прежних образов тоже
 
     # ------------------------------------------------------- настройки по протоколам (этап 2.3, С10)
     def _section_patch(self, proto: str, body: dict, cur: dict) -> dict:
@@ -2385,6 +2403,10 @@ class ServerManager:
                     if hand:
                         raise refuse("params")
                     restart = not off                   # выключенному — на диск, применит включение (часть 1г)
+                elif not off and sc.params() != old:
+                    # только клиентские — на ходу; но сервера нет (не запустился с прежними) — на ходу менять нечего: запустить с
+                    # новыми, иначе вкладка, где это лечится, отказывала и возвращала негодные (Я6а.01)
+                    restart = not t.is_up()
             raw = sc.port if body.get("port") is None else body["port"]      # пустой и 0 — ошибка, а не «сохранено» (Ч6.33)
             # 1.5 и true int() молча делал портом 1: только целое число или строка из цифр ASCII («²» и «①» — тоже
             # «цифры» для isdigit, а int() на них падал внутренней ошибкой, Л4.03; как у validate_params)
@@ -2422,7 +2444,7 @@ class ServerManager:
                 # ответы ушли бы не тому серверу; и не на сеть связи маршрутизатора
                 i = ipaddress.ip_interface(self._subnet_ok(body["address"], "awg"))
                 old_net = str(sc.network.network) if sc.network else None
-                sc.set("Address", self._server_address(i, sc))
+                sc.set_network(self._server_address(i, sc))
                 # NAT на хосте задан в PostUp для подсети: без замены клиенты новой подсети
                 # остались бы без интернета. У выключенного служба стоит — её NAT убрал PostDown при остановке, убирать нечего
                 if kind == "host" and old_net and old_net != str(i.network) and \
@@ -2617,16 +2639,30 @@ class ServerManager:
             {f"{k}_n": len(v) for k, v in out.items() if isinstance(v, list)} if out else None
 
     def upgrade_masking(self, t: system.Target) -> None:
-        """Один раз на сервер: старый I1 AmneziaVPN → новый DNS-ответ icloud.com."""
+        """Один раз на сервер: старый I1 AmneziaVPN → новый DNS-ответ icloud.com; файл, который приложение, удаляя клиента, испортило бы (или
+        уже испортило, awgserver.stale), — заново (Я6б.01). Клиенты и [Interface] в нём те же, поэтому работающему серверу говорить нечего, а
+        лежащий с ним и поднимется."""
         with self.e.lock:
             sc, _ = self.load(t)
+            srv = server_of(t)
             if awgserver.upgrade_i1(sc):
                 self._write(t, sc)
                 self.e.event("info", Msg("ev.cps_upgraded"))
+            elif awgserver.stale(conf := srv.read_file(srv.conf_path), sc):
+                self.keep_notes(srv, conf)
+                if getattr(srv, "base_kind", srv.kind) == "host" and awgserver.drop_save_config(sc):
+                    self.e.event("warn", Msg("ev.saveconfig_off"))
+                srv.write_file(srv.conf_path, sc.render())
 
     def regenerate_params(self) -> dict[str, str]:
-        """Новые параметры обфускации (не применяет — возвращает для формы)."""
-        return awgserver.generate_params(True)
+        """Новые параметры обфускации (не применяет — возвращает для формы). Контейнеру, поставленному не панелью, — только те, что в
+        его файле уже есть: прежний AmneziaWG (1.5, 2.0) остальных не знает и с ними не запускается (Я6а.10). У своего контейнера и на
+        хосте программы — панели, они знают все."""
+        t = self._target()
+        if getattr(t, "base_kind", t.kind) != "container" or "awgr-guard" in (t.read_file("/opt/amnezia/start.sh") or ""):
+            return awgserver.generate_params(True)
+        have = self.load(t)[0].params()
+        return {k: v for k, v in awgserver.generate_params("HeaderProtectionKey" in have).items() if k in have}
 
     def _init_taken(self) -> tuple[list, list]:
         """Что новый сервер AmneziaWG не берёт: (порты, подсети) WireGuard и SOCKS5 (с диска — и у выключенных) и порт панели."""

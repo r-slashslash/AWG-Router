@@ -253,6 +253,7 @@ def addr_net(results) -> None:
 
 # ------------------------------------------------------------------- 1.27.0: маршрутизатор и вход на настоящем Docker
 IN_NET, IN_SUB, IN_IP = "awgr-e2e-in", "172.29.98.0/24", "172.29.98.2"     # своя сеть входа, как amnezia-dns-net
+THIEF = "awgr-e2e-thief"        # чужой контейнер на адресе входа в связи
 CLI_NS, CLI_HOST, CLI_IP, R_PORT = "awgrcli", "172.31.251.1", "172.31.251.2", 47331
 # клиент обычного WireGuard (этап 2.2): WireGuard ядра в своей сети на хосте, конфиг — тот, что выдаёт панель
 WCLI_NS, WCLI_HOST, WCLI_IP = "awgrwcl", "172.31.252.1", "172.31.252.2"
@@ -400,6 +401,13 @@ def counts() -> tuple[int, int, int]:
     клиента AmneziaWG — мимо маршрутизатора без подмены)."""
     a, b, c = _counts()
     return a - _BASE[0], b - _BASE[1], c - _BASE[2]
+
+
+def clean(n=None) -> bool:
+    """«Мимо — 0»: ни через NAT входа, ни с адресом самого клиента. У входа со стражем своего NAT нет, и пакет мимо маршрутизатора
+    уходит именно с адресом клиента: по одному первому счётчику эта утечка была бы не видна (Я13б.10)."""
+    n = n or counts()
+    return n[0] == 0 and n[2] == 0
 
 
 def reset_counts():
@@ -565,10 +573,10 @@ def router_mode(results, sc_priv) -> None:
             who = "клиент WireGuard" if ns == WCLI_NS else "клиент"
             if kind == "macvlan":
                 results.append((f"1.27.0: {label} — без панели {who} снова через маршрутизатор, мимо — 0",
-                                got[ns].startswith("SITE") and n[0] == 0 and wn == 0, (got[ns], n, wn, ok, fail)))
+                                got[ns].startswith("SITE") and clean(n) and wn == 0, (got[ns], n, wn, ok, fail)))
             else:
                 results.append((f"1.27.0: {label} — без панели связи нет, {who} ждёт её, мимо — 0",
-                                not got[ns].startswith("SITE") and n[0] == 0 and n[2] == 0 and wn == 0,
+                                not got[ns].startswith("SITE") and clean(n) and wn == 0,
                                 (got[ns], n, wn, ok, fail)))
         reset_counts()
         wreset()
@@ -578,7 +586,7 @@ def router_mode(results, sc_priv) -> None:
             got = wait_site(60, ns)
             n, wn = counts(), wleaks()
             results.append((f"1.27.0: {label} — с проходом панели {who} работает, мимо — 0",
-                            got.startswith("SITE") and n[0] == 0 and wn == 0, (got, n, wn)))
+                            got.startswith("SITE") and clean(n) and wn == 0, (got, n, wn)))
 
     try:
         sh("docker", "network", "rm", IN_NET, check=False)
@@ -622,13 +630,20 @@ def router_mode(results, sc_priv) -> None:
                         f"rt ip nexthop {lay['ready']}" in g.stdout, g.stderr or g.stdout[-300:]))
         results.append(("1.27.0: свой вход — файл стража рядом с конфигом (его поставит start.sh после перезагрузки)",
                         os.path.exists(os.path.join(data, routernet.GUARD_NAME.format(iface="awg0"))), os.listdir(data)))
+        def roads():
+            """Маршруты маршрутизатора к клиентам и какими они должны быть: с размером туннеля каждого входа (Я1а.10)."""
+            r = in_ns(config.ROUTER_NAME, "ip", "-4", "route")
+            want = [f"via {lay[p]} dev \\S+ mtu lock {sh('docker', 'exec', c, 'cat', f'/sys/class/net/{w}/mtu').stdout.strip()}"
+                    for p, c, w in (("awg", NAME, "awg0"), ("wg", config.WG_NAME, "awgw0"))]
+            return all(re.search(x, r.stdout if r else "") for x in want), (want, r and r.stdout)      # имена eth* меняются (П34)
+        results.append(("Я1а.10: маршруты к клиентам — с размером туннеля их входа", *roads()))
         hold = f"/proc/{(ri.get('State') or {}).get('Pid')}/root{routernet.ROUTER_HOLD}"
         results.append(("1.27.0: у маршрутизатора файл правил «до панели»", os.path.exists(hold), hold))
         reset_counts()
         got = wait_site(30)
         n = counts()
         results.append(("1.27.0: клиент через маршрутизатор («Напрямую» — его NAT), мимо — 0 пакетов",
-                        got.startswith("SITE") and n[0] == 0 and n[1] > 0, (got, n)))
+                        got.startswith("SITE") and clean(n) and n[1] > 0, (got, n)))
 
         # ---- вход обычного WireGuard (этап 2.2): его создал этот же проход панели (С21), рядом с AmneziaWG
         wi = system.docker_get(f"/containers/{config.WG_NAME}/json") or {}
@@ -667,7 +682,7 @@ def router_mode(results, sc_priv) -> None:
             n, wn = counts(), wleaks()
             wg["on"] = got.startswith("SITE")
             results.append(("2.2: клиент WireGuard (ядро) через маршрутизатор, мимо — 0",
-                            wg["on"] and n[0] == 0 and n[1] > 0 and wn == 0, (got, n, wn)))
+                            wg["on"] and clean(n) and n[1] > 0 and wn == 0, (got, n, wn)))
             # без стража у входа WireGuard дорога мимо маршрутизатора — с адресом клиента: счётчик её видит
             sh("docker", "exec", config.WG_NAME, "nft", "delete", "table", "ip", routernet.GUARD_TABLE, check=False)
             sh("docker", "exec", config.WG_NAME, "ip", "rule", "del", "pref", str(routernet.GUARD_RT), check=False)
@@ -705,10 +720,14 @@ def router_mode(results, sc_priv) -> None:
                         out_tab.returncode == 0 and covered(out_tab.stdout, "10.8.2.0/24", wg["net"]),
                         out_tab.stdout[-300:]))
         in_ns(config.ROUTER_NAME, "nft", "flush", "ruleset")
+        reset_counts()
         s0 = site_from_clients()
         for _ in range(3):
             visit()
         s1 = site_from_clients()
+        n = counts()
+        results.append(("Я13б.10: пакет с адресом клиента счётчик «мимо» видит (без этого «мимо — 0» ничего не значит)",
+                        n[2] > 0 and not clean(n), n))
         results.append(("Ф1-02: маршрутизатор без правил — к сайту с адресом клиента не пришло ни одного пакета",
                         s1 == s0, (s0, s1)))
         sh("nft", "delete", "table", "inet", routernet.OUT_TABLE, check=False)
@@ -730,10 +749,42 @@ def router_mode(results, sc_priv) -> None:
             tab = in_ns(config.ROUTER_NAME, "nft", "list", "table", "ip", "awgr")
             results.append(("1.27.0: router.sh после перезапуска: правила «до панели» стоят",
                             tab is not None and "chain c_link" in tab.stdout, ""))
+            sh("docker", "restart", "-t", "1", config.ROUTER_NAME)              # без проходов: маршруты кладёт сам router.sh
+            for _ in range(20):
+                time.sleep(0.5)
+                if (good := roads())[0]:
+                    break
+            results.append(("Я1а.10: router.sh после перезапуска: размер туннелей — из файла", *good))
         # перезапуск одного входа: его клиенты возвращаются (macvlan — сами, veth — с панелью), клиенты другого входа не
         # замечают ничего (у каждого своя пара к мосту маршрутизатора)
         restart_case("перезапуск входа", lambda: sh("docker", "restart", "-t", "1", NAME), 60, nss=[CLI_NS],
                      others=[WCLI_NS] if wg["on"] else ())
+        # чужие руки в сетях контейнеров (Я1б.06, Я1б.09): ответы настоящего Docker — в юнит-тестах он подделан
+        reset_counts()
+        wreset()
+        pid = pid_of(config.ROUTER_NAME)
+        sh("docker", "network", "disconnect", "-f", "bridge", config.ROUTER_NAME)
+        cut = visit()
+        passes(1)
+        got, n = wait_site(30), counts()
+        results.append(("Я1б.06: маршрутизатор отключили от bridge — проход подключил его снова, контейнер тот же, мимо — 0",
+                        not cut.startswith("SITE") and got.startswith("SITE") and pid_of(config.ROUTER_NAME) == pid and clean(n) and wleaks() == 0,
+                        (cut, got, pid, n, in_ns(config.ROUTER_NAME, "ip", "route", "show", "default").stdout)))
+        if kind == "macvlan" and wg["on"]:
+            since = time.time()
+            sh("docker", "network", "disconnect", "-f", config.LINK_NAME, NAME)
+            sh("docker", "run", "-d", "--name", THIEF, "--network", config.LINK_NAME, "--ip", lay["awg"], "--entrypoint", "sleep", IMAGE, "600")
+            passes()
+            cut, got, why = visit(), wait_site(20, WCLI_NS), eng.target.link_refused if eng.target else None
+            said = [e["msg"].key for e in eng.events if e["t"] >= since and e["level"] in ("warn", "error")]
+            results.append(("Я1б.09: адрес входа AmneziaWG в связи занят — клиенты WireGuard работают, причина сказана один раз, мимо — 0",
+                            got.startswith("SITE") and not cut.startswith("SITE") and bool(why) and said == ["ev.guard_closed"] and clean(counts())
+                            and wleaks() == 0, (cut, got, str(why), said, counts(), eng.target_error)))
+            sh("docker", "rm", "-f", THIEF)
+            passes(1)
+            got, n = wait_site(60), counts()
+            results.append(("Я1б.09: адрес освободился — следующий проход вернул вход в связь, мимо — 0",
+                            got.startswith("SITE") and eng.target.link_refused is None and clean(n), (got, eng.target.link_refused, n)))
         if wg["on"]:
             restart_case("перезапуск входа WireGuard", lambda: sh("docker", "restart", "-t", "1", config.WG_NAME), 60,
                          nss=[WCLI_NS], others=[CLI_NS])
@@ -746,7 +797,7 @@ def router_mode(results, sc_priv) -> None:
         got = visit()
         n = counts()
         results.append(("1.27.0: маршрутизатор остановлен — клиенту некуда идти, мимо — 0",
-                        not got.startswith("SITE") and n[0] == 0, (got, n)))
+                        not got.startswith("SITE") and clean(n), (got, n)))
         passes()                                        # панель запускает его сама (routernet.ensure_router)
         got = wait_site(40)
         results.append(("1.27.0: маршрутизатор остановлен — панель запустила его, работает",
@@ -768,7 +819,7 @@ def router_mode(results, sc_priv) -> None:
             left = in_ns(config.ROUTER_NAME, "ip", "-o", "link")
             left = left.stdout if left is not None else "?"
             results.append(("1.27.0: недоделанная пара от оборванной укладки убрана, связь легла заново, мимо — 0",
-                            good and got.startswith("SITE") and n[0] == 0 and not re.search(r"awl[ri]\d", left),
+                            good and got.startswith("SITE") and clean(n) and not re.search(r"awl[ri]\d", left),
                             (detail, got, n, left[-300:])))
 
         if wg["on"]:
@@ -813,7 +864,7 @@ def router_mode(results, sc_priv) -> None:
             got = wait_site(60, WCLI_NS)
             n, wn = counts(), wleaks()
             results.append(("2.2, С9: клиент WireGuard на новом порту работает, мимо — 0",
-                            got.startswith("SITE") and n[0] == 0 and wn == 0, (got, n, wn)))
+                            got.startswith("SITE") and clean(n) and wn == 0, (got, n, wn)))
 
             # «интерфейс пропал» у входа WireGuard (как у AmneziaWG): контейнер работает, а awgw0 нет — панель перезапускает
             # вход после SERVER_GRACE (здесь 2 с); клиент WireGuard снова работает, клиенты AmneziaWG не замечают ничего
@@ -834,7 +885,7 @@ def router_mode(results, sc_priv) -> None:
                 n, wn = counts(), wleaks()
                 results.append(("2.2: интерфейс WireGuard пропал — панель перезапустила вход, его клиент снова работает, "
                                 "мимо — 0", not lost.startswith("SITE") and pid_of(config.WG_NAME) not in (None, wpid)
-                                and got.startswith("SITE") and n[0] == 0 and wn == 0, (lost, wpid, got, n, wn)))
+                                and got.startswith("SITE") and clean(n) and wn == 0, (lost, wpid, got, n, wn)))
                 results.append(("2.2: пропажу интерфейса WireGuard клиенты AmneziaWG не заметили", ok > 0 and fail == 0,
                                 (ok, fail)))
             finally:
@@ -865,7 +916,7 @@ def router_mode(results, sc_priv) -> None:
             passes(2)
             results.append(("2.2, С7: запущенный руками выключенный вход — его клиент не проходит, проход останавливает его "
                             "снова, мимо — 0", not by_hand.startswith("SITE") and pid_of(config.WG_NAME) is None
-                            and wleaks() == 0 and counts()[0] == 0, (by_hand, pid_of(config.WG_NAME), wleaks(), counts())))
+                            and wleaks() == 0 and clean(), (by_hand, pid_of(config.WG_NAME), wleaks(), counts())))
             ok, fail = aw.done()
             results.append(("2.2, С7: выключение WireGuard клиенты AmneziaWG не заметили", ok > 0 and fail == 0, (ok, fail)))
             res = eng.srv.update_wg({"on": True})
@@ -875,7 +926,7 @@ def router_mode(results, sc_priv) -> None:
             results.append(("2.2, С7: включили — тот же вход (порт и ключ), автозапуск always, клиент работает, мимо — 0",
                             (wi.get("State") or {}).get("Running") and newp in system._udp_ports(wi)
                             and (wi.get("HostConfig") or {}).get("RestartPolicy", {}).get("Name") == "always"
-                            and got.startswith("SITE") and wleaks() == 0 and counts()[0] == 0,
+                            and got.startswith("SITE") and wleaks() == 0 and clean(),
                             (wi.get("State"), got, wleaks(), counts())))
 
         def cli_reconf():
@@ -910,6 +961,7 @@ def router_mode(results, sc_priv) -> None:
             dns_by_proto(results, eng, passes, pid_of, in_ns, wleaks, wreset)
             awg_switch(results, eng, passes, pid_of, in_ns, wleaks, wreset, wg)
             awg_off_changes(results, eng, passes, pid_of, wleaks, wreset, cli_reconf)
+            awg_refused(results, eng, passes)
             awg_hand_stop(results, eng, passes, pid_of, wleaks, wreset)
             wg_subnet(results, eng, passes, pid_of, in_ns, wleaks, wreset, wg)
             wg_backup(results, eng, passes, in_ns, wleaks, wreset, wg)
@@ -933,7 +985,7 @@ def router_mode(results, sc_priv) -> None:
                 n = counts()
                 good, detail = link_state(lay, want)
                 results.append((f"1.27.0: переход на {want} при работающих клиентах — связь {want}, работает, мимо — 0",
-                                good and got.startswith("SITE") and n[0] == 0, (detail, got, n, ok, fail)))
+                                good and got.startswith("SITE") and clean(n), (detail, got, n, ok, fail)))
                 if wg["on"]:
                     wgot = wait_site(60, WCLI_NS)
                     good, detail = wg_link(lay, want)
@@ -951,7 +1003,7 @@ def router_mode(results, sc_priv) -> None:
         got = wait_site(60)
         n = counts()
         results.append(("1.27.0: вход «как у приложения»: страж от панели, клиент через маршрутизатор, мимо — 0",
-                        got.startswith("SITE") and n[0] == 0 and n[1] > 0, (got, n)))
+                        got.startswith("SITE") and clean(n) and n[1] > 0, (got, n)))
         results.append(("1.27.0: вход «как у приложения»: файл стража панель туда не пишет",
                         not os.path.exists(os.path.join(data, routernet.GUARD_NAME.format(iface="awg0"))), ""))
         reset_counts()
@@ -964,7 +1016,20 @@ def router_mode(results, sc_priv) -> None:
         ok, fail = w.done()
         n = counts()
         results.append(("1.27.0: перезапуск «как у приложения» панелью: ворота закрыты до стража, мимо — 0",
-                        gate and got.startswith("SITE") and n[0] == 0, (gate, got, n, ok, fail)))
+                        gate and got.startswith("SITE") and clean(n), (gate, got, n, ok, fail)))
+        # nft не ответил (перегруженный сервер): за открытым портом не запускать (Я1б.12)
+        since = sh("docker", "inspect", "-f", "{{.State.StartedAt}}", NAME, check=False).stdout
+        put, said = system._gate_put, None
+        system._gate_put = lambda ports: (_ for _ in ()).throw(subprocess.TimeoutExpired("nft", 10))
+        try:
+            srv._docker("restart")
+        except system.SysError as e:
+            said = getattr(e.msg, "key", str(e))
+        finally:
+            system._gate_put = put
+        now = sh("docker", "inspect", "-f", "{{.State.StartedAt}}", NAME, check=False).stdout
+        results.append(("1.27.0: порт не закрылся — перезапуска «как у приложения» нет, контейнер работает как работал",
+                        said == "sys.gate_failed" and since and now == since and wait_site(10).startswith("SITE"), (said, since, now)))
         results.append(("1.27.0: ворота открыты после стража",
                         sh("nft", "list", "table", "inet", system.GATE_TABLE, check=False).returncode != 0, ""))
         # этап 2.4, часть 3в: откат с включённым входом SOCKS5 (настоящий app.leave) и снова вперёд — устройство снимается
@@ -981,7 +1046,7 @@ def router_mode(results, sc_priv) -> None:
         if cli:
             cli.kill()
         site.kill()
-        for n in (NAME, config.ROUTER_NAME, config.WG_NAME, config.SOCKS_NAME):
+        for n in (NAME, config.ROUTER_NAME, config.WG_NAME, config.SOCKS_NAME, THIEF):
             sh("docker", "rm", "-f", n, check=False)
         sh("nft", "delete", "table", "inet", "awgr_e2e_wg", check=False)
         sh("nft", "delete", "table", "inet", system.GATE_TABLE, check=False)     # ворота выключенного (этап 2.3, 1б)
@@ -1287,7 +1352,7 @@ def socks_input(results, eng, passes, pid_of, in_ns, lay, kind, wg) -> None:
         n = counts()
         # «через маршрутизатор» — по счётчику хоста (пакеты к сайту от маршрутизатора); сайт видит адрес хоста (его NAT)
         results.append(("2.4: настоящий клиент SOCKS5 — сайт по адресу через маршрутизатор, мимо — 0",
-                        got.startswith("SITE") and n[0] == 0 and n[1] > 0, (got, n)))
+                        got.startswith("SITE") and clean(n) and n[1] > 0, (got, n)))
         got = wait_socks(port, login, pw, "site.e2e")
         c = rc()
         results.append(("2.4: сайт по имени; имя спрошено с адреса пользователя, его путём через маршрутизатор",
@@ -1569,7 +1634,7 @@ def socks_backup(results, eng, passes, in_ns, port, login, pw) -> int:
     fw = fw_left()
     results.append(("2.4, 4в: «Принимать подключения» из копии (одна «локальная») — свой клиент входит, правила INPUT только "
                     "для своих; пользователь из копии со своим прежним логином и паролем ходит через маршрутизатор, мимо — 0",
-                    got.startswith("SITE") and n[0] == 0 and n[1] > 0 and fw["table"]
+                    got.startswith("SITE") and clean(n) and n[1] > 0 and fw["table"]
                     and fw["v4"] and all(f"awgr-socks-{port}-local" in x for x in fw["v4"] + fw["v6"]), (got, n, fw)))
     ss1 = sh("ss", "-Hlnt", f"sport = :{port1}", check=False).stdout
     got = socks_get(port, c2["login"], c2["password"])
@@ -1861,7 +1926,7 @@ def socks_users(results, eng, passes, in_ns, port) -> None:
                  lc, pc, SITE_IP, "7", check=False, timeout=40).stdout.strip()
         n, r1 = counts(), rc2()
         results.append(("2.4: UDP ASSOCIATE (звонки) — через вход и маршрутизатор к эху, с адреса пользователя, мимо — 0",
-                        got == "ECHO" and r1[1] > r0[1] and n[0] == 0 and n[1] > 0, (got, r0, r1, n)))
+                        got == "ECHO" and r1[1] > r0[1] and clean(n) and n[1] > 0, (got, r0, r1, n)))
         r0 = rc2()
         got = sh("nsenter", f"--net=/var/run/netns/{CLI_NS}", "--", sys.executable, "-c", SOCKS_TWO, CLI_HOST, str(port),
                  SITE_IP, "7", la, pa, lc, pc, check=False, timeout=60).stdout.split()
@@ -2051,7 +2116,7 @@ def by_proto_router(results, eng, passes, in_ns, wleaks, wreset) -> None:
     got = see(CLI_NS, HOST_IP), see(WCLI_NS, HOST_IP)
     n, wn, pn = counts(), wleaks(), past()
     results.append(("3.1: вернули — оба «Напрямую»; за всё время мимо маршрутизатора — 0",
-                    got == ("ok", "ok") and n[0] == 0 and wn == 0 and pn == 0, (got, n, wn, pn)))
+                    got == ("ok", "ok") and clean(n) and wn == 0 and pn == 0, (got, n, wn, pn)))
     ready_rules_router(results, eng, passes)
     site2.kill()
     sh("nft", "delete", "table", "inet", "e2e_31", check=False)
@@ -2195,7 +2260,7 @@ def dns_by_proto(results, eng, passes, pid_of, in_ns, wleaks, wreset) -> None:
         results.append(("2.4, 2б: страж WireGuard без перехвата DNS", gtext != "?" and "dnat to" not in gtext,
                         gtext[-300:]))
         n = counts()
-        results.append(("2.4, 2б: мимо маршрутизатора — 0", n[0] == 0 and wleaks() == 0, (n, wleaks())))
+        results.append(("2.4, 2б: мимо маршрутизатора — 0", clean(n) and wleaks() == 0, (n, wleaks())))
     finally:
         eng.srv.update_server({"panel_dns": False})
         passes(2)
@@ -2576,7 +2641,7 @@ def awg_switch(results, eng, passes, pid_of, in_ns, wleaks, wreset, wg) -> None:
                     res.get("awg_on") is False and not (ai.get("State") or {}).get("Running")
                     and (ai.get("HostConfig") or {}).get("RestartPolicy", {}).get("Name") == "no"
                     and rec.get("policy") == "always" and rec.get("own") is True and "input=" not in gtext
-                    and system.gate_has([R_PORT]) and not got.startswith("SITE") and counts()[0] == 0,
+                    and system.gate_has([R_PORT]) and not got.startswith("SITE") and clean(),
                     (res, ai.get("State"), rec, gtext[:80], system.gate_has([R_PORT]), got, counts())))
     passes(2)
     tab = in_ns(config.ROUTER_NAME, "nft", "list", "chain", "ip", "awgr", "c_link")
@@ -2606,7 +2671,7 @@ def awg_switch(results, eng, passes, pid_of, in_ns, wleaks, wreset, wg) -> None:
     passes(2)
     results.append(("2.3: запущенный руками выключенный — его клиент не проходит (закрытый страж и ворота), проход "
                     "останавливает снова, мимо — 0", by_pid and not by_hand.startswith("SITE") and pid_of(NAME) is None
-                    and counts()[0] == 0 and counts()[2] == 0, (by_pid, by_hand, pid_of(NAME), counts())))
+                    and clean(), (by_pid, by_hand, pid_of(NAME), counts())))
     ok, fail = ww.done()
     results.append(("2.3: выключение AmneziaWG клиенты WireGuard не заметили", ok > 0 and fail == 0, (ok, fail)))
     reset_counts()
@@ -2616,7 +2681,7 @@ def awg_switch(results, eng, passes, pid_of, in_ns, wleaks, wreset, wg) -> None:
     passes(3)
     got = wait_site(60, WCLI_NS)
     results.append(("2.3: перезапуск Docker — выключенный AmneziaWG стоит, WireGuard снова работает, мимо — 0",
-                    pid_of(NAME) is None and got.startswith("SITE") and counts()[0] == 0 and wleaks() == 0,
+                    pid_of(NAME) is None and got.startswith("SITE") and clean() and wleaks() == 0,
                     (pid_of(NAME), got, counts(), wleaks())))
     reset_counts()
     wreset()
@@ -2637,7 +2702,7 @@ def awg_switch(results, eng, passes, pid_of, in_ns, wleaks, wreset, wg) -> None:
                     res.get("awg_on") is True and (ai.get("State") or {}).get("Running")
                     and (ai.get("HostConfig") or {}).get("RestartPolicy", {}).get("Name") == "always"
                     and system.awg_off_load() == {} and f"input={lay['awg']}" in gtext and not system.gate_has([R_PORT])
-                    and got.startswith("SITE") and counts()[0] == 0 and counts()[2] == 0,
+                    and got.startswith("SITE") and clean(),
                     (res, ai.get("State"), system.awg_off_load(), gtext[:120], got, counts())))
     results.append(("2.3: включение AmneziaWG клиенты WireGuard не заметили", ok > 0 and fail == 0, (ok, fail)))
 
@@ -2698,7 +2763,7 @@ def awg_off_changes(results, eng, passes, pid_of, wleaks, wreset, cli_reconf) ->
                     (ai.get("State") or {}).get("Running") and system._bound_udp(ai) == [newp]
                     and (ai.get("HostConfig") or {}).get("RestartPolicy", {}).get("Name") == "always"
                     and system.awg_off_load() == {} and not system.gate_has([old_port]) and got.startswith("SITE")
-                    and counts()[0] == 0 and counts()[2] == 0 and "ev.awg_on" in keys and "ev.awg_on_back" not in keys,
+                    and clean() and "ev.awg_on" in keys and "ev.awg_on_back" not in keys,
                     (ai.get("State"), system._bound_udp(ai), system.awg_off_load(), got, counts(), keys)))
     ok, fail = ww.done()
     results.append(("2.3, 1г: новый порт выключенному клиенты WireGuard не заметили", ok > 0 and fail == 0, (ok, fail)))
@@ -2724,7 +2789,7 @@ def awg_off_changes(results, eng, passes, pid_of, wleaks, wreset, cli_reconf) ->
                         res.get("pending") is True and (ai.get("State") or {}).get("Running")
                         and system._bound_udp(ai) == [newp] and on_disk["port"] == newp
                         and on_disk["params"].get("S1") == s1 and system.awg_off_load() == {}
-                        and "ev.awg_on_back" in keys and got.startswith("SITE") and counts()[0] == 0
+                        and "ev.awg_on_back" in keys and got.startswith("SITE") and clean()
                         and counts()[2] == 0,
                         (ai.get("State"), system._bound_udp(ai), on_disk.get("port"), keys, got, counts())))
         names = [n.lstrip("/") for c in system.docker_get("/containers/json?all=1") or [] for n in c.get("Names", [])]
@@ -2746,6 +2811,52 @@ def awg_off_changes(results, eng, passes, pid_of, wleaks, wreset, cli_reconf) ->
     results.append(("2.3, 1г: прежний порт стенда вернули включённому — клиент работает",
                     got.startswith("SITE") and system._bound_udp(system.docker_get(f"/containers/{NAME}/json") or {})
                     == [old_port], got))
+
+
+REFUSES = """#!/bin/bash
+[ "$1" = up ] && grep -q '^S4 = 1500' "$2" && { echo "Invalid argument"; exit 1; }
+exec /usr/bin/awg-quick.e2e "$@"
+"""
+
+
+def awg_refused(results, eng, passes) -> None:
+    """Я6а.04 — на настоящем Docker: AmneziaWG не взял новую маскировку (awg-quick в контейнере отказывает S4 = 1500) — «вернула прежние»
+    и вправду вернула: перезапущенный контейнер — другой процесс, и по прежнему пути файл не писался. Клиент работает со своим прежним
+    конфигом, мимо — 0, клиенты WireGuard не заметили. Потом — клиентское значение у сервера, которого нет: вкладка его поднимает (Я6а.01)."""
+    q = "/usr/bin/awg-quick"
+    with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as f:
+        f.write(REFUSES)
+    os.chmod(f.name, 0o755)
+    sh("docker", "exec", NAME, "mv", q, q + ".e2e")
+    sh("docker", "cp", f.name, f"{NAME}:{q}")
+    was = eng.srv.server_view()["params"]
+    reset_counts()
+    ww = Watch(WCLI_NS)
+    said = None
+    try:
+        eng.srv.update_server({"params": {"S4": "1500"}})
+    except users.UserError as e:
+        said = e.msg.key
+    passes()
+    got = _client_back()
+    now = eng.srv.server_view()["params"]
+    results.append(("Я6а.04: сервер не взял маскировку — прежняя вернулась, клиент с прежним конфигом работает, мимо — 0",
+                    said == "srv.restart_failed" and now == was and got.startswith("SITE") and clean(), (said, now.get("S4"), was.get("S4"), got, counts())))
+    pid = (system.docker_get(f"/containers/{NAME}/json") or {}).get("State", {}).get("Pid")
+    sh("nsenter", "-t", str(pid), "-n", "ip", "link", "del", "awg0")
+    try:
+        res = eng.srv.update_server({"params": {"Jc": "7"}})
+    except Exception as e:  # noqa: BLE001
+        res = {"error": str(e)}
+    passes()
+    got = _client_back()
+    results.append(("Я6а.01: сервера нет, на вкладке поменяли клиентское значение — запущен с ним, клиент работает",
+                    res.get("restarted") is True and eng.srv.server_view()["params"].get("Jc") == "7" and got.startswith("SITE") and clean(), (res, got, counts())))
+    ok, fail = ww.done()
+    results.append(("Я6а.04: клиенты WireGuard не заметили", ok > 0 and fail == 0, (ok, fail)))
+    sh("docker", "exec", NAME, "mv", q + ".e2e", q)
+    os.unlink(f.name)
+    eng.srv.update_server({"params": {"Jc": was.get("Jc", "")}})
 
 
 def awg_hand_stop(results, eng, passes, pid_of, wleaks, wreset) -> None:
@@ -2776,7 +2887,7 @@ def awg_hand_stop(results, eng, passes, pid_of, wleaks, wreset) -> None:
     got = wait_site(30, WCLI_NS)
     got_a = visit()
     results.append(("2.3, 1г: остановлен руками — клиент WireGuard работает, клиенту AmneziaWG никуда, мимо — 0",
-                    got.startswith("SITE") and not got_a.startswith("SITE") and wleaks() == 0 and counts()[0] == 0,
+                    got.startswith("SITE") and not got_a.startswith("SITE") and wleaks() == 0 and clean(),
                     (got, got_a, wleaks(), counts())))
     if isinstance(pk, str) and not pk.startswith("error"):
         eng.srv.delete_client(pk)
@@ -2786,7 +2897,7 @@ def awg_hand_stop(results, eng, passes, pid_of, wleaks, wreset) -> None:
     got = _client_back()
     passes(1)
     results.append(("2.3, 1г: docker start — снова обычный вход, его клиент работает, мимо — 0",
-                    not system.awg_is_off(eng.target) and got.startswith("SITE") and counts()[0] == 0
+                    not system.awg_is_off(eng.target) and got.startswith("SITE") and clean()
                     and counts()[2] == 0, (got, counts())))
     ok, fail = ww.done()
     results.append(("2.3, 1г: остановку руками клиенты WireGuard не заметили", ok > 0 and fail == 0, (ok, fail)))
@@ -2835,7 +2946,7 @@ def wg_subnet(results, eng, passes, pid_of, in_ns, wleaks, wreset, wg) -> None:
     got = wait_site(60, WCLI_NS)
     ok, fail = aw.done()
     results.append(("2.3, 1а: клиент WireGuard с новым конфигом (новая подсеть) работает, мимо — 0",
-                    ip.startswith("10.8.7.") and got.startswith("SITE") and counts()[0] == 0 and wleaks() == 0,
+                    ip.startswith("10.8.7.") and got.startswith("SITE") and clean() and wleaks() == 0,
                     (ip, got, counts(), wleaks())))
     results.append(("2.3, 1а: смену подсети WireGuard клиенты AmneziaWG не заметили", ok > 0 and fail == 0, (ok, fail)))
 
@@ -2895,7 +3006,7 @@ def wg_backup(results, eng, passes, in_ns, wleaks, wreset, wg) -> None:
     wg_client_reconf(conf)
     got = wait_site(60, WCLI_NS)
     results.append(("2.3, 1д: клиент из копии со своим прежним конфигом ходит, мимо — 0",
-                    got.startswith("SITE") and counts()[0] == 0 and wleaks() == 0, (got, counts(), wleaks())))
+                    got.startswith("SITE") and clean() and wleaks() == 0, (got, counts(), wleaks())))
     wg_client_reconf(conf2)
     got = wait_site(8, WCLI_NS)
     results.append(("2.3, 1д: клиент, добавленный после копии, после восстановления не ходит", not got.startswith("SITE"),
@@ -2920,7 +3031,7 @@ def wg_backup(results, eng, passes, in_ns, wleaks, wreset, wg) -> None:
     wg_client_reconf(conf)
     got = wait_site(60, WCLI_NS)
     results.append(("2.3, 1д: тот же порт — после восстановления клиент из копии ходит (вход пересоздан), мимо — 0",
-                    res.get("restarted") is True and got.startswith("SITE") and counts()[0] == 0 and wleaks() == 0,
+                    res.get("restarted") is True and got.startswith("SITE") and clean() and wleaks() == 0,
                     (res, got, counts(), wleaks())))
     wg_client_reconf(conf3)
     got = wait_site(8, WCLI_NS)
@@ -3023,7 +3134,7 @@ def amnezia_dns(results, eng, passes, pid_of, data, kind) -> None:
                         not web.startswith("APPWEB") and ctl.startswith("APPWEB") and not other.startswith("DNS")
                         and c2[1] == c1[1] and c2[2] == c1[2] and c3[2] > c2[2], (web, ctl, other, c1, c2, c3)))
         n = counts()
-        results.append(("2.3, 5б: DNS приложения — мимо маршрутизатора к сайту 0", n[0] == 0 and n[2] == 0, n))
+        results.append(("2.3, 5б: DNS приложения — мимо маршрутизатора к сайту 0", clean(n), n))
         if kind == "macvlan":
             # перезапуск входа без панели: страж и правило к адресу AmneziaDNS кладёт сам start.sh (заголовок файла стража,
             # direct=) — до первого прохода панели
@@ -3044,7 +3155,7 @@ def amnezia_dns(results, eng, passes, pid_of, data, kind) -> None:
                             got == f"DNS 0 {A_APP}" and c1[0] > c0[0] and c1[1] == c0[1]
                             and f"to {APPDNS_IP} iif awg0 lookup main" in rules, (got, c0, c1, rules[-400:])))
             n = counts()
-            results.append(("2.3, 5б: перезапуск без панели — мимо маршрутизатора к сайту 0", n[0] == 0 and n[2] == 0, n))
+            results.append(("2.3, 5б: перезапуск без панели — мимо маршрутизатора к сайту 0", clean(n), n))
             passes()
     finally:
         for p in procs:

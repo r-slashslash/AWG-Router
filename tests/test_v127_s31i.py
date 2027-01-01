@@ -557,11 +557,13 @@ class LateResetTest(unittest.TestCase):
 
     def test_goes_to_the_exit_of_its_connection(self):
         """Чьё соединение — по адресу туннеля, которым оно подменено: метки conntrack у соединений посредника по имени и DNS нет."""
-        rule = "meta mark 0x0 tcp flags & rst == rst ct state established ct reply ip daddr 10.97.0.{} meta mark set {:#x}"
+        # и ошибки ICMP — только в сторону сайта (Я1а.10; что куда ушло — tests/test_v127_ya1b.py, настоящее ядро)
+        both = lambda n: [f"meta mark 0x0 {x} ct reply ip daddr 10.97.0.{n} meta mark set {0x2000 + n:#x}" for x in  # noqa: E731
+                          ("tcp flags & rst == rst ct state established", "meta l4proto icmp ct state related ct direction original")]
         self.assertEqual(self.late((3, "10.97.0.3"), (2, "10.97.0.2")), ["type route hook output priority mangle - 2; policy accept;",
-                                                                        rule.format(2, 0x2002), rule.format(3, 0x2003)])
+                                                                        *both(2), *both(3)])
         # одинаковый адрес у двух выходов (у WARP он у всех один) — одно правило: сброс может уйти не в тот выход, но не мимо выходов
-        self.assertEqual(self.late((2, "10.97.0.2"), (3, "10.97.0.2"))[1:], [rule.format(2, 0x2002)])
+        self.assertEqual(self.late((2, "10.97.0.2"), (3, "10.97.0.2"))[1:], both(2))
         self.assertEqual(self.late(), [])
 
     def test_known_before_the_tunnels(self):
@@ -573,7 +575,7 @@ class LateResetTest(unittest.TestCase):
         st = e.store.snapshot()
         st["upstreams"].append({**up(199, WG), "enabled": True})
         rule = f"ct reply ip daddr {awgconf.parse_upstream(WG).address} meta mark set {nftgen.mark_for(199):#x}"
-        for kw, want in (({"sni_wait": True}, 1), ({}, 1), ({"hold": True}, 0)):
+        for kw, want in (({"sni_wait": True}, 2), ({}, 2), ({"hold": True}, 0)):
             self.assertNotIn("u199", e.rt)
             self.assertEqual(e.build_ruleset(e.target, st, None, **kw).count(rule), want, kw)
 

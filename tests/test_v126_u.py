@@ -93,7 +93,8 @@ class GateOnPanelRestartTest(AppFixture):
             with self.assertRaises(system.SysError):
                 system.recreate_with_port("amnezia-awg2", "/opt/amnezia/awg", "awg0", 37810, 37811, "c", gate=True)
         acts = [a for a in self.order if a[1] == "nft -f" or a[1].startswith(("start", "restart"))]
-        self.assertEqual(acts[:4], [("nft", "nft -f"), ("docker", "start"), ("nft", "nft -f"), ("docker", "restart?t=3")])
+        # первым — прежний порт: он закрыт раньше, чем что-то остановится (Я1б.12)
+        self.assertEqual(acts[:5], [("nft", "nft -f")] * 2 + [("docker", "start"), ("nft", "nft -f"), ("docker", "restart?t=3")])
 
     def test_recovery_after_a_cut_port_change(self):
         self.c.update(running=False, status="created")

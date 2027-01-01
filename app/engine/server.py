@@ -2,6 +2,7 @@
 движка), правила «до панели» рядом с конфигом сервера."""
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
 import os
@@ -69,30 +70,57 @@ class ServerMixin:
         """Интерфейса сервера нет, а цель на месте — например, ядро завершило amneziawg-go при нехватке памяти:
         контейнер работает дальше без awg0, служба на хосте числится запущенной, клиенты отваливаются.
         Поднимаем перезапуском (контейнер — docker restart, хост — служба awg-quick). Контейнер — не сразу
-        (SERVER_GRACE: при смене порта и S1–S4 интерфейс пропадает ненадолго), дальше с растущими паузами."""
+        (SERVER_GRACE: при смене порта и S1–S4 интерфейс пропадает ненадолго), дальше с растущими паузами.
+
+        Хост: порт сервера заняла другая программа — служба чаще всего не запускается вовсе, а amneziawg-go изредка поднимает
+        интерфейс на случайном порту: шапка была зелёной, а VPN не было ни у кого, и когда порт освободился (Я6а.16). Поэтому
+        «работает» — интерфейс **и** порт конфига. Порт занят — сказать об этом один раз, пробовать раз в минуту, а как
+        освободился — сразу; модуль ядра ни при чём, его не отключать (Я6а.17)."""
         if config.DRY_RUN or system.awg_is_off(t) or \
                 (t.kind == "host" and system.awg_off_load().get("mode") == "host"):
             # выключенный выключателем (и на хосте — включённый снова, пока его службу не запустил _awg_host_up после правил с
             # его интерфейсом): «интерфейс пропал» его не поднимает (С7)
             self.server_restart_at = None
             self._srv_up = True
-            self._srv_down, self._srv_tries, self._srv_next = None, 0, 0.0
+            self._srv_down, self._srv_tries, self._srv_next, self._srv_held = None, 0, 0.0, None
             return False
-        now = time.time()
+        now = clock()
         t = system.server_of(t)         # режим контейнера (1.27.0): сервер — вход, а не маршрутизатор
-        self._srv_up = t.is_up()
+        up = t.is_up()
+        self._srv_up = up and (t.kind != "host" or bool(getattr(t, "own_port", lambda: True)()))
         if self._srv_up:
-            self._srv_down, self._srv_tries, self._srv_next = None, 0, 0.0
+            self._srv_down, self._srv_tries, self._srv_next, self._srv_held = None, 0, 0.0, None
             self.server_restart_at = None
             return False
-        if self._srv_down is None:
+        first = self._srv_down is None
+        if first:
             self._srv_down = now
-        grace = SERVER_GRACE if t.kind == "container" else 0
-        if now - self._srv_down < grace or now < self._srv_next:
+        if t.kind == "host" and not self.applied_hash:
+            # служба на хосте без правил не запускается (system.UNIT_TEXT, Я1б.04): сперва правила этого прохода, потом сервер —
+            # следующим, сразу. Раньше первая попытка шла до них, вторая — через минуту
+            if first:
+                self.wake.set()
+            return False
+        # интерфейс есть, а порта конфига ещё нет — может быть, служба как раз запускается; о порте, занятом другой программой, уже
+        # известно — ждать нечего: освободится — поднять сразу
+        was = getattr(self, "_srv_held", None)
+        grace = SERVER_GRACE if t.kind == "container" or (up and not was) else 0
+        if now - self._srv_down < grace:
+            return False
+        held = self._port_held(t)
+        self._srv_held = held
+        if held or was:
+            self._srv_tries = 0             # перезапуски при занятом порте — не вина модуля
+        if held and held != was:
+            self.event("error", Msg("ev.server_start_failed", error=Msg("srv.port_busy", port=held)))
+        elif was and not held:
+            self._srv_next = 0.0
+        if now < self._srv_next:
             return False
         self._srv_tries += 1
         self._srv_next = now + SERVER_PAUSES[min(self._srv_tries, len(SERVER_PAUSES)) - 1]
-        self.event("warn", Msg("ev.server_iface_gone", iface=t.iface))
+        if not (up or held or was):
+            self.event("warn", Msg("ev.server_iface_gone", iface=t.iface))
         if self._srv_tries > KERNEL_GIVE_UP and self.module_info()["loaded"] and not kernelmod.load().get("disabled"):
             self._drop_module()
         self.server_restart_at = now
@@ -101,11 +129,25 @@ class ServerMixin:
                 t.native(["systemctl", "enable", f"awg-quick@{t.iface}"], check=False, timeout=30)
             t.restart()
         except Exception as e:  # noqa: BLE001
-            self.event("error", Msg("ev.server_start_failed", error=msg_of(e)))
+            log.warning("the AmneziaWG server: %s", e)
+            if not held:
+                self.event("error", Msg("ev.server_start_failed", error=msg_of(e)))
         # True: цель перезапущена — у контейнера новый PID, и этот проход работал бы со старым. Следующий —
         # сразу, а не через RECONCILE_INTERVAL: в новой сети контейнера ещё нет наших правил (_hold_rules)
         self.wake.set()
         return True
+
+    @staticmethod
+    def _port_held(t: system.Target) -> int | None:
+        """Порт сервера на хосте, который слушает другая программа (спрашивать о лежащем сервере: свой порт он тогда не слушает). У
+        контейнера порт держит сам Docker — None."""
+        if t.kind != "host":
+            return None
+        try:
+            port = awgserver.port_of(t.read_file(t.conf_path) or "")
+        except (AttributeError, TypeError):         # цель без файлов (подделки тестов)
+            return None
+        return port if port in system.udp_held() else None
 
     # --------------------------------------------------- что не работает (решения Ч, Ч2б2.14)
     def servers_now(self, t: system.Target | None, st: dict) -> dict[str, str]:
@@ -130,6 +172,7 @@ class ServerMixin:
             else:
                 tail = "" if p == "awg" else "_" + p
                 shut = s is None or get("_guard_fail" + tail) == s.key       # страж не встал: вход закрыт
+                shut = shut or get("_no_forward")         # пересылка пакетов на сервере выключена, и включить её нельзя (Я1б.05)
                 bad = {"awg": get("_awg_fail") or get("_srv_up") is False,
                        "wg": get("_wg_fail") or get("_wg_down") is not None,
                        "socks": get("_socks_fail") or get("_socks_port_fail") or get("_socks_mute")}.get(p)
@@ -234,10 +277,10 @@ class ServerMixin:
                     finally:
                         if not off:
                             system.server_of(t).start()
-                    self._settle = ("engine", time.time())   # до первого удачного прохода — «Смена движка…»
+                    self._settle = ("engine", clock())   # до первого удачного прохода — «Смена движка…»
                 kernelmod.update(choice="go", seen=None, lost=None, disabled=None)
                 self.kernel_fallback = None
-                self._srv_down, self._srv_tries, self._srv_next = None, 0, 0.0
+                self._srv_down, self._srv_tries, self._srv_next, self._srv_held = None, 0, 0.0, None
                 self.server_engine = None                  # перечитать после запуска
                 self.event("info", Msg("ev.engine_go_reboot" if err else "ev.engine_go"))
             self.trigger()
@@ -370,10 +413,18 @@ class ServerMixin:
             log.info("IPv6 of clients: no ip6 table here: %s", (p.stderr or "").strip()[:200])
 
     # ------------------------------------------------------- маршрутизатор и страж входа (1.27.0, режим контейнера)
-    def _router_routes(self, t: system.Target) -> list[tuple[str, str]]:
+    def _router_routes(self, t: system.Target) -> list[tuple[str, str, int | None]]:
         """Маршруты маршрутизатора к подсетям клиентов: через постоянный адрес каждого входа в сети связи (AmneziaWG,
-        WireGuard — этап 2.2)."""
-        return system.input_nets(t)
+        WireGuard — этап 2.2) — и размер пакета, который войдёт в его туннель (Я1а.10). Без размера маршрутизатор отдавал в связь
+        1500, а «пакет велик» отвечал уже вход — своей сетью Docker, мимо выхода, и сайт ответа не получал: большие пакеты звонка
+        пропадали молча. Размер — с самого интерфейса входа; вход перезапускается — прежний; больше связи — не нужен (и вреден: на
+        больший, чем у неё, ядро не дробит и не отвечает)."""
+        had = self.__dict__.setdefault("_road_mtu", {})
+        size = lambda x: int(x.read_file(f"/sys/class/net/{x.iface}/mtu"))  # noqa: E731
+        for via, srv in ((t.link["awg"], t.server), (t.link["wg"], getattr(t, "wg", None))):
+            with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
+                had[via] = m if 576 <= (m := size(srv)) < size(t) else None
+        return [(net, via, had.get(via)) for net, via in system.input_nets(t)]
 
     def _router_ready(self, t: system.Target) -> None:
         """После своих правил — маршруты к клиентам и адрес готовности маршрутизатора: вход отдаёт трафик клиентов только
@@ -382,14 +433,14 @@ class ServerMixin:
             return
         lay = t.link
         want = self._router_routes(t)
-        cmds = [f"route replace {net} via {via} dev {t.iface}" for net, via in want]
+        cmds = [f"route replace {net} via {via} dev {t.iface}" + (f" mtu lock {mtu}" if mtu else "") for net, via, mtu in want]
         # прежняя подсеть клиентов (сменили на «Сервере») — её маршрут во вход прочь: иначе адрес выхода или «Напрямую» в
         # этой частной сети уходил бы во вход до перезапуска маршрутизатора (проверка Ф, Ф1б-02). У каждого входа — свои.
         # Выключенный AmneziaWG (этап 2.3, часть 1б) — все маршруты через его адрес: его клиентов нет нигде (а не «не
         # прочиталась» — тогда его адреса в want нет, и маршрут к нынешним клиентам не трогается, Х1-01)
         off = [lay["awg"]] if system.awg_is_off(t) else []
-        for via in dict.fromkeys([v for _, v in want] + off):
-            nets = {net for net, v in want if v == via}
+        for via in dict.fromkeys([v for _, v, _ in want] + off):
+            nets = {net for net, v, _ in want if v == via}
             try:
                 # подсеть не прочиталась (вход как раз перезапускается) — её входа нет в want: «не знаю», а не «ни
                 # одной» — маршрут к нынешним клиентам не трогать, прежний уберёт следующий проход (проверка Х, Х1-01)
@@ -568,7 +619,7 @@ class ServerMixin:
             if getattr(self, "_wg_fail", None) != str(e):
                 self._wg_fail = str(e)
                 log.warning("WireGuard input: %s", e)
-                self.event("error", Msg("ev.wg_input_failed", error=msg_of(e)))
+                self.event("error", Msg("ev.wg_input_failed", error=system.why_down(e, (wginput.read_conf(hd) or awgserver.ServerConf()).port)))
         else:
             self._wg_fail = None
         if "waiting" in done:
@@ -777,7 +828,7 @@ class ServerMixin:
         also = tuple(sorted(p for p in getattr(self, "_socks_prog_ports", ()) if p != port))
         old = tuple(sorted(p for p in getattr(self, "_socks_prog_udp", None) or () if p != port and p not in (*also, *extra)))
         key = (port, acc["internet"], acc["local"], also, extra, old)
-        stood, now = getattr(self, "_socks_fw_key", None), time.time()
+        stood, now = getattr(self, "_socks_fw_key", None), clock()
         try:
             if key == stood and now < getattr(self, "_socks_fw_at", 0) and socksbox.fw_nft_ok(port, acc):
                 return True
@@ -973,14 +1024,14 @@ class ServerMixin:
         """Страж входа SOCKS5 не встал: закрытый (из входа — ничего) и вслух один раз; порт программе не передаётся."""
         self._socks_guarded = None
         self._guard_key_socks = None
+        if self._input_gone(srv, "socks"):
+            return
         try:
             if srv.ns(["nft", "list", "table", "inet", routernet.SOCKS_GUARD_TABLE], check=False).returncode != 0:
                 srv.ns(["nft", "-f", "-"], input=routernet.socks_closed_ruleset(), timeout=30)
         except Exception as e:  # noqa: BLE001
             log.warning("input %s: could not close it: %s", srv.name, e)
-        if getattr(self, "_guard_fail_socks", None) != srv.key:
-            self._guard_fail_socks = srv.key
-            self.event("error", Msg("ev.guard_closed_socks", name=srv.name, error=why))
+        self._guard_said(srv, why, "socks")
 
     @staticmethod
     def _socks_guard_gone(srv: system.Target, lin: str | None, subnet: str, lay: dict, file_text: str) -> str | None:
@@ -1297,7 +1348,7 @@ class ServerMixin:
             return
         if config.WG_IFACE not in getattr(self, "_applied_ifaces", ()):
             return                          # правила с awgw0 ещё не стоят: не раньше них
-        now = time.time()
+        now = clock()
         if now < getattr(self, "_wg_retry", 0.0):
             return
         srv, quiet = pend
@@ -1336,6 +1387,7 @@ class ServerMixin:
         got = list(system.awg_switched)
         del system.awg_switched[:len(got)]
         back = any(what == "back" for what, _ in got)
+        srv = system.server_of(t)
         for what, x in got:
             if what == "back":
                 # включили с новыми порт, подсетью или маскировкой (часть 1г), а сервер с ними не поднялся: работает с прежними
@@ -1348,8 +1400,7 @@ class ServerMixin:
             elif getattr(self, "_awg_fail", None) != x:
                 self._awg_fail = x
                 log.warning("AmneziaWG: can't switch it on: %s", x)
-                self.event("error", Msg("ev.awg_on_failed", error=x))
-        srv = system.server_of(t)
+                self.event("error", Msg("ev.awg_on_failed", error=system.why_down(x, awgserver.port_of(srv.read_file(srv.conf_path) or ""))))
         gone = isinstance(srv, system.AwgOff) and srv.missing
         if gone and not getattr(self, "_awg_gone", False) and t.kind == "router":
             self._gate_left()                   # контейнера нет: закрывать его порт больше не от кого
@@ -1398,7 +1449,7 @@ class ServerMixin:
             return
         if t.iface not in getattr(self, "_applied_ifaces", ()) or t.iface in getattr(self, "_applied_closed", ()):
             return                          # правила с открытым awg0 ещё не стоят: не раньше них
-        now = time.time()
+        now = clock()
         if now < getattr(self, "_awg_retry", 0.0):
             return
         try:
@@ -1434,7 +1485,7 @@ class ServerMixin:
         с растущими паузами (SERVER_PAUSES); перезапуск — start.sh ставит стража раньше сервера, ворота не нужны. Свои
         отметки — у сервера AmneziaWG свои: пропажа одного не сбивает паузы другого. → перезапускала ли (прежний процесс
         входа в этом проходе уже не тот: его не трогать — страж, клиенты, «работает» в API)."""
-        now = time.time()
+        now = clock()
         if srv.is_up():
             self._wg_down, self._wg_tries, self._wg_next = None, 0, 0.0
             return False
@@ -1502,15 +1553,14 @@ class ServerMixin:
         или хоста; в сетях входов — вместе со стражем (_guard_input, _guard_socks)."""
         routernet.flush_dns(t, self._nets_of_clients(t), timeout=timeout)
 
-    @staticmethod
-    def _nets_of_clients(t: system.Target) -> list[str]:
-        """Подсети клиентов всех серверов — в сети маршрутизатора или хоста."""
+    def _nets_of_clients(self, t: system.Target) -> list[str]:
+        """Подсети клиентов всех серверов — в сети маршрутизатора или хоста — и сети за клиентами."""
         if t.kind == "router":
             nets = [n for n, _ in system.input_nets(t)]
         else:
             # awg_net — подсеть сервера, чья папка уже отложена (app.leave --host)
             nets = [system._client_net(system.server_of(t)) or getattr(t, "awg_net", None), getattr(t, "wg_net", None), getattr(t, "socks_net", None)]
-        return [n for n in nets if isinstance(n, str)]
+        return [n for n in nets if isinstance(n, str)] + [n for n, _, _ in self.behind_rows()]
 
     def _save_router_hold(self, t: system.Target, st: dict, restore: bool) -> None:
         """Файлы маршрутизатора «до панели» (router.sh ставит их при запуске, до адреса готовности): правила панели (с
@@ -1579,6 +1629,9 @@ class ServerMixin:
                                             nat_direct=nat_direct)
         p = srv.ns(["ip", "-j", "-4", "addr"], check=False)
         lin, idx = routernet.link_of(p.stdout, me)
+        if not lin and self._input_gone(srv, proto):
+            return
+        self._link_lost(srv, proto, not lin, getattr(t, "link_refused", None) if proto == "awg" else None, me)
         # номер интерфейса связи — в ключе: пару veth (запасной способ) панель кладёт заново с тем же именем, а маршруты
         # стража на прежнем интерфейсе пропали вместе с ним
         key = (srv.key, file_text, lin, idx)
@@ -1626,7 +1679,8 @@ class ServerMixin:
             return
         new_input = (getattr(self, "_guard_key" + sfx, None) or (None,))[0] != srv.key
         setattr(self, "_guard_key" + sfx, key)
-        setattr(self, "_guard_fail" + sfx, None)
+        if lin:
+            setattr(self, "_guard_fail" + sfx, None)        # без связи страж стоит, но закрыт: «не работает» не снимать (_link_lost)
         # первый страж этого входа у этой панели — и ворота, которые закрыла не она: прежняя панель упала сразу после запуска
         # входа (Ч2а3.03), откат — его перенос умер, установщик запустил панель снова (Х1-07); страж стоит — порт открыть
         # можно. Только свои порты: ворота другого входа держат его клиентов до его стража (этап 2.2)
@@ -1661,13 +1715,40 @@ class ServerMixin:
     def _guard_closed(self, srv: system.Target, why, proto: str = "awg") -> None:
         """Страж не встал (нет подсети клиентов, ошибка применения): вход закрыт — VPN нет ни у кого из его клиентов, пока
         это держится. Событие и уведомление — один раз на вход, пока страж снова не встанет: иначе панель «зелёная», а
-        причина — только в журнале (проверка Х, Х1-06)."""
+        причина — только в журнале (проверка Х, Х1-06). Вход перезапустился, пока проход им занимался, — ничего не закрыто (_input_gone)."""
+        if self._input_gone(srv, proto):
+            return
         routernet.close_input(srv)
+        self._guard_said(srv, why, proto)
+
+    def _guard_said(self, srv: system.Target, why, proto: str) -> None:
+        """Вход закрыт: событие (и Telegram) — один раз на вход, «не работает» в шапке и на «Сервере» (servers_now) — пока так."""
         attr = "_guard_fail" + ("" if proto == "awg" else "_" + proto)
         if getattr(self, attr, None) != srv.key:
             setattr(self, attr, srv.key)
-            self.event("error", Msg("ev.guard_closed" if proto == "awg" else "ev.guard_closed_wg", name=srv.name,
-                                    error=why))
+            key = {"awg": "ev.guard_closed", "wg": "ev.guard_closed_wg", "socks": "ev.guard_closed_socks"}[proto]
+            self.event("error", Msg(key, name=srv.name, error=why))
+
+    def _input_gone(self, srv: system.Target, proto: str) -> bool:
+        """Процесса входа, с которым работал проход, уже нет: контейнер упал или перезапустился посреди прохода. Стража не поставить —
+        некуда, а новому его ставит start.sh или следующий проход: тревога «VPN закрыт» была бы ложной, и «снова открыт» за ней не
+        приходит (Я1б.07). Проход — сразу, но один на этот процесс: Docker может ещё долго называть мёртвый."""
+        if not srv.gone():
+            return False
+        setattr(self, "_guard_key" + ("" if proto == "awg" else "_" + proto), None)
+        if getattr(self, "_gone_key", None) != srv.key:
+            self._gone_key = srv.key
+            self.wake.set()
+        return True
+
+    def _link_lost(self, srv: system.Target, proto: str, lost: bool, why, ip: str) -> None:
+        """Вход работает, а в сети связи его нет (lost): Docker отказал подключить (why — чем), интерфейс убрали. Страж тогда закрыт, и у
+        клиентов входа нет ничего, а панель была зелёной (Я1б.09). Сказать — со второго прохода подряд: первый мог застать само
+        подключение."""
+        attr = "_linkless" + ("" if proto == "awg" else "_" + proto)
+        if lost and getattr(self, attr, None) == srv.key:
+            self._guard_said(srv, why or Msg("sys.router_no_link", name=srv.name, ip=ip), proto)
+        setattr(self, attr, srv.key if lost else None)
 
     def _guard_gone(self, srv: system.Target, file_text: str | None, lin: str | None, ready: str, c2c: bool = False,
                     direct=()) -> str | None:
@@ -1753,8 +1834,11 @@ class ServerMixin:
         if config.DRY_RUN:
             return
         restore = st["settings"].get("on_stop") == "restore"
-        # strict меняет эти правила, даже когда посредник работает и применённые правила те же
-        key = (self.applied_hash, restore, t.key, self.strict(st))
+        # strict меняет эти правила, даже когда посредник работает и применённые правила те же. И любая правка настроек (_st_rev): файл
+        # считается не как набор в силе — выбрали вместо «Напрямую» выход, который сейчас лежит с резервом «Напрямую», и набор тот же,
+        # а после перезагрузки прежний файл пустил бы клиента напрямую, хотя выходы до панели закрыты (Я1б.01)
+        key = (self.applied_hash, restore, t.key, self.strict(st), str(getattr(self, "_road_mtu", None)),   # и размеры туннелей (маршруты)
+               getattr(self, "_st_rev", None))
         if key == self._hold_key:
             return
         try:
@@ -1879,9 +1963,9 @@ class ServerMixin:
                 raise system.SysError(s.off_msg())
             if s.kind == "host" and not config.DRY_RUN:
                 s.native(["systemctl", "enable", f"awg-quick@{s.iface}"], check=False, timeout=30)
-            self.server_restart_at = time.time()
+            self.server_restart_at = clock()
             s.restart()
-            self._settle = (why, time.time())
-            self._srv_down, self._srv_tries, self._srv_next = None, 0, 0.0
-            self.kernel_fallback = None     # на хосте Target.key не меняется: модуль пробуем снова здесь
+            self._settle = (why, clock())
+            self._srv_down, self._srv_tries, self._srv_next, self._srv_held = None, 0, 0.0, None
+            self.kernel_fallback = self.server_engine = None    # на хосте Target.key не меняется: модуль пробуем снова здесь
         self.trigger()

@@ -110,7 +110,7 @@ class GuardClosedEventTest(GuardFixture):
         said = self.said()
         self.assertEqual(len(said), 1)
         self.assertEqual(said[0].p["name"], "amnezia-awg2")
-        self.assertIn("boom", str(said[0].p["error"]))
+        self.assertIn("refused", str(said[0].p["error"]))
         self.assertEqual(self.e.event.call_args_list[0].args[0], "error")
 
     def test_said_again_after_it_worked(self):
@@ -309,7 +309,7 @@ class HangupTest(unittest.TestCase):
                     "MOD_SLOW": self.slow, "MOD_STARTED": self.started}
         self.head = (f'DIR="{self.tmp}"\nIMAGE=awg-router\nSRV_DATA="{self.tmp}/srv"\nHOSTCONF="{self.tmp}/awg0.conf"\n'
                      f'ROUTER=awg-router-net\nLINK_NET=awgr-link\nAWG_MODE=host\nOLD_IMAGE_ID=old\n' + STUBS + own_session()
-                     + sh_fn("has_1270"))
+                     + sh_fn("link_mine") + sh_fn("has_1270"))
 
     def hang_up(self, body):
         """Тело — в своей группе процессов; когда модуль запущен — SIGHUP всей группе. → вывод и router.log."""

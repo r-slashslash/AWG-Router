@@ -71,6 +71,11 @@ CONF = (f"[Interface]\nPrivateKey = {KEY}\nAddress = 10.8.1.0/24\nListenPort = 5
 
 # правило ufw — с пометкой панели (этап 2.4, часть 6б): функция и её пометка из install.sh
 UFW = "UFW_MARK=awg-router\n" + sh_fn("ufw_allow")
+# контейнер сервера — назад в работу после переноса (srv_back), сети AmneziaDNS и «почему не поднялся»: их зовут все переносы
+BACK = ("".join(sh_fn(n) for n in ("our_container", "link_mine", "has_1270", "awg_off_mode", "awg_up", "srv_back"))
+        + re.search(r'^BACK_DOWN=.*\n', SH, re.M).group(0) + 'IMAGE="${IMAGE:-awg-router:latest}"\n')
+DNS = "".join(sh_fn(n) for n in ("dns_nets_of", "app_left", "dns_nets_all", "dns_nets_note"))
+WHY = sh_fn("own_log") + sh_fn("own_why")
 
 
 @unittest.skipUnless(shutil.which("bash"), "needs bash")
@@ -135,7 +140,7 @@ def at(lines, pred):
 
 # ============================================================ 1. выключенный и остановленный AmneziaWG при обновлении
 STOPPED = (sh_fn("find_amnezia") + sh_fn("amn_status") + sh_fn("our_container") + sh_fn("foreign_yes")
-           + sh_fn("awg_off_name") + sh_fn("has_1270") + 'choose() { CHOICE=1; }\n'
+           + sh_fn("awg_off_name") + sh_fn("link_mine") + sh_fn("has_1270") + 'choose() { CHOICE=1; }\n'
            + 'AMN_STOPPED=""; AWG_MODE="${AWG_MODE:-container}"; RECONF="${RECONF:-0}"\n' + between('AMN=""; _look=1', 'if [ "$_look" = 1 ]')
            + block('if [ "$_look" = 1 ] && [ -z "$AMN" ]') + 'echo "AMN=$AMN STOPPED=$AMN_STOPPED"\n')
 
@@ -199,7 +204,7 @@ class StoppedInputTest(Shell):
         os.makedirs(self.srv)
         with open(os.path.join(self.srv, "awg0.conf"), "w") as f:
             f.write(CONF)
-        body = (sh_fn("our_container") + sh_fn("saved_port") + 'run_server_container() { echo RUN; }\n'
+        body = (BACK + DNS + WHY + sh_fn("saved_port") + 'run_server_container() { echo RUN; }\n'
                 + sh_fn("refresh_own_server")
                 + 'AWG_MODE=container; INSTALL_AWG=""; AMN=amnezia-awg2; KEEP_SRV_IMAGE=0\n')
         r, ls = self.run_sh(body + "AMN_STOPPED=off\nrefresh_own_server\n")
@@ -210,13 +215,13 @@ class StoppedInputTest(Shell):
 
     def test_move_to_host_of_a_switched_off_one(self):
         self.set_state({"amnezia-awg2": {"status": "exited", "policy": "no"}}, {"amnezia-awg2": {"awg0.conf": CONF}})
-        body = sh_fn("move_server") + "AMN_STOPPED=off\nmove_server amnezia-awg2; echo rc=$?\n"
+        body = BACK + DNS + sh_fn("move_server") + "AMN_STOPPED=off\nmove_server amnezia-awg2; echo rc=$?\n"
         r, ls = self.run_sh(body)
         self.assertIn("rc=0", r.stdout)
         self.assertTrue([x for x in ls if "app.movehost install /move --off" in x], ls)
         self.assertIn("switched off as in the panel", r.stdout)
         self.set_state({"amnezia-awg2": {"status": "running", "policy": "always"}})
-        r, ls = self.run_sh(sh_fn("move_server") + 'AMN_STOPPED=""\nmove_server amnezia-awg2\n')
+        r, ls = self.run_sh(BACK + DNS + sh_fn("move_server") + 'AMN_STOPPED=""\nmove_server amnezia-awg2\n')
         inst = [x for x in ls if "app.movehost install" in x]
         self.assertTrue(inst and not any("--off" in x for x in inst), ls)
 
@@ -229,7 +234,7 @@ class MoveToHostFirewallTest(Shell):
     def run_move(self, off, **env):
         self.set_state({"amnezia-awg2": {"status": "exited" if off else "running", "policy": "no"}},
                        {"amnezia-awg2": {"awg0.conf": CONF}})
-        return self.run_sh(UFW + sh_fn("move_server") + f'AMN_STOPPED={"off" if off else ""}\nmove_server amnezia-awg2\n', **env)
+        return self.run_sh(UFW + BACK + DNS + sh_fn("move_server") + f'AMN_STOPPED={"off" if off else ""}\nmove_server amnezia-awg2\n', **env)
 
     def test_ufw_on_the_port_is_allowed(self):
         for off in (True, False):
@@ -426,7 +431,7 @@ class WgSubnetClashTest(Shell):
 # ============================================================ 3. перенос сервера в свой контейнер панели
 class _MoveBase(Shell):
     """Контейнер, поставленный не панелью, в сети AmneziaDNS — общее для тестов переноса в свой контейнер."""
-    BODY = (sh_fn("hooks_note") + sh_fn("move_app") + sh_fn("own_log") + sh_fn("run_server_container") + sh_fn("router_up") + sh_fn("dns_nets_of")
+    BODY = (BACK + DNS + WHY + sh_fn("hooks_note") + sh_fn("move_app") + sh_fn("run_server_container") + sh_fn("router_up")
             + 'link_input_ip() { echo 10.255.255.243; }\n')
 
     def setUp(self):
@@ -564,7 +569,7 @@ class AppQuestionTest(Shell):
 
     def test_keep_is_remembered(self):
         self.assertIn("MOVE=0 KEEP=keep", self.q("container", env_app="keep"))
-        self.assertIn("AWG_APP=${AWG_APP:-}", SH)                              # пишется в .env
+        self.assertIn("""printf 'AWG_APP=%s\\n' "$AWG_APP" >>"$ENV_NEW\"""", SH)          # пишется в .env (test_v127_ya6b.EnvWriteTest)
 
     def test_own_container_not_offered(self):
         self.set_state({"amnezia-awg2": {"status": "running", "mounts": [self.srv]}})
@@ -727,8 +732,7 @@ class WgSummaryTest(Shell):
 # ============================================================ 6. стенд части 5б (настоящий Docker) нашёл
 class _DnsBase(Shell):
     """Свой контейнер с файлами сервера на диске — общее для тестов сети AmneziaDNS."""
-    FUNCS = (sh_fn("run_server_container") + sh_fn("saved_port") + sh_fn("our_container") + sh_fn("dns_nets_of")
-             + sh_fn("app_left") + sh_fn("router_up") + 'link_input_ip() { echo 10.255.255.243; }\n')
+    FUNCS = (BACK + DNS + WHY + sh_fn("run_server_container") + sh_fn("saved_port") + sh_fn("router_up") + 'link_input_ip() { echo 10.255.255.243; }\n')
 
     def setUp(self):
         super().setUp()
@@ -864,9 +868,10 @@ class RollbackMovedDnsLineTest(Shell):
 class RecoverCutMoveTest(unittest.TestCase):
     """Стенд части 5б: перенос оборвался между переименованием контейнера приложения (`<имя>-app-<время>`) и созданием
     своего — после перезагрузки панель (на время переноса «always») возвращает ему имя и запускает за воротами, как
-    прерванную замену (`-prev-`). Удавшийся перенос тоже оставляет «-app-», но свой под обычным именем есть — его не трогать."""
+    прерванную замену (`-prev-`). Удавшийся перенос тоже оставляет «-app-» — его не трогать; какой оборван, говорит отметка
+    установщика (исправления Я, чат 6г, Я13а.14; остальное — test_v127_ya6d.RecoverTest)."""
 
-    def run_recover(self, names):
+    def run_recover(self, names, mark=None):
         from app import selfupdate
         calls = []
         stamp = time.strftime("%Y-%m-%dT%H:%M:%S.123456789Z", time.gmtime(time.time() - 300))
@@ -880,24 +885,25 @@ class RecoverCutMoveTest(unittest.TestCase):
         def api(method, path, timeout=10, body=None):
             calls.append((method, path.split("?")[0], path, body))
             return {}
-        system._port_mark(None)
+        system._port_mark({"old": mark} if mark else None)
+        self.addCleanup(system._port_mark, None)
         system.recovered.clear()
         with mock.patch.object(system, "docker_get", get), mock.patch.object(system, "docker_api", api), \
                 mock.patch.object(config, "AWG_MODE", "container"), mock.patch.object(config, "AWG_CONTAINER", ""), \
                 mock.patch.object(selfupdate, "installer_running", lambda: False), \
-                mock.patch.object(system, "_gate_app", lambda name, info: calls.append(("GATE", name, "", None))):
+                mock.patch.object(system, "_gate_app", lambda name, info, app=False: calls.append(("GATE", name, "", None))):
             got = system.recover_renamed()
         system.recovered.clear()
         return got, calls
 
     def test_cut_after_the_rename_brought_back(self):
-        got, calls = self.run_recover(["awg-router", "amnezia-dns", "amnezia-awg2-app-20261209-023746"])
+        got, calls = self.run_recover(["awg-router", "amnezia-dns", "amnezia-awg2-app-20261209-023746"], "amnezia-awg2-app-20261209-023746")
         self.assertEqual(got, "amnezia-awg2")
         self.assertEqual([c[:2] for c in calls],
-                         [("POST", "/containers/amnezia-awg2-app-20261209-023746/rename"),
-                          ("POST", "/containers/amnezia-awg2/update"), ("GATE", "amnezia-awg2"),
-                          ("POST", "/containers/amnezia-awg2/start")])
-        self.assertIn("name=amnezia-awg2", calls[0][2])
+                         [("GATE", "amnezia-awg2"),                       # порт не закрылся — имя и автозапуск не тронуты (Я1б.12)
+                          ("POST", "/containers/amnezia-awg2-app-20261209-023746/rename"),
+                          ("POST", "/containers/amnezia-awg2/start"), ("POST", "/containers/amnezia-awg2/update")])
+        self.assertIn("name=amnezia-awg2", calls[1][2])
 
     def test_moved_one_left_alone(self):
         got, calls = self.run_recover(["awg-router", "amnezia-awg2", "amnezia-awg2-app-20261209-023746"])

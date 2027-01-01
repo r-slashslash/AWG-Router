@@ -126,8 +126,10 @@ fi
 # вход со стражем: подмена адреса и пересылка — у маршрутизатора
 [ "${GUARDED:-0}" = 1 ] && exec tail -f /dev/null
 
-# подсеть клиентов — из Address в конфиге (например 10.8.1.0/24)
-SUBNET=$(awk -F' *= *' '/^Address/ {print $2; exit}' "$CONF" | cut -d, -f1)
+# подсеть клиентов — первый IPv4 из строк Address (например 10.8.1.0/24): в файле, написанном руками, IPv6 бывает первой, а в конце — подпись.
+# По «/^Address/» панель узнаёт, что подсеть здесь берётся из конфига и её можно менять (users.subnet_follows_conf)
+SUBNET=$(awk '/^Address/ {sub(/#.*/, ""); sub(/^[^=]*=/, "")
+  n = split($0, a, /[, \t]+/); for (i = 1; i <= n; i++) if (a[i] ~ /^[0-9.]+(\/[0-9]+)?$/) {print a[i]; exit}}' "$CONF")
 SUBNET=${SUBNET:-10.8.1.0/24}
 
 iptables -A INPUT -i awg0 -j ACCEPT

@@ -24,6 +24,7 @@ amneziawg-go в своей сети за хостом, который выпус
   * «Готовые правила» (этап 5.1): каскад с правилами страны и «Блокировать сайты проверки IP», сделанными обработчиком панели;
   * скорость по протоколам (этап 2.3, часть 3): своё дерево tc на awgw0 и свой ifb отдачи (awgqw0) по настройкам WireGuard —
     его общий и личный лимит, AmneziaWG не задет; служба перезапущена — дерево снова; сняли — ничего не осталось;
+  * сеть за роутером-клиентом (исправления Я, чат 3г) — туда же, куда он сам, и под его пределом скорости;
   * ufw включён — порт открыт; выключатель и смена порта WireGuard под трафиком — клиенты AmneziaWG ничего не замечают;
   * служба без панели — правила «до панели» на оба интерфейса, мимо — 0; без таблицы и файла — не запускается;
     «Вернуть всё напрямую» — запускается, клиенты напрямую;
@@ -49,12 +50,13 @@ import sys
 import tempfile
 import threading
 import time
+from typing import NamedTuple
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="awgr-host-data-"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from app import awgconf, awgserver, config, groups, lists, nftgen, protos, socksbox, system, users, wginput  # noqa: E402
+from app import awgconf, awgserver, config, groups, hostnet, lists, nftgen, protos, socksbox, system, users, wginput  # noqa: E402
 from app.engine import Engine  # noqa: E402
-from app.engine import common as ecommon  # noqa: E402
+from app.engine import common as ecommon, tunnels  # noqa: E402
 from app.store import Store  # noqa: E402
 
 import exit_srv  # noqa: E402
@@ -314,6 +316,7 @@ def failed(g):
 
 
 def ns_link(ns, hveth, cveth, host_ip, cli_ip, prefix=24):
+    """Кабель стенда. Не «awgr…»: так зовут туннели выходов, и правила панели пускают оттуда только к клиентам."""
     sh("ip", "netns", "add", ns, check=False)
     sh("ip", "link", "add", hveth, "type", "veth", "peer", "name", cveth)
     sh("ip", "link", "set", cveth, "netns", ns)
@@ -327,11 +330,11 @@ def ns_link(ns, hveth, cveth, host_ip, cli_ip, prefix=24):
 # ------------------------------------------------------------------------------------------ сайт и выход
 def site_up() -> list:
     """Сайт — своя сеть за хостом: адреса «Напрямую», «Блокировать», «через выход», DNS и IPv6; счётчики мимо."""
-    ns_link(SITE_NS, "awgrhs0", "awgrhs1", HOST_SITE, S_DIRECT)
+    ns_link(SITE_NS, "e2ehs0", "e2ehs1", HOST_SITE, S_DIRECT)
     for a in (S_BLOCK, S_EXIT, S_DNS, S_DNS2):
-        nx(SITE_NS, "ip", "addr", "add", f"{a}/24", "dev", "awgrhs1")
-    sh("ip", "-6", "addr", "add", f"{HOST6}/64", "dev", "awgrhs0", "nodad")
-    nx(SITE_NS, "ip", "-6", "addr", "add", f"{SITE6}/64", "dev", "awgrhs1", "nodad")
+        nx(SITE_NS, "ip", "addr", "add", f"{a}/24", "dev", "e2ehs1")
+    sh("ip", "-6", "addr", "add", f"{HOST6}/64", "dev", "e2ehs0", "nodad")
+    nx(SITE_NS, "ip", "-6", "addr", "add", f"{SITE6}/64", "dev", "e2ehs1", "nodad")
     nx(SITE_NS, "ip", "route", "add", "default", "via", HOST_SITE)
     nx(SITE_NS, "ip", "-6", "route", "add", "default", "via", HOST6)
     nx(SITE_NS, "nft", "-f", "-", input=(
@@ -373,21 +376,29 @@ class Mark:
         return site_counts()[2] - self.base[2]
 
 
+def nothing_past(m: Mark, label: str, wait=0) -> None:
+    """«Мимо — 0» чего-то стоит, только если после отметки к этим адресам ходили (Я13б.10): клиенты обоих протоколов — к сайту за
+    выходом (через него) и к закрытому (отказ)."""
+    got = [(wait_probe(ns, ok_from(EXIT_OUT), "tcp", S_EXIT, "8080", secs=wait or 30), probe(ns, "tcp", S_BLOCK, "8080"))
+           for ns in (WC_NS, AC_NS)]
+    check(label, all(ok_from(EXIT_OUT)(a) and failed(b) for a, b in got) and m.leaks() == (0, 0), (got, m.leaks()))
+
+
 def exit_up() -> str:
     """Выход — сервер WireGuard на amneziawg-go в своей сети (не модулем: модуль wireguard этот тест выгружает): к сайту —
     со своего адреса EXIT_OUT. → конфиг выхода для панели."""
-    ns_link(EXIT_NS, "awgrhx0", "awgrhx1", HOST_EXIT, EXIT_IP)
-    sh("ip", "link", "add", "awgrxs0", "type", "veth", "peer", "name", "awgrxs1")
-    sh("ip", "link", "set", "awgrxs0", "netns", EXIT_NS)
-    sh("ip", "link", "set", "awgrxs1", "netns", SITE_NS)
-    nx(EXIT_NS, "ip", "addr", "add", f"{EXIT_OUT}/30", "dev", "awgrxs0")
-    nx(EXIT_NS, "ip", "link", "set", "awgrxs0", "up")
-    nx(SITE_NS, "ip", "addr", "add", f"{SITE_X}/30", "dev", "awgrxs1")
-    nx(SITE_NS, "ip", "link", "set", "awgrxs1", "up")
+    ns_link(EXIT_NS, "e2ehx0", "e2ehx1", HOST_EXIT, EXIT_IP)
+    sh("ip", "link", "add", "e2exs0", "type", "veth", "peer", "name", "e2exs1")
+    sh("ip", "link", "set", "e2exs0", "netns", EXIT_NS)
+    sh("ip", "link", "set", "e2exs1", "netns", SITE_NS)
+    nx(EXIT_NS, "ip", "addr", "add", f"{EXIT_OUT}/30", "dev", "e2exs0")
+    nx(EXIT_NS, "ip", "link", "set", "e2exs0", "up")
+    nx(SITE_NS, "ip", "addr", "add", f"{SITE_X}/30", "dev", "e2exs1")
+    nx(SITE_NS, "ip", "link", "set", "e2exs1", "up")
     nx(EXIT_NS, "ip", "route", "add", "default", "via", SITE_X)
     nx(EXIT_NS, "sysctl", "-qw", "net.ipv4.ip_forward=1")
     nx(EXIT_NS, "nft", "-f", "-", input=("table ip e2ex {\n chain post {\n  type nat hook postrouting priority 100;\n"
-                                         "  oifname \"awgrxs0\" masquerade\n }\n}\n"))
+                                         "  oifname \"e2exs0\" masquerade\n }\n}\n"))
     spriv, cpriv = sh("wg", "genkey").stdout.strip(), sh("wg", "genkey").stdout.strip()
     spub = sh("wg", "pubkey", input=spriv + "\n").stdout.strip()
     cpub = sh("wg", "pubkey", input=cpriv + "\n").stdout.strip()
@@ -450,7 +461,7 @@ def wg_client(ns, hveth, cveth, host_ip, cli_ip, conf, dev="wgc", userspace=Fals
 
 def awg_client(conf) -> str:
     """Клиент AmneziaWG (amneziawg-go) с конфигом панели (маскировка — как у сервера)."""
-    ns_link(AC_NS, "awgrha0", "awgrha1", AC_HOST, AC_IP)
+    ns_link(AC_NS, "e2eha0", "e2eha1", AC_HOST, AC_IP)
     nx(AC_NS, "ip", "route", "add", f"{WC_HOST}/32", "via", AC_HOST)
     up = awgconf.parse_upstream(conf)
     log = open("/tmp/awgr-host-awgc.log", "w")
@@ -604,6 +615,15 @@ def panel_443(wip, aip):
         shutil.rmtree(d, ignore_errors=True)
 
 
+class Events(list):
+    """События движка — все: панель хранит последние 100, а сцены смотрят, что было после отметки, по номеру — на сотом событии отметка указывала в
+    никуда, и проверка в конце файла краснела от новой сцены в середине."""
+
+    def __setitem__(self, i, x):
+        if i != slice(None):
+            super().__setitem__(i, x)
+
+
 def run(procs, exit_conf):
     st = Store(os.path.join(DATA, "state.json"))
 
@@ -623,6 +643,7 @@ def run(procs, exit_conf):
     add_list(st, "lblock", "manual", f"{S_BLOCK}/32\n", "Blocked")
     st.mutate(prep)
     eng = Engine(st)
+    eng.events = Events()
 
     def passes(n=3, gap=1.5, e=None):
         for _ in range(n):
@@ -672,8 +693,8 @@ def run(procs, exit_conf):
     check("конфиг клиента WireGuard — обычный WireGuard: без маскировки, MTU 1420, адрес и порт службы",
           not re.search(r"^(Jc|Jmin|S1|H1|I1)\s*=", wconf, re.M) and "MTU = 1420" in wconf
           and f"Endpoint = {WC_HOST}:{wg_port()}" in wconf, wconf)
-    wip = wg_client(WC_NS, "awgrhw0", "awgrhw1", WC_HOST, WC_IP, wconf)
-    wip2 = wg_client(WC2_NS, "awgrhv0", "awgrhv1", WC2_HOST, WC2_IP, eng.srv.client_config(wpk2)["conf"], dev="wgc2")
+    wip = wg_client(WC_NS, "e2ehw0", "e2ehw1", WC_HOST, WC_IP, wconf)
+    wip2 = wg_client(WC2_NS, "e2ehv0", "e2ehv1", WC2_HOST, WC2_IP, eng.srv.client_config(wpk2)["conf"], dev="wgc2")
     aip = awg_client(eng.srv.client_config(apk)["conf"])
     procs += [peer_listener(WC_NS), peer_listener(WC2_NS), peer_listener(AC_NS)]
     note(f"клиенты: WireGuard {wip}, {wip2}; AmneziaWG {aip}")
@@ -743,6 +764,9 @@ def run(procs, exit_conf):
     # после c2c: перезапуск службы WireGuard здесь — второй клиент WireGuard молчит и до своего keepalive недоступен
     speed_host(eng, st, passes, wpk, wip, aip)
 
+    # ---------------------------------------------------------------- 3в. сеть за роутером-клиентом (исправления Я, чат 3г)
+    lan_behind_host(eng, st, passes, wpk, apk, wip, aip)
+
     # ---------------------------------------------------------------- 4. сброс правил
     flushes(eng, passes, wip, aip, inet)
 
@@ -773,6 +797,7 @@ def run(procs, exit_conf):
 
     # ---------------------------------------------------------------- 6г. выключатель AmneziaWG (этап 2.3, часть 1б)
     awg_switch_host(eng, passes, wip, aip)
+    file_by_hand(eng, passes, wip, aip)
 
     # ---------------------------------------------------------------- 6д. выключенному — порт и маскировка (этап 2.3, 1г)
     awg_off_changes_host(eng, passes, apk, aip)
@@ -1009,10 +1034,10 @@ def by_proto_host(eng, st, passes, wip, wip2, aip):
           and HOST_SITE not in gw, (gw, ga))
 
     # «Напрямую» WireGuard — со своего основного адреса. Адрес — на интерфейсе к сайту: дорогу «в интернет» ему панель берёт у
-    # машины, а сайт стенда — за awgrhs0; проверку адреса настоящим интернетом заменяет ответ «работает»
+    # машины, а сайт стенда — за e2ehs0; проверку адреса настоящим интернетом заменяет ответ «работает»
     wan, pr = eng._wan, eng._addr_probe
-    sh("ip", "addr", "add", f"{HOST2}/32", "dev", "awgrhs0", "label", "awgrhs0:aw")
-    eng._wan = lambda: {"dev": "awgrhs0", "gw": ""}
+    sh("ip", "addr", "add", f"{HOST2}/32", "dev", "e2ehs0", "label", "e2ehs0:aw")
+    eng._wan = lambda: {"dev": "e2ehs0", "gw": ""}
     eng._addr_probe = lambda ip, k=None: {"ok": True, "ip": ip, "cc": "ZZ", "latency_ms": 1}
     try:
         rules[0]["outbound"] = "direct"
@@ -1038,11 +1063,12 @@ def by_proto_host(eng, st, passes, wip, wip2, aip):
         eng._wan, eng._addr_probe = wan, pr
         st.mutate(lambda s: s.update(routing=was["routing"], upstreams=was["upstreams"], settings=was["settings"]))
         passes(3)
-        sh("ip", "addr", "del", f"{HOST2}/32", "dev", "awgrhs0", check=False)
+        sh("ip", "addr", "del", f"{HOST2}/32", "dev", "e2ehs0", check=False)
         nx(SITE_NS, "nft", "delete", "table", "inet", "e2e_rt", check=False)
     gw, ga = get(WC_NS, ok_from(wip)), get(AC_NS, ok_from(aip))
     check("3.1: вернули — оба «Напрямую» со своих адресов, как было", ok_from(wip)(gw) and ok_from(aip)(ga), (gw, ga))
     check("3.1: к адресу выхода мимо него — 0 пакетов", m.leaks()[1] == 0, m.leaks())
+    nothing_past(Mark(), "3.1: вернули — к выходу через него, к закрытому — отказ, мимо — 0")
 
 
 def socks_exit_host(eng, st, passes, wip, aip, procs):
@@ -1296,6 +1322,7 @@ def speed_host(eng, st, passes, wpk, wip, aip):
     [x.join() for x in th]
     near("одновременно: WireGuard в своём лимите 8", res.get(WC_NS, 0), 8)
     near("одновременно: AmneziaWG в своём лимите 6", res.get(AC_NS, 0), 6)
+    now_speeds(eng, wpk, next((c["public_key"] for c in eng.clients if c.get("ip") == aip and c["public_key"] != wpk), ""))
     # отдача обоих: у каждого свой ifb (awgq0 и awgqw0) — лимит одного не ложится на другой
     limits(awg={"up": 3}, wg={"up": 5})
     near("отдача AmneziaWG — его лимит 3 (ifb awgq0)", mbps(AC_NS, "up"), 3)
@@ -1318,6 +1345,95 @@ def speed_host(eng, st, passes, wpk, wip, aip):
     check(f"…скорость WireGuard снова полная: {w} Мбит/с", w > 24, w)
     bad = [str(e["msg"]) for e in eng.events[n_ev:] if "shaping" in getattr(e["msg"], "key", "")]
     check("ошибок очередей не было", not bad, bad)
+
+
+class Lan(NamedTuple):
+    """Клиент-роутер и сеть за ним (lan_behind_host): pc — адрес компьютера в ней."""
+    who: str
+    ns: str
+    dev: str
+    pk: str
+    ip: str
+    pc: str
+    path: str
+    unit: str
+
+    def src(self, ip="") -> None:
+        """С какого адреса ходит эта сеть: компьютера или (пусто) самого роутера."""
+        for half in ("0.0.0.0/1", "128.0.0.0/1"):
+            nx(self.ns, "ip", "route", "replace", half, "dev", self.dev, *(("src", ip) if ip else ()))
+
+
+def lan_behind_host(eng, st, passes, wpk, apk, wip, aip):
+    """Клиент — роутер, на сервере за ним записана его сеть (`AllowedIPs = 10.8.1.6/32, 192.168.77.0/24`), и адресов её он не подменяет
+    (Я6б.13, Я14.10): компьютеры из неё идут туда же, куда он сам, — и через правила по сайтам, и к DNS на сервере, и под его пределом
+    скорости. Раньше они шли «По умолчанию» мимо «Блокировать» и своего выхода, а с правилами по сайтам не открывалось ничего."""
+    both = (Lan("WireGuard", WC_NS, "wgc", wpk, wip, "192.168.77.5", os.path.join(WG_DIR, f"{config.WG_IFACE}.conf"), system.WG_UNIT),
+            Lan("AmneziaWG", AC_NS, "awgc", apk, aip, "192.168.78.5", f"{config.HOST_AWG_DIR}/awg0.conf", "awg-quick@awg0"))
+    was, files, m = st.snapshot(), {}, Mark()
+    try:
+        for x in both:
+            with open(x.path) as f:
+                files[x] = f.read()
+            sc = awgserver.parse(files[x])
+            sc.peer(x.pk).allowed_ips += f", {x.pc[:-1]}0/24"
+            with open(x.path, "w") as f:            # руками, как у людей: панель такого не пишет
+                f.write(sc.render())
+            sh("systemctl", "restart", x.unit, timeout=60, check=False)
+            nx(x.ns, "ip", "addr", "add", f"{x.pc}/32", "dev", "lo")
+            x.src(x.pc)
+        passes(4)
+        for x in both:
+            got = wait_probe(x.ns, ok_from(HOST_SITE), "tcp", S_DIRECT, "8080", secs=60)
+            check(f"сеть за клиентом {x.who}: общие правила — «Напрямую», с адресом сервера (NAT сервера — только для его подсети)", ok_from(HOST_SITE)(got), got)
+            got = wait_probe(x.ns, ok_from(EXIT_OUT), "tcp", S_EXIT, "8080", secs=30), probe(x.ns, "tcp", S_BLOCK, "8080")
+            check(f"…{x.who}: правило «через выход» — адрес выхода, «Блокировать» — отказ", ok_from(EXIT_OUT)(got[0]) and failed(got[1]), got)
+            got = probe(x.ns, "tcp", S_DIRECT, "80", "dom.test"), probe(x.ns, "tcp", S_DIRECT, "80", "other.test"), probe(x.ns, "dns", "9.9.9.9", "dom.test")
+            check(f"…{x.who}: с правилом по сайтам сайты открываются (из правила — через выход), DNS на сервере отвечает",
+                  ok_from(EXIT_OUT)(got[0]) and ok_from(HOST_SITE)(got[1]) and got[2] == f"DNS rcode=0 {S_DIRECT}", got)
+        for out, name in (("block", "«Блокировать»"), ("up:ue2e", "свой выход")):
+            st.mutate(lambda s, out=out: [s.setdefault("clients", {}).setdefault(x.pk, {}).update(outbound=out) for x in both])
+            passes(2)
+            for x in both:
+                got = []
+                for ip in ("", x.pc):               # и сам роутер, и компьютер за ним
+                    x.src(ip)
+                    got.append(probe(x.ns, "tcp", S_DIRECT, "8080"))
+                check(f"…{x.who}: {name} роутера — и у компьютера за ним", all(map(failed if out == "block" else ok_from(EXIT_OUT), got)), got)
+        st.mutate(lambda s: [(s["clients"].pop(x.pk, None), s.setdefault("limits", {}).setdefault(x.pk, {}).update(rate_down=4, rate_up=3)) for x in both])
+        passes(2)
+        for x in both:
+            near(f"…{x.who}: предел клиента 4 — и у компьютера", mbps(x.ns), 4)
+            near(f"…{x.who}: отдача, предел 3", mbps(x.ns, "up"), 3)
+        check("…мимо выхода и в «Блокировать» — 0", m.leaks() == (0, 0), m.leaks())
+        c = {x.who: eng.traffic.data.get(x.pk, {}).get("by_out", {}) for x in both}
+        check("…трафик компьютеров — на счету клиента", all(any("direct" in v for v in months.values()) for months in c.values()), c)
+    finally:
+        st.mutate(lambda s: (s.clear(), s.update(was)))
+        for x in both:
+            x.src()
+            nx(x.ns, "ip", "addr", "del", f"{x.pc}/32", "dev", "lo", check=False)
+            if x in files:
+                with open(x.path, "w") as f:
+                    f.write(files[x])
+                sh("systemctl", "restart", x.unit, timeout=60, check=False)
+        passes(4)
+        for x in both:
+            got = wait_probe(x.ns, ok_from(x.ip), "tcp", S_DIRECT, "8080", secs=60)
+            check(f"…файлы как были: {x.who} ходит", ok_from(x.ip)(got), got)
+
+
+def now_speeds(eng, wpk, apk):
+    """Скорость «сейчас» в списке клиентов (Я0.01): качают клиенты обоих серверов — у каждого она своя; до чата 3в была только у AmneziaWG."""
+    th = [threading.Thread(target=mbps, args=(n,)) for n in (WC_NS, AC_NS)]
+    [x.start() for x in th]
+    time.sleep(0.7)
+    eng.client_speeds()                                 # скорость — разница двух замеров; загрузка идёт 4 с
+    time.sleep(tunnels.CLIENT_SPEED_EVERY + 0.1)
+    got = eng.client_speeds()
+    [x.join() for x in th]
+    near("в списке клиентов: скорость клиента WireGuard — его 8", round(got.get(wpk, [0])[0] * 8 / 1e6, 1), 8)
+    near("…и клиента AmneziaWG — его 6", round(got.get(apk, [0])[0] * 8 / 1e6, 1), 6)
 
 
 def one_client(eng, st, passes, wpk, aip):
@@ -1479,8 +1595,32 @@ def c2c(eng, st, passes, wip, wip2, aip):
     check("выключили — снова не видят", failed(got), got)
 
 
+def input_rules() -> list[str]:
+    """Разрешения панели во входящих: посредник, DNS на сервере, программы выходов — с интерфейсов серверов."""
+    return sorted(x for x in sh("iptables", "-S", "INPUT", check=False).stdout.splitlines() if re.search(r"-i awg\w+ ", x))
+
+
+def forwarding_off(eng, passes, wip, aip):
+    """Пересылку пакетов выключили (настройка «усиления безопасности», чужой скрипт) — следующий проход включает её снова и говорит (Я1б.05)."""
+    sh("sysctl", "-qw", "net.ipv4.ip_forward=0")
+    got = probe(WC_NS, "tcp", S_DIRECT, "8080")
+    check("пересылка пакетов выключена — клиент WireGuard не ходит (тест видит дорогу)", failed(got), got)
+    n0 = len(eng.events)
+    passes(1)
+    with open(hostnet.FORWARD) as f:
+        now = f.read().strip()
+    check("…проход включил её снова и сказал об этом",
+          now == "1" and [getattr(e["msg"], "key", "") for e in eng.events[n0:]].count("ev.forward_back") == 1,
+          (now, [str(e["msg"]) for e in eng.events[n0:]][-5:]))
+    for who, ns, ip in (("WireGuard", WC_NS, wip), ("AmneziaWG", AC_NS, aip)):
+        got = wait_probe(ns, ok_from(ip), "tcp", S_DIRECT, "8080", secs=20)
+        check(f"…{who} снова ходит", ok_from(ip)(got), got)
+
+
 def flushes(eng, passes, wip, aip, inet):
     """Сброс правил: `iptables -F` (пересылка PostUp пропала, Docker держит DROP) и `nft flush ruleset` (всё)."""
+    forwarding_off(eng, passes, wip, aip)
+    inp = input_rules()
     sh("iptables", "-F")
     sh("iptables", "-t", "nat", "-F", "POSTROUTING")
     fw = forward_rules()
@@ -1494,6 +1634,8 @@ def flushes(eng, passes, wip, aip, inet):
     check("после iptables -F (таблица панели на месте) проход вернул пересылку и NAT PostUp обоих серверов",
           "-i awgw0 -j ACCEPT" in fw and "-i awg0 -j ACCEPT" in fw and "-s 10.8.2.0/24" in nat and "-s 10.8.1.0/24" in nat,
           (fw[-300:], nat[-300:]))
+    check("…и разрешения во входящих (посредник, DNS на сервере) — те же, каждое один раз (Я1б.13)", inp and input_rules() == inp,
+          (inp, input_rules()))
     check("…и сказал об этом (событие «правила сброшены»)",
           any(getattr(e["msg"], "key", "") == "ev.host_nat_back" for e in eng.events[n0:]),
           [str(e["msg"]) for e in eng.events[n0:]][-5:])
@@ -1508,6 +1650,7 @@ def flushes(eng, passes, wip, aip, inet):
     check("…пересылка PostUp обоих серверов вернулась", "-i awgw0 -j ACCEPT" in fw and "-i awg0 -j ACCEPT" in fw,
           fw[-400:])
     check("…NAT PostUp обоих серверов вернулся", "-s 10.8.2.0/24" in nat and "-s 10.8.1.0/24" in nat, nat[-400:])
+    check("…и разрешения во входящих — в том же проходе", input_rules() == inp, (inp, input_rules()))
     acct = sh("nft", "list", "table", "ip", nftgen.ACCT_TABLE, check=False)
     check("…учёт трафика (awgr_acct) снова на месте, с обоими интерфейсами",
           acct.returncode == 0 and "awgw0" in acct.stdout, (acct.returncode, acct.stdout[-300:]))
@@ -1577,7 +1720,7 @@ def ufw_switch_port(eng, st, passes, wpk, wip):
               wg_port() == new and str(new) in sh("wg", "show", config.WG_IFACE, "listen-port", check=False).stdout,
               (wg_port(), sh("wg", "show", config.WG_IFACE, "listen-port", check=False).stdout))
         nx(WC_NS, "ip", "link", "del", "wgc", check=False)
-        wg_client(WC_NS, "awgrhw0", "awgrhw1", WC_HOST, WC_IP, eng.srv.client_config(wpk)["conf"])
+        wg_client(WC_NS, "e2ehw0", "e2ehw1", WC_HOST, WC_IP, eng.srv.client_config(wpk)["conf"])
         got = wait_probe(WC_NS, ok_from(wip), "tcp", S_DIRECT, "8080", secs=40)
         check("клиент с новым конфигом (новый порт) ходит", ok_from(wip)(got), got)
         if have.returncode == 0:
@@ -1815,7 +1958,7 @@ def dns_by_proto_host(eng, passes, wpk, apk):
     got = probe(WC_NS, "dns", S_DNS2, "plain.test")
     check("…сервер DNS из конфига отвечает клиенту напрямую", plain(S_EXIT)(got), got)
     tab = table()
-    check("…в правилах перехвата нет", "dnat to" not in tab.split("chain c_dns")[-1].split("chain ")[0], tab[-900:])
+    check("…в правилах перехвата нет", "dnat to" not in tab.split("chain c_dns {")[-1].split("chain ")[0], tab[-900:])
     got = probe(AC_NS, "dns", S_DNS2, CANARY)
     check("…use-application-dns.net — адрес от сервера «в интернете» (тест видит дорогу без перехвата)",
           plain(S_DIRECT)(got), got)
@@ -1839,7 +1982,7 @@ def dns_by_proto_host(eng, passes, wpk, apk):
     check("…перехват — с каждого интерфейса к адресу его сервера, 853 — обоим",
           'iifname "awg0" udp dport 53 dnat to' in tab and f'iifname "{config.WG_IFACE}" udp dport 53 dnat to' in tab
           and f'iifname {{ "awg0", "{config.WG_IFACE}" }} tcp dport 853' in tab, tab[-900:])
-    check("мимо выхода и в «Блокировать» — 0", m.leaks() == (0, 0), m.leaks())
+    nothing_past(m, "мимо выхода и в «Блокировать» — 0")
 
 
 def long_conn(passes, wip):
@@ -1935,6 +2078,55 @@ def awg_switch_host(eng, passes, wip, aip):
             passes(3)
 
 
+def file_by_hand(eng, passes, wip, aip):
+    """Файл сервера правят руками, а порт занимают другие программы (исправления Я, чат 3а). Подпись не в UTF-8: клиенты и их правила на
+    месте (Я6а.12). Сервер слушает чужой порт — так amneziawg-go изредка поднимается на занятом: панель видит это и поднимает его сама;
+    порт держит другая программа — говорит об этом один раз, а как освободился — сразу (Я6а.16)."""
+    path = f"{config.HOST_AWG_DIR}/awg0.conf"
+    with open(path, "rb") as f:
+        old = f.read()
+    port = awgserver.port_of(old.decode())
+    lp = lambda: sh("awg", "show", "awg0", "listen-port", check=False).stdout.strip()  # noqa: E731
+    keys = lambda n0: [getattr(e["msg"], "key", "") for e in eng.events[n0:]]  # noqa: E731
+    n0, n, m = len(eng.events), len(eng.clients), Mark()
+    with open(path, "wb") as f:
+        f.write("# сервер Васи\n".encode("cp1251") + old)
+    eng.target = None                       # как после перезапуска панели
+    eng.clients, eng._listed = [], False
+    passes(3)
+    check("подпись не в UTF-8 в awg0.conf, панель запущена заново: все клиенты на месте, ошибки нет",
+          len(eng.clients) == n and eng.target_error is None and "ev.clients_failed" not in keys(n0), (len(eng.clients), n, eng.target_error, keys(n0)))
+    for who, ns, ip in (("WireGuard", WC_NS, wip), ("AmneziaWG", AC_NS, aip)):
+        got = wait_probe(ns, ok_from(ip), "tcp", S_DIRECT, "8080", secs=40)
+        check(f"…{who} ходит", ok_from(ip)(got), got)
+        got = probe(ns, "tcp", S_BLOCK, "8080")
+        check(f"…{who}: «Блокировать» — отказ", failed(got), got)
+    with open(path, "wb") as f:
+        f.write(old)
+    sh("awg", "set", "awg0", "listen-port", "47999")
+    passes(2)
+    check("awg0 слушает чужой порт: «не работает», но не перезапуск с первого взгляда (служба могла только запускаться)",
+          eng._srv_up is False and lp() == "47999" and eng.servers_now(eng.target, eng.store.snapshot()).get("awg") == "down", (eng._srv_up, lp()))
+    eng._srv_down -= 30
+    passes(3)
+    check("…через полминуты панель подняла его на своём порту", eng._srv_up and lp() == str(port), (lp(), port, keys(n0)))
+    n0, s = len(eng.events), socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sh("systemctl", "stop", "awg-quick@awg0", check=False, timeout=60)
+        s.bind(("0.0.0.0", port))
+        passes(4)
+        said = [str(e["msg"]) for e in eng.events[n0:]]
+        check("порт сервера заняла другая программа: причина названа, и один раз",
+              len([x for x in said if "srv.port_busy" in x]) == 1 and "ev.server_iface_gone" not in keys(n0) and eng._srv_up is False, said)
+    finally:
+        s.close()
+    passes(3)
+    check("…порт свободен — сервер поднят сразу, не дожидаясь следующей попытки", eng._srv_up and lp() == str(port), (lp(), keys(n0)))
+    got = wait_probe(AC_NS, ok_from(aip), "tcp", S_DIRECT, "8080", secs=60)
+    check("…и его клиент ходит", ok_from(aip)(got), got)
+    check("…мимо выхода и в «Блокировать» — 0", m.leaks() == (0, 0), m.leaks())
+
+
 def awg_client_reconf(conf) -> None:
     """Тот же клиент AmneziaWG — с новым конфигом панели (порт, маскировка)."""
     up = awgconf.parse_upstream(conf)
@@ -2013,7 +2205,7 @@ def awg_off_changes_host(eng, passes, apk, aip):
               and "ev.awg_on_back" in keys and system.awg_off_load() == {} and ok_from(aip)(got)
               and f"{busyp}/udp" not in ufw and awg_unit()[0] == "active",
               (lp, view.get("port"), keys, system.awg_off_load(), got, awg_unit()))
-        check("…мимо — 0", m.leaks() == (0, 0), m.leaks())
+        nothing_past(m, "…мимо — 0")
     finally:
         if blocker is not None:
             blocker.close()
@@ -2058,7 +2250,7 @@ def wg_subnet_host(eng, passes, aip):
               res.get("configs") is True and "10.8.7.1/24" in addr and f"-s {new}" in nat and f"-s {old}" not in nat
               and unit_state()[0] == "active", (res, addr, nat[-500:], unit_state()))
         pk = eng.srv.add_client("wg-e2e-new", "wg")
-        wip = wg_client(WC_NS, "awgrhw0", "awgrhw1", WC_HOST, WC_IP, eng.srv.client_config(pk)["conf"])
+        wip = wg_client(WC_NS, "e2ehw0", "e2ehw1", WC_HOST, WC_IP, eng.srv.client_config(pk)["conf"])
         m = Mark()
         got = wait_probe(WC_NS, ok_from(wip), "tcp", S_DIRECT, "8080", secs=60)
         check("клиент WireGuard с новым конфигом (новая подсеть) ходит «Напрямую»", wip.startswith("10.8.7.")
@@ -2101,7 +2293,7 @@ def wg_backup_host(eng, passes):
             conf2 = eng.srv.client_config(pk2)["conf"]
             sh("ufw", "delete", "allow", f"{port0}/udp", check=False)
             nx(WC_NS, "ip", "link", "del", "wgc", check=False)
-            wip = wg_client(WC_NS, "awgrhw0", "awgrhw1", WC_HOST, WC_IP, conf)
+            wip = wg_client(WC_NS, "e2ehw0", "e2ehw1", WC_HOST, WC_IP, conf)
             got = probe(WC_NS, "tcp", S_DIRECT, "8080")
             check("после копии клиента из копии на сервере нет — не ходит (тест видит дорогу)", failed(got), got)
             res = backup.restore_backup(R({"backup": b, "server": False, "server_wg": True}))
@@ -2119,14 +2311,14 @@ def wg_backup_host(eng, passes):
             ufw = sh("ufw", "status", check=False).stdout
             check("ufw: порт WireGuard из копии открыт панелью", f"{port0}/udp" in ufw, ufw[-400:])
         nx(WC_NS, "ip", "link", "del", "wgc", check=False)
-        wip = wg_client(WC_NS, "awgrhw0", "awgrhw1", WC_HOST, WC_IP, conf)
+        wip = wg_client(WC_NS, "e2ehw0", "e2ehw1", WC_HOST, WC_IP, conf)
         m = Mark()
         got = wait_probe(WC_NS, ok_from(wip), "tcp", S_DIRECT, "8080", secs=60)
         check("клиент из копии со своим прежним конфигом ходит «Напрямую»", ok_from(wip)(got), (wip, got))
         got = probe(WC_NS, "tcp", S_BLOCK, "8080")
         check("…«Блокировать» — отказ, мимо — 0", failed(got) and m.leaks() == (0, 0), (got, m.leaks()))
         nx(WC_NS, "ip", "link", "del", "wgc", check=False)
-        wip2 = wg_client(WC_NS, "awgrhw0", "awgrhw1", WC_HOST, WC_IP, conf2)
+        wip2 = wg_client(WC_NS, "e2ehw0", "e2ehw1", WC_HOST, WC_IP, conf2)
         got = probe(WC_NS, "tcp", S_DIRECT, "8080")
         check("клиент, добавленный после копии, после восстановления не ходит", failed(got), (wip2, got))
     finally:
@@ -2314,7 +2506,7 @@ def no_kernel_wg(eng, passes, wpk):
                                                                          sh("journalctl", "-u", system.WG_UNIT, "-n",
                                                                             "20", "--no-pager", check=False).stdout))
         conf = eng.srv.client_config(wpk)["conf"]
-        wip = wg_client(WC_NS, "awgrhw0", "awgrhw1", WC_HOST, WC_IP, conf, dev="awgwc", userspace=True)
+        wip = wg_client(WC_NS, "e2ehw0", "e2ehw1", WC_HOST, WC_IP, conf, dev="awgwc", userspace=True)
         m = Mark()
         got = wait_probe(WC_NS, ok_from(wip), "tcp", S_DIRECT, "8080", secs=40)
         check("без WireGuard ядра клиент WireGuard ходит «Напрямую»", ok_from(wip)(got), got)
@@ -2549,7 +2741,7 @@ def socks_host(eng, st, passes) -> None:
     passes(1)
     check("2.4, 3в2: SOCKS5 по умолчанию выключен — ни контейнера, ни кабеля, правила без awgs0",
           not socks_info() and not os.path.isdir(f"/sys/class/net/{S}") and S not in table(), socks_left())
-    ns_link(SK_NS, "awgrhk0", "awgrhk1", SK_HOST, SK_IP)
+    ns_link(SK_NS, "e2ehk0", "e2ehk1", SK_HOST, SK_IP)
     st.mutate(lambda s: s["settings"].update({"socks": {"on": True}, "panel_dns": True, "client_dns": [S_DNS],
                                               "panel_dns_enc": "plain"}))
     passes(2)

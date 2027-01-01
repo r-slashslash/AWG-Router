@@ -207,8 +207,10 @@ class ClosedInterfaceTest(unittest.TestCase):
     прохода сервер не пускает клиентов мимо правил (С7)."""
 
     def test_first_line_of_forward(self):
+        """Раньше любой строки о клиентах; первой стоит только «с выхода — к клиентам» (Я1а.01)."""
         fw = lines(gen(["awg0"], closed_ifaces=[W]), "c_forward")
-        self.assertEqual(fw[1].strip(), 'iifname "awgw0" reject with icmp type admin-prohibited')
+        self.assertEqual([x.strip() for x in fw[1:3]], ['iifname "awgr*" oifname != "awg0" drop',
+                                                        'iifname "awgw0" reject with icmp type admin-prohibited'])
 
     def test_closed_even_when_listed(self):
         """Закрытый — закрыт, даже если он и среди интерфейсов клиентов: выключены оба сервера на хосте (этап 2.3, часть 1б) —
@@ -955,7 +957,7 @@ class ShellHostTest(unittest.TestCase):
             open(os.path.join(self.wgd, n), "w").close()
 
     def test_rollback_with_only_the_host_service(self):
-        fns = "".join(self.ti.sh_fn(self.t.sh, n) for n in ("ver_ge", "image_ref", "docker_arch", "pull_image", "old_images", "docker_up", "start_daemon", "has_1270",
+        fns = "".join(self.ti.sh_fn(self.t.sh, n) for n in ("ver_ge", "image_ref", "docker_arch", "pull_image", "old_images", "docker_up", "start_daemon", "link_mine", "has_1270",
                                                               "leave_router"))
         r, log = self.t.run_sh(fns + f'leave_router "{self.t.tmp}"\necho "rc=$?"\n', ROUTER_THERE="0", WG_THERE="0",
                                WG_UNIT_FILE=self.unit)
@@ -968,7 +970,7 @@ class ShellHostTest(unittest.TestCase):
         self.assertNotIn("python3 -m app.leave", log)
 
     def test_router_down_removes_the_service(self):
-        body = f'DIR="{self.t.tmp}"\n' + self.ti.sh_fn(self.t.sh, "socks_down") + self.ti.sh_fn(self.t.sh, "host_unit_off") + self.ti.sh_fn(self.t.sh, "wg_host_down") + self.ti.sh_fn(self.t.sh, "router_down") + "router_down\n"
+        body = f'DIR="{self.t.tmp}"\n' + self.ti.sh_fn(self.t.sh, "socks_down") + self.ti.sh_fn(self.t.sh, "host_unit_off") + self.ti.sh_fn(self.t.sh, "wg_host_down") + self.ti.sh_fn(self.t.sh, "link_mine") + self.ti.sh_fn(self.t.sh, "router_down") + "router_down\n"
         r, log = self.t.run_sh(body, WG_UNIT_FILE=self.unit)
         self.assertIn("systemctl disable --now awg-router-wg", log)
         self.assertLess(log.index("systemctl disable --now awg-router-wg"), log.index("systemctl daemon-reload"))

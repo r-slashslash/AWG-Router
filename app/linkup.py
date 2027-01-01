@@ -18,7 +18,8 @@ import os
 import signal
 import sys
 
-from . import awgserver, config, routernet, system
+from . import awgserver, config, routernet, system, uitext
+from .i18n import msg_of
 
 
 def _subnet(text: str | None) -> str | None:
@@ -65,6 +66,15 @@ def write_guard(folder: str, sub: str, lay: dict, iface: str = "awg0") -> None:
 
 def main(argv=None) -> int:
     signal.signal(signal.SIGHUP, signal.SIG_IGN)     # обрыв SSH не обрывает шаг на полпути (проверка Ф, Ф2-04)
+    try:
+        return link_up(argv)
+    except system.SysError as e:
+        # текст, а не ключ и не разбор ошибки: последнюю строку журнала печатает установщик (чужая сеть с именем связи, Я1б.14)
+        print(uitext.text("en", msg_of(e)))
+        return 1
+
+
+def link_up(argv) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--refresh", action="store_true")
     ap.add_argument("--input")
@@ -73,8 +83,7 @@ def main(argv=None) -> int:
     conf = None
     if a.guard_dir:
         try:
-            with open(os.path.join(a.guard_dir, "awg0.conf")) as f:
-                conf = f.read()
+            conf = system.read_text(os.path.join(a.guard_dir, "awg0.conf"))
         except OSError:
             conf = None
     elif a.input:
@@ -84,8 +93,8 @@ def main(argv=None) -> int:
         except system.SysError:
             conf = None                             # ещё не работает: подсеть — у панели
     sub = _subnet(conf)
-    # и подсеть сервера WireGuard (обновление: она уже есть на диске) — связь не ложится на адреса его клиентов (Ц1-03)
-    lay = routernet.ensure_link(busy=[n for n in (sub, system._wg_subnet()) if n])
+    # и подсети двух других серверов (обновление: они уже есть на диске) — связь не ложится на адреса их клиентов (Ц1-03, Я13а.08)
+    lay = routernet.ensure_link(busy=system.client_nets(sub))
     print(f"link: {lay['driver']} {lay['subnet']}")
     if a.refresh and routernet.router_refresh():
         print(f"router: {config.ROUTER_NAME} is made again from the new image")

@@ -38,17 +38,24 @@ class SniMixin:
         while not self.stop_ev.wait(SNI_WATCH_EVERY):
             if config.DRY_RUN:
                 continue
-            for name, d, hung in (("sniproxy", self.sni, self._sni_hung),
-                                  ("dnsproxy", getattr(self, "dns", None), getattr(self, "_dns_hung", None)),
-                                  ("socksout", self.sox, self._sox_hung)):
-                if not d or d.proc.poll() is None and not hung():
-                    continue
-                if d.proc.poll() is None:
-                    log.warning("%s: no heartbeat, killing", name)
-                    d.proc.kill()
-                self.wake.set()
-            if self._sox_due():
-                self.wake.set()
+            try:
+                self._look_helpers()
+            except Exception:  # noqa: BLE001 — читает живое без замка: проход мог сменить его под рукой. Без перехвата поток кончался
+                log.exception("watch of the helper programs")       # навсегда, и упавшая программа ждала прохода до 10 с (Я13а.03)
+
+    def _look_helpers(self) -> None:
+        """Один взгляд _watch_sni: упала, зависла или пора увести клиентов на резерв — разбудить проход."""
+        for name, d, hung in (("sniproxy", self.sni, self._sni_hung),
+                              ("dnsproxy", getattr(self, "dns", None), getattr(self, "_dns_hung", None)),
+                              ("socksout", self.sox, self._sox_hung)):
+            if not d or d.proc.poll() is None and not hung():
+                continue
+            if d.proc.poll() is None:
+                log.warning("%s: no heartbeat, killing", name)
+                d.proc.kill()
+            self.wake.set()
+        if self._sox_due():
+            self.wake.set()
 
     def sni_stats(self) -> dict:
         """Счётчики sniproxy.py текущего процесса ({} — нет или чужие)."""
@@ -225,7 +232,7 @@ class SniMixin:
             return
         st = self.store.snapshot()
         valid = {"direct"} | {u["id"] for u in st["upstreams"]}
-        pk_of = {c["ip"]: c["public_key"] for c in self.led if c.get("ip")}
+        pk_of = self.pk_by_ip()
         self.traffic.update_sni(s["pid"], s["bytes"], valid, pk_of,
                                 rule_of=self.rule_keys(st) if self.labels_on() else None, own=self._own_traffic())
 
@@ -243,12 +250,12 @@ class SniMixin:
             except Exception:  # noqa: BLE001
                 log.exception("sni traffic")
 
-    def _input_rule(self, t: system.Target, op: str, ports=None) -> None:
+    def _input_rule(self, t: system.Target, op: str, ports=None) -> int:
         """Перенаправленные соединения клиентов и запросы к DNS панели — входящие для сервера
         (а не транзитные). Файрвол на iptables (ufw и т. п.) их бы отбросил: разрешаем порт на
         интерфейсе клиентов. op: "add" | "del"; ports — [(протокол, порт)], по умолчанию порт
         sniproxy.py. Нет iptables — ничего не делаем. Интерфейсы клиентов — все (режим хоста: и сервер WireGuard, этап 2.2,
-        часть 3); снимается — и с интерфейса WireGuard, даже когда его уже нет в правилах (выключили)."""
+        часть 3); снимается — и с интерфейса WireGuard, даже когда его уже нет в правилах (выключили). → сколько поставлено."""
         names = system.client_ifaces(t) + (system.closed_ifaces(t) if op == "del" else [])
         if op == "del" and getattr(t, "kind", None) == "host" and config.SOCKS_IFACE not in names:
             names.append(config.SOCKS_IFACE)    # и кабель входа SOCKS5, уже выключенного (этап 2.4, часть 3в2)
@@ -257,29 +264,33 @@ class SniMixin:
             for ifn in names:
                 rule = f"INPUT -i {ifn} -p {proto} --dport {int(port)} -j ACCEPT"
                 if op == "add":
-                    cmds.append(f"{{ iptables -C {rule} 2>/dev/null || iptables -I {rule}; }}")
+                    cmds.append(f"{{ iptables -C {rule} 2>/dev/null || {{ iptables -I {rule} && echo AWGR_BACK; }}; }}")
                 else:
                     cmds.append(f"while iptables -C {rule} 2>/dev/null; do iptables -D {rule}; done")
         try:
-            t.native(["sh", "-c", "command -v iptables >/dev/null 2>&1 || exit 0; " + "; ".join(cmds)],
-                     check=False, timeout=30)
+            p = t.native(["sh", "-c", "command -v iptables >/dev/null 2>&1 || exit 0; " + "; ".join(cmds)],
+                         check=False, timeout=30)
+            return str(getattr(p, "stdout", "") or "").count("AWGR_BACK")
         except Exception as e:  # noqa: BLE001
             log.info("input rule: %s", e)
+            return 0
 
-    def _input_rules_follow(self, t: system.Target) -> None:
+    def _input_rules_follow(self, t: system.Target, again: bool = False) -> int:
         """Набор интерфейсов клиентов сменился (режим хоста: сервер WireGuard включили или выключили, этап 2.2, часть 3) —
         входящие к работающим посреднику и DNS на сервере разрешить и с нового: правило ставится при их запуске, а они
-        уже работают."""
+        уже работают. again — раз в минуту и без смены: их мог стереть чужой сброс (_host_nat_watch, Я1б.13). → сколько поставлено."""
         ifs = tuple(system.client_ifaces(t))
-        if ifs == getattr(self, "_input_ifs", None):
-            return
+        if ifs == getattr(self, "_input_ifs", None) and not again:
+            return 0
+        n = 0
         if self.sni is not None:
-            self._input_rule(t, "add")
+            n += self._input_rule(t, "add") or 0
         if getattr(self, "dns", None) is not None:
-            self._input_rule(t, "add", [("udp", 53), ("tcp", 53)])
+            n += self._input_rule(t, "add", [("udp", 53), ("tcp", 53)]) or 0
         if self.sox is not None:
-            self._sox_input(t, "add")
+            n += self._sox_input(t, "add") or 0
         self._input_ifs = ifs
+        return n
 
     def _sni_hung(self) -> bool:
         """Посредник жив, но его цикл событий стоит (HelperRT.hung)."""
@@ -397,7 +408,7 @@ class SniMixin:
         runs = sorted(self.sox_runs())
         mem = sox.tcp_mem()
         cfg = {"listen": listen if len(listens) == 1 else listens, "port": config.SNI_PROXY_PORT, "clients": net,
-               "stats": SNI_STATS, "beat": SNI_BEAT, "client_nets": cnets,
+               "stats": SNI_STATS, "beat": SNI_BEAT, "client_nets": cnets, **self.behind_job(),
                "lists": files, "cidrs": cidrs, **({"sox": {"path": sox.SOX_HAND, "exits": runs}} if runs else {}),
                **({"tcp_mem": mem} if mem else {}),
                # общие политики протоколов, которые не как у AmneziaWG (этап 3.1, часть 2), — по подсети клиента; тогда и личные —

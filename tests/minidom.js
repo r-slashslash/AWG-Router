@@ -49,6 +49,7 @@ class El {
   }
   get children() { return this.childNodes.filter((c) => c instanceof El); }
   get firstElementChild() { return this.children[0] || null; }
+  get content() { return this; }          // <template>: разметка — прямо в нём
   get parentElement() { return this.parentNode; }
   get id() { return this.attrs.get("id") || ""; }
   get className() { return this.attrs.get("class") || ""; } set className(v) { this.attrs.set("class", v); }

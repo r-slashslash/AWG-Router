@@ -139,6 +139,12 @@ class DiagMixin:
         res["via"] = eff
         return res
 
+    def _policy_now(self, st: dict, pk: str | None) -> dict:
+        """Политика клиента (или «@wg» — любого клиента протокола), какой она стоит в правилах: своя, протокола или общая."""
+        gp, cps = self._policies(st)
+        ip = next((c.get("ip") for c in self.led if c.get("public_key") == pk), None)
+        return cps.get(ip) or cps.get("@" + self.proto_of(pk)) or gp
+
     def trace(self, pk: str | None, ip: str, name: str | None = None) -> dict:
         """Куда пойдёт трафик клиента до ip. pk — ключ клиента или «@wg» — любой клиент протокола (Р17; None — AmneziaWG). name — домен, по которому его нашли: правила со
         списками доменов (HTTPS/HTTP) проверяются по нему первыми — так же, как в sniproxy.py."""
@@ -155,6 +161,10 @@ class DiagMixin:
             if ipaddress.IPv4Address(ip) in ipaddress.IPv4Network(net):
                 return {"result": "direct", "effective": "direct",
                         "steps": [Msg("tr.local", ip=ip, net=net)]}
+        if getattr(self, "strict_on", False) and self._policy_now(st, pk).get("domain"):
+            # посредник не работает, а выбрано «тогда блокировать весь трафик их клиентов»: проверка называла выход, когда у
+            # клиента не открывалось ничего (Л1.06, Я1а.08)
+            return {"result": "block", "effective": "block", "steps": [Msg("rt.strict_now")]}
         pol = self.policy_for(st, pk)
         proto = self.proto_of(pk)
         pk, _ = self.who(pk)                    # «любой клиент» — новый: выход балансировки — для нового клиента

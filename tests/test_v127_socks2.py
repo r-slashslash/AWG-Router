@@ -48,6 +48,9 @@ class FakeSocks(system.SocksTarget):
     def __init__(self, hd):
         super().__init__(config.SOCKS_NAME, 41, hd, "s1")
 
+    def gone(self):
+        return False
+
 
 def table(hd):
     with open(os.path.join(hd, socksbox.TABLE_NAME)) as f:

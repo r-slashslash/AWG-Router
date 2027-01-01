@@ -65,7 +65,7 @@ class Journal:
         if path == f"/containers/{config.ROUTER_NAME}/json":
             return {"Image": self.router_image, "State": {"Running": True, "Pid": 21}} if self.router else None
         if path == f"/networks/{config.LINK_NAME}":
-            return {"Containers": {"abc": {}}, "IPAM": {"Config": [{"Subnet": LAY["subnet"]}]}} if self.network else None
+            return {"Labels": {"awg-router": "link"}, "Containers": {"abc": {}}, "IPAM": {"Config": [{"Subnet": LAY["subnet"]}]}} if self.network else None
         if path.startswith("/images/"):
             return {"Id": self.image}
         return {}
@@ -284,7 +284,8 @@ class LeaveTest(unittest.TestCase):
         store = mock.Mock()
         store.snapshot.return_value = {"settings": {"on_stop": on_stop} if on_stop else {}}
         eng = mock.Mock()
-        eng.hold_ruleset.return_value = "HOLD"
+        # чьи правила в файле «до панели»: личные «Блокировать» и выходы — по списку клиентов, прочитанному до них (Я13б.29)
+        eng.hold_ruleset.side_effect = lambda *a: "HOLD" if eng.clients is eng.srv.list_clients.return_value else "HOLD without clients"
         out = io.StringIO()
         with mock.patch.object(routernet, "present", return_value=present), \
                 mock.patch.object(routernet, "dismantle", return_value=["done"]) as dis, \
@@ -493,7 +494,7 @@ case "$1" in
              [ "$2" = inspect ] && [ "$3" = awg-router-socks ] && { [ "${SOCKS_THERE:-0}" = 1 ]; exit $?; }; exit 0 ;;
   inspect) [ "$2" = awg-router-net ] && exit 0      # образ с тем же именем есть всегда: «docker inspect» его найдёт
            case "$*" in *Mounts*) echo "${MOUNT:-}" ;; esac; exit 0 ;;
-  network) [ "$2" = inspect ] && { [ "${NET_THERE:-0}" = 1 ] && exit 0; exit 1; }; exit 0 ;;
+  network) [ "$2" = inspect ] && { [ "${NET_THERE:-0}" = 1 ] || exit 1; case "$*" in *Labels*) echo "${NET_LABEL-link}" ;; esac; exit 0; }; exit 0 ;;
   compose) case "$*" in
              *app.leave*) if flock -n "$LOCK" true 2>/dev/null; then echo "leave: lock free" >> "$DOCKER_LOG";
                           else echo "leave: under the lock" >> "$DOCKER_LOG"; fi
@@ -537,7 +538,7 @@ class InstallerShellTest(unittest.TestCase):
 
     # ---------------------------------------------------------------- откат ниже 1.27.0
     def leave(self, **env):
-        fns = "".join(sh_fn(self.sh, n) for n in ("ver_ge", "image_ref", "docker_arch", "pull_image", "old_images", "docker_up", "start_daemon", "has_1270",
+        fns = "".join(sh_fn(self.sh, n) for n in ("ver_ge", "image_ref", "docker_arch", "pull_image", "old_images", "docker_up", "start_daemon", "link_mine", "has_1270",
                                                   "leave_router"))
         return self.run_sh(fns + f'leave_router "{self.tmp}" 1.26.0 "{self.tmp}"\necho "rc=$?"\n', **env)
 
@@ -576,7 +577,7 @@ class InstallerShellTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "data", "leave.out")))
 
     def test_no_hangup_trap_when_there_is_nothing_to_leave(self):
-        r, _ = self.run_sh("".join(sh_fn(self.sh, n) for n in ("docker_up", "start_daemon", "has_1270", "leave_router"))
+        r, _ = self.run_sh("".join(sh_fn(self.sh, n) for n in ("docker_up", "start_daemon", "link_mine", "has_1270", "leave_router"))
                            + f'leave_router "{self.tmp}" 1.26.0 "{self.tmp}"; trap -p HUP; echo end\n',
                            ROUTER_THERE="0")
         self.assertNotIn("HUP", r.stdout)
@@ -668,7 +669,7 @@ class InstallerShellTest(unittest.TestCase):
 
     # ---------------------------------------------------------------- удаление и режим хоста
     def test_router_down(self):
-        body = f'DIR="{self.tmp}"\ntouch "$DIR/data/link.json"\n' + sh_fn(self.sh, "socks_down") + sh_fn(self.sh, "host_unit_off") + sh_fn(self.sh, "wg_host_down") + sh_fn(self.sh, "router_down") + "router_down\n"
+        body = f'DIR="{self.tmp}"\ntouch "$DIR/data/link.json"\n' + sh_fn(self.sh, "socks_down") + sh_fn(self.sh, "host_unit_off") + sh_fn(self.sh, "wg_host_down") + sh_fn(self.sh, "link_mine") + sh_fn(self.sh, "router_down") + "router_down\n"
         nft = 'nft() { echo "nft $*" >>"$DIR/nft.log"; }\n'
         r, log = self.run_sh(nft + body, NET_THERE="1")
         for x in ("docker rm -f awg-router-net", "docker volume rm awgr-router", "docker network rm awgr-link"):

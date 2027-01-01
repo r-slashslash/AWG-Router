@@ -212,9 +212,9 @@ class ControlWithoutNotificationsTest(unittest.TestCase):
     def test_logs_helper_does_not_hang_in_a_pipe(self):
         with open(os.path.join(os.path.dirname(__file__), "..", "install.sh"), encoding="utf-8") as f:
             src = f.read()
-        line = next(ln for ln in src.splitlines() if ln.strip().startswith("logs)"))
-        self.assertIn("[ -t 1 ]", line)                      # -f только в терминале
-        self.assertIn("docker logs --tail 2000 awg-router 2>&1", line)
+        i = src.index("\n  logs) ")
+        part = src[i:src.index(";;", i)]
+        self.assertIn("if [ -t 1 ]; then docker logs --tail 100 -f awg-router; else docker logs --tail 2000 awg-router 2>&1; fi", part)   # -f только в терминале
 
 
 class NoDuplicateMenuTest(unittest.TestCase):

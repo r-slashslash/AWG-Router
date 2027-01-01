@@ -29,6 +29,48 @@ rollback to 1.26.0 takes away is at the end.
   when the panel stopped at that very moment the container's clients went straight to the internet, past the exits and
   Block (since 1.26.0). Now only the panel's rules open it — on every way the panel starts, restarts or moves such a
   container. The price: while the panel doesn't come back, this container's clients have no VPN.
+- **Such a container isn't started while its port can't be closed.** On an overloaded server `nft` sometimes didn't
+  answer in time. The panel wrote a line into its log and started the container anyway, and for the first seconds its
+  clients went straight from the server, past the exits and **Block** (since 1.26.0). Now it waits: the container
+  stays as it was, the panel names the reason and tries again in the next pass. A restart, new server settings and a
+  port change from the panel are refused in the same way, with nothing changed.
+- **After a reboot, clients on the host wait for the panel's rules** (host mode). The AmneziaWG service puts in the
+  rules the panel left for it and then starts the server. If `nft` was missing or refused them, the server started
+  without any, and until the panel was up every client, **Block** too, went straight from the server. Now the service
+  doesn't start without rules; the panel puts in its own and starts the server itself. The price: on such a server
+  there is no AmneziaWG until the panel is up.
+- **An exit chosen while it was down is closed after a reboot too.** The rules that stand until the panel starts were
+  written again only when the rules in force changed. A client moved from **Direct** to an exit that was down, with the
+  fallback **Direct**, stayed **Direct** in them, and after a reboot went straight from the server until the panel
+  was up. Now every change of the settings is written there.
+- **Clients keep their rules when the server's file can't be read.** AmneziaWG skips a comment in `awg0.conf` that is
+  not in UTF-8 (`# Вася` typed in an old Notepad); the panel couldn't read the file because of it. On the host
+  everything worked until the panel was restarted or updated: then it put in its rules without a single client's own
+  settings, and clients with **Block** or an exit of their own went straight from the server while the header was green
+  (1.26.0 has it too). Now such a file is read. And until the panel has read its clients once after a start, whatever
+  the reason, it leaves the rules that stand as they are, and the header names the reason.
+- **A client with several `AllowedIPs` lines goes by its rules.** In a server file written by hand a router's home
+  network may have a line of its own. The panel took the last line for the client's address: its exit and **Block**
+  didn't hold it, and the first change of any client took its VPN away (1.26.0 has it too).
+- **The network behind a router goes where its client goes** (host mode). When a client is a router and the server's
+  file has the network behind it (`AllowedIPs = 10.8.1.6/32, 192.168.77.0/24`), the panel knew only the first address.
+  **Block** or an exit held the router itself, while the computers behind it went by the general rules — often
+  straight from the server, with its address — and at full speed past the client's limit. With domain rules or DNS on
+  the server, no site opened on them at all, and on a server installed by the panel none on **Direct** either (1.26.0
+  has all of it). Now they have the client's exit, rules and speed limit, and their open connections move together
+  with it. A second address of a client counts too, in container mode as well.
+- **Out of an exit's tunnel, only the clients can be reached.** When an exit was changed, **Block** was chosen or a
+  device was switched off, the site kept sending for a while, and the server passed those packets on, contents and
+  all, through its own network card, where the hosting sees them: up to ten seconds of a call, a few packets of a
+  download. In the same way the owner of an exit's server could send packets to the internet from this server's
+  address. In host mode Docker's own firewall usually hid it; in container mode nothing did (1.26.0 has it too).
+- **The server's own answers to a site go through the exit.** When a packet from a site didn't fit into the client's
+  tunnel, the server told the site so directly, past the exit: the hosting saw the site's address, and the site never
+  got the message, so big packets of a call were lost without a word (since before 1.26.0).
+- **Rules emptied by somebody else's script come back by themselves.** `nft flush table` takes the lines out of a table
+  and leaves the table. The panel saw its table in place and stayed green, while every client, **Block** ones too,
+  went straight from the server until somebody pressed a button. Now it looks for the lines themselves, in every pass
+  (every 10 seconds).
 - **Another DNS program on the server no longer answers the VPN clients** (host mode). With AdGuard Home, dnsmasq or
   the like on every address of the server, whichever started first after a reboot got port 53. If it was that program,
   it answered every VPN client, those with **Block** and with exits of their own too, straight from the server, while
@@ -63,6 +105,11 @@ rollback to 1.26.0 takes away is at the end.
   changes nothing, and `AWGR_MOVE=yes` with no container left to move stops instead of making a new, empty server.
   Words are taken in any case (`AWGR_ACCESS=SSH` opened the panel to the whole internet, behind its password only),
   and a word the installer doesn't know stops it with the list of the known ones.
+- **`awg-router reconfigure` without a terminal keeps the answers.** Started from a script or a scheduled task, it had
+  nobody to ask and took the first answer to every question: a panel open only through SSH became open to the internet,
+  and with a container the panel didn't make next to it the server on the host was stopped or that container was moved
+  into the panel's (1.26.0 has it too). Now what isn't named stays as it is, and the `AWGR_…` words act as before; with
+  `AWGR_REPLACE=yes` the new server is made where the old one was.
 
 ### New
 
@@ -376,7 +423,22 @@ rollback to 1.26.0 takes away is at the end.
   balancing moved the client: the app waited until it gave up. Now such connections go on the way they were opened,
   and only those whose way was really changed are closed — at once, so that the app reconnects. The same after an exit
   chosen in the bot, by a restored backup or by an edited list; until now — only after a change on **Routing** and in
-  the windows.
+  the windows. A client's first domain rule counts too: its open web connections are closed, so that a long download
+  that began before the rule doesn't stay on the old way until it ends. And if the server has no memory to close
+  connections at that very moment, the panel tries again: before, a call that had started stayed silent.
+- **Save in an open window no longer undoes what was changed elsewhere.** A window sent everything it showed: while a
+  rule or a client was open on the computer, an exit or **Block** chosen from the phone or in the bot went back on
+  **Save** — often to **Direct**, without a word (1.26.0 has it too). Now a window sends only what was changed in it,
+  and saving **Default** no longer brings deleted rules back or drops new ones. **Valid until** set by the bot to the
+  second no longer moves to the end of its day when something else is saved; a client whose date ran out today was
+  even switched on again until midnight that way. A rule saved from a window opened before its monthly limit ran out
+  no longer reports the limit and cuts connections a second time.
+- **A client whose limit or date was raised while the server didn't answer comes back.** If the server was restarting
+  or down at that second, **Save** ended with an error, the new limit was saved, and the client stayed off for good:
+  the panel had already forgotten that it had switched the client off itself. Now it switches the client on as soon as
+  the server answers.
+- **A long chain of fallbacks works to its end.** With eight or more exits, each the fallback of the one before and
+  only the last one working, clients got **Block** instead of that last exit.
 - **A download the site broke off no longer looks finished.** At a client with domain rules a connection reset by the
   site or the proxy reached the app as an ordinary end, so a file without a stated size was saved incomplete without
   an error. The app now gets everything that came and then the break, as it would without the panel.
@@ -406,15 +468,52 @@ rollback to 1.26.0 takes away is at the end.
   When another program takes the AmneziaWG port first after a reboot, the panel says that the port is taken, keeps the
   other servers and their exits working, lets you change the port on **Server**, and starts the container by itself
   within a minute after the port is free — with its network, which Docker 29.0–29.4 (Ubuntu's `docker.io` too) takes
-  away from a container whose port was refused. **Server** follows its servers by itself: "starting…" after **Save**
+  away from a container whose port was refused. In host mode without the kernel module AmneziaWG sometimes came up on a
+  random port when its own was taken: nobody could connect, the header was green, and it stayed so after the port was
+  free (1.26.0 has it too). The panel sees that now, names the port once and starts the server within seconds after the
+  port is free. **Server** follows its servers by itself: "starting…" after **Save**
   until the server is up, then every change of its state, without touching what you are typing. "The exit stopped
   working" in Telegram says where its clients went — through which exit, directly, or that they have no internet
   because the fallback is Block; a server that doesn't start comes with the reason, once, not every 10 seconds.
-- **Exits no longer stop when Docker doesn't answer.** In container mode one silent Docker request (10 seconds) made
-  the panel take the server for gone and stop the tunnels of every exit, and clients with an exit had no internet
-  until Docker was back. The tunnels and rules now stay as they are, and a program of DNS on the server or of the
-  domain rules that dies meanwhile is started again without Docker. When Docker is updated without stopping the
-  containers, the panel finds it again by itself.
+- **Exits no longer stop when Docker doesn't answer.** In container mode one silent Docker request (10 seconds), or one
+  that Docker answered with an error, made the panel take the server for gone and stop the tunnels of every exit, and
+  clients with an exit had no internet until Docker was back. The tunnels and rules now stay as they are, and a
+  program of DNS on the server or of the domain rules that dies meanwhile is started again without Docker. When Docker
+  is updated without stopping the containers, the panel finds it again by itself.
+- **The server's clock set back no longer holds the VPN up.** A VPS may boot with its clock hours ahead and correct it a
+  minute later. An AmneziaWG server that fell after that was started again as many hours late, and in host mode its
+  forwarding and NAT weren't checked for as long. In the same way a server that a cut-off update had set aside wasn't
+  put back, and the page said "Updating…", until the clock had caught up.
+- **A server file written by hand is read the way AmneziaWG reads it.** A comment after a value (`ListenPort = 51820 #
+  main`) gave every new client a config with port 0. An `Address` line with IPv6 before the one with IPv4 left the
+  server without a subnet, and no client could be added. With every `PostUp` command on a line of its own, a new subnet
+  kept the NAT of the old one: sites on **Direct** didn't open. The panel still doesn't keep comments, but before its
+  first change of such a file it puts a copy next to it (`awg0.conf.before-<time>`) and says so: the names of the
+  clients that many install scripts write there (`### Client Anna`) used to be gone for good. A comment not in UTF-8 no
+  longer stops a move of the server between a container and the host.
+- **A client switched off in the panel no longer breaks a server that another program manages too.** The panel keeps
+  such a client in `awg0.conf` as commented lines, and a program that adds and deletes clients in the same file cut
+  them in the wrong place. After it deleted the client next to a switched-off one, the server didn't start any more
+  after the next restart, for anyone; a client added there came out switched off, and the one switched off before was
+  gone from the list (1.26.0 has it too). Now the file is written so that such changes don't touch the others, and one
+  that is already damaged is mended when the panel starts.
+- **A client without an address in the server's file doesn't stop the panel.** While `awg0.conf` had one, no client
+  could be added, switched off or deleted (1.26.0 has it too).
+- **A backup is restored even when ufw doesn't answer** (host mode). When another program held ufw at that moment, the
+  restore broke off halfway: AmneziaWG's files were already the new ones, and WireGuard and SOCKS5 weren't restored.
+- **Masking the server refuses no longer leaves everyone without VPN.** When AmneziaWG didn't take new **Obfuscation
+  parameters**, the panel said that it had put the previous ones back; in container mode it hadn't, and nobody had a
+  VPN until someone typed the old values (1.26.0 has it too). Now they do come back, and the configs handed out before
+  work. What AmneziaWG is known to refuse is an error that names the field, before anything stops: S1–S4 below 12 with
+  HeaderProtectionKey, H1–H4 that meet the default of an empty one, and Jmin with an empty Jmax — without the kernel
+  module that one worked until the next reboot, and then the server didn't start. A server that is already down
+  because of such a value starts when it is corrected on **Server**; the tab used to refuse. **Generate new** on a
+  container the panel didn't make fills in only the parameters it already has: an older AmneziaWG stopped on the
+  others. And the size under I1–I5 no longer counts a tag that **Save** refuses (`<R 10>`).
+- **An upload speed limit no longer takes the internet away.** When another program unloaded the `ifb` module or
+  removed the panel's device, everything the clients sent was dropped until the panel was restarted, while the header
+  was green (1.26.0 has it too). Now the panel puts it back within seconds; where the module can't be loaded any more,
+  the clients go on without the upload limit, and the panel says why.
 - **Less waiting after a stop or a failure.** With **Send everything direct** — and on a server kept by uninstall —
   calls and other VPNs (UDP) that went through an exit go on at once; they used to stay silent until the app itself
   paused, for over a minute. When the panel restarts while a site of a domain rule is still sending, the kernel's
@@ -440,12 +539,27 @@ rollback to 1.26.0 takes away is at the end.
   connections for everyone; with a few dozen active devices new sites stopped opening and even SSH to the server
   didn't connect. The panel raises the limit to 65,536 at every start (up to 20 MB of memory, only while the
   connections are there); a higher value of your own stays, and nothing is written to the disk.
+- **One big download no longer takes AmneziaWG away from everyone on a server with 1 GB.** Without the kernel module
+  the `amneziawg-go` program keeps received packets in queues that had no limit on memory. When the line was faster
+  than the processor, a speed test of one client took 300–1500 MB, the system killed the program, and every AmneziaWG
+  client lost the VPN for 7–40 seconds (1.26.0 has it too). The queues are shorter now: the program stays within about
+  350 MB, at the same speed.
 - **Host mode: the VPN comes back after a reset of the iptables rules.** `iptables -F` (or a firewall script that does
   the same) removes the forwarding and NAT that the servers' services set up when they start, while the panel's own
   rules stay — with Docker's forwarding policy DROP no client got anywhere, Direct or through an exit, until the
   service was restarted. The panel now checks them every minute and puts back what is missing, as it already did after
   `nft flush ruleset`, and says so in its events. And when the server's program dies (no memory left), its rules go
   before the server starts again, instead of one more set of them every time.
+- **Host mode: after such a reset, sites open by name with ufw too.** The panel put back forwarding and NAT, but not its
+  permissions for DNS on the server and for domain rules. Nothing happened until ufw was switched on later: then no
+  client could open a site by name, and the panel stayed green. They now come back in the same check, every minute.
+- **Host mode: a `PostUp` line of your own in brackets no longer breaks that check.** With
+  `(iptables …; iptables …) 2>&1 | logger` in the server's config, the panel put nothing back after `iptables -F`, and
+  clients had no internet until the server was restarted. Such lines now come back too, each once.
+- **Packet forwarding switched off by somebody else comes back.** A hardening rule or a setup script that sets
+  `net.ipv4.ip_forward` to 0 left every client connected and without a single site, in both modes, while the panel
+  stayed green. The panel now checks it in every pass (every 10 seconds), switches it on again and says so in its
+  events. If it can't, the header says that the servers aren't running, and Telegram gets a message.
 - **Debian 11 and 12, host mode: the server's own `nft` works while the panel runs.** Any `nft` command there, and a
   firewall program that uses it, crashed as soon as the panel's rules were loaded: the older nftables of these systems
   can't read some of the sets written by the newer nftables of the panel's image. Clients didn't notice. On the host
@@ -477,7 +591,20 @@ rollback to 1.26.0 takes away is at the end.
   moment the panel was looking at it, the panel took it for a container it had not made, turned its Docker autostart
   off and forgot about it: after a reboot or a Docker restart it stayed stopped until someone started it by hand
   (since 1.26.0). It gets its autostart back, also on a server where that had already happened. So does a kept
-  container the panel didn't make when the panel is switched to host mode.
+  container the panel didn't make when the panel is switched to host mode. And when the power was lost in the first
+  seconds after an install or an update, the panel's note of such a container's autostart could be empty on the disk:
+  there was no VPN after any reboot, and nothing said why (since 1.26.0). The note is now on the disk before the
+  autostart is turned off.
+- **Host mode: one Restart is enough after Install the module.** The panel kept asking to restart the AmneziaWG server
+  for up to a minute after it had been restarted, and every extra press disconnected everybody once more (1.26.0 has it
+  too).
+- **The page opens when the server's own system is stuck.** With a hung disk `systemd-detect-virt` may not answer, and
+  **Server** ended with an error after ten seconds, every time (1.26.0 has it too). Now the panel waits for it five
+  seconds, asks again only in five minutes, and everything except **Install the module** works.
+- **The installer says "running" of an AmneziaWG server that runs.** When the server hadn't worked before an update either
+  (a masking value AmneziaWG refuses), it still said "the old one is running again", and there was no VPN (1.26.0 has it
+  too). Now it says so, with the reason in AmneziaWG's own words; the same goes for "AmneziaWG is running" after an
+  install.
 - **"Remove them too" removes everything.** With "Remove them too" for the AmneziaWG server, `awg-router uninstall`
   also removes the copies of the server the installer set aside earlier — the host's server folder after a move or a
   new server, the containers and files kept by moves and updates — and the keys of the panel's own container; the
@@ -499,7 +626,82 @@ rollback to 1.26.0 takes away is at the end.
   `aws` …). Nothing is updated or rebooted by itself. The headers of the kernel's kind are installed with the module,
   so the next kernel update rebuilds it (without them the module was gone after the reboot), and **Install** after
   such an update rebuilds the module instead of removing it. A package source that has nothing to do with AmneziaWG
-  and doesn't answer no longer stops the installation.
+  and doesn't answer no longer stops the installation. In host mode the AmneziaWG port taken by another program no longer
+  makes the panel switch a good module off, and a module that hangs while it is unloaded no longer leaves the server
+  down until a reboot (1.26.0 has both).
+- **A new install says what is in its way.** Each of these used to end with "ready" and a panel that doesn't open, or
+  with an error that didn't name the reason:
+  - **The server's own firewall** (Oracle Cloud images let in only SSH). After the link the installer names the closed
+    ports and prints the commands that open them, now and after a reboot; it changes nothing in that firewall itself.
+    The README's advice for Oracle is corrected: `iptables-restore` wiped Docker's rules, and every client lost the VPN
+    until Docker was restarted.
+  - **An inner address.** Behind the hosting's NAT, when the sites that tell the address don't answer, the installer
+    showed `10.…` with a green tick, and every config pointed to it. Now it says so and where to set the public one. A
+    reconfigure no longer replaces a known public address with an inner one.
+  - **A folder that isn't empty or has a name the panel can't work with** (`AWGR_DIR`). The installer wrote over the
+    files there; in a folder with a space or not Latin letters WireGuard, SOCKS5 and **Update** didn't work. Now it
+    stops before downloading anything. A panel that already works in such a folder is updated as before.
+  - **Podman instead of Docker, or Docker from snap.** The installer says what to remove. A working panel on Docker
+    from snap is updated as before; under podman an update stops too, since the panel can't make its router there.
+  - **An installation of packages that was cut off earlier** (a power loss: "dpkg was interrupted") is finished by the
+    installer itself, and lists of packages torn by it are downloaded again. On Debian 13 such a cut could leave Docker
+    running without the `docker` command, which is a package of its own there: it is installed too.
+  - **`su` without a dash.** The system folders weren't in `PATH`, so `ufw` was "not found" and the panel's port stayed
+    closed.
+  - **Debian 11** without Docker: its packages are gone from Debian's servers, and the installer says to update the
+    system.
+  - An answer `01` or `02` to a question of the installer was taken for the last option.
+- **An update that is cut off or goes wrong no longer leaves the server without a panel.** The VPN kept working in each of
+  these, but the panel was gone or had lost something (1.26.0 has them too):
+  - **The new panel can't be started at all.** The installer stopped at "Failed to start" and left it so. Now the
+    previous panel is started again, as it already was when a new one starts and doesn't answer.
+  - **Power lost, or Ctrl+C, while the panel is being replaced.** The same command waited for five minutes, said "The
+    panel did not start" and worked only from the second or the third time. Now it works at once, and after a power loss
+    the previous panel usually comes back with the boot.
+  - **Power lost while the new version was being downloaded, or right after.** Docker took the files that had not reached
+    the disk for good ones, and the new version (a new install: nothing at all) didn't start any more, however many times
+    the command was repeated. In the same way the panel's own files ended up empty, and every `awg-router` command said
+    nothing. Now the installer goes on only when they are on the disk, and a download cut off by a power loss starts
+    anew.
+  - **Power lost during a rollback.** The end of `.env` came back as zeros, and the panel was set up as a new one: with
+    another password and port, and one hidden behind SSH could open to the internet.
+  - **The disk is full.** The lines added to `.env` by hand were lost, or the password, with "ready" at the end. Now the
+    file is replaced only as a whole; without room for it the installer stops and the settings stay as they were.
+  - **`ssh server "awg-router update"` or `| tee`, and the connection drops.** The installer died at the next line it
+    printed: the servers updated, the panel not. Now it goes on to the end, as it does in a terminal.
+  - **Docker hangs.** An update and an uninstall waited for it without end and without a word. Now the installer says so
+    and restarts Docker (clients lose the connection for a moment), and `awg-router restart`, `logs` and `password`
+    say that Docker doesn't answer.
+- **`awg-router password` shows a new password only when the panel has it.** With Docker down it printed a password the
+  panel didn't take. Now, when the panel can't be started with the new one, the previous stays. Without root, `password`
+  and `2fa-off` say so (`2fa-off` answered "off" and left the code on). While an update is running, `password` and
+  `restart` change nothing and say why: both at once could break the update off halfway.
+- **An uninstall cut off near its end can be finished.** The `awg-router` command went first, so after a power loss the
+  panel's folder with the password stayed, and there was nothing to finish with. Now the command goes last. "Yes" with a
+  capital letter, as a phone types it, is taken too.
+- **A wrong number in `.env` no longer keeps the panel from starting.** With `ACME_HTTP_PORT=` left empty or a word in
+  place of a number the panel restarted over and over, and `RECONCILE_INTERVAL=0` took a whole CPU core. Now the panel
+  takes the usual value and says so in its log (`awg-router logs`). The last line of `.env`, added by hand without a
+  line break at its end, is no longer glued to its neighbour by the next update.
+- **A rollback works while github.com doesn't answer.** An update took the way round through api.github.com, but going back
+  to an earlier version ended with "Could not download …". Now both go the same way, and both check the `.sha256`.
+  - **GitHub that stays silent** (this is how it is blocked in Russia and Iran) was waited for nine minutes before the way
+    round was taken. Now it takes less than a minute, and a download that stops halfway isn't waited for either.
+  - **"The release archive failed its checksum check"** was said of an archive cut off halfway, and when only the small
+    checksum file didn't come. Now the other way is taken, and these words are left for an archive that really differs.
+  - **Why it didn't download** is said: "Could not resolve host: github.com" instead of "HTTP 000".
+- **`awg-router info` says what is wrong with the panel.** It printed "AWG Router is ready" whatever had become of it. Now it
+  says that the panel is stopped and how to start it, that it can't start because its port is taken and by which program,
+  that Docker doesn't answer, or that an update is running. Right after a start it waits for the address instead of
+  printing "?".
+- **The Update button.** The page no longer reloads again and again while the installer finishes: once is enough. An update
+  that was cut off is a failed one at once after a reboot, and in a minute when the server ran out of memory: before, the
+  panel said "Updating…" for 45 minutes, and the button was gone. One program killed for lack of memory no longer takes the
+  whole update with it. A failed update is forgotten once its version runs, instead of standing in place of the news about
+  the next one. Pressed on two devices at once, the second says "An update is already running". The same goes for
+  **Install the module**. **Check for updates** waits for a silent GitHub for 16 seconds, not 40, and says so in words.
+- **`awg-router update 1.26.0` no longer installs the latest version without a word.** It says how to go to that version and
+  changes nothing. `uninstall` and `reconfigure` with an extra word change nothing either.
 - **When the disk is full, a client is either added, removed or switched off completely, or not at all.** Before, the
   panel answered with an error and dropped the client from the list while its access stayed.
 - **Old "+10 GB" and "+30 days" buttons in the bot no longer switch a client off.** Pressed under an old notification
@@ -538,7 +740,24 @@ rollback to 1.26.0 takes away is at the end.
   5 and 15 minutes, on the picture and in the text version.
 - **Port and subnet of a server are checked the same way everywhere** — on **Server**, in **Create server**, in a
   backup and by the installer: a port of another server is refused, and so is a subnet that can't work — one of this
-  server's Docker networks, the server's own address, a loopback or multicast network.
+  server's Docker networks, the server's own address, a loopback or multicast network. An empty port in **Create
+  server** means a free one of 1000–9999, as for the other servers: the form used to suggest one the system itself
+  hands out to programs.
+- **A field left out of an API request stays as it was.** `PUT /api/routing`, `/api/clients/…` and `/api/limits/…`
+  read a missing field as an empty one: a script that sent a client only a speed limit erased his date and traffic
+  limit, and one that sent only `default` erased every rule with its lists. The panel itself always sent everything.
+  And `true` is no longer read as 1 Mbit/s or 1 GB.
+- **The question before an update names clients with Block.** With **Send everything direct** they have internet while
+  the panel restarts, and nothing said so. The question now has one more sentence — only when there are such clients.
+- **And it no longer says 3–10 minutes.** That was so when the image was built on the server. An update takes about a
+  minute, and the connection drops for a few seconds; the bot's question says the same.
+- **"The server connects to this client by itself" says what it needs**: the client has to have a public IP address. Set
+  for a phone or a router behind the provider's NAT, it left the client without a connection.
+- **The route check says when everything is closed.** While domain rules don't work and **If domain rules don't work,
+  block all traffic of their clients** is ticked, the check on **Routing** and the bot's `/route` kept naming an exit
+  for a client who had no internet at all. Now they say that the traffic is blocked, and why.
+- **No more notice that open connections drop.** The panel and the bot showed it after almost every change of an exit
+  or a rule. Connections whose way changed are still closed at once.
 - **Fewer words, and those that matter are seen.** Obvious hints are gone from the panel, the client's page and the
   bot. "Clients will need new configs" and other warnings at fields are orange again (they had turned grey), right
   under the field and larger. What can't be seen is said: deleting a client is for good; **Renew link and invitation**

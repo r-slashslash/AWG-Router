@@ -35,6 +35,7 @@ import argparse
 import glob
 import os
 import signal
+import subprocess
 import sys
 import time
 import urllib.parse
@@ -43,6 +44,8 @@ from . import awgserver, config, inaddr, routernet, system, uitext
 from .i18n import msg_of
 
 START_SECS = 20                 # сколько ждать, что запущенный откатом вход заработал
+# и команда, которая не уложилась в срок: иначе при откате человек видел «Traceback…» вместо причины (Я8б.08)
+FAILED = (system.SysError, OSError, subprocess.SubprocessError)
 
 
 def _say(e: BaseException) -> str:
@@ -67,7 +70,9 @@ def start_input(name: str):
         except system.SysError as e:
             print(f"AmneziaWG container {name} runs, but its server can't be read: {_say(e)}")
             return None
-    system.gate_close(system._udp_ports(info))          # без срока (Х1-07): панель остановлена, снимет dismantle
+    if system.gate_close(system._udp_ports(info)) is False:         # без срока (Х1-07): панель остановлена, снимет dismantle
+        print(f"AmneziaWG container {name} is not started: its port could not be closed ({system._gate.get('why')})")
+        return None                     # за открытым портом не запускать (Я1б.12); как стоял, так и стоит
     try:
         system.docker_api("POST", f"/containers/{q}/start", timeout=40)
         end = time.monotonic() + START_SECS
@@ -79,11 +84,11 @@ def start_input(name: str):
                 if st in ("exited", "dead") or time.monotonic() >= end:
                     raise system.SysError(f"{_say(e)} (status: {st})") from e
             time.sleep(1)
-    except (system.SysError, OSError) as e:
+    except FAILED as e:
         print(f"AmneziaWG container {name} is stopped and does not start: {_say(e)}")
         try:
             system.docker_api("POST", f"/containers/{q}/stop?t=3", timeout=30)   # как был: остановленным
-        except (system.SysError, OSError):
+        except FAILED:
             pass
         system.gate_open(always=True)
         return None
@@ -118,8 +123,7 @@ def _aside_net(t) -> str | None:
     aside = [p for how in ("moved", "removed") for p in glob.glob(t.host_path(f"{glob.escape(d)}.{how}-*"))]
     for p in sorted(aside, key=lambda p: p.rsplit(f"{os.path.basename(d)}.", 1)[-1].split("-", 1)[-1], reverse=True):
         try:
-            with open(os.path.join(p, conf), encoding="utf-8") as f:
-                net = awgserver.parse(f.read()).network
+            net = awgserver.parse(system.read_text(os.path.join(p, conf))).network
         except Exception:  # noqa: BLE001 — нет файла, не читается, испорчен: следующая
             continue
         if net:
@@ -216,6 +220,17 @@ def dns_moved() -> None:
         print(f"DNS connections of the clients keep their old way: {_say(e)}")
 
 
+def _gone(remove, what: str, free: bool = False) -> bool:
+    """Вход прочь; не убрался — причина словами, и откат дальше не идёт (free — режим хоста: идёт, его уберёт установщик)."""
+    try:
+        for line in remove():
+            print(line)
+        return True
+    except FAILED as e:
+        print(f"{what} can't be removed: {_say(e)}" + ("" if free else ". Nothing was rolled back"))
+        return False
+
+
 def main(argv=None) -> int:
     # обрыв SSH посреди переноса: установщик его переживает, а Compose пересылал сигнал сюда — перенос обрывался на
     # полпути, откат молча отменялся (проверка Ф, Ф2-04)
@@ -234,14 +249,20 @@ def main(argv=None) -> int:
         # вёл бы клиентов мимо маршрутизатора до прохода панели. Ворота снимает первый страж входа у панели 1.27.0, прежней
         # панели до 1.27.0 — уход «новая панель не запустилась» (dismantle)
         return 0 if start_input(a.start) is not None else 3
-    from . import wginput
+    from . import socksbox, wginput
+    # откат в режиме хоста: вход SOCKS5 — раньше всего остального. Docker его не отдал — «ничего не откачено» и прежняя панель снова
+    # работает, а к этому мигу служба WireGuard была уже убрана, свои порты сняты, и выключенный человеком AmneziaWG — снова включён, с
+    # открытым портом: его панель назад не выключала (Я13а.09). Только когда от 1.27.0 есть хоть что-то в Docker: иначе его не спрашивать
+    first = config.AWG_MODE == "host" and not a.free and routernet.present()
+    if first and not _gone(socksbox.remove, f"The SOCKS5 input ({config.SOCKS_NAME})"):
+        return 1
     if wginput.host_present():
         # режим хоста (этап 2.2, часть 3): служба WireGuard на хосте — первой, как вход WireGuard в режиме контейнера: прежняя
         # версия её не знает, и её клиенты шли бы NAT из её PostUp мимо выходов и лимитов (С17). Не убралась — отката нет
         try:
             for line in wginput.remove_host():
                 print(line)
-        except (system.SysError, OSError) as e:
+        except FAILED as e:
             print(f"The WireGuard server on the host ({system.WG_UNIT}) can't be removed: {_say(e)}. Nothing was rolled back")
             return 1
     if not a.free and system.awg_off_load().get("mode") == "host":
@@ -259,8 +280,7 @@ def main(argv=None) -> int:
             print(line[:1].upper() + line[1:])
         if config.AWG_MODE == "host":
             # режим хоста: кабель входа SOCKS5, пересылка и NAT его подсети (часть 3в2) — и когда контейнера входа уже нет
-            # (ниже, с контейнером, — то же): прежняя версия их не знает
-            from . import socksbox
+            # (выше, с контейнером, — то же): прежняя версия их не знает
             for line in socksbox.host_down():
                 print(line[:1].upper() + line[1:])
             # и дорога выходов SOCKS5 (этап 3.1, часть 3г): прежняя версия ведёт их своей программой и этого не знает
@@ -276,17 +296,10 @@ def main(argv=None) -> int:
     # не знает — клиенты WireGuard шли бы мимо выходов и лимитов (решение владельца 2026-12-04), а у входа SOCKS5 открытый
     # порт: программа принимала бы логины, а вошедшим без маршрутизатора идти некуда. Не убрался — отката нет: панель
     # запускается снова; режим хоста (--free) идёт дальше — установщик уберёт его сам (router_down)
-    from . import socksbox
-    for remove, what in ((socksbox.remove, f"The SOCKS5 input ({config.SOCKS_NAME})"),
+    for remove, what in (*(() if first else ((socksbox.remove, f"The SOCKS5 input ({config.SOCKS_NAME})"),)),
                          (wginput.remove, f"The WireGuard server ({config.WG_NAME})")):
-        try:
-            for line in remove():
-                print(line)
-        except (system.SysError, OSError) as e:
-            if not a.free:
-                print(f"{what} can't be removed: {_say(e)}. Nothing was rolled back")
-                return 1
-            print(f"{what} can't be removed: {_say(e)}")
+        if not _gone(remove, what, a.free) and not a.free:
+            return 1
     # --free — и контейнер, который вела панель до перехода (его страж — прочь); и остановленный. Откат в режиме хоста —
     # никакой: сервер — служба хоста, а контейнер AmneziaWG рядом панель не ведёт. Сюда откат приводит вход SOCKS5 (он
     # контейнер и здесь), и чужой контейнер получал правила панели, запускался, если его остановил человек, или не пускал

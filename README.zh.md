@@ -69,7 +69,7 @@ AWG Router 让你的 AmneziaWG 服务器成为级联的入口（中转服务器�
 - 不是在面板中创建的客户端同样会显示并可管理。面板无法显示它们的配置，因为私钥只保存在设备上。
 - 客户端连不到服务器、而服务器能连到客户端时，由服务器主动连接它：见 [由服务器主动连接客户端](#由服务器主动连接客户端)。
 - 停用的客户端以注释形式保留在配置中，其地址不会被他人占用。
-- 每个客户端的本月和累计流量，重启后不会清零。在线客户端在列表中还会显示当前速度（下载和上传）。可按名称、地址、流量或活动排序。
+- 每个客户端的本月和累计流量，重启后不会清零。在线的 AmneziaWG 或 WireGuard 客户端在列表中还会显示当前速度（下载和上传）。可按名称、地址、流量或活动排序。
 - 面板名称旁显示服务器的累计总流量（删除客户端后不会减少）。
 - 面板状态栏首先显示面板当前在做什么：**运行中**（绿色）；**正在启动…**、**正在重启 AWG 服务器…**、**正在切换引擎…** 或 **正在更新…**（黄色，包括从服务器控制台启动的更新）；**错误** 或 **无法连接面板**（红色；悬停可查看原因，点击可跳到顶部的消息）；已开启但未运行的服务器会写出名称——**WireGuard 服务器未运行**（红色）；**所有服务器均已关闭**（灰色），然后是服务器的 CPU 和内存占用（悬停可查看平均负载和已用内存）以及在线客户端。
 - 如果 AmneziaWG 服务器的接口消失而容器仍在运行（例如内存不足时内核终止了 `amneziawg-go`），面板会自动重启服务器并通过 Telegram 通知你。也可以在 **服务器 → 重启 AWG 服务器** 中手动重启。
@@ -167,7 +167,7 @@ curl -fsSL https://raw.githubusercontent.com/r-slashslash/AWG-Router/main/instal
 
 > **防火墙：** 请开放你所开启的每个服务器的端口、TCP **80** 端口（安装时以及续期时 Let's Encrypt 都会通过它验证服务器——IP 证书每隔几天续期一次——请保持开放；其余时间没有程序监听它）和面板端口。AmneziaWG 和 WireGuard 各有一个 **UDP** 端口（面板中 **服务器 → 端口（UDP）**）。SOCKS5 需要它自己的端口（TCP 和 UDP）以及其后的八个端口（UDP）：同一地址（家里、办公室）后面有多个登录名时，每个登录名使用各自的 UDP 端口。如果主机商在控制面板中有自己的防火墙（AWS、Oracle、Google Cloud…），也要在那里开放所有这些端口：没有开放服务器的端口，面板能打开，但它的客户端无法连接。
 >
-> 安装程序和面板会自动在 ufw 中开放这些端口。如果服务器本身还有防火墙规则（Oracle Cloud 的镜像只放行 SSH），也要在那里开放——在 Oracle 上：在 `/etc/iptables/rules.v4` 的 REJECT 行之前为 80 和面板端口添加 `-A INPUT -p tcp -m state --state NEW -m tcp --dport PORT -j ACCEPT`（主机上的服务器还要为 AmneziaWG 和 WireGuard 端口添加 `-p udp`），然后运行 `iptables-restore < /etc/iptables/rules.v4`。
+> 安装程序和面板会自动在 ufw 中开放这些端口。如果服务器本身还有防火墙规则（Oracle Cloud 的镜像只放行 SSH），也要在那里开放——在 Oracle 上：在 `/etc/iptables/rules.v4` 的 REJECT 行之前为 80 和面板端口添加 `-A INPUT -p tcp -m state --state NEW -m tcp --dport PORT -j ACCEPT`（主机上的服务器还要为 AmneziaWG 和 WireGuard 端口添加 `-p udp`）；要立即开放，请对每个端口运行 `iptables -I INPUT -p tcp --dport PORT -j ACCEPT`。
 
 ### 如果出了问题
 

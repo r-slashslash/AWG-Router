@@ -81,7 +81,7 @@ class ListsMovedTest(unittest.TestCase):
         self.way = {CLIENT: way(rules=[(["n1", "n2"], "up:u2")], drules=[(["yt"], "up:u2")]), "10.8.1.3": way()}
         e.paths = lambda st, down=frozenset(): copy.deepcopy(self.way)
         self.t = mock.Mock()
-        self.t.ns = lambda cmd, input=None, **k: self.jobs.append(json.loads(input)) or types.SimpleNamespace(stdout="", stderr="")
+        self.t.ns = lambda cmd, input=None, **k: self.jobs.append(json.loads(input)) or types.SimpleNamespace(stdout='{"seen": 0, "deleted": 0}', stderr="")
         p = mock.patch.object(config, "DRY_RUN", False)
         p.start()
         self.addCleanup(p.stop)
@@ -348,7 +348,7 @@ class ManyConnectionsTest(unittest.TestCase):
         self.addCleanup(self.b.close)
         self.addCleanup(lambda: [ex.sessions.clear() for ex in self.b.prog.exits.values()])
         self.ips = [f"10.8.0.{i + 2}" for i in range(250)]
-        e = self.e = type("E", (sox.SoxMixin,), {"led": Engine.led})()
+        e = self.e = type("E", (sox.SoxMixin,), {"led": Engine.led, "behind_rows": Engine.behind_rows, "behind_job": Engine.behind_job})()
         e.sox, e.rt, e.clients = types.SimpleNamespace(), {}, [{"ip": ip} for ip in self.ips]
         self.t = mock.Mock()
         for p in (mock.patch.object(config, "DRY_RUN", False), mock.patch.object(sox, "SOX_CTL", self.b.ctl)):

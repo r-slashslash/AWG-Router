@@ -18,11 +18,12 @@ import json
 import logging
 import os
 import re
+import subprocess
 import threading
 import time
 
 from . import config, selfupdate, webfront
-from .i18n import Msg, MsgError
+from .i18n import Msg, MsgError, msg_of
 
 log = logging.getLogger("awgr.kernelmod")
 
@@ -37,6 +38,8 @@ BLOCK_TEXT = ("# AWG Router: the AmneziaWG server did not come up on this kernel
               "blacklist amneziawg\ninstall amneziawg /bin/false\n")
 _lock = threading.Lock()
 _fit: dict | None = None
+_fit_late: tuple[float, dict] | None = None      # система не ответила: (когда спросить снова, что говорить до того)
+FIT_WAIT, FIT_AGAIN = 5, 300
 
 
 class KernelError(MsgError):
@@ -86,14 +89,23 @@ def _os_release() -> dict:
 
 
 def fit() -> dict:
-    """{"ok": bool, "why": Msg | None} — один раз на запуск панели: ни система, ни процессор не меняются."""
-    global _fit
+    """{"ok": bool, "why": Msg | str | None} — один раз на запуск панели: ни система, ни процессор не меняются. Система не ответила
+    за FIT_WAIT (диск завис, сервер задыхается) — «не узнать», и до следующей попытки её не спрашивать: вопрос стоит в каждом запросе страницы, и
+    панель, запущенная в такую минуту, не открывалась вовсе (Я8б.06)."""
+    global _fit, _fit_late
     if _fit is not None:
         return _fit
+    if _fit_late is not None and time.monotonic() < _fit_late[0]:
+        return _fit_late[1]
     if config.DRY_RUN:
         _fit = {"ok": True, "why": None}
         return _fit
-    p = selfupdate._host(["systemd-detect-virt", "-c"], timeout=10)
+    try:
+        p = selfupdate._host(["systemd-detect-virt", "-c"], timeout=FIT_WAIT)
+    except (OSError, subprocess.SubprocessError) as e:
+        log.warning("is this server a container: %s", msg_of(e))
+        _fit_late = (time.monotonic() + FIT_AGAIN, {"ok": False, "why": msg_of(e)})
+        return _fit_late[1]
     virt = (p.stdout or "").strip()
     arch = os.uname().machine
     rel = _os_release()
@@ -135,7 +147,7 @@ def status() -> dict:
             code = int(m.group(1))
             break
     if code is None:
-        state = "running" if time.time() - s["started"] < STALE else "failed"
+        state = "failed" if selfupdate.cut_off(s, STALE, LOG) else "running"
     else:
         state = "done" if code == 0 else "failed"
     out = {"state": state, "started": s["started"], "exit": code}
@@ -157,12 +169,21 @@ def log_lines(n: int = 40) -> list[str]:
     return [ln for ln in selfupdate.log_lines(n + 12, LOG) if not SERVICE.match(ln.strip())][-n:]
 
 
+_start_lock = threading.Lock()            # свой: внутри start() пишет update(), а та берёт _lock
+
+
 def start() -> dict:
+    with _start_lock:                     # два нажатия в одну секунду (Я8б.04)
+        return _start()
+
+
+def _start() -> dict:
     if status()["state"] == "running":
         raise KernelError(Msg("eng.inst_running"))
-    if not fit()["ok"]:
-        raise KernelError(fit()["why"])
-    job = {"started": time.time()}
+    f = fit()
+    if not f["ok"]:
+        raise KernelError(f["why"] if isinstance(f["why"], Msg) else Msg("err.update_start", error=f["why"]))
+    job = selfupdate.job_now()
     if config.DRY_RUN:
         update(job=job)
         _demo_run()
@@ -182,8 +203,7 @@ def start() -> dict:
         f.write("Kernel module from the panel\n")
     script = (f'cd "{d}" && AWGR_YES=y AWGR_WHY=1 bash "{d}/install.sh" --install-kernel >>"{d}/data/kernel.log" 2>&1; '
               f'echo "exit=$?" >>"{d}/data/kernel.log"')
-    p = selfupdate._host(["systemd-run", "--unit", UNIT, "--collect", "--quiet",
-                          "--description", "AWG Router kernel module", "/bin/bash", "-c", script])
+    p = selfupdate.run_unit(UNIT, "AWG Router kernel module", script)
     if p.returncode != 0:
         update(job=None)
         raise KernelError(Msg("err.update_start", error=(p.stderr or p.stdout).strip()[:300]))
@@ -221,7 +241,10 @@ def block() -> str | None:
         os.remove(webfront.host_path(MODLOAD))
     except FileNotFoundError:
         pass
-    p = selfupdate._host(["rmmod", "amneziawg"], timeout=30)
+    try:
+        p = selfupdate._host(["rmmod", "amneziawg"], timeout=30)
+    except subprocess.TimeoutExpired:
+        return "rmmod: no answer in 30 s"       # зависла — тоже «не выгрузился»: сервер надо поднять, а не ронять проход каждый раз (Я13б.03)
     if p.returncode != 0:
         return (p.stderr or p.stdout or "rmmod").strip()[:200]
     return None

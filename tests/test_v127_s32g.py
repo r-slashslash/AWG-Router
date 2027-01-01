@@ -99,9 +99,9 @@ class OffServerTest(Off):
         for f in ("routes.py", "roads.py", "tunnels.py", "speed.py", "sni.py", "sox.py", "dns.py", "share.py", "split.py", "spare.py"):
             with open(os.path.join(d, f), encoding="utf-8") as h:
                 left[f] = [ln.strip()[:28] for ln in h if re.search(r"""self\.clients\b|getattr\(self, ["']clients""", ln)]
-        # имена для журнала и окна, протокол клиента и «есть ли клиенты вообще» — по полному списку (getattr — Ю1.02)
+        # имена для журнала и окна, протокол клиента и «есть ли клиенты вообще» — по полному списку (getattr — Ю1.02); seen — тот же ли список
         self.assertEqual({k: v for k, v in left.items() if v}, {
-            "routes.py": ['cs = getattr(self, "clients"', 'c = next((x for x in self.cl'], "tunnels.py": ['names = {c["public_key"]: c.'],
+            "routes.py": ['seen = getattr(self, "client', 'cs = getattr(self, "clients"', 'c = next((x for x in self.cl'], "tunnels.py": ['names = {c["public_key"]: c.'],
             "roads.py": ['if config.DRY_RUN or not get'], "dns.py": ['names = {c["public_key"]: c.']})
 
     def test_rename_disable_delete(self):
@@ -418,7 +418,7 @@ class SwitchedOnForRealTest(unittest.TestCase):
         """Не поднялся, выключили и включили снова: не ждать паузу между попытками (WG_HOST_RETRY)."""
         e = tr.eng()
         e.wake, e._off_files, e._off_server = mock.Mock(), mock.Mock(), mock.Mock()
-        far = e._wg_retry = e._awg_retry = time.time() + 60
+        far = e._wg_retry = e._awg_retry = time.monotonic() + 60
         t = wg3.host_target()
         with mock.patch.object(wginput, "stop_host", return_value=False):
             e._sync_wg_host(t, tw.st(wg={"on": False}))
@@ -802,7 +802,7 @@ class OffWindowTest(unittest.TestCase):
         """Включили, а сервер так и не поднялся — сказать, а не молча оставить «Включить» без него."""
         srv = 'if (u === "server") { STATE.protos_on = ["awg", "wg"]; STATE.servers = { awg: "on", wg: "down" }; return {}; } ' + CONF + "return {};"
         got = page('''const st = setTimeout; globalThis.setTimeout = (f, n) => st(f, n / 200); editClient("Kc"); await press('#c-devs [data-dv="2"]'); await wait(2000);
-          await $("#c-turn").click(); await wait(2000); return TOASTS();''', ivan(on=("awg",)), srv=srv)
+          await $("#c-turn").click(); for (let i = 0; i < 500 && !TOASTS().length; i++) await wait(2000); return TOASTS();''', ivan(on=("awg",)), srv=srv)
         self.assertEqual(got, ["Сервер WireGuard не работает"])
 
     def test_the_protocol_is_on(self):
@@ -830,7 +830,7 @@ class DialTest(unittest.TestCase):
           out.push(LOG.filter((x) => x[0] !== "GET").map((x) => [x[0], x[1], x[2].dial]), $("#modal").open, see(), $("#c-dial").value, LOG.filter((x) => x[1].endsWith("/config")).length);
           return out;''')
         self.assertEqual(got, [[False, True, False, ""], [False, True, False, ""],
-                               [["PUT", "dial/Ka", "home.example.net:51820"], ["PUT", "clients/Ka", None]], True, [True, True, True, "подключается…"],
+                               [["PUT", "dial/Ka", "home.example.net:51820"]], True, [True, True, True, "подключается…"],
                                "home.example.net:51820", 2])
 
     def test_what_needs_a_new_config(self):
@@ -881,7 +881,7 @@ class DialTest(unittest.TestCase):
 
     def test_other_tabs_as_before(self):
         """«Сохранить» «Маршрута» закрывает окно и звонка не трогает."""
-        got = self.run_('editClient("Ka"); await wait(20); await press(\'#c-view [data-v="route"]\'); const a = $("#c-save").hidden; await press("#c-save"); await wait(20); return [a, $("#modal").open, LOG.filter((x) => x[0] === "PUT").map((x) => x[1])];', self.dialed(40))
+        got = self.run_('editClient("Ka"); await wait(20); await press(\'#c-view [data-v="route"]\'); const a = $("#c-save").hidden; set("#c-note", "з"); await press("#c-save"); await wait(20); return [a, $("#modal").open, LOG.filter((x) => x[0] === "PUT").map((x) => x[1])];', self.dialed(40))
         self.assertEqual(got, [False, False, ["clients/Ka"]])
 
 

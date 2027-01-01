@@ -84,8 +84,7 @@ def read_conf(hd: str | None = None) -> awgserver.ServerConf | None:
     if not hd:
         return None
     try:
-        with open(_panel(hd, CONF_NAME)) as f:
-            sc = awgserver.parse(f.read())
+        sc = awgserver.parse(system.read_text(_panel(hd, CONF_NAME)))
     except OSError:
         return None
     return sc if sc.network else None
@@ -226,8 +225,7 @@ def set_server(hd: str, port: int | None = None, net: str | None = None) -> str:
     открытые TCP не рвёт, связки UDP прежнего — да); подсеть — renumber, а файл стража прежней подсети — прочь: вход
     делается заново (тот, кто зовёт: socksbox.recreate), и до запуска проход пишет стража новой. → прежний текст файла."""
     path = _panel(hd, CONF_NAME)
-    with open(path) as f:
-        old = f.read()
+    old = system.read_text(path)
     sc = awgserver.parse(old)
     if port:
         sc.set("ListenPort", str(int(port)))

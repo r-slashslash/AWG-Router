@@ -241,9 +241,9 @@ class MarkOfAnEarlierMoveTest(cb.without_tests(type("_M", (c3.RecoverMoveTest,),
 
     def back_to_the_host(self, cut):
         """Вторая команда: обратно на хост — и снова обрыв. cut — оболочка, которая его делает."""
-        body = (self.vars() + "IMAGE=awg-router:latest\n" + p5.UFW + sh_fn("conf_port") + sh_fn("has_1270") + sh_fn("recover_move") + p6.RECOVER
+        body = (self.vars() + "IMAGE=awg-router:latest\n" + p5.UFW + sh_fn("conf_port") + sh_fn("link_mine") + sh_fn("has_1270") + sh_fn("recover_move") + p6.RECOVER
                 + f'AWG_MODE=host; MOVE_FROM={NAME}\n' + p6.MODE_BLOCK + 'sed -i "s/^AWG_MODE=.*/AWG_MODE=host/" "$ENV_FILE"\n'
-                + sh_fn("hooks_note") + sh_fn("move_server") + cut + f"move_server {NAME}; echo DONE\n")
+                + sh_fn("hooks_note") + p5.BACK + p5.DNS + sh_fn("move_server") + cut + f"move_server {NAME}; echo DONE\n")
         r, _ = self.run_sh(body)
         self.assertNotIn("DONE", r.stdout, r.stdout + r.stderr)
 
@@ -356,8 +356,8 @@ class OnTheDiskTest(p6._HostBase):
     SYNC = 'sync() { echo "SYNC $* [$(cat "$1")] env=$(sed -n "s/^AWG_MODE=//p" "$ENV_FILE")"; }\n'
 
     def test_the_note_before_the_new_mode(self):
-        body = between("# A switch of the mode (Н8)", '# Everything else the previous .env had')
-        pre = "".join(f'{v}="x"; ' for v in re.findall(r"^[A-Z_]+=\$\{?([A-Za-z_]+)", between('cat > "$ENV_FILE" <<EOF', "\nEOF\n"), re.M))
+        body = between("# A switch of the mode (Н8)", "# ------------------------------------------------------------------ Docker")
+        pre = "".join(f'{v}="x"; ' for v in re.findall(r"^[A-Z_]+=\$\{?([A-Za-z_]+)", between('cat > "$ENV_NEW" <<EOF', "\nEOF\n"), re.M))
         r, _ = self.run_sh(self.vars() + self.SYNC + pre + "\nPREV_AWG_MODE=container; AWG_MODE=host; MOVE_FROM=\n" + body)
         self.assertIn(f"SYNC {self.mode_from} [container] env=container\n", r.stdout, r.stdout + r.stderr)
         self.assertEqual(self.env_mode(), "host")
@@ -618,15 +618,21 @@ elif a[:2] == ["release", "view"]:
     else:
         print("draft" if S["rel"][0]["draft"] else "published")
 elif a[:2] == ["release", "create"]:
-    S["rel"].append({"draft": True, "files": [], "sha": a[a.index("--target") + 1]})
+    S["rel"].append({"draft": "--draft" in a, "files": [], "sha": a[a.index("--target") + 1]})      # без --draft — сразу опубликован
     if S.get("upload_fails"):
         rc = 1
     else:
         S["rel"][-1]["files"] = [x for x in a if "tar.gz" in x]
 elif a[:2] == ["release", "edit"]:
     S["rel"][0]["sha"] = a[a.index("--target") + 1]
+    S["rel"][0]["draft"] = S["rel"][0]["draft"] and "--draft=false" not in a
 elif a[:2] == ["release", "upload"]:
-    S["rel"][0]["files"] = [x for x in a if "tar.gz" in x]
+    new = [x for x in a if "tar.gz" in x]
+    if "--clobber" not in a and set(new) & set(S["rel"][0]["files"]):
+        rc = 1
+        print("asset under the same name already exists: " + new[0], file=sys.stderr)
+    else:
+        S["rel"][0]["files"] = new
 json.dump(S, open(p, "w"))
 sys.exit(rc)
 """
@@ -668,7 +674,17 @@ class DraftStepTest(unittest.TestCase):
         self.assertEqual((rc, made, len(rel)), (1, False, 1))
         rc, made, rel = self.go(upload_fails=False)
         self.assertEqual((rc, made, len(rel)), (0, True, 1), self.said)
-        self.assertEqual(rel[0]["files"], ["awg-router.tar.gz", "awg-router.tar.gz.sha256"])
+        self.assertEqual(rel[0], {"draft": True, "files": ["awg-router.tar.gz", "awg-router.tar.gz.sha256"], "sha": "new"})
+        rc, made, rel = self.go(head="next", sha="next")                   # следующий пуш: файлы в черновике уже есть
+        self.assertEqual((rc, made, len(rel)), (0, True, 1), self.said)
+        self.assertEqual(rel[0], {"draft": True, "files": ["awg-router.tar.gz", "awg-router.tar.gz.sha256"], "sha": "next"})
+
+    def test_a_draft_never_a_release(self):
+        """Публикует только владелец: новый — черновиком, и правка его им оставляет (Я13б.08: поддельный gh любой выпуск звал черновиком)."""
+        _, made, rel = self.go()
+        self.assertEqual((made, rel[0]["draft"]), (True, True))
+        _, made, rel = self.go()
+        self.assertEqual((made, rel[0]["draft"]), (True, True))
 
     def test_an_old_run_again(self):
         """Черновик уже сделал следующий прогон: повтор старого не меняет в нём ничего и списка состава к нему не прикладывает."""
@@ -702,8 +718,8 @@ class OnTheDiskBeforeTheRenamesTest(cb.without_tests(type("_P", (c4.PutCodeTest,
         cb.write(os.path.join(self.bin, "sync"), '#!/bin/bash\necho "sync $*" >>"$T/mv.log"\n', 0o755)
         self.run_it("--update")
         log = rd(os.path.join(self.t, "mv.log")).splitlines()
-        self.assertRegex(log[0], r"^sync -f .*/\.new-\d+")
-        self.assertTrue([x for x in log if x.startswith("mv ")])
+        first = next(i for i, x in enumerate(log) if x.startswith("mv "))
+        self.assertRegex(log[first - 1], r"^sync -f .*/\.new-\d+")           # раньше него — свой sync у образов (Я8а.39)
 
 
 class LatestCopyTest(cb.without_tests(type("_L", (c3.RecoverMoveTest,), {}))):

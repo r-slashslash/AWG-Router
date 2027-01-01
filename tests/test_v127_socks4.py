@@ -62,6 +62,9 @@ class FakeSocks(system.SocksTarget):
     def __init__(self, hd="/x", pid=4321):
         super().__init__(config.SOCKS_NAME, pid, hd, "t0")
 
+    def gone(self):
+        return False
+
 
 def patched(test, *ps):
     es = contextlib.ExitStack()
@@ -626,7 +629,7 @@ class NatWatchTest(unittest.TestCase):
         t.socks = FakeSocks()
         t.wg = None
         t.is_up = lambda: False
-        e._socks_hooks_key = ("k",)
+        e._socks_hooks_key, e.sni, e.sox = ("k",), None, None
         with mock.patch.object(socksbox, "hooks_on", return_value=2) as ho:
             e._host_nat_watch(t)
         ho.assert_called_once_with(t.native, NET)

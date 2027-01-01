@@ -229,7 +229,7 @@ class RowsTest(unittest.TestCase):
         """Правила сохраняются сразу: черновик строк не уходит, protos — нет."""
         got = node('''routingDraft = structuredClone(routingNow()); routingDraft.rows.wg.default = "block"; routingDraft.strict = true;
             await saveRules([]); return [LOG.api, routingDirty()];''', state(balance={"on": True, "skip": ["u2"]}, socks="direct"))
-        self.assertEqual(got, [[["PUT", "routing", {"default": "up:u1", "balance": {"on": True, "skip": ["u2"]}, "strict": False, "rules": []}]], True])
+        self.assertEqual(got, [[["PUT", "routing", {"rules": []}]], True])         # «По умолчанию» могли сменить с телефона: не посылать его (Я1а.05)
 
     def test_dirty(self):
         code = 'routingDraft = structuredClone(routingNow()); const a = routingDirty(); {} return [a, routingDirty()];'

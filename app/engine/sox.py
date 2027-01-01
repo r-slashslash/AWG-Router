@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 
-from .. import config, ctflush, nftgen, routernet, shaping, socksinput, system
+from .. import behind, config, ctflush, nftgen, routernet, shaping, socksinput, system
 from ..i18n import Msg
 from .common import APP_DIR, DNS_PORT, LOG_DIR, RUN_DIR, HelperRT, UpRT, _sha, _trim_log, clock, log
 
@@ -48,22 +48,24 @@ def _no_cuts() -> dict:
     return {"exits": set(), "conns": set(), "who": set(), "udp": False}
 
 
-def input_rule(t: system.Target, op: str) -> None:
+def input_rule(t: system.Target, op: str) -> int:
     """Режим хоста: соединения, которые система отдаёт программе, для файрвола сервера (ufw) — входящие, и он их отбросил бы.
-    Разрешить — только пакеты с меткой выхода и не к самому серверу: закрытые порты сервера клиентам не открываются."""
+    Разрешить — только пакеты с меткой выхода и не к самому серверу: закрытые порты сервера клиентам не открываются. → сколько поставлено."""
     if getattr(t, "kind", None) != "host" or config.DRY_RUN:
-        return
+        return 0
     names = [config.SOCKS_IFACE, config.WG_IFACE, *system.client_ifaces(t)] if op == "del" else system.client_ifaces(t)
     cmds = []
     for ifn in dict.fromkeys(names):
         rule = (f"INPUT -i {ifn} -m mark --mark {config.MARK_BASE:#x}/{nftgen.EXIT_MASK:#x} "
                 "-m addrtype ! --dst-type LOCAL -j ACCEPT")
-        cmds.append(f"{{ iptables -C {rule} 2>/dev/null || iptables -I {rule}; }}" if op == "add" else
+        cmds.append(f"{{ iptables -C {rule} 2>/dev/null || {{ iptables -I {rule} && echo AWGR_BACK; }}; }}" if op == "add" else
                     f"while iptables -C {rule} 2>/dev/null; do iptables -D {rule}; done")
     try:
-        t.native(["sh", "-c", "command -v iptables >/dev/null 2>&1 || exit 0; " + "; ".join(cmds)], check=False, timeout=30)
+        p = t.native(["sh", "-c", "command -v iptables >/dev/null 2>&1 || exit 0; " + "; ".join(cmds)], check=False, timeout=30)
+        return str(getattr(p, "stdout", "") or "").count("AWGR_BACK")
     except Exception as e:  # noqa: BLE001
         log.info("input rule of SOCKS5 exits: %s", e)
+        return 0
 
 
 def own_input_drop(t: system.Target) -> None:
@@ -359,9 +361,9 @@ class SoxMixin:
                         d[k] = d.get(k, 0) + n
         self._lost = {"outs": outs, "rules": rules}
 
-    def _sox_input(self, t: system.Target, op: str) -> None:
+    def _sox_input(self, t: system.Target, op: str) -> int:
         """Входящие соединения программы в файрволе хоста (input_rule)."""
-        input_rule(t, op)
+        return input_rule(t, op)
 
     # ------------------------------------------------------------ ядро
     def sox_probe(self, t: system.Target) -> str:
@@ -403,8 +405,8 @@ class SoxMixin:
 
     def _sox_due(self) -> bool:
         """Присмотр раз в секунду: у какого-то выхода срок SOX_GRACE только что вышел — нужен проход."""
-        due = {uid for uid, r in self.sox_runs().items() if getattr(r, "sox_lost", None) is not None
-               and clock() - r.sox_lost >= SOX_GRACE and (self.health.get(uid) or {}).get("healthy")}
+        due = {uid for uid, r in self.sox_runs().items() if (lost := getattr(r, "sox_lost", None)) is not None      # один раз: проход ставит None
+               and clock() - lost >= SOX_GRACE and (self.health.get(uid) or {}).get("healthy")}
         return bool(due)
 
     # ------------------------------------------------------------ смена пути
@@ -424,7 +426,7 @@ class SoxMixin:
         сервера в одну строку не помещаются, и не обрывалось бы ни одного (Щ2.03)."""
         todo = self.__dict__.setdefault("_sox_todo", _no_cuts())
         todo["exits"] |= set(exits)
-        clients = sorted({*job.get("clients", ()), *job.get("quic", ())})
+        clients, lan = sorted({*job.get("clients", ()), *job.get("quic", ())}), behind.Behind(self.behind_rows())
         if self.sox is None or config.DRY_RUN:
             self._sox_todo = _no_cuts()
             return True
@@ -448,7 +450,7 @@ class SoxMixin:
             if k is None:
                 return False
             n += k
-            todo["who"] |= {src for src, _ in part}
+            todo["who"] |= {lan.client(src) for src, _ in part}
             todo["conns"].difference_update(part)
         if n:
             log.info("SOCKS5 exits: connections with a new path: %s cut", n)
@@ -463,13 +465,14 @@ class SoxMixin:
             self._sox_jobs = [*getattr(self, "_sox_jobs", []), job][-8:]
 
     def _sox_conns(self, clients: list[str]) -> list[dict] | None:
-        """Открытые соединения этих клиентов у программы — как записи conntrack, для ctflush.changed. None — не ответила."""
-        rows, after = [], None
+        """Открытые соединения этих клиентов у программы — как записи conntrack, для ctflush.changed. None — не ответила. Отданных ей
+        посредником здесь нет, поэтому адрес сайта у каждой — настоящий (rsrc)."""
+        rows, after, whose = [], None, behind.Behind(self.behind_rows()).client
         while True:
-            got = self.sox_ask({"op": "conns", "clients": clients, **({"after": after} if after else {})})
+            got = self.sox_ask({"op": "conns", "clients": clients, **({"after": after} if after else {}), **self.behind_job()})
             if got is None:
                 return None
-            rows += [{"src": c, "dst": s, "proto": proto, "dport": port,
+            rows += [{"src": c, "who": whose(c), "dst": s, "rsrc": s, "proto": proto, "dport": port,
                       "mark": ctflush.QUIC_CT_BIT if proto == socket.IPPROTO_UDP else 0} for c, s, _, proto, port in got["conns"]]
             if not got.get("more") or not got["conns"]:
                 return rows
@@ -489,7 +492,8 @@ class SoxMixin:
         """Записи conntrack потоков UDP, которые программа только что закрыла (Щ1.05). Между удалением прежних (ctflush) и обрывом сокет
         потока ещё жив: пакет звонка в этот миг ядро отдаёт ему и заводит новую запись — без подмены адреса, и дальше звонок шёл бы
         новым путём с внутренним адресом клиента, молча, сколько бы ни продолжался. Теперь сокета нет — убрать их."""
-        job = {"stray": sorted(who), "marks": [nftgen.mark_for(r.num) for r in self.sox_runs().values()], "skip": list(nftgen.LOCAL_NETS)}
+        job = {"stray": sorted(who), "marks": [nftgen.mark_for(r.num) for r in self.sox_runs().values()], "skip": list(nftgen.LOCAL_NETS),
+               **self.behind_job()}
         p = t.ns([sys.executable, CTFLUSH], input=json.dumps(job), check=False, timeout=60)
         log.info("SOCKS5 exits: UDP records left without NAT: %s", (p.stdout or p.stderr or "").strip()[:200])
 
@@ -500,7 +504,7 @@ class SoxMixin:
         left = self._sox_left(st)
         if left and not config.DRY_RUN:
             job = {"marks": [nftgen.mark_for(r.num) for uid, r in self.sox_runs().items() if uid in left],
-                   "who": sorted(c["ip"] for c in self.led if c.get("ip"))}
+                   "who": sorted(c["ip"] for c in self.led if c.get("ip")), **self.behind_job()}
             t.ns([sys.executable, CTFLUSH], input=json.dumps(job), check=False, timeout=60)
         jobs, self._sox_jobs = getattr(self, "_sox_jobs", []), []
         todo = getattr(self, "_sox_todo", None) or {}

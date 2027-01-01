@@ -79,9 +79,6 @@ function inState(h) {
   if (x.state === "ok" || x.inside) return Object.keys(inRec(h).err || {}).length ? null : { cls: "ok-text", key: "ra.in_ok", dot: "ok" };
   return { cls: "bad-text", key: x.error ? "ra.in_bad" : "ra.in_down", dot: "bad", error: x.error };
 }
-/** «Открытые соединения оборвутся» после сохранения, которое сменило путь */
-function reconnectToast(r) { if (r && r.reconnect) toast(t("toast.reconnect")); }
-
 /** «Подключаться с адреса» в окне выхода: основной первым (пусто), затем остальные исходящие адреса */
 function bindOptions(cur) {
   return directAddrs(["awg"]).map((x, i) => {
@@ -403,11 +400,10 @@ async function openAddrOut(key) {
     const pick = (sel, attr) => $$(sel).filter((i) => i.checked).map((i) => i.getAttribute(attr));
     $("#ra-ok").disabled = true;
     try {
-      const r = await api("PUT", "addr-out", { addr: key, direct: pick("#ra-direct input[data-place]", "data-place"),
+      await api("PUT", "addr-out", { addr: key, direct: pick("#ra-direct input[data-place]", "data-place"),
         exits: pick("#ra-exits input[data-exit]", "data-exit") });
       closeModal();
       toast(t("toast.settings_saved"));
-      reconnectToast(r);
       refresh();
     } catch (e) { toast(e.message, true); $("#ra-ok").disabled = false; }
   };

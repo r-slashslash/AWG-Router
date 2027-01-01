@@ -35,10 +35,11 @@ if [ -n "$LINK" ] && [ -f "$D/awgr-hold6.nft" ] && command -v nft >/dev/null 2>&
   sed "s/@LINK@/$LINK/g" "$D/awgr-hold6.nft" | nft -f - 2>/dev/null || echo "AWG Router IPv6 rules were not applied"
 fi
 
-# маршруты к подсетям клиентов — через постоянный адрес их входа
+# маршруты к подсетям клиентов — через постоянный адрес их входа; mtu — сколько входит в его туннель: «пакет велик» сайту отвечает
+# маршрутизатор, у которого есть запись соединения, а не вход своей сетью Docker (Я1а.10)
 if [ -n "$LINK" ] && [ -f "$D/routes" ]; then
-  while read -r net via; do
-    [ -n "$net" ] && [ -n "$via" ] && ip route replace "$net" via "$via" dev "$LINK"
+  while read -r net via mtu; do
+    [ -n "$net" ] && [ -n "$via" ] && ip route replace "$net" via "$via" dev "$LINK" ${mtu:+mtu lock "$mtu"}
   done < "$D/routes"
 fi
 

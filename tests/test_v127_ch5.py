@@ -1149,14 +1149,6 @@ class PathChangeTest(unittest.TestCase):
             self.assertEqual(self.run_drops(err), ["ctflush", ask])
             self.assertEqual(self.run_drops([("10.8.3.5", "203.0.113.81")], cut=mock.Mock(side_effect=err)), ["ctflush", ask])
 
-    def test_the_words(self):
-        """Обещания «переподключатся по новому пути» больше нет: приложение, которое только читает, у VPN не переподключится."""
-        import test_v127_texts as tt
-        d = tt.dicts(tt.read("app", "static", "i18n.js"))
-        self.assertEqual(sorted(d), ["en", "fa", "ru", "zh"])
-        self.assertEqual({lang: t["toast.reconnect"] for lang, t in d.items()}, {"ru": "Открытые соединения оборвутся", "en": "Open connections drop",
-                                                                                 "zh": "已打开的连接会断开", "fa": "اتصال‌های باز قطع می‌شوند"})
-
 
 if __name__ == "__main__":
     unittest.main()

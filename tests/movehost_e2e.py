@@ -54,7 +54,7 @@ def hold_checks():
     out = []
     with open(system.HOST_UNIT) as f:
         unit = f.read()
-    out.append(("в службе есть ExecStartPre с правилами «до панели»", "ExecStartPre=-" in unit and "awgr-hold" in unit, ""))
+    out.append(("в службе есть ExecStartPre с правилами «до панели»", "ExecStartPre=/bin/sh" in unit and "awgr-hold" in unit, ""))
     hold = os.path.join(config.HOST_AWG_DIR, system.HOLD_NAME.format(iface="awg0"))
     with open(hold, "w") as f:
         # с правилом по доменам (З2: 80/443 и QUIC в блок) — строки должен принять nft хоста
@@ -75,6 +75,29 @@ def hold_checks():
         t = sh("nft", "list", "table", "ip", config.NFT_TABLE, check=False)
         out.append(("таблица есть — перезапуск службы её не заменяет", "e2e_marker" in t.stdout and active == "active",
                     (active, t.stdout[-200:])))
+        # файл не встал (Я1б.04): сервер ждёт панель — без неё клиенты шли бы напрямую; правила панели стоят — запускается
+        with open(hold, "w") as f:
+            f.write("delete table ip awgr_e2e_no_such\n")
+        sh("nft", "delete", "table", "ip", config.NFT_TABLE, check=False)
+        r = sh("systemctl", "restart", "awg-quick@awg0", check=False)
+        up = os.path.exists("/sys/class/net/awg0")
+        said = "waits for the panel" in sh("journalctl", "-u", "awg-quick@awg0", "-n", "40", "--no-pager", check=False).stdout
+        out.append(("правила «до панели» не встали — служба не запускает сервер и говорит почему", r.returncode and not up and said,
+                    (r.returncode, up, said)))
+        open(system.RULES_MARK, "w").close()
+        sh("systemctl", "reset-failed", "awg-quick@awg0", check=False)      # пять запусков за 10 с — предел systemd, а здесь их шесть
+        sh("systemctl", "restart", "awg-quick@awg0", check=False)
+        up = os.path.exists("/sys/class/net/awg0")
+        out.append(("отметка панели есть, но nft работает и таблицы не видит — отметке не верить", not up, up))
+        nft = shutil.which("nft", path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")      # как у службы
+        os.rename(nft, nft + ".e2e")
+        try:
+            sh("systemctl", "restart", "awg-quick@awg0", check=False)
+            active = sh("systemctl", "is-active", "awg-quick@awg0", check=False).stdout.strip()
+        finally:
+            os.rename(nft + ".e2e", nft)
+        out.append(("nft на сервере нет, а панель поставила правила сама (её отметка) — служба запускает сервер", active == "active", active))
+        os.unlink(system.RULES_MARK)
         os.unlink(hold)
         sh("nft", "delete", "table", "ip", config.NFT_TABLE, check=False)
         sh("systemctl", "restart", "awg-quick@awg0", check=False)
@@ -82,8 +105,9 @@ def hold_checks():
         t = sh("nft", "list", "table", "ip", config.NFT_TABLE, check=False)
         out.append(("без файла правил служба просто поднимает сервер", active == "active" and t.returncode != 0, active))
     finally:
-        if os.path.exists(hold):
-            os.unlink(hold)
+        for p in (hold, system.RULES_MARK):
+            if os.path.exists(p):
+                os.unlink(p)
         sh("nft", "delete", "table", "ip", config.NFT_TABLE, check=False)
     return out
 
@@ -102,8 +126,8 @@ def main():
     cpriv = awg("genkey")
     cpub = awg("pubkey", inp=cpriv + "\n")
     sc.peers.append(awgserver.Peer(cpub, awg("genpsk"), f"{sc.next_ip()}/32"))
-    with open(os.path.join(src, "awg0.conf"), "w") as f:
-        f.write(sc.render())
+    with open(os.path.join(src, "awg0.conf"), "wb") as f:
+        f.write("# сервер Васи\n".encode("cp1251") + sc.render().encode())        # подпись старым «Блокнотом»: перенос отказывал (Я8б.08)
     with open(os.path.join(src, "clientsTable"), "w") as f:
         json.dump([{"clientId": cpub, "userData": {"clientName": "Phone"}}], f)
     # конфиг клиента сделан ДО переноса: он и должен заработать с сервером на хосте

@@ -409,7 +409,7 @@ case "$1" in
   container) [ "$2" = inspect ] && [ "$3" = awg-router-net ] && { [ "${ROUTER_THERE:-1}" = 1 ]; exit $?; }; exit 0 ;;
   network) case "$2" in
              inspect) [ "${NET_THERE:-0}" = 1 ] || exit 1
-                      case "$*" in *Subnet*) echo "${NET_LABEL-link} ${NET_SUBNET:-10.255.255.240/28} " ;; esac; exit 0 ;;
+                      case "$*" in *Subnet*) echo "${NET_LABEL-link} ${NET_SUBNET:-10.255.255.240/28} " ;; *Labels*) echo "${NET_LABEL-link}" ;; esac; exit 0 ;;
            esac; exit 0 ;;
   ps) [ "$2" = -aq ] && printf '%s\n' ${LINK_MEMBERS:-}; exit 0 ;;
   pull) [ -n "${PULL_OUT:-}" ] && echo "$PULL_OUT"; exit "${PULL_RC:-0}" ;;
@@ -461,7 +461,7 @@ class ShellTest(unittest.TestCase):
             return r, f.read()
 
     def leave_body(self):
-        return "".join(sh_fn(n) for n in ("ver_ge", "image_ref", "docker_arch", "pull_image", "old_images", "docker_up", "start_daemon", "has_1270", "leave_router")) \
+        return "".join(sh_fn(n) for n in ("ver_ge", "image_ref", "docker_arch", "pull_image", "old_images", "docker_up", "start_daemon", "link_mine", "has_1270", "leave_router")) \
             + f'leave_router "{self.tmp}" 1.26.0 "{self.tmp}"\necho "rc=$?"\n'
 
     def lines(self, log, inspect=True):
@@ -586,7 +586,7 @@ class ShellTest(unittest.TestCase):
 
     # ------------------------------------------------------------ Ф2-02, Ф2-06, Ф2-07: router_down
     def test_router_down_takes_stopped_containers_off_the_link(self):
-        body = f'DIR="{self.tmp}"\n' + sh_fn("socks_down") + sh_fn("host_unit_off") + sh_fn("wg_host_down") + sh_fn("exits_down") + sh_fn("router_down") + "router_down\n"
+        body = f'DIR="{self.tmp}"\n' + sh_fn("socks_down") + sh_fn("host_unit_off") + sh_fn("wg_host_down") + sh_fn("exits_down") + sh_fn("link_mine") + sh_fn("router_down") + "router_down\n"
         r, log = self.run_sh(body, LINK_MEMBERS="aaa111 bbb222", NET_THERE="1")
         ls = self.lines(log)
         self.assertIn("docker ps -aq --filter network=awgr-link", ls)
@@ -670,7 +670,7 @@ class ShellTest(unittest.TestCase):
                 'LINK_NET=awgr-link\nstep() { :; }; ok() { :; }; warn() { echo "WARN $1"; }\n'
                 'router_down() { echo "docker ROUTER_DOWN" >> "$DOCKER_LOG"; }\n'
                 + "NAME=awg-router\n" + sh_fn("panel_pause")
-                + sh_fn("last_line") + sh_fn("app_autostart_back") + sh_fn("has_1270") + self.host_block())
+                + sh_fn("last_line") + sh_fn("app_autostart_back") + sh_fn("link_mine") + sh_fn("has_1270") + self.host_block())
         r, log = self.run_sh(body)
         ls = self.lines(log)
         leave = next(i for i, x in enumerate(ls) if "app.leave --free" in x)
@@ -690,7 +690,7 @@ class ShellTest(unittest.TestCase):
                 'router_down() { echo "docker ROUTER_DOWN" >> "$DOCKER_LOG"; }\n'
                 'for f in socks_down exits_down wg_host_down; do eval "$f() { echo \\"docker ${f^^}\\" >>\\"\$DOCKER_LOG\\"; }"; done\n'
                 'guard_down() { return 1; }\n'
-                + sh_fn("panel_pause") + sh_fn("last_line") + sh_fn("old_panel_router") + sh_fn("has_1270") + self.badpanel_block())
+                + sh_fn("panel_pause") + sh_fn("last_line") + sh_fn("old_panel_router") + sh_fn("link_mine") + sh_fn("has_1270") + self.badpanel_block())
         return self.run_sh(body, **env)
 
     def test_older_panel_back_without_the_router(self):

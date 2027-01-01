@@ -26,17 +26,17 @@ class EngineSettleTest(unittest.TestCase):
 
     def test_phase_waits_for_a_good_pass(self):
         e = self.e
-        e._settle = ("engine", time.time())
+        e._settle = ("engine", time.monotonic())
         e.last_error = "boom"                    # проход упал, пока сервер поднимается на новом движке
         self.assertEqual(e.phase(), "engine")
-        e._settle = ("server_restart", time.time())
+        e._settle = ("server_restart", time.monotonic())
         self.assertEqual(e.phase(), "server_restart")
-        e._settle = ("engine", time.time() - engine_mod.SETTLE_SECS - 1)
+        e._settle = ("engine", time.monotonic() - engine_mod.SETTLE_SECS - 1)
         self.assertIsNone(e.phase())             # так и не заработал — дальше видна ошибка
 
     def test_good_pass_ends_the_wait_only_with_the_interface_up(self):
         e = self.e
-        e._settle, e._srv_up = ("engine", time.time()), False
+        e._settle, e._srv_up = ("engine", time.monotonic()), False
         e._pass_done()
         self.assertEqual(e.phase(), "engine")    # интерфейса ещё нет — ждём дальше
         e._srv_up = True
@@ -203,12 +203,12 @@ class ClientSpeedTest(unittest.TestCase):
             self.assertLess(_time.monotonic() - t0, 1)
             go.set()
             for _ in range(100):
-                if not e._cspeed["busy"]:
+                if not e._cspeed["awg"]["busy"]:
                     break
                 _time.sleep(0.01)
             self.assertEqual(e.client_speeds(), {})              # не удался — пауза, сервер не спрашивается
         self.assertEqual(len(calls), 1)
-        self.assertGreater(e._cspeed["at"], _time.time() + tunnels_mod.CLIENT_SPEED_PAUSE - 5)
+        self.assertGreater(e._cspeed["awg"]["at"], _time.time() + tunnels_mod.CLIENT_SPEED_PAUSE - 5)
 
     def test_speeds_outside_the_tag(self):
         with open(os.path.join(os.path.dirname(__file__), "..", "app", "api", "state.py"), encoding="utf-8") as f:

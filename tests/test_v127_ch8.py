@@ -614,7 +614,19 @@ class RestoreAwgTest(ta2.ApiBase):
     def live(self):
         t = mock.Mock(spec=system.ContainerTarget)
         t.conf_path, t.dir = "/opt/amnezia/awg/awg0.conf", "/opt/amnezia/awg"
+        t.read_file.return_value = conf(51820).render()
         return t
+
+    def test_notes_of_the_replaced_file(self):
+        """Файл, который копия заменяет, подписан человеком: сперва копия рядом, потом запись (Я6а.13)."""
+        t = self.live()
+        self.restore(t)
+        t.keep_copy.assert_not_called()
+        t.read_file.return_value += "\n### Client Anna\n"
+        t.keep_copy.return_value = "/opt/amnezia/awg/awg0.conf.before-1"
+        self.restore(t)
+        self.assertEqual([c[0] for c in t.method_calls if c[0] in ("keep_copy", "write_files")][-2:], ["keep_copy", "write_files"])
+        t.keep_copy.assert_called_once_with(t.conf_path)
 
     def test_running_container_moves_to_the_port(self):
         t = self.live()
@@ -641,6 +653,9 @@ class RestoreAwgTest(ta2.ApiBase):
         t.change_port.side_effect = system.SysError(Msg("srv.port_mark", error="x"))
         self.assertEqual(self.restore(t), [("awg", 47823, 51820, False)])
         t.restart.assert_called_once_with()                             # смены не было — он ещё с прежним
+        t.change_port.side_effect = system.SysError(Msg("sys.gate_failed", error="nft"))
+        self.assertEqual(self.restore(t), [("awg", 47823, 51820, False)])
+        self.assertEqual(t.restart.call_count, 2)                       # порт не закрылся (Я1б.12) — контейнер тоже не трогали
 
     def test_server_that_does_not_start_is_said_and_the_rest_goes_on(self):
         t = self.live()
@@ -859,7 +874,6 @@ class WindowTest(unittest.TestCase):
                 + "const els = {}; const $ = (s) => (els[s] = els[s] || {checked: true});\n"
                 + "const fmtDay = String, dtSep = () => '', dateFmt = () => ({format: String}), S = {target: {kind: 'container'}};\n"
                 + "const api = async (m, p) => (p === 'restore' ? " + json.dumps(answer) + " : {});\n"
-                + _fn(p4.read("app", "static", "js", "addrs.js"), "function reconnectToast(") + "\n"
                 + _fn(js, "function bkClients(") + "\n" + _fn(js, "async function showRestore(") + "\n"
                 + "(async () => { await showRestore({format: 'awg-router-backup', state: {}}); out.modals = [];"
                 + " await $('#bk-go').onclick(); console.log(JSON.stringify(out)); })();\n")

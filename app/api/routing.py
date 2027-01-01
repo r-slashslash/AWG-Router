@@ -37,8 +37,8 @@ def forget_lists(gone: list[str]) -> None:
 
 def mutate_paths(fn):
     """store.mutate для ручных правок выхода или адреса (правила, «По умолчанию», клиент): соединения, чей путь от этого
-    стал другим, оборвутся, когда встанут новые правила (Engine.note_change, 1.25.0). → (результат fn, есть ли такие —
-    тогда браузер скажет «Открытые соединения оборвутся»)."""
+    стал другим, оборвутся, когда встанут новые правила (Engine.note_change, 1.25.0). → (результат fn, есть ли такие: поле
+    reconnect ответа; словами об этом панель и бот не говорят — владелец 2026-12-27, решение 6)."""
     old = store.snapshot()
     res = store.mutate(fn)
     return res, engine.note_change(old, store.snapshot())
@@ -50,6 +50,8 @@ def reconnect(changed: bool) -> dict:
 
 @app.put("/api/routing")
 def put_routing(req):
+    """Чего в запросе нет, остаётся как было: окно правила шлёт одни правила, строка «По умолчанию» — без них. Пока окно открыто, выход могли
+    выбрать с телефона или ботом, и прежний, посланный вместе с правилом, молча вернул бы «Напрямую» (Я1а.05, Я1а.06)."""
     body = req.json()
 
     def fn(st):
@@ -58,8 +60,8 @@ def put_routing(req):
         was = _defaults(st)
         bal = checks.balance(st, body["balance"]) if "balance" in body else st["routing"].get("balance")
         strict = checks.strict(body["strict"] if "strict" in body else st["routing"].get("strict"))
-        st["routing"] = {"default": checks.outbound(st, body.get("default")),
-                         "rules": checks.rules(st, body.get("rules", []), engine.dns_listen(), engine.dns_names_check)}
+        st["routing"] = {"default": checks.outbound(st, body["default"]) if "default" in body else st["routing"]["default"],
+                         "rules": checks.rules(st, body["rules"], engine.dns_listen(), engine.dns_names_check) if "rules" in body else old_rules}
         keep_quota_marks(old_rules, st["routing"]["rules"])
         if bal:
             st["routing"]["balance"] = bal
@@ -162,16 +164,20 @@ def _put_defaults(st: dict, want: dict[str, tuple], shown) -> None:
 
 def keep_quota_marks(old_rules, rules: list[dict]) -> None:
     """Отметки месячного лимита правила («исчерпан», «предупредили о 90%» в этом месяце) остаются, только пока лимит и
-    действие те же. Подняли лимит после исчерпания или правило новое (копия общего в свои правила клиента) — отметки
-    снимаются, как у выходов (api/exits.py): иначе строка правила до конца месяца писала бы «лимит исчерпан», а о новом
-    пределе не пришло бы ни события, ни сообщения."""
+    действие те же, — и такие, какие они сейчас, а не из запроса: окно открыли раньше, чем лимит кончился, — без отметки
+    событие, сообщение и обрыв соединений повторились бы (Я1а.13). Подняли лимит после исчерпания или правило новое (копия
+    общего в свои правила клиента) — отметки снимаются, как у выходов (api/exits.py): иначе строка правила до конца месяца
+    писала бы «лимит исчерпан», а о новом пределе не пришло бы ни события, ни сообщения."""
     old = {r.get("id"): r for r in old_rules or () if isinstance(r, dict)}
     for r in rules:
         o = old.get(r.get("id"))
-        if o is None or o.get("quota") != r.get("quota") or \
-                (o.get("quota_action") or "notify") != (r.get("quota_action") or "notify"):
-            r.pop("quota_hit", None)
-            r.pop("quota_warned", None)
+        same = o is not None and o.get("quota") == r.get("quota") and \
+            (o.get("quota_action") or "notify") == (r.get("quota_action") or "notify")
+        for k in ("quota_hit", "quota_warned"):
+            mark = o.get(k) if same else None
+            r.pop(k, None)
+            if mark:
+                r[k] = mark
 
 
 @app.post("/api/trace")

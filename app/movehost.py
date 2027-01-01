@@ -19,6 +19,7 @@ from __future__ import annotations
 import glob
 import os
 import re
+import subprocess
 import sys
 import time
 
@@ -38,18 +39,14 @@ def read_source(src: str) -> tuple[awgserver.ServerConf, str]:
     confs = sorted(glob.glob(os.path.join(src, "*.conf")), key=lambda p: (not p.endswith("/awg0.conf"), p))
     if not confs:
         raise MoveError(f"no AmneziaWG config (*.conf) in the container's {config.AWG_DIR}")
-    with open(confs[0]) as f:
-        sc = awgserver.parse(f.read())
+    sc = awgserver.parse(system.read_text(confs[0]))
     if not awgconf.KEY_RE.match(sc.get("PrivateKey") or "") or not sc.network:
         raise MoveError(f"{os.path.basename(confs[0])} has no private key or address")
     port = sc.get("ListenPort") or ""
     if not (port.isdigit() and 1 <= int(port) <= 65535):
         raise MoveError(f"{os.path.basename(confs[0])} has no listen port")
     table = os.path.join(src, "clientsTable")
-    raw = None
-    if os.path.exists(table):
-        with open(table) as f:
-            raw = f.read()
+    raw = system.read_text(table) if os.path.exists(table) else None
     rows = awgserver.parse_clients_table(raw)
     return sc, awgserver.render_clients_table(rows)
 
@@ -208,8 +205,7 @@ def to_own(src: str, out: str, off: bool = False) -> str:
     for name in KEY_FILES:
         p = os.path.join(src, name)
         if os.path.isfile(p):
-            with open(p) as f:
-                files.append((name, f.read(), 0o644 if name.endswith("public_key.key") else 0o600))
+            files.append((name, system.read_text(p), 0o644 if name.endswith("public_key.key") else 0o600))
     for name, text, mode in files:
         path = os.path.join(out, name)
         fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
@@ -270,7 +266,8 @@ def main(argv=None) -> int:
             print("usage: python3 -m app.movehost check DIR [own] | install DIR [--off] | own DIR OUT [--off] | undo",
                   file=sys.stderr)
             return 2
-    except (MoveError, system.SysError, OSError) as e:
+    except (MoveError, system.SysError, OSError, ValueError, subprocess.TimeoutExpired) as e:
+        # последнюю строку печатает установщик: причина, а не разбор ошибки Python (Я8б.08)
         print(str(e), file=sys.stderr)
         return 1
     return 0

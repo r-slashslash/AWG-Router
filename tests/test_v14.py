@@ -58,14 +58,14 @@ class SelfUpdateTest(unittest.TestCase):
 
     def test_status(self):
         self.assertEqual(selfupdate.status(), {"state": "idle"})
-        selfupdate._write_state({"started": time.time(), "from": "1.3.1", "to": "1.4.0"})
+        selfupdate._write_state({"started": time.time(), "from": "1.3.1", "to": "999.4.0"})
         self.log("\x1b[1m▸ Building\x1b[0m\n")
         self.assertEqual(selfupdate.status()["state"], "running")
         self.log("▸ Building\n✗ Build failed\nexit=1\n")
         self.assertEqual((selfupdate.status()["state"], selfupdate.status()["exit"]), ("failed", 1))
         self.log("▸ Starting\nexit=0\n")
         self.assertEqual(selfupdate.status()["state"], "done")
-        selfupdate._write_state({"started": time.time() - selfupdate.STALE - 1, "to": "1.4.0"})
+        selfupdate._write_state({"started": time.time() - selfupdate.STALE - 1, "to": "999.4.0"})
         self.log("▸ Building\n")
         self.assertEqual(selfupdate.status()["state"], "failed")      # оборвалось
 
@@ -97,14 +97,14 @@ class SelfUpdateTest(unittest.TestCase):
         with mock.patch.object(selfupdate.config, "DRY_RUN", False), \
                 mock.patch.object(selfupdate, "host_dir", return_value="/opt/awg-router"), \
                 mock.patch.object(selfupdate, "_host", side_effect=host):
-            st = selfupdate.start("1.3.1", "1.4.0")
-        self.assertEqual((st["state"], st["to"]), ("running", "1.4.0"))
+            st = selfupdate.start("1.3.1", "999.4.0")
+        self.assertEqual((st["state"], st["to"]), ("running", "999.4.0"))
         run = calls[-1]
         self.assertEqual(run[:4], ["systemd-run", "--unit", "awg-router-update", "--collect"])
         self.assertIn('bash "/opt/awg-router/install.sh" --update', run[-1])
         self.assertIn('echo "exit=$?" >>"/opt/awg-router/data/update.log"', run[-1])
         with self.assertRaises(selfupdate.UpdateError):          # второй раз — уже идёт
-            selfupdate.start("1.3.1", "1.4.0")
+            selfupdate.start("1.3.1", "999.4.0")
 
     def test_source_address_in_the_root_command(self):
         """Л5.08: в команду, которую systemd-run выполняет от root на хосте, попадает только адрес IPv4."""

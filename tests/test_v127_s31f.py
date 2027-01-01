@@ -538,7 +538,7 @@ class FirewallTest(UnitCase):
         cmd = self.t.log[0][0][-1]
         for i in ("awg0", "awgw0"):
             rule = f"INPUT -i {i} -m mark --mark 0x2000/0xffffff00 -m addrtype ! --dst-type LOCAL -j ACCEPT"
-            self.assertIn(f"iptables -C {rule} 2>/dev/null || iptables -I {rule}", cmd)
+            self.assertIn(f"iptables -C {rule} 2>/dev/null || {{ iptables -I {rule} && echo AWGR_BACK; }}", cmd)
 
     def test_all_of_it_is_taken_away(self):
         self.t.kind = "host"
@@ -678,6 +678,16 @@ class HostNftTest(unittest.TestCase):
                 got, steps = self.walk(text, "c_prerouting", ip)
                 self.assertEqual(got, want.get(ip, "p_global"), (n, ip))
                 self.assertLess(steps, 30)
+
+    def test_a_limit_shared_with_the_program(self):
+        """Предел правила делят ядро и программа выходов SOCKS5: набор её адресов — тоже без `type` (Я13а.05). С ним nft самой системы
+        (Debian 11 и 12) падал на любой команде: службы серверов и fail2ban не запускались."""
+        for host_nft, key in ((True, "typeof ip saddr"), (False, "type ipv4_addr")):
+            text = nftgen.generate("awg0", {"n1": ["1.1.1.1/32"]}, [{"num": 1, "snat": "10.9.0.2", "mtu": 1280}], {"rules": [], "default": "direct"},
+                                   self.clients(3), host_nft=host_nft, labels=True, limits={2: (1000, 0)}, shared={2})
+            self.assertIn(f"\tset rc_2 {{\n\t\t{key}\n", text)
+            if host_nft:
+                self.assertNotRegex(text, r"vmap|verdict|\ttype ipv4_addr\n")
 
     def test_where(self):
         with mock.patch.object(system, "closed_ifaces", lambda t: []), mock.patch.object(system, "client_ifaces", lambda t: ["awg0"]), \

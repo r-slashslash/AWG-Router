@@ -68,6 +68,9 @@ class FakeWg(system.WgTarget):
 
     native = ns
 
+    def gone(self):
+        return False
+
     def read_file(self, p):
         return self.files.get(p)
 
@@ -203,8 +206,8 @@ class EnsureTest(unittest.TestCase):
                                   "HostConfig": {"PortBindings": {port: [{"HostPort": port.split("/")[0]}]}},
                                   "NetworkSettings": {"Networks": {"bridge": {}}}}
         elif path.endswith("/connect"):
-            self.containers[q]["NetworkSettings"]["Networks"][config.LINK_NAME] = {
-                "IPAMConfig": {"IPv4Address": body["EndpointConfig"]["IPAMConfig"]["IPv4Address"]}}
+            ip = body["EndpointConfig"]["IPAMConfig"]["IPv4Address"]
+            self.containers[q]["NetworkSettings"]["Networks"][config.LINK_NAME] = {"IPAddress": ip, "IPAMConfig": {"IPv4Address": ip}}
         elif path.endswith("/start"):
             self.containers[q]["State"] = {"Running": True, "Pid": 77, "StartedAt": "now"}
         elif method == "DELETE":

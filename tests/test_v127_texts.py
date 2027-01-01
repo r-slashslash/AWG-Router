@@ -27,13 +27,15 @@ HINT_KEY = re.compile(r"(?:hint|_sub$|subtitle|_ph$|_note$|_how$|_why$|_text$|_t
 # уровня не догадается» (было 65 и ru 3456, en 3702, zh 1582, fa 3575)
 # Четвёртый — одна подсказка «да» 2026-12-26 (этап 4): ra.relay_hint, «Пересылать на {адрес}:{порт}», — порт сервера случайный, самому не угадать
 # Пятый — две в окне «Готовые правила» (владелец 2026-12-26 13:32, этап 5.1): cp.cascade_hint и cp.ip_hint — зачем это и какие правила добавятся
-HINT_COUNT = 53
-HINT_CHARS = {"ru": 2881, "en": 3118, "zh": 1350, "fa": 2998}
+# Шестой, один на все исправления Я, — слова владельца и макеты 2026-12-31: cl.dial_need_hint (Р66, чат 6д) и cp.single_hint (чат 7в); знаки —
+# сразу до итога: с «Проверкой IP» его словами (Р65) и подсказками чатов 2а, 4а, 4г
+HINT_COUNT = 55
+HINT_CHARS = {"ru": 3144, "en": 3365, "zh": 1443, "fa": 3251}
 # очевидное, убранное частью 6 этапа 3.2: не возвращать ни под этим именем, ни с этими словами
 GONE = """ls.cc_hint ls.asn_hint ls.cidrs_hint srv.ka_hint_wg srv.side_client_hint login.code_hint cl.expires_hint bk.enc_hint tls.custom_hint
     srv.in_extra_hint srv.socks_subnet_hint ra.in_text ra.in_text_main ra.in_note ra.exits_text ex.kind_locked bk.sub bk.restore_what share.sx_step2
     cl.need_link srv.need_links toast.relink cl.host_saved cl.cps_saved ra.in_moved dv.proto_warn srv.off_saved eng.server_auto
-    tg.backup_pw_none toast.reimport sec.step2 app.how""".split()
+    tg.backup_pw_none toast.reimport sec.step2 app.how toast.reconnect""".split()
 # «нужен новый конфиг» и «нужна новая ссылка» — только там, где по самому полю этого не видно (маскировка, MTU, PersistentKeepalive, DNS, звонок
 # сервера), и о том, что панель сделала сама (I1 при обновлении, порт из копии занят)
 NEW_CONFIG = {
@@ -109,6 +111,17 @@ class NoTextUnlessNeededTest(unittest.TestCase):
             self.assertEqual([k for k in GONE if k in self.d[lang]], [], lang)
         code = ui_code()
         self.assertEqual([k for k in GONE if f'"{k}"' in code], [])
+
+    def test_dropped_connections_are_not_announced(self):
+        """Решение владельца 2026-12-27 (6): «Открытые соединения оборвутся» после «Сохранить» не говорить — ни панели, ни боту. Сами
+        соединения при смене пути обрываются, как и раньше. Осталось только о SOCKS5: у его подсети и при восстановлении копии."""
+        words = {"ru": r"(?i)соединени\w+[^.]* оборв", "en": r"(?i)connections\b[^.]* (?:drop|break|close)", "zh": r"连接[^。]*断开",
+                 "fa": r"اتصال‌های[^.]* قطع"}
+        bot = telegram_texts("tgbot.py")
+        for lang in LANGS:
+            self.assertEqual({k for k, v in self.d[lang].items() if re.search(words[lang], v)}, {"srv.socks_subnet_restart", "bk.restore_socks_hint"}, lang)
+            self.assertEqual([k for k, v in bot[lang].items() if re.search(words[lang], v)], [], lang)
+        self.assertNotIn("reconnect", ui_code())
 
     def test_new_config_is_said_only_where_it_is_not_seen(self):
         for lang in LANGS:

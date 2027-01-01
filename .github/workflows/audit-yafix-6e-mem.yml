@@ -1,10 +1,10 @@
 # ВРЕМЕННЫЙ стенд проверки Я, часть 12 (оптимизация): настоящая панель на машине GitHub с одним ядром, 1.26.0 и этот код — одним прибором
 # (audit/ya12/m12.py). Задания — слово в сообщении коммита: «go:<id>,<id>;» или «go:all;» (audit/ya12/jobs.json); «m:<шаги>;» — другие шаги;
 # «env:A=1 B=2;» — переменные прибора. Удалить с веткой audit-tmp-ya-12; метка audit-ya-12 в ghcr.io — владелец.
-name: audit-ya-12
+name: audit-yafix-6e-mem
 on:
   push:
-    branches: [audit-tmp-ya-12]
+    branches: [audit-tmp-yafix-6e-mem]
 permissions:
   contents: read
 jobs:
@@ -51,9 +51,9 @@ jobs:
           echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           r=ghcr.io/r-slashslash/awg-router
           case "$MSG" in *"fix:yes;"*) git apply audit/ya12/fix-12.diff && git diff --stat;; esac
-          for i in 1 2 3 4; do docker build -q -t "$r:audit-ya-12" . && break; [ $i = 4 ] && exit 1; sleep 40; done
-          for i in 1 2 3; do docker push -q "$r:audit-ya-12" >/dev/null && break; sleep 15; done
-          echo "panel=$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$r:audit-ya-12" | grep awg-router@ | head -1)" >>"$GITHUB_OUTPUT"
+          for i in 1 2 3 4; do docker build -q -t "$r:audit-yafix-6e-mem" . && break; [ $i = 4 ] && exit 1; sleep 40; done
+          for i in 1 2 3; do docker push -q "$r:audit-yafix-6e-mem" >/dev/null && break; sleep 15; done
+          echo "panel=$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$r:audit-yafix-6e-mem" | grep awg-router@ | head -1)" >>"$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
   stand:
@@ -90,7 +90,9 @@ jobs:
           for n in 128 64 32 16; do git checkout -q -- . ; sed -i -E "s/(QueueOutboundSize +=) 1024/\1 $n/; s/(QueueInboundSize +=) 1024/\1 $n/" $q; git diff --stat | tail -1; mk q$n; done
           git checkout -q -- . ; sed -i -E 's/(PreallocatedBuffersPerPool =) 0/\1 4096/' $q; git diff --stat | tail -1; mk p4096
           for n in 1024 2048; do git checkout -q -- . ; sed -i -E "s/(QueueOutboundSize +=) 1024/\1 32/; s/(QueueInboundSize +=) 1024/\1 32/; s/(PreallocatedBuffersPerPool =) 0/\1 $n/" $q; git diff --stat | tail -1; mk q32p$n; done
-          ls -la /tmp/awgv
+          # img — программа из самого образа, как её получат люди
+          docker pull -q "${{ needs.images.outputs.panel }}" && id=$(docker create "${{ needs.images.outputs.panel }}") && docker cp "$id:/usr/bin/amneziawg-go" /tmp/awgv/img && docker rm "$id" >/dev/null
+          ls -la /tmp/awgv; sha256sum /tmp/awgv/img /tmp/awgv/orig /tmp/awgv/q32
       - name: One core, as on an ordinary VPS
         run: |
           for c in /sys/devices/system/cpu/cpu[1-9]*/online; do echo 0 | sudo tee "$c" >/dev/null; done; nproc
