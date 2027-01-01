@@ -948,16 +948,21 @@ class MoveAppTest(p5._MoveBase):
             self.assertEqual(json.load(f)["old"], old)
 
     def test_the_reason_is_said(self):
-        log = "[#] ip link add awg0 type amneziawg\nLine unrecognized: `Jx=4'\nConfiguration parsing error\n[#] ip link delete dev awg0\n"
-        box = "[!] Missing WireGuard kernel module. Falling back to slow userspace implementation.\n┌──────┐\n│  Running amneziawg-go is not required  │\n|  https://github.com/…  │\n└──────┘\n"                  # её печатает сам amneziawg-go, если ядро умеет
-        out, _ = self.go(AWG_DOWN="sha256:new", QUICK_LOG=box + "Unable to modify interface: Invalid argument\n[#] ip link delete dev awg0\n")
-        self.assertIn("in the panel's container: Unable to modify interface: Invalid argument (see ", out)
-        self.setUp()
-        out, _ = self.go(AWG_DOWN="sha256:new", QUICK_LOG=log)
-        self.assertIn("in the panel's container: Line unrecognized: `Jx=4' Configuration parsing error (see ", out)
-        self.setUp()
-        out, _ = self.go(AWG_DOWN="sha256:new", QUICK_LOG="first\n" + log + "x" * 300 + "\n")        # последние две строки, и не простыня
-        self.assertRegex(out, r"container: Configuration parsing error x{160,175} \(see ")
+        """Что сказала последняя команда awg-quick, которая что-то сказала, — без уборки, заметок и рамки amneziawg-go."""
+        bad = "[#] awg setconf awg0 /dev/fd/63\nLine unrecognized: `Jx=4'\nConfiguration parsing error\n"
+        go = ("[#] ip link add awg0 type amneziawg\nError: Unknown device type.\n[!] Missing WireGuard kernel module. Falling back to slow userspace implementation.\n"
+              "[#] amneziawg-go awg0\n┌──────┐\n│  Running amneziawg-go is not required  │\n|  https://github.com/…  │\n└──────┘\n")
+        end = "[#] ip link delete dev awg0\nCannot find device\n"
+        both = "Line unrecognized: `Jx=4' Configuration parsing error"
+        for log, want in (("[#] ip link add awg0 type amneziawg\n" + bad + end, both), (go + bad + end, both), (bad, both),
+                          (go + "[#] awg setconf awg0 /dev/fd/63\nUnable to modify interface: Invalid argument\n\n[#] ip -4 address add 10.8.1.0/24 dev awg0\n" + end,
+                           "Unable to modify interface: Invalid argument"),
+                          ("[#] x\n" + "y" * 300 + "\n", "y" * 200), ("[#] ip link add awg0\n", "running exit=0"), ("", "running exit=0")):
+            with self.subTest(log[-60:]):
+                write(os.path.join(self.data, "awg-new.log"), "running exit=0 \n" + log)
+                self.assertEqual(self.run_sh(sh_fn("own_why") + "own_why\n")[0].stdout.strip(), want)
+        out, _ = self.go(AWG_DOWN="sha256:new", QUICK_LOG=go + bad + end)
+        self.assertIn(f"in the panel's container: {both} (see ", out)
         self.setUp()
         self.assertIn("in the panel's container: running exit=0 (see ", self.go(AWG_DOWN="sha256:new")[0])
 
