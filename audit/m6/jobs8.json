@@ -873,5 +873,15 @@
 "kind": "cuts",
 "cuts": "base rb:pl:1",
 "engine": "go"
+},
+{
+"id": "pw-pull-n22",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "jammy",
+"kind": "cuts",
+"cuts": "+new:pl:2 run:y8img",
+"engine": "go"
 }
 ]
