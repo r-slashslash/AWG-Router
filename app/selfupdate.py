@@ -173,11 +173,21 @@ def _status() -> dict:
             "started": s["started"], "exit": code}
 
 
-def cut_off(job: dict, stale: float = STALE) -> bool:
-    """Задача без строки `exit=` оборвалась? Сервер с тех пор загрузился заново — да, сразу: писать конец больше некому, а кнопка ждала его
-    45 минут (Я8б.02). По номеру загрузки, а не по часам: их переводят. Номера нет (запись прежней версии) — только по сроку."""
-    boot = hostnet.boot_id()
-    return bool(job.get("boot") and boot and job["boot"] != boot) or time.time() - job["started"] >= stale
+def cut_off(job: dict, stale: float = STALE, journal: str | None = None) -> bool:
+    """Задача без строки `exit=` оборвалась? Писать конец больше некому, а кнопка ждала его 45 минут (Я8б.02):
+    * сервер с тех пор загрузился заново — по номеру загрузки, а не по часам: их переводят (номера нет — запись прежней версии: не знаем);
+    * установщика нет — убит вместе со всей задачей (не хватило памяти, `systemctl stop`). Он берёт замок первым делом, но не мгновенно, а `exit=`
+      оболочка пишет сразу после него: минута на начало и молчащий журнал на конец;
+    * вышел срок."""
+    boot, age = hostnet.boot_id(), time.time() - job["started"]
+    if age >= stale or job.get("boot") and boot and job["boot"] != boot:
+        return True
+    if age < 60 or _installer_alive() is not False:
+        return False
+    try:
+        return time.time() - os.path.getmtime(journal or LOG) > 5
+    except OSError:
+        return True
 
 
 def run_unit(unit: str, text: str, script: str):

@@ -136,7 +136,7 @@ def status() -> dict:
             code = int(m.group(1))
             break
     if code is None:
-        state = "failed" if selfupdate.cut_off(s, STALE) else "running"
+        state = "failed" if selfupdate.cut_off(s, STALE, LOG) else "running"
     else:
         state = "done" if code == 0 else "failed"
     out = {"state": state, "started": s["started"], "exit": code}

@@ -75,8 +75,10 @@ class RouteTest(ya6b.only(v1106.FetchCodeTest, "_F")):
     def test_a_rollback_never_becomes_something_else(self):
         """Ни нынешний выпуск, ни код ветки вместо названного; 404 — ответ, а не повод искать обход."""
         for codes, want, said in ((f"{self.OLD}=404", [self.OLD], "(HTTP 404). There is no such release. Nothing was changed."),
-                                  (f"{self.OLD}=504 {self.TAG}=504", [self.OLD, self.TAG], "(HTTP 504). Nothing was changed; try again later."),
-                                  (f"{self.OLD}=504 {self.ASSET}1=404", [self.OLD, self.TAG, self.ASSET + "1"], "(HTTP 504). Nothing was changed")):
+                                  (f"{self.OLD}=504 {self.TAG}=403", [self.OLD, self.TAG],
+                                   "(HTTP 504; api.github.com: HTTP 403). Nothing was changed; try again later."),
+                                  (f"{self.OLD}=504 {self.ASSET}1=404", [self.OLD, self.TAG, self.ASSET + "1"],
+                                   "(HTTP 504; api.github.com: HTTP 404). Nothing was changed; try again later.")):
             ok, urls, err = self.back(codes)
             self.assertEqual((ok, urls), (False, want), codes)
             self.assertIn(f"Could not download {self.OLD} {said}", err)
@@ -95,13 +97,23 @@ class RouteTest(ya6b.only(v1106.FetchCodeTest, "_F")):
                 ok, urls, said = self.go(src, f"{url}.sha256={code}", api=api)
                 self.assertEqual((ok, urls), (True, [url, url + ".sha256", api, self.ASSET + "2"]))
                 self.assertIn("github.com did not serve the checksum of the release (", said)
-            for codes, want in ((f"{url}.sha256=504 {api}=504", "HTTP 504"), (f"{url}.sha256=504 {self.ASSET}2=502", "HTTP 502"),
-                                (f"{url}.sha256=404", "HTTP 404"), (f"{url}=504 {self.ASSET}2=503", "HTTP 503")):
+            for codes, want in ((f"{url}.sha256=504 {api}=403", "HTTP 504; api.github.com: HTTP 403"), (f"{url}.sha256=404", "HTTP 404"),
+                                (f"{url}.sha256=504 {self.ASSET}2=502", "HTTP 504; api.github.com: HTTP 502")):
                 ok, urls, said = self.go(src, codes, api=api)
                 self.assertFalse(ok)
                 self.assertIn(f"Could not download the checksum of the release ({want}). Nothing was changed; try again later.", said)
                 self.assertNotIn("failed its", said)
+            # запасной дорогой пришёл архив, а сумма к нему — нет: не ставить
+            ok, urls, said = self.go(src, f"{url}=504 {self.ASSET}2=503", api=api)
+            self.assertEqual((ok, urls), (False, [url, api, self.ASSET + "1", self.ASSET + "2"]))
+            self.assertIn("(HTTP 504; api.github.com: HTTP 503)", said)
         self.assertNotIn(self.API, self.go("", f"{self.REL}.sha256=404")[1])          # 404 — у выпуска нет суммы: обходить нечего
+        self.write_api_json(assets=("awg-router.tar.gz",))
+        for codes in (f"{self.REL}=504", f"{self.REL}.sha256=504"):
+            ok, urls, said = self.go("", codes)
+            self.assertFalse(ok)
+            self.assertIn("api.github.com: not all files of the release are there", said)
+            self.assertNotIn(self.MAIN, urls)
 
     def test_another_address_as_it_is(self):
         """Чужой адрес и чужой проект — без суммы и без обхода; причина отказа — словами."""
@@ -238,10 +250,12 @@ class RealCurlTest(ya6b.only(v1106.FetchCodeTest, "_F")):
         ok, said, _, _ = self.fetch({})
         self.assertFalse(ok)
         for line in ("github.com did not serve the release (Could not resolve host: nosuch.invalid)",
-                     "Could not download the latest release (Could not resolve host: nosuch.invalid). Nothing was changed; try again later."):
+                     "Could not download the latest release (Could not resolve host: nosuch.invalid; api.github.com: Could not resolve host: nosuch.invalid). "
+                     "Nothing was changed; try again later."):
             self.assertIn(line, said)
         self.assertNotIn("000", said)
         self.assertNotIn("curl:", said)
+        self.assertEqual(said.count("Could not resolve host"), 3)                          # и про github.com, и про api.github.com
 
     def test_a_file_address(self):
         """file:// (так ставят ветку и стенды): кода ответа у него нет."""
@@ -263,7 +277,7 @@ class EveryDownloadTest(unittest.TestCase):
         self.assertLess(SH.index(CURL), SH.index("fetch_code() {"))
         # короче — и срок запасной дороги: 4 попытки по 10 с и паузы 1, 2, 4 с
         fn = sh_fn("fetch_code")
-        self.assertEqual(set(re.findall(r"--retry (\d)", fn)), {"2", "3"})
+        self.assertEqual(set(re.findall(r"--retry (\d)", fn)), {"3"})
         self.assertNotRegex(fn, r"wget|command curl")
 
 
@@ -278,7 +292,7 @@ class InfoTest(ya6b.Tmp):
         super().setUp()
         write(os.path.join(self.t, ".env"), "PANEL_PASSWORD=pw123\nPANEL_ACCESS=public\nPANEL_PORT=4821\nPUBLIC_HOST=198.51.100.5\n")
         self.status = os.path.join(self.t, "data", "status.json")
-        self.fake("docker", 'echo "docker $*" >>"$T/log"\n[ "${SAY:-}" != hung ] || exec /bin/sleep 60\n'
+        self.fake("docker", 'echo "docker $*" >>"$T/log"\n[ "${SAY:-}" != hung ] || { trap "kill \$!; echo error during connect >&2; exit 1" TERM; /bin/sleep 60 >/dev/null 2>&1 & wait; }\n'
                             'case "$1 $2" in\n'
                             '  "container inspect") n=$(($(cat "$T/n" 2>/dev/null || echo 0) + 1)); echo $n >"$T/n"\n'
                             '    s=$(sed -n "${n}p" "$T/states"); [ -n "$s" ] || s=$(tail -n 1 "$T/states")\n'
@@ -341,6 +355,7 @@ class InfoTest(ya6b.Tmp):
         self.assertEqual(self.info("running", SAY="hung"), "Docker does not answer. Look at: systemctl status docker")
         self.assertLess(time.monotonic() - t0, 10)
         self.assertEqual(self.info("E:" + self.GONE), "The panel's container is gone. To make it again: awg-router update")
+        self.assertEqual(self.info("E:permission denied while trying to connect to the docker API at unix:///var/run/docker.sock"), "Run as root: sudo awg-router info")
         os.unlink(os.path.join(self.bin, "docker"))
         keep = self.env["PATH"]
         box = os.path.join(self.t, "box")
@@ -560,6 +575,36 @@ class UpdateStateTest(_Jobs):
         self.record("✓ Done\nexit=0\n")                                                   # кончилось до перезагрузки — как кончилось
         self.assertEqual(selfupdate.status()["state"], "done")
 
+    def dead(self):
+        """Замок остался, а процесса с этим номером нет — как после `kill -9` или нехватки памяти."""
+        p = subprocess.Popen(["true"])
+        p.wait()
+        write(selfupdate.INSTALL_LOCK, f"{p.pid}\n")
+
+    def test_the_installer_is_killed_with_its_job(self):
+        """Не хватило памяти — и система убила всю задачу вместе с оболочкой: `exit=` писать некому. Стенд: 45 минут «идёт», кнопка заперта."""
+        old = lambda s: os.utime(selfupdate.LOG, (time.time() - s,) * 2)  # noqa: E731
+        self.dead()
+        self.record("▸ x\n", ago=90)
+        old(60)
+        self.assertEqual(selfupdate.status()["state"], "failed")
+        self.record("▸ x\n", ago=90)                                                      # только что дописал — оболочка допишет и `exit=`
+        self.assertEqual(selfupdate.status()["state"], "running")
+        self.record("▸ x\n", ago=30)                                                      # едва начал: номер в замке — прошлого установщика
+        old(20)
+        self.assertEqual(selfupdate.status()["state"], "running")
+        self.record("▸ x\n", ago=90)
+        os.unlink(selfupdate.LOG)
+        self.assertEqual(selfupdate.status()["state"], "failed")
+        with subprocess.Popen(["bash", "-c", "read -r _"], stdin=subprocess.PIPE) as p:   # жив и долго молчит (сборка): идёт
+            write(selfupdate.INSTALL_LOCK, f"{p.pid}\n")
+            self.record("▸ Building\n", ago=900)
+            old(600)
+            self.assertEqual(selfupdate.status()["state"], "running")
+            p.stdin.close()
+        os.unlink(selfupdate.INSTALL_LOCK)                                                # замка нет (нет flock): не знаем
+        self.assertEqual(selfupdate.status()["state"], "running")
+
     def test_no_boot_number(self):
         """Запись прежнего выпуска или /proc не прочитался: не знаем — идёт, пока не вышел срок."""
         self.record("▸ x\n", boot=None)
@@ -670,6 +715,13 @@ class StartTest(_Jobs):
         kernelmod.update(job={"started": time.time() - kernelmod.STALE - 1, "boot": "boot-2"})
         self.assertEqual(kernelmod.status()["state"], "failed")                           # срок у неё свой — полчаса
         kernelmod.update(job={"started": time.time() - kernelmod.STALE + 60, "boot": "boot-2"})
+        self.assertEqual(kernelmod.status()["state"], "running")
+        UpdateStateTest.dead(self)                                                        # убита — и журнал у неё свой
+        os.utime(kernelmod.LOG, (time.time() - 60,) * 2)
+        write(selfupdate.LOG, "x")
+        self.assertEqual(kernelmod.status()["state"], "failed")
+        os.utime(kernelmod.LOG)
+        os.utime(selfupdate.LOG, (1, 1))
         self.assertEqual(kernelmod.status()["state"], "running")
 
 

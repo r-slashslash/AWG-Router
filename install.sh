@@ -75,7 +75,7 @@ install_lock() {
 # the very same way: it had none round github.com, and going back was impossible while updating worked (Я8а.06). Another
 # branch or any other address: just that, taken as it is.
 fetch_code() {
-  local tmp url code sum="" assets api_url api_sum_url rel="" ok=0 what later="Nothing was changed; try again later."
+  local tmp url code sum="" assets api_url api_sum_url api rel="" ok=0 what later="Nothing was changed; try again later."
   local accept="Accept: application/octet-stream"
   tmp="$(mktemp -d)" || return 1
   # $1 the file, $2 seconds for a try, then curl's arguments → "HTTP <code>" of an answer that came whole, otherwise curl's own words about it.
@@ -100,18 +100,20 @@ fetch_code() {
       *)
         what="the release"; [ -z "$sum" ] || what="the checksum of the release"
         echo "github.com did not serve $what (${sum:-$code}), trying api.github.com …" >&2
+        api="$(_get "$tmp/api" 30 "https://api.github.com/repos/$REPO/releases/$rel")"
         # "name file-url" for each file of the release; grep -o makes it work whatever the JSON layout
-        assets=$(curl -fsSL --retry 2 --max-time 30 "https://api.github.com/repos/$REPO/releases/$rel" 2>/dev/null \
-          | grep -oE '"(url|name)": *"[^"]*"' \
+        assets=$([ "$api" != "HTTP 200" ] || grep -oE '"(url|name)": *"[^"]*"' "$tmp/api" \
           | awk -F'"' '$2 == "url" && $4 ~ /\/releases\/assets\/[0-9]+$/ { u = $4; next }
                        $2 == "name" && u != "" { print $4, u; u = "" }') || true
         api_url=$(printf '%s\n' "$assets" | awk '$1 == "awg-router.tar.gz" { print $2; exit }')
         api_sum_url=$(printf '%s\n' "$assets" | awk '$1 == "awg-router.tar.gz.sha256" { print $2; exit }')
         if [ -n "$api_url" ] && [ -n "$api_sum_url" ]; then
-          # only 200 counts: a 404 here must not be taken for "no release yet" and install the branch
-          [ "$code" = "HTTP 200" ] || [ "$(_get "$tmp/src.tgz" 300 -H "$accept" "$api_url")" != "HTTP 200" ] || code="HTTP 200"
-          [ "$code" != "HTTP 200" ] || sum="$(_get "$tmp/sum" 60 -H "$accept" "$api_sum_url")"
-        fi ;;
+          [ "$code" = "HTTP 200" ] || api="$(_get "$tmp/src.tgz" 300 -H "$accept" "$api_url")"
+          [ "$api" != "HTTP 200" ] || api="$(_get "$tmp/sum" 60 -H "$accept" "$api_sum_url")"
+        elif [ "$api" = "HTTP 200" ]; then api="not all files of the release are there"; fi
+        # whole only with both files; and what both addresses answered is said: a 404 here must not be taken for "no release yet" (the branch)
+        if [ "$api" = "HTTP 200" ]; then code="$api"; sum="$api"
+        else sum="${sum:+$sum; api.github.com: $api}"; [ -n "$sum" ] || code="$code; api.github.com: $api"; fi ;;
     esac
     if [ "$code" = "HTTP 200" ]; then
       if [ "$sum" != "HTTP 200" ]; then
@@ -857,7 +859,9 @@ panel_problem() {
   if [[ "$p" =~ ^[0-9]+$ ]] && [ "$p" != "$PPID" ] && [ "$(basename "$(readlink "/proc/$p/exe" 2>/dev/null)")" = bash ] \
      && command -v flock >/dev/null && ! flock -n "$INSTALL_LOCK" true; then
     echo "An install or an update of AWG Router is running"
+  elif [[ "$s" == *"permission denied"* ]]; then echo "Run as root: sudo awg-router info"
   elif [ "$rc" != 0 ] && [[ "${s,,}" == *"no such container"* ]]; then echo "The panel's container is gone. To make it again: awg-router update"
+  elif [ "$rc" = 124 ]; then echo "Docker does not answer. Look at: systemctl status docker"      # what it says when cut short is not the reason
   elif [ "$rc" != 0 ]; then echo "Docker does not answer${s:+ ($(tail -n 1 <<<"$s" | cut -c1-120))}. Look at: systemctl status docker"
   elif [ "$s" = running ]; then echo "The panel is still starting. What it is doing: awg-router logs"
   elif [ "$s" = restarting ]; then
