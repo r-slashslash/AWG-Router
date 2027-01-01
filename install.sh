@@ -3334,8 +3334,13 @@ own_log() {
   docker cp "$SRV_NAME:/tmp/awg-quick.log" "$q" >/dev/null 2>&1 && cat "$q" >>"$DIR/data/awg-new.log" 2>/dev/null
   rm -f "$q"
 }
-own_why() { # the reason in it, one line: what awg-quick said besides its commands (the last of those is its clean-up), its [!] note and amneziawg-go's box
-  local w; w="$(sed 1d "$DIR/data/awg-new.log" 2>/dev/null | grep -vE '^(\[[#!]\]|┌|└|[[:space:]]*$)|│' | tail -n 2 | paste -sd ' ' | cut -c1-200)"
+own_why() { # the reason in it, one line: what the last command of awg-quick that said anything said — not its clean-up, not its notes, not
+  # what it got over on the way ("Unknown device type" without the kernel module), not the box amneziawg-go draws
+  local w; w="$(sed 1d "$DIR/data/awg-new.log" 2>/dev/null | awk '/^\[#\] ip link del/ {exit}
+    /^\[[#!]\]/ {if (c != "") w = c; c = ""; next}
+    /│|^┌|^└|^[[:space:]]*$/ {next}
+    {c = c (c == "" ? "" : " ") $0}
+    END {if (c != "") w = c; print substr(w, 1, 200)}')"
   # nothing from it: the container itself did not start — Docker's reason is at the end, after the name and the 64 digits of an endpoint
   echo "${w:-$(head -n 1 "$DIR/data/awg-new.log" 2>/dev/null | sed -E 's/.* on endpoint [^ ]+ \([0-9a-f]+\): //; s/ *$//' | cut -c1-200)}"
 }
