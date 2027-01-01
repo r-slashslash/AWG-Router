@@ -1,0 +1,51 @@
+  # что в образе: версии программ рядом с прежними основами, и какие ещё программы образа попадают под чужие профили AppArmor
+  look:
+    needs: draft
+    if: contains(github.event.head_commit.message, 'look:yes;')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    env:
+      PANEL: ghcr.io/r-slashslash/awg-router@${{ needs.draft.outputs.panel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - run: bash audit/r6e/look.sh
+
+  # таблицу режима хоста, которую записал nft нового образа, читает nft самих систем (Я13а.05): основа образа теперь новее
+  oldnft:
+    needs: draft
+    if: contains(github.event.head_commit.message, 'nft:yes;')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      PANEL: ghcr.io/r-slashslash/awg-router@${{ needs.draft.outputs.panel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - run: bash audit/r6e/oldnft.sh
+
+  # от чего на машине GitHub с Ubuntu 26.04 зависит Docker: снять nftables — снять и его?
+  pkg:
+    if: contains(github.event.head_commit.message, 'pkg:yes;')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - run: |
+          apt-get -s remove nftables 2>/dev/null | grep '^Remv' | sed 's/^/RESULT /'
+          dpkg-query -W -f='RESULT ${Package} ${Version} depends ${Depends}\n' docker-ce 2>/dev/null | cut -c1-300
+
+  # Я8а.38: панель убита вместе с образом, правила и службы на месте — что оставляет tests/e2e/cleanup.sh, новый и прежний
+  clean:
+    needs: draft
+    if: contains(github.event.head_commit.message, 'clean:yes;')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [host, container]
+        which: [new, old]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: archive
+      - run: sudo bash audit/r6e/clean.sh ${{ matrix.mode }} ${{ matrix.which }}

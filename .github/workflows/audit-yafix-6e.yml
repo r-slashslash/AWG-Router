@@ -1,0 +1,185 @@
+# ВРЕМЕННЫЙ стенд исправлений Я, чат 6д (сделан audit/r6e/gen.py из release.yml). Удалить с ветками audit-tmp-yafix-6e-*; метка audit-yafix-6e в ghcr.io
+name: audit-yafix-6e
+on:
+  push:
+    branches: [audit-tmp-yafix-6e-st]
+permissions:
+  contents: read
+jobs:
+  draft:
+    if: contains(github.event.head_commit.message, 'yes;')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      state: none-yet
+      ver: ${{ steps.v.outputs.ver }}
+      panel: ${{ steps.panel.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: v
+        run: echo "ver=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' app/version.py)" >>"$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1
+        with:
+          image: tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: panel
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          tags: ghcr.io/r-slashslash/awg-router:audit-yafix-6e-st
+      - name: Build the archive
+        env:
+          PANEL: ghcr.io/r-slashslash/awg-router@${{ steps.panel.outputs.digest }}
+        run: |
+          printf 'PANEL_IMAGE=%s\n' "$PANEL" > "$RUNNER_TEMP/IMAGES"
+          git archive --format=tar.gz --prefix=awg-router/ --add-file="$RUNNER_TEMP/IMAGES" -o awg-router.tar.gz HEAD
+          sha256sum awg-router.tar.gz > awg-router.tar.gz.sha256
+          cat "$RUNNER_TEMP/IMAGES"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: archive
+          path: awg-router.tar.gz*
+          if-no-files-found: error
+          retention-days: 5
+
+  try:
+    needs: draft
+    if: contains(github.event.head_commit.message, 'try:yes;')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, ubuntu-26.04]
+        mode: [container, host]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: archive
+
+      - name: The latest release → this archive → back → forward → uninstall (AmneziaWG ${{ matrix.mode }})
+        env:
+          E2E_GH_TOKEN: ${{ github.token }}
+          VER: ${{ needs.draft.outputs.ver }}
+        run: |
+          sha256sum -c awg-router.tar.gz.sha256
+          sudo E2E_MODE=${{ matrix.mode }} E2E_BACK=1 E2E_TO_SRC="file://$PWD/awg-router.tar.gz" E2E_TO_VERSION="$VER" \
+            E2E_LOGS="$RUNNER_TEMP/e2e" E2E_GH_TOKEN="$E2E_GH_TOKEN" bash tests/e2e/upgrade.sh
+
+      - name: Logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: try-${{ matrix.os }}-${{ matrix.mode }}
+          path: ${{ runner.temp }}/e2e
+
+
+  fresh:
+    needs: draft
+    if: contains(github.event.head_commit.message, 'fresh:yes;')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, ubuntu-26.04]
+        how: [container, host, onecore]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: archive
+
+      - name: A new install of this archive, protocols on, a real client (${{ matrix.how }})
+        env:
+          MODE: ${{ matrix.how == 'host' && 'host' || 'container' }}
+          ONE: ${{ matrix.how == 'onecore' && '1' || '0' }}
+        run: |
+          sha256sum -c awg-router.tar.gz.sha256
+          sudo E2E_MODE="$MODE" E2E_ONE="$ONE" E2E_SRC="file://$PWD/awg-router.tar.gz" E2E_LOGS="$RUNNER_TEMP/e2e" bash tests/e2e/restart.sh
+
+      - name: Logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: fresh-${{ matrix.os }}-${{ matrix.how }}
+          path: ${{ runner.temp }}/e2e
+
+
+  # что в образе: версии программ рядом с прежними основами, и какие ещё программы образа попадают под чужие профили AppArmor
+  look:
+    needs: draft
+    if: contains(github.event.head_commit.message, 'look:yes;')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    env:
+      PANEL: ghcr.io/r-slashslash/awg-router@${{ needs.draft.outputs.panel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - run: bash audit/r6e/look.sh
+
+  # таблицу режима хоста, которую записал nft нового образа, читает nft самих систем (Я13а.05): основа образа теперь новее
+  oldnft:
+    needs: draft
+    if: contains(github.event.head_commit.message, 'nft:yes;')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      PANEL: ghcr.io/r-slashslash/awg-router@${{ needs.draft.outputs.panel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - run: bash audit/r6e/oldnft.sh
+
+  # от чего на машине GitHub с Ubuntu 26.04 зависит Docker: снять nftables — снять и его?
+  pkg:
+    if: contains(github.event.head_commit.message, 'pkg:yes;')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - run: |
+          apt-get -s remove nftables 2>/dev/null | grep '^Remv' | sed 's/^/RESULT /'
+          dpkg-query -W -f='RESULT ${Package} ${Version} depends ${Depends}\n' docker-ce 2>/dev/null | cut -c1-300
+
+  # Я8а.38: панель убита вместе с образом, правила и службы на месте — что оставляет tests/e2e/cleanup.sh, новый и прежний
+  clean:
+    needs: draft
+    if: contains(github.event.head_commit.message, 'clean:yes;')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [host, container]
+        which: [new, old]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: archive
+      - run: sudo bash audit/r6e/clean.sh ${{ matrix.mode }} ${{ matrix.which }}
