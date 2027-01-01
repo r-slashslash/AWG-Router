@@ -1,6 +1,7 @@
 # check.sh <номер прогона> — каждое задание стенда по его словам, а не по цвету: «зелёным» GitHub показывал и установку, которая отказала (2027-01-01)
 R=$1; D=/tmp/stlog/$R; mkdir -p $D; bad=0
 ok() { f=$1; shift; for w in "$@"; do grep -qF -- "$w" "$D/$f" || { echo "BAD  $f: нет «$w»"; bad=1; }; done; }
+no() { if grep -a "^RESULT" "$D/$1" | grep -aE -- "$2" >/dev/null; then echo "BAD  $1: есть «$2»"; bad=1; fi; }
 gh run view $R --json jobs -q '.jobs[] | select(.name|test("images|matrix")|not) | "\(.databaseId) \(.name) \(.status)"' >$D/list
 while read -r j n st; do [ "$st" = completed ] || { echo "WAIT $n"; continue; }; [ -s $D/$n ] || gh api repos/r-slashslash/AWG-Router/actions/jobs/$j/logs 2>/dev/null | sed 's/^[0-9T:.-]*Z //' >$D/$n; [ -s $D/$n ] || { echo "WAIT $n"; continue; }
 case $n in
@@ -17,5 +18,22 @@ case $n in
  pw-new-*) ok $n "lines of trouble" "again new: rc=0" "prep: the client reaches S2"; grep -q "the FIRST time" $D/$n && { echo "BAD  $n: не с первого раза"; bad=1; } ;;
  nocli-d13) ok $n "before: the docker command []" "y8nocli: rc=0; the docker command [/usr/bin/docker]" "prep: the client reaches S2" ;;
  torn-*) ok $n ": rc=0; docker [/usr/bin/docker]" "prep: the client reaches S2" ;;
+ pipe-3) ok $n "the installer rc=141" "the same command again rc=0" ;;    # до последнего вопроса: ничего не менялось, помогает та же команда
+ pipe-*) ok $n "the installer rc=0 (141" "right after: containers=" "the same command again rc=0"; no $n "the AmneziaWG client does NOT reach" ;;
+ ssh-*) ok $n "the connection dropped at" "the same command again rc=0"; no $n "does NOT reach"; [ $n = ssh-2 ] || grep -aE "image now ([0-9a-f]{12}), wanted \1" $D/$n >/dev/null || { echo "BAD  $n: образ панели не новый"; bad=1; } ;;
+ mute-*) ok $n "Docker does not answer: restarting it" "«update»: rc=0" "«restart»: rc=1 after 2" "«logs»: rc=1 after 2" "uninstall: rc=0" "after the update: the AmneziaWG client reaches S2" "after the update: the WireGuard client reaches S2"; no $n "rc=124" ;;
+ env-*) ok $n "the installer again: rc=1" "Could not write the settings" "gone: []; other lines changed: 0" "room again, the installer again rc=0; by hand and gone: []" ;;
+ nopy-26*) ok $n "y8nopy from 1.26.0: rc=1; the panel now: 1.26.0" "the previous one is started again" "after a reboot: S2 (" "panel=1.26.0" ;; nopy-27*) ok $n "y8nopy from 1.27.0: rc=1; the panel now: 1.27.0" "the previous one is started again" "after a reboot: S2 (" ;;
+ two-*) ok $n "the installer is held" "«awg-router password» during an update: rc=1: An install or an update" "«awg-router restart» during an update: rc=1: An install or an update" "the update itself rc=0" "opens the panel: True" "the same command again rc=0" ;;
+ cmd-c) ok $n "not root: 2fa-off: rc=1 0s: Run as root" "not root: password: rc=1 0s: Run as root" "not root: restart: rc=1 0s: Run as root" "STILL THERE" "Docker stopped: password: rc=1: The password was not changed" "after it: the same" "no .env: password: rc=1" ;;
+ ans-c) ok $n "← «Yes»: rc=254" "← «YES»: rc=254" "← «y»: rc=1" "installer rc=0" ;;
+ int-*) ok $n "try 1: rc=0" "the AmneziaWG client reaches S2"; case $n in *-int) no $n "the panel NONE" ;; esac ;;      # убит (kill -9) — панели нет до той же команды dock-*) ok $n "y8dock: the update rc=0" "the same command again rc=0" ;;
+ num-c) ok $n "«RECONCILE_INTERVAL=0»: the panel 1.27.0" "«ACME_HTTP_PORT=»: the panel 1.27.0" "10 is used" "auto is used" "8080 is used"; no $n "restarts 9" ;;
+ leave-h) ok $n "could not be: rc=1" "after: awg0 down, its port 0, off mark there, the WireGuard service active" "then the rollback rc=0: awg0 up" ;;
+ pw-pull-rb*) ok $n "power lost at pl" "again rb: rc=0" "again rb: the AmneziaWG client reaches S2"; no $n "the FIRST time" ;;
+ pw-pull-*|pw-img-*) ok $n "power lost at" "the same command: rc=0, the panel: 1.27.0"; no $n "once more" ;;
+ pw-code-*) ok $n "empty files in app/: 1 of 95" "awg-router update: rc=0" "the panel 1.27.0" ;;      # один — app/__init__.py, он и должен быть пуст
+ pw-un-c|pw-un-h) ok $n "again un: rc=0" ;; pw-un-mod) ok $n "power lost at rs3" "power lost at rs4" "again un: rc=0" "helper=yes"; no $n "the FIRST time" ;;      # второе и третье удаление pw-un-c — Я8а.35 (после выпуска)
+ pw-*) ok $n "power lost at" "again" "zero bytes 0"; no $n "the FIRST time"; no $n "zero bytes [1-9]"; no $n "lost or changed: [^ ]"; no $n "did NOT boot"; no $n "again [a-z]*: the AmneziaWG client does NOT" ;;
  *) echo "?? $n"; bad=1 ;; esac; done <$D/list
 echo "заданий $(wc -l <$D/list), bad=$bad"
