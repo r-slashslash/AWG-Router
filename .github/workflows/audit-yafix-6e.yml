@@ -2,7 +2,7 @@
 name: audit-yafix-6e
 on:
   push:
-    branches: [audit-tmp-yafix-6e-st]
+    branches: [audit-tmp-yafix-6e-ctl]
 permissions:
   contents: read
 jobs:
@@ -41,7 +41,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           provenance: false
-          tags: ghcr.io/r-slashslash/awg-router:audit-yafix-6e-st
+          tags: ghcr.io/r-slashslash/awg-router:audit-yafix-6e-ctl
       - name: Build the archive
         env:
           PANEL: ghcr.io/r-slashslash/awg-router@${{ steps.panel.outputs.digest }}

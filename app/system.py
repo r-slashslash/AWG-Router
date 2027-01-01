@@ -3077,8 +3077,8 @@ def discover(awg_on: bool = True, missing_ok: bool = False, live: bool = False) 
 def _router_up() -> dict:
     """Связь и маршрутизатор — до запуска панелью контейнера, поставленного не панелью (Ф1-01): нет — SysError, контейнер
     стоит (VPN нет, но и мимо маршрутизатора ничего). Подсеть связи при её создании — мимо сетей Docker; сеть уже есть
-    (обычно) — та же; и мимо подсетей всех трёх серверов (client_nets). → адреса связи."""
-    lay = routernet.ensure_link(busy=lambda: client_nets(_stopped_awg_net()))
+    (обычно) — та же; и мимо подсети WireGuard (Ц1-03). → адреса связи."""
+    lay = routernet.ensure_link(busy=lambda: [n for n in [_wg_subnet()] if n])
     info = routernet.ensure_router(lay)
     if not (info.get("State") or {}).get("Running"):
         raise SysError(Msg("sys.container_stopped", name=config.ROUTER_NAME))
@@ -3089,7 +3089,9 @@ def router_target(srv: Target) -> RouterTarget:
     """Режим контейнера (1.27.0): сеть связи и маршрутизатор (нет — создать, стоит — запустить), вход — к связи с
     постоянным адресом. Сеть правил — маршрутизатор; сервер — srv (выключенный AmneziaWG — AwgOff: к связи его не тянем —
     его сети нет, а записан он в ней и так)."""
-    lay = routernet.ensure_link(busy=lambda: client_nets(_client_net(srv)))
+    # мимо подсетей клиентов обоих входов: связь, созданная заново (сеть убрали, переход между видами связи), иначе могла
+    # лечь на подсеть WireGuard — адреса входов совпали бы с адресами его клиентов (проверка Ц, Ц1-03)
+    lay = routernet.ensure_link(busy=lambda: [n for n in [_client_net(srv), _wg_subnet()] if n])
     if lay.get("from") == "veth":
         # снова macvlan: концы прежней пары veth — прочь раньше, чем Docker даст те же адреса интерфейсам новой связи
         old = (docker_get(f"/containers/{urllib.parse.quote(config.ROUTER_NAME)}/json") or {}).get("State") or {}
@@ -3139,27 +3141,6 @@ def _client_net(srv: Target) -> str | None:
         return awgserver.network_of(srv.read_file(srv.conf_path) or "")
     except Exception:  # noqa: BLE001
         return None
-
-
-def _stopped_awg_net() -> str | None:
-    """Подсеть AmneziaWG, пока его контейнер ещё не запущен (_router_up) — из его файлов; контейнера нет — None."""
-    try:
-        name = find_amnezia_any()
-        return _client_net(awg_off_container(name)) if name else None
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def client_nets(awg: str | None) -> list[str]:
-    """Подсети клиентов всех трёх серверов (awg — подсеть AmneziaWG). Связь, созданная заново (сеть убрали, переход между видами
-    связи), обходит их: иначе адреса входов совпали бы с адресами клиентов. Один список на все места, где связь создают: о WireGuard
-    забывали (проверка Ц, Ц1-03), о SOCKS5 — тоже (Я13а.08). Не прочиталась — её здесь нет, а остальные — есть."""
-    from . import socksbox
-    try:
-        socks = socksbox.subnet()
-    except Exception:  # noqa: BLE001
-        socks = None
-    return [n for n in (awg, _wg_subnet(), socks) if n]
 
 
 # ============================================================ сервер на хосте
