@@ -27,8 +27,10 @@ HINT_KEY = re.compile(r"(?:hint|_sub$|subtitle|_ph$|_note$|_how$|_why$|_text$|_t
 # уровня не догадается» (было 65 и ru 3456, en 3702, zh 1582, fa 3575)
 # Четвёртый — одна подсказка «да» 2026-12-26 (этап 4): ra.relay_hint, «Пересылать на {адрес}:{порт}», — порт сервера случайный, самому не угадать
 # Пятый — две в окне «Готовые правила» (владелец 2026-12-26 13:32, этап 5.1): cp.cascade_hint и cp.ip_hint — зачем это и какие правила добавятся
-HINT_COUNT = 53
-HINT_CHARS = {"ru": 2881, "en": 3118, "zh": 1350, "fa": 2998}
+# Шестой, один на все исправления Я, — слова владельца и макеты 2026-12-31: cl.dial_need_hint (Р66, чат 6д) и cp.single_hint (чат 7в); знаки —
+# сразу до итога: с «Проверкой IP» его словами (Р65) и подсказками чатов 2а, 4а, 4г
+HINT_COUNT = 55
+HINT_CHARS = {"ru": 3144, "en": 3365, "zh": 1443, "fa": 3251}
 # очевидное, убранное частью 6 этапа 3.2: не возвращать ни под этим именем, ни с этими словами
 GONE = """ls.cc_hint ls.asn_hint ls.cidrs_hint srv.ka_hint_wg srv.side_client_hint login.code_hint cl.expires_hint bk.enc_hint tls.custom_hint
     srv.in_extra_hint srv.socks_subnet_hint ra.in_text ra.in_text_main ra.in_note ra.exits_text ex.kind_locked bk.sub bk.restore_what share.sx_step2

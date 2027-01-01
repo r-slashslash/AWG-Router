@@ -511,7 +511,8 @@ class KernelInstallTest(unittest.TestCase):
         script = ("set -uo pipefail\nstep() { echo \"STEP $1\"; }; ok() { echo \"OK $1\"; }; warn() { echo \"WARN $1\"; }\n"
                   "die() { echo \"DIE $1\"; exit 1; }\nask() { REPLY=\"$2\"; }\n" + self.part + "\ninstall_kernel\n")
         self.modload = os.path.join(self.tmp, "modules-load.d", "amneziawg.conf")
-        e = {"PATH": self.bin + ":/usr/bin:/bin", "AWGR_SYS": self.sys, "AWGR_OS_RELEASE": osr, "LOG": self.log,
+        # DIR — своя: без неё журнал пакетов шёл в /data машины, где идут тесты, а закрытая для записи /data останавливала бы сам dpkg
+        e = {"PATH": self.bin + ":/usr/bin:/bin", "AWGR_SYS": self.sys, "AWGR_OS_RELEASE": osr, "LOG": self.log, "DIR": self.tmp,
              "AWGR_MODLOAD": self.modload, "AWGR_MODBLOCK": os.path.join(self.tmp, "modprobe.d", "block.conf"),
              "AWGR_PANIC_CONF": os.path.join(self.tmp, "sysctl.d", "panic.conf"),
              "NEWVER": newver, "VIRT": virt, "AWGR_YES": yes, "AWGR_BOOT": os.path.join(self.tmp, "boot"), **env}

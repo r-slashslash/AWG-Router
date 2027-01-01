@@ -481,6 +481,10 @@ with users too, its State and wrong passwords a day (`socksKv`), and no MTU, kee
 `python3 -m unittest discover tests` runs without root. The network tests (`tests/*_e2e.py`) need
 root and run real nftables, tunnels and `tc` in network namespaces; CI (`net-tests.yml`) runs them for every change
 to `main`, except `addrs_docker_e2e.py` (an address's Docker network on any Docker version), which is run by hand.
+A draft release is made only after its own archive was installed by the real installer (`release.yml`): as an update from the latest
+release with a rollback and an uninstall (`try`, `tests/e2e/upgrade.sh`) and as a first install by the README's command (`fresh`,
+`tests/e2e/restart.sh` with `E2E_SRC`), in both modes, on both CPUs and on Ubuntu 26.04, whose AppArmor guards `/usr/bin/wg` — that is why
+the image keeps `wg` in `/opt/awg-router/bin`.
 The container mode of 1.27.0 is checked by `router_e2e.py` (both inputs — AmneziaWG and plain WireGuard — → link →
 router in namespaces, both kinds of link) and by `container_e2e.py` on real Docker with a real AmneziaWG client and a real
 kernel WireGuard client (the `veth` job of `net-tests.yml` forbids macvlan); `wg_compat_e2e.py` checks that the plain
