@@ -315,7 +315,7 @@ class DockerDownTest(FlowBase):
     def test_checked_before_a_cut_move_is_put_right(self):
         u = sh_fn("uninstall")
         self.assertLess(u.index("ensure_daemon"), u.index("\n  recover_cut"))
-        self.assertLess(SH.index("ensure_daemon() {"), SH.index('\nif [ "$UNINSTALL" = 1 ]'))
+        self.assertLess(SH.index("ensure_daemon() {"), SH.index('if [ "$UNINSTALL" = 1 ]'))
 
     def test_no_docker_at_all_goes_on(self):
         self.S["docker_down"] = True
@@ -656,7 +656,7 @@ class BeforePanelTest(rm.Shell):
         line = '[ "${NEW_INSTALL:-0}" = 1 ] && before_panel\n'
         self.assertIn(line, SH)
         self.assertLess(SH.index(line), SH.index("KERNEL_SOFT=1 install_kernel"))
-        self.assertLess(SH.index(line), SH.index('cat > "$ENV_NEW" <<EOF'))
+        self.assertLess(SH.index(line), SH.index('cat > "$ENV_FILE" <<EOF'))
 
     def test_leftovers_do_not_advise_to_remove_it(self):
         self.there()

@@ -531,8 +531,8 @@ class InstallerEnvTest(unittest.TestCase):
             self.sh = f.read()
 
     def test_env_mode_fixed(self):
-        a = self.sh.index("# Written beside, and takes its place")
-        b = self.sh.index("# ------------------------------------------------------------------ Docker", a)
+        a = self.sh.index("HAD_ENV=0\n")
+        b = self.sh.index("# Everything else the previous .env had")
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         env = os.path.join(d, ".env")

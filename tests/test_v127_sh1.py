@@ -356,8 +356,8 @@ class OnTheDiskTest(p6._HostBase):
     SYNC = 'sync() { echo "SYNC $* [$(cat "$1")] env=$(sed -n "s/^AWG_MODE=//p" "$ENV_FILE")"; }\n'
 
     def test_the_note_before_the_new_mode(self):
-        body = between("# A switch of the mode (Н8)", "# ------------------------------------------------------------------ Docker")
-        pre = "".join(f'{v}="x"; ' for v in re.findall(r"^[A-Z_]+=\$\{?([A-Za-z_]+)", between('cat > "$ENV_NEW" <<EOF', "\nEOF\n"), re.M))
+        body = between("# A switch of the mode (Н8)", '# Everything else the previous .env had')
+        pre = "".join(f'{v}="x"; ' for v in re.findall(r"^[A-Z_]+=\$\{?([A-Za-z_]+)", between('cat > "$ENV_FILE" <<EOF', "\nEOF\n"), re.M))
         r, _ = self.run_sh(self.vars() + self.SYNC + pre + "\nPREV_AWG_MODE=container; AWG_MODE=host; MOVE_FROM=\n" + body)
         self.assertIn(f"SYNC {self.mode_from} [container] env=container\n", r.stdout, r.stdout + r.stderr)
         self.assertEqual(self.env_mode(), "host")
@@ -702,8 +702,8 @@ class OnTheDiskBeforeTheRenamesTest(cb.without_tests(type("_P", (c4.PutCodeTest,
         cb.write(os.path.join(self.bin, "sync"), '#!/bin/bash\necho "sync $*" >>"$T/mv.log"\n', 0o755)
         self.run_it("--update")
         log = rd(os.path.join(self.t, "mv.log")).splitlines()
-        first = next(i for i, x in enumerate(log) if x.startswith("mv "))
-        self.assertRegex(log[first - 1], r"^sync -f .*/\.new-\d+")           # раньше него — свой sync у образов (Я8а.39)
+        self.assertRegex(log[0], r"^sync -f .*/\.new-\d+")
+        self.assertTrue([x for x in log if x.startswith("mv ")])
 
 
 class LatestCopyTest(cb.without_tests(type("_L", (c3.RecoverMoveTest,), {}))):

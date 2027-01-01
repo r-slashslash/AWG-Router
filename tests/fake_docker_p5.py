@@ -13,12 +13,7 @@
 
 Сборка старым сборщиком (решения Ч, часть 4, Ч4а.06) — DOCKER_BUILDKIT=0 и BUILD_LEAVES=1: шаги сборки остаются образами без
 имени ("parent" — на чём стоит шаг), скачанная основа — образом с одним отпечатком; образ, на котором стоит другой, не удаляется;
-сборка не прошла без --force-rm — остаётся и контейнер упавшего шага, он держит образ под собой. NO_BUILDX=1 — старый сборщик сразу.
-
-`docker compose up --force-recreate` панели (исправления Я, чат 6б) — когда в состоянии есть ключ "compose": как настоящий Compose 5.8
-на стенде проверки Я (Я8а.17): остаток оборванной замены `<12 знаков>_awg-router` рядом с работающей панелью — отказ «имя занято», и она
-остановлена; рядом с остановленной — код 0, а новая создана и не запущена. "refuses": N — первые N раз отказ до первого изменения (нет места);
-"broken": [Id] — образ, который не запускается: прежней уже нет, новая «created»; "silent": [Id] — запустилась и молчит (нет status.json)."""
+сборка не прошла без --force-rm — остаётся и контейнер упавшего шага, он держит образ под собой. NO_BUILDX=1 — старый сборщик сразу."""
 import hashlib
 import json
 import os
@@ -376,27 +371,6 @@ elif cmd == "network":
         nets.append(net)
     if sub == "disconnect" and net in nets:
         nets.remove(net)
-    save()
-elif cmd == "compose" and "up" in args and "compose" in S:
-    K, me = S["compose"], "awg-router"
-    rest = [n for n in C if re.fullmatch(r"[0-9a-f]{12}_awg-router", n)]
-    K.setdefault("seen", []).append({n: dict(c) for n, c in C.items() if me in n})      # что было в миг запуска
-    new = {"status": "created", "policy": "unless-stopped", "image": find_image("awg-router:latest")}
-    if K.get("refuses", 0) > 0:
-        K["refuses"] -= 1
-        err("Error response from daemon: no space left on device")
-    if rest and C.get(me, {}).get("status") == "running":
-        C[me]["status"] = "exited"
-        err(f'Error response from daemon: Conflict. The container name "/{me}" is already in use')
-    for n in [me, *rest]:
-        C.pop(n, None)
-    C[me] = new
-    if new["image"] in K.get("broken", []):
-        err('Error response from daemon: failed to create task for container: exec: "python3": executable file not found in $PATH')
-    if not rest:
-        new["status"] = "running"
-        if new["image"] not in K.get("silent", []):
-            open("data/status.json", "w").close()
     save()
 elif cmd == "create":
     name = opt("--name")
