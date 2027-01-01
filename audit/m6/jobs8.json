@@ -1008,5 +1008,226 @@
   "chain": "y9btn",
   "mode": "host",
   "var": "oom1"
+ },
+ {
+  "id": "app-mv2",
+  "chain": "ydapp",
+  "mode": "app",
+  "var": "amnezia-awg2"
+ },
+ {
+  "id": "app-ma1-2",
+  "chain": "ydcut",
+  "mode": "app",
+  "var": "amnezia-awg2",
+  "cut": "ma1"
+ },
+ {
+  "id": "app-ma2-2",
+  "chain": "ydcut",
+  "mode": "app",
+  "var": "amnezia-awg2",
+  "cut": "ma2"
+ },
+ {
+  "id": "app-ma3-2",
+  "chain": "ydcut",
+  "mode": "app",
+  "var": "amnezia-awg2",
+  "cut": "ma3"
+ },
+ {
+  "id": "app-ma4-2",
+  "chain": "ydcut",
+  "mode": "app",
+  "var": "amnezia-awg2",
+  "cut": "ma4"
+ },
+ {
+  "id": "app-mv1",
+  "chain": "ydapp",
+  "mode": "app",
+  "var": "amnezia-awg"
+ },
+ {
+  "id": "app-ma1-1",
+  "chain": "ydcut",
+  "mode": "app",
+  "var": "amnezia-awg",
+  "cut": "ma1"
+ },
+ {
+  "id": "app-ma2-1",
+  "chain": "ydcut",
+  "mode": "app",
+  "var": "amnezia-awg",
+  "cut": "ma2"
+ },
+ {
+  "id": "app-ma3-1",
+  "chain": "ydcut",
+  "mode": "app",
+  "var": "amnezia-awg",
+  "cut": "ma3"
+ },
+ {
+  "id": "app-ma4-1",
+  "chain": "ydcut",
+  "mode": "app",
+  "var": "amnezia-awg",
+  "cut": "ma4"
+ },
+ {
+  "id": "host-mv",
+  "chain": "ydhost",
+  "mode": "host"
+ },
+ {
+  "id": "srv-app",
+  "chain": "ydsrv",
+  "mode": "app"
+ },
+ {
+  "id": "srv-own",
+  "chain": "ydsrv",
+  "mode": "own"
+ },
+ {
+  "id": "un-h",
+  "chain": "ydun",
+  "mode": "host"
+ },
+ {
+  "id": "un-c",
+  "chain": "ydun",
+  "mode": "own"
+ },
+ {
+  "id": "rb-h",
+  "chain": "ydrb",
+  "mode": "host"
+ },
+ {
+  "id": "ref-c",
+  "chain": "ydref",
+  "mode": "own"
+ },
+ {
+  "id": "fit-c",
+  "chain": "ydfit",
+  "mode": "own"
+ },
+ {
+  "id": "clk-btn",
+  "chain": "ydclk",
+  "mode": "own"
+ },
+ {
+  "id": "app-zero",
+  "chain": "y9app",
+  "mode": "app",
+  "var": "zero"
+ },
+ {
+  "id": "app-ctl",
+  "chain": "y9app",
+  "mode": "app",
+  "var": "ctl"
+ },
+ {
+  "id": "eng-h",
+  "chain": "y9eng",
+  "mode": "host"
+ },
+ {
+  "id": "eng-c",
+  "chain": "y9eng",
+  "mode": "own"
+ },
+ {
+  "id": "dns-host",
+  "chain": "y9dns",
+  "mode": "app",
+  "var": "host"
+ },
+ {
+  "id": "dns-own",
+  "chain": "y9dns",
+  "mode": "app",
+  "var": "own"
+ },
+ {
+  "id": "dns-host-22",
+  "chain": "y9dns",
+  "mode": "app",
+  "var": "host",
+  "os": "ubuntu-22.04"
+ },
+ {
+  "id": "clock-back",
+  "chain": "y9clock",
+  "mode": "own",
+  "var": "back"
+ },
+ {
+  "id": "clock-ctl",
+  "chain": "y9clock",
+  "mode": "own",
+  "var": "ctl"
+ },
+ {
+  "id": "vm-app-3-noble",
+  "chain": "",
+  "mode": "app",
+  "where": "vm",
+  "vm": "noble",
+  "kind": "btn",
+  "cut": "3",
+  "a": "y9vmapp",
+  "b": "y9vmappsee"
+ },
+ {
+  "id": "vm-app-8-noble",
+  "chain": "",
+  "mode": "app",
+  "where": "vm",
+  "vm": "noble",
+  "kind": "btn",
+  "cut": "8",
+  "a": "y9vmapp",
+  "b": "y9vmappsee"
+ },
+ {
+  "id": "vm-app-8-trixie",
+  "chain": "",
+  "mode": "app",
+  "where": "vm",
+  "vm": "trixie",
+  "kind": "btn",
+  "cut": "8",
+  "a": "y9vmapp",
+  "b": "y9vmappsee"
+ },
+ {
+  "id": "vm-app-15-jammy",
+  "chain": "",
+  "mode": "app",
+  "where": "vm",
+  "vm": "jammy",
+  "kind": "btn",
+  "cut": "15",
+  "a": "y9vmapp",
+  "b": "y9vmappsee"
+ },
+ {
+  "id": "dns-rm",
+  "chain": "y9dns",
+  "mode": "app",
+  "var": "rm"
+ },
+ {
+  "id": "bad26-c",
+  "chain": "y8bad",
+  "mode": "own"
  }
 ]

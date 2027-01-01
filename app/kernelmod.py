@@ -22,8 +22,8 @@ import subprocess
 import threading
 import time
 
-from . import config, hostnet, selfupdate, webfront
-from .i18n import Msg, MsgError
+from . import config, selfupdate, webfront
+from .i18n import Msg, MsgError, msg_of
 
 log = logging.getLogger("awgr.kernelmod")
 
@@ -38,6 +38,8 @@ BLOCK_TEXT = ("# AWG Router: the AmneziaWG server did not come up on this kernel
               "blacklist amneziawg\ninstall amneziawg /bin/false\n")
 _lock = threading.Lock()
 _fit: dict | None = None
+_fit_late: tuple[float, dict] | None = None      # система не ответила: (когда спросить снова, что говорить до того)
+FIT_WAIT, FIT_AGAIN = 5, 300
 
 
 class KernelError(MsgError):
@@ -87,14 +89,23 @@ def _os_release() -> dict:
 
 
 def fit() -> dict:
-    """{"ok": bool, "why": Msg | None} — один раз на запуск панели: ни система, ни процессор не меняются."""
-    global _fit
+    """{"ok": bool, "why": Msg | str | None} — один раз на запуск панели: ни система, ни процессор не меняются. Система не ответила
+    за FIT_WAIT (диск завис, сервер задыхается) — «не узнать», и до следующей попытки её не спрашивать: вопрос стоит в каждом запросе страницы, и
+    панель, запущенная в такую минуту, не открывалась вовсе (Я8б.06)."""
+    global _fit, _fit_late
     if _fit is not None:
         return _fit
+    if _fit_late is not None and time.monotonic() < _fit_late[0]:
+        return _fit_late[1]
     if config.DRY_RUN:
         _fit = {"ok": True, "why": None}
         return _fit
-    p = selfupdate._host(["systemd-detect-virt", "-c"], timeout=10)
+    try:
+        p = selfupdate._host(["systemd-detect-virt", "-c"], timeout=FIT_WAIT)
+    except (OSError, subprocess.SubprocessError) as e:
+        log.warning("is this server a container: %s", msg_of(e))
+        _fit_late = (time.monotonic() + FIT_AGAIN, {"ok": False, "why": msg_of(e)})
+        return _fit_late[1]
     virt = (p.stdout or "").strip()
     arch = os.uname().machine
     rel = _os_release()
@@ -169,9 +180,10 @@ def start() -> dict:
 def _start() -> dict:
     if status()["state"] == "running":
         raise KernelError(Msg("eng.inst_running"))
-    if not fit()["ok"]:
-        raise KernelError(fit()["why"])
-    job = {"started": time.time(), "boot": hostnet.boot_id()}
+    f = fit()
+    if not f["ok"]:
+        raise KernelError(f["why"] if isinstance(f["why"], Msg) else Msg("err.update_start", error=f["why"]))
+    job = selfupdate.job_now()
     if config.DRY_RUN:
         update(job=job)
         _demo_run()

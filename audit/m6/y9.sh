@@ -137,6 +137,7 @@ y9_chain() {
       base; c5_run "$LOGS/dns.log" env AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh bash "$DIR/install.sh" --reconfigure; rc=$?; y8_nc "$LOGS/dns.log" | grep -vE '^ *$' | tail -n 22 | sed 's/^/says: /'; res "y9dns: moved to the host rc=$rc mode=$(envget AWG_MODE): $(y9_s2 "the client" 120)"
       sleep 70; dnsq "y9dns: host mode"; res "y9dns: words about DNS in the installer's output: $(y8_nc "$LOGS/dns.log" | grep -ciE 'dns')"; nft list ruleset 2>/dev/null | grep -nE "172\.29\.172" | head -12 | sed 's/^/nft: /'; iptables-save 2>/dev/null | grep "172.29.172" | head -8 | sed 's/^/ipt: /'
       api GET state | python3 -c 'import json,sys; d=json.load(sys.stdin); print("RESULT y9dns: the panel says:", json.dumps([d.get("server_problem"), d["engine"].get("last_error")], ensure_ascii=False)[:300])'
+      [ "${VAR:-host}" = rm ] && for k in $(docker ps -a --format '{{.Names}}' | grep -- '-moved-'); do docker rm "$k" >/dev/null; res "y9dns: $k removed, as the installer says; dns-nets=[$(cat "$DIR/data/dns-nets" 2>/dev/null)]"; done
       base; c5_run "$LOGS/dns.log" env AWGR_MODE=container AWGR_ACCESS=ssh bash "$DIR/install.sh" --reconfigure; res "y9dns: back into a container rc=$? mode=$(envget AWG_MODE): $(y9_s2 "the client" 120)"; sleep 30; dnsq "y9dns: back in our container" ;;
     y9utf)     # одна строка не в UTF-8 в awg0.conf при работающей панели: VAR=27|26 — версия
       if [ "$VAR" = 26 ]; then install_from_rel; prep 1.26.0 || return 1; else y8_up || return 1; fi
@@ -216,7 +217,7 @@ print(json.dumps({"hostname": c["Hostname"], "labels": c["Labels"], "env": [e fo
       res "y9recr: port 5012: $(api PUT server '{"port": 5012}' | cut -c1-100)"; sleep 25; docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | sed 's/^/image: /' ;;
     y9clock)   # часы назад на сутки, пока контейнер сервера отложен оборванным обновлением
       y8_up || return 1; docker update --restart no amnezia-awg2 >/dev/null; docker stop -t 3 amnezia-awg2 >/dev/null; docker rename amnezia-awg2 "amnezia-awg2-prev-$(date +%Y%m%d-%H%M%S)"; w=${VAR:-back}
-      [ "$w" = back ] && { timedatectl set-ntp false; systemctl stop systemd-timesyncd chrony 2>/dev/null; date -s '-1 day' >/dev/null; }; docker restart -t 5 awg-router >/dev/null; n0=$(cut -d. -f1 /proc/uptime); res "y9clock $w: the server's container is set aside by a cut update: $(y9_s2 "the client" 240) ($(( $(cut -d. -f1 /proc/uptime) - n0 ))s)"; res "y9clock $w: containers $(docker ps -a --format '{{.Names}}={{.State}}' | grep amnezia | tr '\n' ' ')"
+      [ "$w" = back ] && : >"$DIR/data/installing"; [ "$w" = back ] && { timedatectl set-ntp false; systemctl stop systemd-timesyncd chrony 2>/dev/null; date -s '-1 day' >/dev/null; }; docker restart -t 5 awg-router >/dev/null; n0=$(cut -d. -f1 /proc/uptime); res "y9clock $w: the server's container is set aside by a cut update: $(y9_s2 "the client" 240) ($(( $(cut -d. -f1 /proc/uptime) - n0 ))s)"; res "y9clock $w: containers $(docker ps -a --format '{{.Names}}={{.State}}' | grep amnezia | tr '\n' ' ')"
       [ "$w" = back ] && { date -s '+1 day' >/dev/null; res "y9clock: the clock is right again: $(y9_s2 "the client" 150)"; }; y8_cs "y9clock $w" ;;
   esac
 }

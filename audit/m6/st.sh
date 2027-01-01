@@ -438,7 +438,7 @@ rel_ref() { tar -xzOf "$LOGS/rel.tgz" awg-router/IMAGES 2>/dev/null | sed -n "s/
 app_container() { # контейнер «как у приложения» — до установки панели (аргументы прежних цепочек не нужны): образ сервера
   # 1.26.0 под именем amnezia-awg2 — так своё имя даёт образу приложение («одно имя у двух» и у образа), конфиг —
   # app.initserver образа панели 1.26.0. Его Id — в $LOGS/app-image: имя amnezia-awg2 у образа должно остаться его
-  local srv pan
+  local srv pan cn=${APPNAME:-amnezia-awg2}      # 6г: прежнее имя — amnezia-awg
   rel_tgz || { res "app container: no 1.26.0 archive"; return 1; }
   srv=$(rel_ref SERVER_IMAGE); pan=$(rel_ref PANEL_IMAGE)
   docker pull -q "$srv" >/dev/null; docker pull -q "$pan" >/dev/null
@@ -456,13 +456,13 @@ iptables -t nat -A POSTROUTING -s 10.8.2.0/24 -j MASQUERADE
 tail -f /dev/null
 APP
   chmod 755 "$LOGS/app-start.sh"
-  docker create --name amnezia-awg2 --restart always --log-driver none --cap-add=NET_ADMIN --cap-add=SYS_MODULE \
+  docker create --name "$cn" --restart always --log-driver none --cap-add=NET_ADMIN --cap-add=SYS_MODULE \
     --device /dev/net/tun -p 4711:4711/udp -v /lib/modules:/lib/modules --sysctl net.ipv4.conf.all.src_valid_mark=1 \
     amnezia-awg2 >/dev/null
-  docker cp "$LOGS/appconf/." amnezia-awg2:/opt/amnezia/awg/
-  docker cp "$LOGS/app-start.sh" amnezia-awg2:/opt/amnezia/start.sh
-  if [ "${APPDNS:-0}" = 1 ]; then appdns_up "$pan"; docker network connect "$APPDNS_NET" amnezia-awg2; fi   # как у приложения
-  docker start amnezia-awg2 >/dev/null; sleep 4
+  docker cp "$LOGS/appconf/." $cn:/opt/amnezia/awg/
+  docker cp "$LOGS/app-start.sh" $cn:/opt/amnezia/start.sh
+  if [ "${APPDNS:-0}" = 1 ]; then appdns_up "$pan"; docker network connect "$APPDNS_NET" "$cn"; fi   # как у приложения
+  docker start "$cn" >/dev/null; sleep 4
   res "app container: image amnezia-awg2 = $(cut -c8-19 "$LOGS/app-image") (1.26.0 server image)"
 }
 install_from() { # $1 архив (файл) — новая установка; MODE own|app|host
@@ -1878,6 +1878,7 @@ chain() {
     s1*) s1_chain "$c" ;;      # проверка Ш, часть 1 — audit/m6/sh1.sh
     y8*) y8_chain "$c" ;;      # проверка Я, часть 8а — audit/m6/y8.sh
     y9*) y9_chain "$c" ;;      # проверка Я, часть 8б — audit/m6/y9.sh
+    yd*) yd_chain "$c" ;;      # исправления Я, чат 6г — audit/m6/yd.sh
     yv*) yv_chain "$c" ;;      # исправления Я, 6в — audit/m6/yv.sh
     *) echo "no chain $c"; return 2 ;;
   esac
@@ -1911,6 +1912,8 @@ install_from_rel() {
 . "$HERE/y8.sh"        # проверка Я, часть 8а
 . "$HERE/y9.sh"        # проверка Я, часть 8б
 . "$HERE/yv.sh"        # исправления Я, 6в
+# shellcheck source=/dev/null
+. "$HERE/yd.sh"        # исправления Я, чат 6г
 
 case "${1:-}" in
   chain) chain "$2" ;;

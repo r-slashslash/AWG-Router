@@ -311,8 +311,10 @@ def cond():
         if not log_has("Moving the AmneziaWG server from container"):
             return False
         n = names()
-        app = [k for k in n if k.startswith("amnezia-awg2-app-")]
+        app = [k for k in n if re.match(r"amnezia-awg2?-app-", k)]
         cur = n.get("amnezia-awg2") or {}
+        if POINT == "ma1" and not cur:
+            cur = n.get("amnezia-awg") or {}
         st = cur.get("State") if isinstance(cur.get("State"), str) else ""
         if POINT == "ma1":
             pan = cinfo("awg-router") or {}
