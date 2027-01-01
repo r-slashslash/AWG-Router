@@ -4,6 +4,8 @@
 Куски — настоящий install.sh: первый блок целиком (test_v127_ch4.BlockBase), вопросы о сервере (test_v127_ch4b._Mode), настоящий iptables — в
 своей сети. Подделаны docker, apt-get, dpkg, gpg и curl; отказывать они умеют, как настоящие.
 """
+import hashlib
+import http.server
 import ipaddress
 import os
 import pty
@@ -14,6 +16,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -372,6 +375,139 @@ class DpkgTest(unittest.TestCase):
         r = subprocess.run([shutil.which("bash"), "--norc", "-uc", sh_fn("dpkg_finish") + "DIR=/nonexistent; dpkg_finish; echo rc=$?"],
                            env={"PATH": "/nonexistent", "SHLVL": "2"}, capture_output=True, text=True, timeout=30)
         self.assertEqual((r.stdout, r.stderr), ("rc=0\n", ""))
+
+
+class _Repo(http.server.BaseHTTPRequestHandler):
+    """Хранилище пакетов на 127.0.0.1: неизменившийся файл — «304», как у настоящих зеркал."""
+    FILES = {}
+
+    def do_GET(self):
+        body = self.FILES.get(self.path.rsplit("/", 1)[-1])
+        code = 404 if body is None else 304 if self.headers.get("If-Modified-Since") else 200
+        self.send_response(code)
+        self.send_header("Last-Modified", "Fri, 01 Jan 2027 00:00:00 GMT")
+        self.send_header("Content-Length", str(len(body) if code == 200 else 0))
+        self.end_headers()
+        if code == 200:
+            self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+@unittest.skipUnless(shutil.which("apt-get"), "needs apt")
+class TornListsTest(unittest.TestCase):
+    """Тот же обрыв рвёт или опустошает списки пакетов (стенд 2027-01-01, Debian 13). Настоящий apt: «apt-get update» сверяет выпуск, видит
+    его прежним и списков не трогает — сколько ни повторяй. Своя папка списков, своё хранилище; «install» — только примерка (-s)."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+        one = "Package: {}\nVersion: 1\nArchitecture: all\nMaintainer: x\nFilename: ./x.deb\nSize: 1\nSHA256: " + "0" * 64 + "\nDescription: d\n"
+        packs = (one.format("awgr-foo") + "\n" + one.format("awgr-bar")).encode()
+        _Repo.FILES = {"Packages": packs, "Release": f"Date: Fri, 01 Jan 2027 00:00:00 UTC\nSHA256:\n {hashlib.sha256(packs).hexdigest()} "
+                                                    f"{len(packs)} Packages\n".encode()}
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Repo)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        self.addCleanup(t.join)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        write(f"{self.d}/sources", f"deb [trusted=yes] http://127.0.0.1:{srv.server_port}/ ./\n")
+        os.makedirs(f"{self.d}/cache/archives/partial")
+        os.makedirs(f"{self.d}/lists")
+        write(f"{self.d}/bin/apt-get", f"""#!/bin/bash
+echo "$*" >>{self.d}/calls
+a=("$@"); [[ "$*" != *" install "* ]] || a+=(-s)
+exec {shutil.which("apt-get")} -o Dir::Etc::SourceList={self.d}/sources -o Dir::Etc::SourceParts=/dev/null -o Dir::State::Lists={self.d}/lists \
+  -o Dir::Cache={self.d}/cache -o APT::Sandbox::User= -o Acquire::GzipIndexes=false -o Acquire::http::Proxy=DIRECT -o Acquire::Languages=none "${{a[@]}}"
+""", 0o755)
+
+    def go(self, body):
+        env = {k: "" for k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY")}
+        write(f"{self.d}/calls", "")
+        r = sh(sh_fn("lists_torn") + sh_fn("apt_update") + sh_fn("apt_install") + sh_fn("kernel_apt_update")
+               + f'APT_LOG="{self.d}/apt.log"; APT_UPDATED=0; KERNEL_APT=\n' + body + 'echo "rc=$?"\n',
+               path=f"{self.d}/bin:{os.environ['PATH']}", AWGR_APT_LISTS=f"{self.d}/lists", no_proxy="*", LC_ALL="C.UTF-8", **env)
+        with open(f"{self.d}/calls") as f:
+            return r.stdout, f.read()
+
+    def spoil(self, how):
+        name = next(x for x in os.listdir(f"{self.d}/lists") if x.endswith("_Packages"))
+        p = os.path.join(self.d, "lists", name)
+        n = os.path.getsize(p)
+        with open(p, "r+b") as f:
+            if how == "empty":
+                f.truncate(0)
+            elif how == "cut":
+                f.truncate(200)
+            else:
+                f.seek(150)
+                f.write(b"\0" * (n - 150))
+        for x in os.listdir(f"{self.d}/cache"):
+            if x.endswith(".bin"):
+                os.unlink(f"{self.d}/cache/{x}")
+        return p
+
+    def test_downloaded_anew(self):
+        self.assertEqual(self.go("apt_install awgr-bar\n")[0], "rc=0\n")
+        for how in ("empty", "cut", "zeros"):
+            p = self.spoil(how)
+            out, calls = self.go("apt_install awgr-bar\n")
+            self.assertEqual(out, "rc=0\n", how)
+            with open(p, "rb") as f:
+                self.assertEqual(f.read(), _Repo.FILES["Packages"])
+            self.assertEqual(calls.count("update -qq"), 2, calls)
+
+    def test_words(self):
+        """Чем это кончается у apt разных версий: порван любой список; пуст один из нескольких — пакета нет или нет того, что ему нужно."""
+        for said, torn in (("E: Unable to parse package file /x/lists/a_Translation-en (1)\nE: The package cache file is corrupted", True),
+                           ("E: Problem with MergeList /x/lists/a_Packages\nE: The package lists or status file could not be parsed or opened.", True),
+                           ("E: Unable to locate package docker.io", True), ("E: Package 'docker.io' has no installation candidate", True),
+                           ("E: Unable to correct problems, you have held broken packages.", True),
+                           ("E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem.", False),
+                           ("E: Failed to fetch http://x/docker.io.deb  404  Not Found", False), ("W: The package lists are old", False), ("", False)):
+            write(f"{self.d}/lists/a", "")
+            r = sh(sh_fn("lists_torn") + 'lists_torn 100 "$SAID" && echo TORN; :\n', SAID=said, AWGR_APT_LISTS=f"{self.d}/lists")
+            self.assertEqual((r.stdout == "TORN\n", os.path.exists(f"{self.d}/lists/a")), (torn, not torn), said)
+
+    def test_apt_that_crashes(self):
+        """Ubuntu 24.04 (стенд 2027-01-01): от порванного списка apt-get падает (134) и не говорит ничего."""
+        self.go("apt_install awgr-bar\n")
+        with open(f"{self.d}/bin/apt-get") as f:
+            real = f.read()
+        write(f"{self.d}/bin/apt-get", real.replace("a=(", f'[ -e {self.d}/lists/torn ] && {{ [ "$SIG" = TERM ] && exit 143; kill -$SIG $$; }}\na=('), 0o755)
+        for sig, body, want in (("ABRT", "apt_install awgr-bar", "rc=0\n"), ("SEGV", "apt_install awgr-bar", "rc=0\n"), ("ABRT", "kernel_apt_update", "rc=0\n"),
+                                ("TERM", "apt_install awgr-bar", "rc=1\n")):                       # остановили снаружи — списки ни при чём
+            write(f"{self.d}/lists/torn", "")
+            self.assertEqual(self.go(f"export SIG={sig}\n{body}\n")[0], want, (sig, body))
+            self.assertEqual(os.path.exists(f"{self.d}/lists/torn"), sig == "TERM")
+            shutil.rmtree(f"{self.d}/lists")
+            os.makedirs(f"{self.d}/lists")
+
+    def test_for_the_module_too(self):
+        self.go("apt_install awgr-bar\n")
+        for how in ("cut", "zeros"):
+            self.spoil(how)
+            self.assertEqual(self.go('kernel_apt_update; echo "[$KERNEL_APT]"\n')[0], "[]\nrc=0\n", how)
+
+    def test_not_for_every_failure(self):
+        """Пакета нет на самом деле — ещё одна попытка, и всё; другая беда (нет файла на зеркале, как у Debian 11) — списки не трогать."""
+        self.go("apt_install awgr-bar\n")
+        out, calls = self.go("apt_install awgr-none\n")
+        self.assertNotIn("rc=0", out)
+        self.assertEqual(calls.count(" install "), 2)
+        write(f"{self.d}/bin/apt-get", f"""#!/bin/bash
+echo "$*" >>{self.d}/calls
+echo "E: Failed to fetch http://deb.debian.org/x.deb  404  Not Found" >&2; exit 100
+""", 0o755)
+        was = sorted(os.listdir(f"{self.d}/lists"))
+        self.assertTrue(was)
+        out, calls = self.go("apt_install awgr-bar\n")
+        self.assertNotIn("rc=0", out)
+        self.assertEqual(calls.count(" install "), 1)
+        self.go("kernel_apt_update\n")
+        self.assertEqual(sorted(os.listdir(f"{self.d}/lists")), was)
 
 
 class DpkgModuleTest(only(v120.KernelInstallTest, "_K")):
