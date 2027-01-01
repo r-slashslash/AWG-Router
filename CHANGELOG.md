@@ -669,16 +669,18 @@ rollback to 1.26.0 takes away is at the end.
   - **GitHub that stays silent** (this is how it is blocked in Russia and Iran) was waited for nine minutes before the way
     round was taken. Now it takes less than a minute, and a download that stops halfway isn't waited for either.
   - **"The release archive failed its checksum check"** was said of an archive cut off halfway, and when only the small
-    checksum file didn't come. Now both are fetched the other way, and the words are left for an archive that really differs.
+    checksum file didn't come. Now the other way is taken, and these words are left for an archive that really differs.
   - **Why it didn't download** is said: "Could not resolve host: github.com" instead of "HTTP 000".
 - **`awg-router info` says what is wrong with the panel.** It printed "AWG Router is ready" whatever had become of it. Now it
-  says that the panel is stopped and how to start it, that it can't start because its port is taken and by which program, that
-  Docker doesn't answer, or that an update is running. Right after a start it waits for the address instead of printing "?".
-- **The Update button.** The page no longer reloads again and again while the installer finishes: once is enough. After a
-  reboot in the middle of an update the panel says at once that it failed, instead of "Updating…" for 45 minutes, and when
-  the memory runs out the installer puts the previous version back itself. A failed update is forgotten once its version
-  runs, instead of standing in place of the news about the next one. Pressed on two devices at once, the second says "An
-  update is already running". **Check for updates** waits for a silent GitHub for 16 seconds, not 40, and says so in words.
+  says that the panel is stopped and how to start it, that it can't start because its port is taken and by which program,
+  that Docker doesn't answer, or that an update is running. Right after a start it waits for the address instead of
+  printing "?".
+- **The Update button.** The page no longer reloads again and again while the installer finishes: once is enough. An update
+  that was cut off is a failed one at once after a reboot, and in a minute when the server ran out of memory: before, the
+  panel said "Updating…" for 45 minutes, and the button was gone. One program killed for lack of memory no longer takes the
+  whole update with it. A failed update is forgotten once its version runs, instead of standing in place of the news about
+  the next one. Pressed on two devices at once, the second says "An update is already running". The same goes for
+  **Install the module**. **Check for updates** waits for a silent GitHub for 16 seconds, not 40, and says so in words.
 - **`awg-router update 1.26.0` no longer installs the latest version without a word.** It says how to go to that version and
   changes nothing. `uninstall` and `reconfigure` with an extra word change nothing either.
 - **When the disk is full, a client is either added, removed or switched off completely, or not at all.** Before, the

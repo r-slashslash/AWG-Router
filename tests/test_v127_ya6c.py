@@ -3,6 +3,7 @@
 Скачивание — настоящий fetch_code: дороги — с подделкой curl из test_v1106, обрывы и молчание — с настоящим curl и сервером на 127.0.0.1, который
 рвёт ответ посередине, как сеть. Команда `info` — с поддельным Docker, чьи ответы взяты с настоящего.
 """
+import hashlib
 import json
 import os
 import re
@@ -97,7 +98,7 @@ class RouteTest(ya6b.only(v1106.FetchCodeTest, "_F")):
             for code in ("504", "000"):
                 ok, urls, said = self.go(src, f"{url}.sha256={code}", api=api)
                 self.assertEqual((ok, urls), (True, [url, url + ".sha256", api, self.ASSET + "2"]))
-                self.assertIn("github.com did not serve the checksum of the release (", said)
+                self.assertIn(f"github.com did not serve the checksum of the release ({'HTTP 504' if code == '504' else 'curl: error 7'}), trying api.github.com …", said)
             for codes, want in ((f"{url}.sha256=504 {api}=403", "HTTP 504; api.github.com: HTTP 403"), (f"{url}.sha256=404", "HTTP 404"),
                                 (f"{url}.sha256=504 {self.ASSET}2=502", "HTTP 504; api.github.com: HTTP 502")):
                 ok, urls, said = self.go(src, codes, api=api)
@@ -116,13 +117,19 @@ class RouteTest(ya6b.only(v1106.FetchCodeTest, "_F")):
             self.assertIn("api.github.com: not all files of the release are there", said)
             self.assertNotIn(self.MAIN, urls)
 
+    def test_a_checked_archive_that_is_none(self):
+        with open(self.tgz, "wb") as f:
+            f.write(b"<html>")
+        ok, _, said = self.go(sum=hashlib.sha256(b"<html>").hexdigest())
+        self.assertEqual((ok, said), (False, "The release archive failed its checksum check. Nothing was changed; try again later.\n"))
+
     def test_another_address_as_it_is(self):
         """Чужой адрес и чужой проект — без суммы и без обхода; причина отказа — словами."""
         for url in ("https://example.org/x.tgz", self.OLD.replace("/o/r/", "/else/r/"), self.OLD.replace("v1.26.0", "v1.26.0-rc1")):
             self.assertEqual(self.go(url)[:2], (True, [url]))
             ok, urls, said = self.go(url, f"{url}=504")
             self.assertEqual((ok, urls), (False, [url]))
-            self.assertIn(f"Could not download {url} (", said)
+            self.assertIn(f"Could not download {url} (curl: error 22)", said)             # -f: страница ошибки — не архив и не «не архив»
         with open(self.tgz, "wb") as f:
             f.write(b"<html>")
         self.assertIn("(not an archive)", self.go("https://example.org/x.tgz")[2])
@@ -150,9 +157,12 @@ class _Net(threading.Thread):
 
     def one(self, c):
         try:
-            path = c.recv(8192).decode().split()[1]
+            ask = c.recv(8192).decode()
+            path = ask.split()[1]
             self.seen.append(path)
             r = self.routes[path]
+            if "/releases/assets/" in path and "accept: application/octet-stream" not in ask.lower():
+                r = b'{"url": "the file itself is given only to who asks for it"}'        # так отвечает настоящий
             if callable(r):
                 r(c)
             else:
@@ -418,6 +428,10 @@ class InfoTest(ya6b.Tmp):
         self.assertIn("not running (exited)", self.info("exited"))                       # номер в замке остался, а установщика нет
         self.hold("daemon")
         self.assertIn("not running (exited)", self.info("exited"))                       # замок держит посторонний демон
+        with subprocess.Popen(["bash", "-c", "read -r _"], stdin=subprocess.PIPE) as p:    # номер достался чужому bash, а замок свободен
+            write(os.path.join(self.t, "free"), f"{p.pid}\n")
+            self.assertIn("not running (exited)", self.info("exited", lock=self.t + "/free"))
+            p.stdin.close()
 
     def test_the_command_that_called_us_is_not_an_update(self):
         """`awg-router restart` и `password` держат тот же замок и сами зовут `--info`."""
@@ -629,6 +643,14 @@ class UpdateStateTest(_Jobs):
             self.assertEqual(selfupdate.status()["state"], "running")
 
 
+class BootIdTest(unittest.TestCase):
+    def test_read(self):
+        """Тот же номер, что писали прежние выпуски в addrs.json: без перевода строки."""
+        with tempfile.TemporaryDirectory() as t:
+            write(os.path.join(t, "b"), "0f1e\n")
+            self.assertEqual((hostnet.boot_id(os.path.join(t, "b")), hostnet.boot_id(os.path.join(t, "none"))), ("0f1e", ""))
+
+
 class StartTest(_Jobs):
     PARTS = ((selfupdate, lambda: selfupdate.start("1.26.0", "999.0.0"), "awg-router-update", "err.update_running"),
              (kernelmod, lambda: kernelmod.start(), "awg-router-kernel", "eng.inst_running"))
@@ -763,12 +785,14 @@ class PageTest(unittest.TestCase):
     def test_the_check_says_it_in_words(self):
         """Я8б.18: «<urlopen error timed out>» → словами на языке человека."""
         for lang, want in (("ru", "GitHub не отвечает с этого сервера"), ("en", "GitHub does not answer from this server"),
-                           ("zh", "此服务器收不到 GitHub 的响应"), ("fa", "GitHub به این سرور پاسخ نمی‌دهد")):
+                           ("zh", "此服务器收不到 GitHub 的响应"), ("fa", "پاسخی از GitHub به این سرور نمی‌رسد")):
             srv = 'return m === "POST" && u === "update/check" ? { error: { $t: "err.github_silent", p: {} }, available: false } : {};'
             s = self.state("1.28.0", state="idle")
             got = page('render(); await press("#upd-check"); await wait(20); return TOASTS();', s, lang=lang, srv=srv, tab="system")
             self.assertTrue(any(want in x for x in got), (lang, got))
             self.assertFalse(any("object" in x or "$t" in x for x in got))
+        # вставка в чужую строку — отдельным куском со своей стороной по первой букве: с «GitHub» впереди персидские слова шли бы слева направо
+        self.assertRegex(want, r"^[\u0600-\u06ff]")
         srv = srv.replace('{ $t: "err.github_silent", p: {} }', '"HTTP Error 504: Gateway Time-out"')
         self.assertTrue(any("HTTP Error 504" in x for x in page('render(); await press("#upd-check"); await wait(20); return TOASTS();', s, srv=srv, tab="system")))
 

@@ -2117,7 +2117,7 @@ Object.assign(I18N.fa, {
   "sy.update_done": "پنل به نسخهٔ {version} به‌روز شد",
   "err.update_running": "به‌روزرسانی در حال انجام است",
   "err.update_none": "نسخهٔ تازه‌ای نیست",
-  "err.github_silent": "GitHub به این سرور پاسخ نمی‌دهد",
+  "err.github_silent": "پاسخی از GitHub به این سرور نمی‌رسد",
   "err.update_dir": "پوشهٔ نصب پنل پیدا نشد — روی سرور با awg-router update به‌روزرسانی کنید",
   "err.update_no_systemd": "این سرور systemd ندارد — با {cmd} به‌روزرسانی کنید",
   "err.update_start": "شروع به‌روزرسانی ممکن نشد: {error}",
