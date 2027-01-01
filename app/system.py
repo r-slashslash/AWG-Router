@@ -1671,7 +1671,11 @@ def awg_on_left() -> list[str]:
                 done.append(f"AmneziaWG container {rec['name']} started: it was off only in the panel")
         elif rec.get("mode") == "host":
             unit = rec.get("unit") or f"awg-quick@{config.AWG_IFACE or 'awg0'}"
-            HostTarget(config.AWG_IFACE or "awg0").native(["systemctl", "enable", "--now", unit], timeout=60)
+            t = HostTarget(config.AWG_IFACE or "awg0")
+            t.native(["systemctl", "enable", "--now", unit], timeout=60)
+            # «enable --now» отвечает «готово» и про службу, которая не поднялась (Я13б.01): спросить её саму
+            if t.native(["systemctl", "is-active", "--quiet", unit], check=False, timeout=20).returncode:
+                raise SysError(f"{unit} did not start (journalctl -u {unit})")
             done.append(f"AmneziaWG server ({unit}) started: it was off only in the panel")
     except (SysError, OSError, subprocess.SubprocessError) as e:
         done.append(f"AmneziaWG was off in the panel and could not be started: {e}")

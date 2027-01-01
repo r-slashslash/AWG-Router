@@ -11,7 +11,7 @@
 yd_in() { docker exec "$1" sh -c 'ip link show awg0 || ip link show wg0' >/dev/null 2>&1 && echo up || echo DOWN; }
 yd_cs() { res "$1: $(docker ps -a --format '{{.Names}}' | grep -E '^(amnezia-awg|awg-router)' | sort | while read -r c; do printf '%s=%s ' "$c" "$(cst "$c")"; done)marks=[$(ls "$DIR/data" | grep -xE 'mode-from|host-move|port-change.json|installing|awg-off.json|dns-nets' | tr '\n' ' ')] gate=$(nft list table inet awgr_gate 2>/dev/null | grep -c drop) autostart=[$(cat "$DIR/data/app-autostart.json" 2>/dev/null)]"; }
 yd_run() { # $1 метка, остальное — команда
-  local l=$1 rc; shift; c5_run "$LOGS/yd.log" "$@"; rc=$?; y8_nc "$LOGS/yd.log" | grep -vE '^ *$' | tail -n 9 | cut -c1-420 | sed "s/^/says [$l]: /"; res "$l: rc=$rc"; return $rc
+  local l=$1 rc; shift; c5_run "$LOGS/yd.log" "$@"; rc=$?; y8_nc "$LOGS/yd.log" | grep -vE '^ *$' | grep -aE '^ *!|✗|AmneziaWG|amnezia-awg' | tail -n 12 | cut -c1-520 | sed "s/^/says [$l]: /"; res "$l: rc=$rc"; return $rc
 }
 yd_mv() { yd_run "$1" env AWGR_APP=move AWGR_SRC_URL="file://$LOGS/$2.tgz" awg-router update; }
 yd_end() { res "$1: $(y9_s2 "the client" "${2:-120}")"; yd_cs "$1"; win "$1"; wwin "$1"; wgbase; }
@@ -63,9 +63,9 @@ yd_chain() {
       y8_up || return 1; y9_wg; sleep 15; appkey >"$LOGS/appkey0"; yd_cs "ydsrv: before"; yd_noserv on; k="env AWGR_MODE=host AWGR_MOVE=yes AWGR_ACCESS=ssh bash $DIR/install.sh --reconfigure"; base; wgbase
       # shellcheck disable=SC2086
       yd_run "ydsrv: the service does not start" $k; sleep 10; res "ydsrv: mode=$(envget AWG_MODE), awg0 on the host: $(systemctl is-active awg-quick@awg0)"; yd_end "ydsrv: back in the container"
-      awg_off "ydsrv"; yd_cs "ydsrv: switched off"; base
+      awg_off "ydsrv"; yd_cs "ydsrv: switched off"; base; mkdir -p /etc/amnezia/amneziawg; chattr +i /etc/amnezia/amneziawg
       # shellcheck disable=SC2086
-      yd_run "ydsrv: switched off, the service does not start" $k; sleep 30; yd_cs "ydsrv: switched off, back"; res "ydsrv: switched off in the panel: $(y9_s2 "the client" 5)"; win "ydsrv: switched off"; awg_on "ydsrv"; yd_end "ydsrv: switched on"
+      yd_run "ydsrv: switched off, the files cannot be written" $k; chattr -i /etc/amnezia/amneziawg; sleep 30; res "ydsrv: switched off: mode=$(envget AWG_MODE)"; yd_cs "ydsrv: switched off, back"; res "ydsrv: switched off in the panel: $(y9_s2 "the client" 5)"; win "ydsrv: switched off"; awg_on "ydsrv"; yd_end "ydsrv: switched on"
       yd_noserv off
       # shellcheck disable=SC2086
       yd_run "ydsrv: a good move" $k; res "ydsrv: mode=$(envget AWG_MODE)"; yd_end "ydsrv: a good move" 150 ;;
@@ -95,6 +95,6 @@ yd_chain() {
       res "ydclk: pressed: $(api POST update/run '{}' | cut -c1-100)"; for k in $(seq 1 1200); do grep -q "Starting\|Updating the AmneziaWG" "$DIR/data/update.log" 2>/dev/null && break; sleep 0.1; done
       systemctl kill -s KILL awg-router-update; timedatectl set-ntp false; systemctl stop systemd-timesyncd chrony 2>/dev/null; date -s '-1 day' >/dev/null; res "ydclk: killed at «$(tail -n 1 "$DIR/data/update.log" | cut -c1-80)», the clock a day back"; docker start awg-router >/dev/null 2>&1; t=$(cut -d. -f1 /proc/uptime)
       while [ $(( $(cut -d. -f1 /proc/uptime) - t )) -lt 300 ]; do w=$(api GET state | jqp 'd["version"]["update"].get("state")'); [ "$w" = running ] || [ "$w" = None ] || [ -z "$w" ] || break; sleep 3; done
-      res "ydclk: update=$w after $(( $(cut -d. -f1 /proc/uptime) - t ))s; press again: $(api POST update/run '{}' | cut -c1-120)"; for k in $(seq 1 200); do w=$(api GET state | jqp 'json.dumps([d["version"]["current"], d["version"]["update"]])'); case "$w" in *1.26*|*1.27*done*) break ;; esac; sleep 3; done; res "ydclk: $w; $(y9_s2 "the client" 150)"; yd_cs "ydclk: the end" ;;
+      res "ydclk: update=$w after $(( $(cut -d. -f1 /proc/uptime) - t ))s; press again: $(api POST update/run '{}' | cut -c1-120)"; for k in $(seq 1 200); do w=$(api GET state | jqp 'json.dumps([d["version"]["current"], d["version"]["update"]])'); case "$w" in *'"done"'*|*'"failed"'*) break ;; esac; [ $((k % 20)) = 1 ] && y8_nc "$DIR/data/update.log" | tail -n 1 | cut -c1-160 | sed "s/^/log +$((k * 3))s: /"; sleep 3; done; y8_nc "$DIR/data/update.log" | tail -n 15 | cut -c1-200 | sed 's/^/log: /'; res "ydclk: $w; $(y9_s2 "the client" 150)"; yd_cs "ydclk: the end" ;;
   esac
 }

@@ -2127,14 +2127,16 @@ uninstall() {
   [ "$rc" != 0 ] && [ -n "$amn" ] && [ "$srv" != container ] \
     && [ "$(docker inspect -f '{{.State.Status}}' "$amn" 2>/dev/null)" = running ] && docker restart -t 3 "$amn" >/dev/null 2>&1
   # an earlier uninstall to remove the server on the host was cut off after the panel had stopped it (Н21; its mark): kept now —
-  # it runs again, as "keep" says. Only then the mark goes: systemd refused, and "keeps running" was said over a server that is stopped and
-  # not started at boot, with nothing left to tell the same command that it has to be started (Я13б.01)
+  # it runs again, as "keep" says. Only then the mark goes: it did not start, and "keeps running" was said over a server that is stopped,
+  # with nothing left to tell the same command that it has to be started (Я13б.01). The unit itself is asked: "enable --now" answers 0
+  # for one that failed to start as well
   if [ "$srv" = host ] && [ "$drop" = 0 ] && [ -f "$(dirname "$HOSTCONF")/$HOST_STOP_MARK" ]; then
-    if systemctl enable --now awg-quick@awg0 >/dev/null 2>&1; then
+    systemctl enable --now awg-quick@awg0 >/dev/null 2>&1
+    if systemctl is-active --quiet awg-quick@awg0 2>/dev/null; then
       rm -f "$(dirname "${HOSTCONF:?}")/${HOST_STOP_MARK:?}"
       ok "The AmneziaWG server on the host runs again (an uninstall cut off earlier had stopped it to remove it)"
     else
-      down="The AmneziaWG server stays on the host ($(dirname "$HOSTCONF")), but it does not start, and its clients have no VPN"
+      down=" An uninstall cut off earlier had stopped it."
     fi
   fi
   if [ "$drop" = 1 ] && [ "$srv" = container ]; then
@@ -2176,11 +2178,14 @@ uninstall() {
       *) where="keeps running" ;;
     esac
     echo "Done. The AmneziaWG server $where; its keys and clients are in $SRV_DATA — keep $DIR while it is in use."
-  elif [ -n "$down" ]; then
-    warn "$down. An uninstall cut off earlier had stopped it. To start it: systemctl enable --now awg-quick@awg0 (why not: journalctl -u awg-quick@awg0)"
-    echo "Done."
   elif [ "$srv" = host ] && [ "$drop" = 0 ]; then
-    echo "Done. The AmneziaWG server keeps running on the host ($(dirname "$HOSTCONF"))."
+    if systemctl is-active --quiet awg-quick@awg0 2>/dev/null || ip link show awg0 >/dev/null 2>&1; then
+      echo "Done. The AmneziaWG server keeps running on the host ($(dirname "$HOSTCONF"))."
+    else
+      warn "The AmneziaWG server stays on the host ($(dirname "$HOSTCONF")), but it does not run, and its clients have no VPN.$down"
+      echo "    To start it: systemctl enable --now awg-quick@awg0 (why it does not: journalctl -u awg-quick@awg0)"
+      echo "Done."
+    fi
   else
     echo "Done."
   fi
@@ -3329,8 +3334,8 @@ own_log() {
   docker cp "$SRV_NAME:/tmp/awg-quick.log" "$q" >/dev/null 2>&1 && cat "$q" >>"$DIR/data/awg-new.log" 2>/dev/null
   rm -f "$q"
 }
-own_why() { # the reason in it, one line: what awg-quick said besides its commands — the last of those is its clean-up
-  local w; w="$(sed 1d "$DIR/data/awg-new.log" 2>/dev/null | grep -vE '^(\[#\]|[[:space:]]*$)' | tail -n 2 | paste -sd ' ' | cut -c1-200)"
+own_why() { # the reason in it, one line: what awg-quick said besides its commands (the last of those is its clean-up) and amneziawg-go's box
+  local w; w="$(sed 1d "$DIR/data/awg-new.log" 2>/dev/null | grep -vE '^(\[#\]|┌|│|└|[[:space:]]*$)' | tail -n 2 | paste -sd ' ' | cut -c1-200)"
   echo "${w:-$(head -n 1 "$DIR/data/awg-new.log" 2>/dev/null | sed 's/ *$//')}"
 }
 run_server_container() { # our own AmneziaWG container from the image $SRV_NAME, port $AWG_PORT; --guard: a new server
