@@ -2213,7 +2213,7 @@ docker_kind() {
   esac
   local at; at="$(command -v docker)"
   case "$at $(readlink -f "$at")" in
-    */snap/bin/docker\ *|*\ /snap/*|*/bin/snap) [ -f "$DIR/data/state.json" ] \
+    */snap/bin/docker\ *|*\ /snap/*|*/bin/snap|*/snapd) [ -f "$DIR/data/state.json" ] \
       || die "Docker from snap can't see the panel's folder. If nothing else runs in it: snap remove docker (its containers go too), then run the same command again" ;;
   esac
 }
