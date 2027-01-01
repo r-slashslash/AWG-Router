@@ -3337,7 +3337,8 @@ own_log() {
 own_why() { # the reason in it, one line: what the last command of awg-quick that said anything said — not its clean-up, not its notes, not
   # what it got over on the way ("Unknown device type" without the kernel module), not the box amneziawg-go draws
   local w; w="$(sed 1d "$DIR/data/awg-new.log" 2>/dev/null | awk '/^\[#\] ip link del/ {exit}
-    /^\[[#!]\]/ {if (c != "") w = c; c = ""; next}
+    /^\[!\]/ {w = c = ""; next}
+    /^\[#\]/ {if (c != "") w = c; c = ""; next}
     /│|^┌|^└|^[[:space:]]*$/ {next}
     {c = c (c == "" ? "" : " ") $0}
     END {if (c != "") w = c; print substr(w, 1, 200)}')"
