@@ -136,6 +136,31 @@ class RecoverTest(ya1.DockerFixture):
         system._port_mark_done(NAME)
         self.assertEqual(system._app_saved(), {"other": "no"})
 
+    def test_the_record_of_its_own_name_stays(self):
+        """Смена порта контейнера не панелью доведена: его автозапуск ведёт панель, без строки его не запустил бы никто."""
+        write(system.APP_AUTOSTART, json.dumps({OLD: "always"}))
+        self.mark(f"{OLD}-old-20261230-101010")
+        self.box(OLD, running=True)
+        with mock.patch.object(system, "_cut_before_stop", return_value=False):
+            system._port_mark_done(OLD)
+        self.assertEqual((system._app_saved(), self.marked()), ({OLD: "always"}, False))
+
+    def test_not_undone_the_mark_stays(self):
+        """Прежний конфиг вернуть не вышло — отметка ждёт следующего прохода."""
+        self.mark(f"{NAME}-old-20261230-101010")
+        c, real = self.own(running=True), system.docker_api
+
+        def busy(method, path, **kw):
+            if method == "POST":
+                raise system.SysError("busy")
+            return real(method, path, **kw)
+        with mock.patch.object(system, "_cut_before_stop", return_value=True):
+            with mock.patch.object(system, "docker_api", busy):
+                system._port_mark_done(NAME)
+            self.assertEqual((c["policy"], self.marked()), ("no", True))
+            system._port_mark_done(NAME)
+        self.assertEqual((c["policy"], self.marked()), ("always", False))
+
     def test_refused_it_tries_again(self):
         """Порт занят: чужой программе он открыт, имя и отметка — так, что следующий проход пробует снова."""
         c, site = self.box(APP), self.box("site", running=True)
@@ -146,6 +171,25 @@ class RecoverTest(ya1.DockerFixture):
         self.d.stop(site)
         self.assertEqual(system.recover_renamed(), NAME)
         self.assertEqual((bool(c["pid"]), c["policy"], self.closed()), (True, "always", {4242}))
+
+    def test_refused_without_a_mark(self):
+        """Отметки нет — следующий проход его уже не узнает: автозапуск — сразу, хотя бы Docker попробует после перезагрузки."""
+        c = self.box(f"{NAME}-prev-20261230-101010")
+        self.box("site", running=True)
+        self.assertIsNone(system.recover_renamed())
+        self.assertEqual((c["name"], c["policy"], c["pid"]), (NAME, "always", 0))
+
+    def test_a_cut_move_to_the_host(self):
+        """Перенос на хост оборван, порт занят: пробуем каждый проход, пока не выйдет."""
+        c, site = self.box(f"{NAME}-moved-20261230-101010"), self.box("site", running=True)
+        write(os.path.join(self.data, "mode-from"), f"container\n{NAME} always\n")
+        with mock.patch.object(system, "_served_by_host", return_value=False), mock.patch.object(system, "_host_move_undo"):
+            for _ in range(2):
+                self.assertIsNone(system.recover_renamed())
+                self.assertEqual((c["name"], c["policy"]), (NAME, "no"))
+            self.d.stop(site)
+            self.assertEqual(system.recover_renamed(), NAME)
+        self.assertEqual((bool(c["pid"]), c["policy"]), (True, "always"))
 
     def test_docker_silent_keeps_it_closed(self):
         self.box(APP)
@@ -169,6 +213,7 @@ class RecoverTest(ya1.DockerFixture):
                 self.mark(f"{NAME}-old-20261230-101010", dir="/opt/amnezia/awg", iface="awg0", conf="OLD")
                 self.assertEqual(system.recover_renamed(), NAME)
                 self.assertEqual((bool(c["pid"]), c["policy"], c["files"][CONF], rest["pid"]), (True, "always", "OLD", 0))
+                self.assertEqual(self.closed(), set())                        # свой контейнер ставит правила сам: ворота ему не нужны
 
     def test_an_update_cut_off(self):
         """«-prev-» — и без отметки; из двух — последний; чужие имена с «-app-» рядом не мешают; на хосте при этом ничего не трогается."""
@@ -184,6 +229,16 @@ class RecoverTest(ya1.DockerFixture):
         c = self.box(NAME, fresh=True)
         self.box(f"{NAME}-prev-20261230-101010")
         with mock.patch.object(system, "_just", return_value=False):
+            self.assertEqual(system.recover_renamed(), NAME)
+        self.assertTrue(c["pid"])
+
+    def test_made_a_moment_ago(self):
+        """Создан только что: его, может быть, запускает тот, кто создал."""
+        c, real, at = self.own(fresh=True, policy="always"), self.d.info, [0]
+        with mock.patch.object(self.d, "info", lambda c: {**real(c), "Created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - at[0]))}):
+            self.assertIsNone(system.recover_renamed())
+            self.assertFalse(c["pid"])
+            at[0] = 90
             self.assertEqual(system.recover_renamed(), NAME)
         self.assertTrue(c["pid"])
 
@@ -259,6 +314,19 @@ class ClockTest(ya1.DockerFixture):
         self.assertLess(selfupdate.job_age(j), 50)
         self.boot, self.up = "b1", None
         self.assertLess(selfupdate.job_age(j), 50)
+
+    def test_the_buttons_write_it_down(self):
+        """Обе кнопки пишут и номер загрузки, и время работы — по ним и считается возраст."""
+        run = mock.patch.object(selfupdate, "_host", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""))
+        patch(self, run, mock.patch.object(config, "DRY_RUN", True), mock.patch.object(selfupdate, "_demo_run"), mock.patch.object(kernelmod, "_demo_run"),
+              mock.patch.object(kernelmod, "fit", return_value={"ok": True, "why": None}))
+        selfupdate._start("1.0.0", "1.1.0")
+        kernelmod._start()
+        for n, job in (("update.json", lambda d: d), ("engine.json", lambda d: d["job"])):
+            with open(self.at(n)) as f:
+                j = job(json.load(f))
+            self.assertEqual((j["boot"], j["up"]), ("b1", 5000), n)
+            self.assertAlmostEqual(j["started"], time.time(), delta=5)
 
     def test_running_ends(self):
         """Обновление убито, часы ушли назад: «не удалось» через минуту, а не завтра; живой установщик — «идёт», как ни переводи часы."""
@@ -436,9 +504,19 @@ class HostEngineTest(unittest.TestCase):
                 self.t.restart()
                 self.assertEqual(self.look(), "go")
 
+    def test_started_and_not_read(self):
+        """Перезапущен, а интерфейс ещё не виден — «неизвестно», а не прежний движок; просто не прочиталось — прежний."""
+        self.assertEqual(self.look(), "go")
+        self.kind, self.e._srv_engine_at = "", (self.t.key, 0.0)
+        self.assertEqual(self.look(), "go")
+        self.t.restart()
+        self.assertIsNone(self.look())
+
     def test_the_page_does_not_ask_again(self):
         self.look()
+        self.e.kernel_fallback = {"error": "x"}
         self.e.restart_server()
+        self.assertIsNone(self.e.kernel_fallback)
         self.assertIsNone(self.e.server_engine)                                # «перезапустите» не стоит и до следующего прохода
 
     def test_wireguard_of_the_host_is_another_one(self):
@@ -583,7 +661,7 @@ class ReverseExitTest(unittest.TestCase):
 
         def native(cmd, **kw):
             if cmd[-1] == socksbox._FW_READ:
-                have = [*rules, *(["-I"] if False else [])]
+                have = list(rules)
                 return subprocess.CompletedProcess(cmd, 0, "AWGR_FW iptables\n" + "\n".join(have) + "\n", "")
             sent.append(cmd[-1])
             rules.insert(1, "-A INPUT -p udp -m udp --dport 51936 -m comment --comment awgr-rexit-udp -j ACCEPT")
@@ -770,7 +848,7 @@ class MoveAppTest(p5._MoveBase):
     def test_its_name_does_not_come_back(self):
         out, _ = self.go(pre=f'docker() {{ [ "$1 ${{3:-}}" != "rename {NAME}" ] || return 1; command docker "$@"; }}\n', AWG_UP="0")
         (old,) = [n for n in self.get_state() if "-app-" in n]
-        self.assertIn(f"Now container {NAME} is stopped and named {old} now, its clients have no VPN: the panel tries to bring it back", out)
+        self.assertIn(f"Now container {NAME} is stopped and is named {old}, its clients have no VPN: the panel tries to bring it back", out)
         with open(self.mark()) as f:
             self.assertEqual(json.load(f)["old"], old)
 
@@ -779,7 +857,7 @@ class MoveAppTest(p5._MoveBase):
         out, _ = self.go(AWG_DOWN="sha256:new", QUICK_LOG=log)
         self.assertIn("in the panel's container: Line unrecognized: `Jx=4' Configuration parsing error (see ", out)
         self.setUp()
-        self.assertIn("in the panel's container: running exit=0 (see ", self.go(AWG_DOWN="sha256:new")[0].replace("exit=0  (", "exit=0 ("))
+        self.assertIn("in the panel's container: running exit=0 (see ", self.go(AWG_DOWN="sha256:new")[0])
 
     def test_another_container_has_the_name_of_ours(self):
         """Рядом со старым amnezia-awg стоит остановленный amnezia-awg2 — с ключами внутри: неудавшийся перенос его удалял."""
@@ -915,9 +993,11 @@ class MoveHostTest(p6._HostBase):
     def test_then_nothing_else_goes(self):
         """И сама уборка режима хоста после этого ничего не находит."""
         blk = block('if [ "$AWG_MODE" = host ] && has_1270 "$DIR" container; then')
-        pre = "router_down() { echo ROUTER_DOWN; }; app_autostart_back() { :; }\n"
+        pre = ('router_down() { echo ROUTER_DOWN; }; app_autostart_back() { :; }\n'
+               'own_session() { case "$*" in *app.linkup*) docker create --name awg-router-net img >/dev/null; echo "{}" >"$DIR/data/link.json" ;; esac; "$@"; }\n')
         self.set_state({"awg-router-socks": self.SOCKS})
         r, ls = self.run_sh(self.vars() + 'AMN=""; AMN_STOPPED=""; AWG_MODE=container\n' + p6.MOVE + pre + "move_host || true\n" + blk, AWG_UP="0")
+        self.assertIn("docker create --name awg-router-net img", ls)
         self.assertNotIn("ROUTER_DOWN", r.stdout, r.stdout + r.stderr)
         self.assertFalse([x for x in ls if "app.leave --free" in x])
 

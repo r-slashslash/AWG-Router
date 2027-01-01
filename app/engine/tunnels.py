@@ -403,7 +403,7 @@ class TunnelsMixin:
             # если он загружен), а не на amneziawg-go из-за «неизвестно»: выключатель не должен перезапускать выходы
             self.server_engine = "kernel" if self.module_info()["loaded"] else "go"
             self._srv_iface = True
-            self._srv_engine_at = (self._srv_born(srv), now)
+            self._srv_engine_at = (srv.key, now)
         elif self._srv_engine_at[0] != (key := self._srv_born(srv)) or now - self._srv_engine_at[1] >= SERVER_ENGINE_EVERY \
                 or self.server_engine is None:
             p = srv.ns(["ip", "-d", "link", "show", srv.iface], check=False, timeout=10)

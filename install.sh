@@ -3331,7 +3331,7 @@ own_log() {
 }
 own_why() { # the reason in it, one line: what awg-quick said besides its commands — the last of those is its clean-up
   local w; w="$(sed 1d "$DIR/data/awg-new.log" 2>/dev/null | grep -vE '^(\[#\]|[[:space:]]*$)' | tail -n 2 | paste -sd ' ' | cut -c1-200)"
-  echo "${w:-$(head -n 1 "$DIR/data/awg-new.log" 2>/dev/null)}"
+  echo "${w:-$(head -n 1 "$DIR/data/awg-new.log" 2>/dev/null | sed 's/ *$//')}"
 }
 run_server_container() { # our own AmneziaWG container from the image $SRV_NAME, port $AWG_PORT; --guard: a new server
   local ip v6=() name="${SRV_AS:-$SRV_NAME}"        # SRV_AS — made beside the one that has the name (refresh_off_server)
@@ -3519,7 +3519,7 @@ move_app() { # $1 container → 0 moved (AMN is $SRV_NAME), 1 nothing changed (t
     # asked, not taken for granted (Я13б.02). Neither its name nor the start came back — the mark stays, and the panel puts it right
     # (system.recover_renamed)
     if [ "$1" = renamed ] && ! docker rename "$old" "$c" >/dev/null 2>&1; then
-      BACK="container $c is stopped and named $old now, its clients have no VPN: the panel tries to bring it back"
+      BACK="container $c is stopped and is named $old, its clients have no VPN: the panel tries to bring it back"
     else
       rm -f "$mark"
       if srv_back "$c" "$pol" led; then BACK="container $c runs again as before"; else BACK="container $c is back, but $BACK_DOWN"; fi
@@ -3879,7 +3879,7 @@ move_server() { # $1 container → 0 moved, 1 nothing changed
   mover undo >/dev/null 2>&1
   rm -rf "$tmp"
   if ! docker rename "$old" "$c" >/dev/null 2>&1; then
-    warn "Container $c is stopped and named $old now, its clients have no VPN. To run it: docker rename $old $c && docker start $c"
+    warn "Container $c is stopped and is named $old, its clients have no VPN. To run it: docker rename $old $c && docker start $c"
   elif ! srv_back "$c" "$pol"; then warn "Container $c is back, but $BACK_DOWN"; fi
   host_server_back; return 1
 }
