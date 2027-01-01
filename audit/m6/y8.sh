@@ -195,7 +195,7 @@ while True:
       res "y8cmd: after «2fa-off» of not root the second factor's file is $([ -f "$DIR/data/totp.json" ] && echo STILL THERE || echo gone)"; mv -f "$DIR/data/totp.json" "$LOGS/totp.away" 2>/dev/null
       for w in "infoo" "update now" "-h" "--help" "help" ""; do
         # shellcheck disable=SC2086
-        timeout 20 awg-router $w </dev/null >"$LOGS/y8cmd.log" 2>&1; rc=$?; res "y8cmd: «$w»: rc=$rc: $(y8_nc "$LOGS/y8cmd.log" | tail -n 2 | tr '\n' '|' | cut -c1-200)"; done
+        AWGR_SRC_URL="file://$LOGS/br.tgz" timeout 120 awg-router $w </dev/null >"$LOGS/y8cmd.log" 2>&1; rc=$?; res "y8cmd: «$w»: rc=$rc: $(y8_nc "$LOGS/y8cmd.log" | tail -n 2 | tr '\n' '|' | cut -c1-200)"; done
       k=$(envget PANEL_PASSWORD); docker stop awg-router >/dev/null; awg-router info >"$LOGS/y8cmd.log" 2>&1; res "y8cmd: info, the panel stopped: rc=$?: $(y8_nc "$LOGS/y8cmd.log" | tr '\n' '|' | cut -c1-200)"
       systemctl stop docker docker.socket; for w in info password restart logs; do timeout 60 awg-router "$w" >"$LOGS/y8cmd.log" 2>&1 </dev/null; rc=$?; hide_secrets "$DIR"; res "y8cmd: Docker stopped: $w: rc=$rc: $(y8_nc "$LOGS/y8cmd.log" | tail -n 4 | tr '\n' '|' | cut -c1-260)"; done
       res "y8cmd: the password in .env after it: $([ "$k" = "$(envget PANEL_PASSWORD)" ] && echo the same || echo NEW)"; systemctl start docker.socket docker; sleep 5; docker start awg-router >/dev/null; sleep 12
@@ -361,9 +361,11 @@ ODD
     y8two)     # пока идёт обновление — другие команды панели
       y8_up || return 1; log="$LOGS/y8two.log"; base; wgbase; setsid -w env AWGR_SRC_URL="file://$LOGS/bpx.tgz" awg-router update </dev/null >"$log" 2>&1 & rd=$!
       for t in $(seq 1 3000); do grep -q "$([ "$MODE" = host ] && echo Starting || echo "Updating the AmneziaWG container")" "$log" && break; sleep 0.1; done
-      for w in ${ONLY:+"awg-router $ONLY"} "awg-router update" "awg-router reconfigure" "awg-router password" "awg-router restart" "awg-router info" "awg-router 2fa-off" "awg-router uninstall"; do
+      rd2=$(pgrep -f "install.sh" | tr '\n' ' '); kill -STOP $rd2; res "y8two: the installer is held where it is: $(echo $rd2 | wc -w) processes, $(y8_nc "$log" | tail -n 1)"      # обновление на стенде — секунды: иначе половина команд приходит после него
+      for w in "awg-router update" "awg-router reconfigure" "awg-router password" "awg-router restart" "awg-router info" "awg-router 2fa-off" "awg-router logs" "awg-router uninstall"; do
         # shellcheck disable=SC2086
         timeout 60 $w </dev/null >"$LOGS/y8two2.log" 2>&1; rc=$?; hide_secrets "$DIR"; res "y8two: «$w» during an update: rc=$rc: $(y8_nc "$LOGS/y8two2.log" | tail -n 2 | tr '\n' '|' | cut -c1-200)"; done
+      kill -CONT $rd2
       wait $rd; rc=$?; hide_secrets "$DIR"; y8_nc "$log" | tail -n 10 | sed 's/^/says: /'; res "y8two: the update itself rc=$rc"; y8_cs "y8two"; c5_after "y8two" 120
       res "y8two: the password in .env opens the panel: $(api GET state | jqp 'bool(d)')"; sed 's/^/up.log: /' "$DIR/data/up.log" | tail -n 6 | cut -c1-260
       y8_same "y8two" env AWGR_SRC_URL="file://$LOGS/bpx.tgz" awg-router update ;;
@@ -546,6 +548,31 @@ print("N", n, z)' >"$z" 2>&1; res "y8img $1: files in the image: $(tail -n 1 "$z
       [ -f "$LOGS/prep-done" ] && { t=$(wait_s2 60) && res "y8img: the panel does not start, the client reaches S2 (${t}s)" || res "y8img: the panel does not start, the client does NOT reach S2"; sleep 30; win "y8img: the panel does not start"; y8_cs "y8img: the panel does not start"; }
       docker ps -aq --filter name=awg | xargs -r docker rm -f >/dev/null 2>&1; docker images -q | sort -u | xargs -r docker image rm -f >/dev/null 2>&1; res "y8img: the image removed by hand: $(docker images -q | wc -l) left"
       timeout 2400 bash -c "$cmd" </dev/null >"$LOGS/img.log" 2>&1; rc=$?; hide_secrets "$DIR"; y8_nc "$LOGS/img.log" | tail -n 9 | sed "s/^/img says: /"; res "y8img 3 after the image was removed: rc=$rc, the panel: $(wait_panel 1.27.0 30 >/dev/null; ver 2>/dev/null || echo NONE)"; y8_iz "3 after the image was removed" ;;
+    y8heal)    # питание пропало посреди скачивания образа: порваны ли слои и что их лечит — от мягкого к сильному
+      for t in $(seq 1 60); do docker ps >/dev/null 2>&1 && break; sleep 1; done; w=$PANEL_REF
+      y8_ok() { k=$(docker run --rm --network none --entrypoint python3 "$w" -c 'import os
+n = z = e = 0
+for d, ds, fs in os.walk("/"):
+    ds[:] = [x for x in ds if os.path.join(d, x) not in ("/proc", "/sys", "/dev")]
+    for f in fs:
+        p = os.path.join(d, f)
+        if os.path.islink(p) or not os.path.isfile(p): continue
+        n += 1
+        try: b = open(p, "rb").read()
+        except OSError: e += 1; continue
+        if b and not b.strip(b"\0"): z += 1
+        if not b and f != "__init__.py" and os.path.getsize(p) == 0: z += 0
+print("files", n, "zeros", z, "unreadable", e)' 2>&1 | tail -n 1 | cut -c1-200); res "y8heal $1: $k"; case "$k" in "files "*" zeros 0 unreadable 0") return 0 ;; *) return 1 ;; esac; }
+      y8_ls() { ctr -n moby leases ls 2>&1 | sed 's/^/lease: /' | cut -c1-260 | head -8; docker image ls -a --no-trunc --format '{{.Repository}} {{.ID}}' | cut -c1-100 | sed 's/^/image: /'; }
+      res "y8heal: Docker $(docker version -f '{{.Server.Version}}'), storage $(docker info -f '{{.Driver}}') [$(docker info -f '{{.DriverStatus}}' | cut -c1-80)], root $(findmnt -no FSTYPE /)"; y8_ls
+      docker pull "$w" 2>&1 | tail -n 12 | sed 's/^/pull: /'; sync; y8_ok "0 pulled again" && return 0; y8_ls
+      docker image rm -f "$w" 2>&1 | tail -n 3 | sed 's/^/rm: /'; docker pull -q "$w" >/dev/null; sync; y8_ok "1 image rm" && return 0
+      docker image rm -f "$w" >/dev/null 2>&1; docker image prune -f 2>&1 | tail -n 2 | sed 's/^/prune: /'; docker pull -q "$w" >/dev/null; sync; y8_ok "2 image rm, image prune" && return 0; y8_ls
+      docker image rm -f "$w" >/dev/null 2>&1; systemctl restart docker; sleep 3; docker pull -q "$w" >/dev/null; sync; y8_ok "3 image rm, Docker restarted" && return 0
+      docker image rm -f "$w" >/dev/null 2>&1; docker image prune -a -f 2>&1 | tail -n 1; docker pull -q "$w" >/dev/null; sync; y8_ok "4 image rm, image prune -a" && return 0
+      docker image rm -f "$w" >/dev/null 2>&1; ctr -n moby leases ls | grep gc.expire | awk '{print $1}' | xargs -r ctr -n moby leases rm --sync; docker pull -q "$w" >/dev/null; sync; y8_ok "5 image rm, leases with a term removed" && return 0; y8_ls
+      docker image rm -f "$w" >/dev/null 2>&1; docker system prune -a -f 2>&1 | tail -n 1; docker pull -q "$w" >/dev/null; sync; y8_ok "6 system prune -a" && return 0
+      docker image rm -f "$w" >/dev/null 2>&1; ctr -n moby snapshots ls | awk 'NR > 1 {print $1}' | tac | xargs -r -n1 ctr -n moby snapshots rm; docker pull -q "$w" >/dev/null; sync; y8_ok "7 snapshots removed by hand"; return 0 ;;
     y8empty)   # после обрыва обновления с 1.26.0: пустой ли код в папке панели и что отвечают команды
       for t in $(seq 1 60); do docker ps >/dev/null 2>&1 && break; sleep 1; done
       res "y8empty: install.sh $(stat -c %s "$DIR/install.sh") bytes, docker-compose.yml $(stat -c %s "$DIR/docker-compose.yml") bytes, IMAGES $(stat -c %s "$DIR/IMAGES" 2>&1), helper $(stat -c %s /usr/local/bin/awg-router) bytes, empty files in app/: $(find "$DIR/app" -name '*.py' -size 0 | wc -l) of $(find "$DIR/app" -name '*.py' | wc -l), the panel $(ver)"

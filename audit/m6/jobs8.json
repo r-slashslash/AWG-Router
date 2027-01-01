@@ -683,5 +683,155 @@
 "kind": "cuts",
 "cuts": "+new:pl:2 run:y8img",
 "engine": "go"
+},
+{
+"id": "heal-n24-1",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "cuts",
+"cuts": "+new:pl:1 run:y8heal",
+"engine": "go"
+},
+{
+"id": "heal-n24-2",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "cuts",
+"cuts": "+new:pl:2 run:y8heal",
+"engine": "go"
+},
+{
+"id": "heal-n24-4",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "noble",
+"kind": "cuts",
+"cuts": "+new:pl:4 run:y8heal",
+"engine": "go"
+},
+{
+"id": "heal-n13-1",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "+new:pl:1 run:y8heal",
+"engine": "go"
+},
+{
+"id": "heal-n13-2",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "+new:pl:2 run:y8heal",
+"engine": "go"
+},
+{
+"id": "heal-n13-4",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "trixie",
+"kind": "cuts",
+"cuts": "+new:pl:4 run:y8heal",
+"engine": "go"
+},
+{
+"id": "heal-n12-1",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "bookworm",
+"kind": "cuts",
+"cuts": "+new:pl:1 run:y8heal",
+"engine": "go"
+},
+{
+"id": "heal-n12-2",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "bookworm",
+"kind": "cuts",
+"cuts": "+new:pl:2 run:y8heal",
+"engine": "go"
+},
+{
+"id": "heal-n12-4",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "bookworm",
+"kind": "cuts",
+"cuts": "+new:pl:4 run:y8heal",
+"engine": "go"
+},
+{
+"id": "heal-n26-1",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "u2604",
+"kind": "cuts",
+"cuts": "+new:pl:1 run:y8heal",
+"engine": "go"
+},
+{
+"id": "heal-n26-2",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "u2604",
+"kind": "cuts",
+"cuts": "+new:pl:2 run:y8heal",
+"engine": "go"
+},
+{
+"id": "heal-n26-4",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "u2604",
+"kind": "cuts",
+"cuts": "+new:pl:4 run:y8heal",
+"engine": "go"
+},
+{
+"id": "heal-n22-1",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "jammy",
+"kind": "cuts",
+"cuts": "+new:pl:1 run:y8heal",
+"engine": "go"
+},
+{
+"id": "heal-n22-2",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "jammy",
+"kind": "cuts",
+"cuts": "+new:pl:2 run:y8heal",
+"engine": "go"
+},
+{
+"id": "heal-n22-4",
+"chain": "",
+"mode": "own",
+"where": "vm",
+"vm": "jammy",
+"kind": "cuts",
+"cuts": "+new:pl:4 run:y8heal",
+"engine": "go"
 }
 ]
