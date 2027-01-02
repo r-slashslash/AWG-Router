@@ -180,15 +180,18 @@ def name_key(name: str, port: int) -> bytes:
 
 
 def relay_addr(ip: str, port: int, proxy: str) -> tuple[str, int]:
-    """Куда слать датаграммы: адрес из ответа на UDP ASSOCIATE. Нули, петля, другой вид адреса или частный адрес у прокси из
-    интернета (он сам за NAT) — адрес самого прокси: до такого отсюда не дойти, а 127.0.0.1 — это уже наш сервер."""
+    """Куда слать датаграммы: адрес из ответа на UDP ASSOCIATE. Нули, петля, другой вид адреса или внутренний адрес не из той же сети, что
+    прокси (он сам за NAT: 192.168.x у прокси из интернета, 100.64.x — у стоящего за общим адресом провайдера, Я4б.11), — адрес самого
+    прокси: до такого отсюда не дойти, а 127.0.0.1 — это уже наш сервер."""
     try:
         a, p = ipaddress.ip_address(ip), ipaddress.ip_address(proxy)
     except ValueError:
         return proxy, port
     if a == p:
         return proxy, port
-    if a.version != p.version or a.is_unspecified or a.is_loopback or a.is_multicast or a.is_link_local or (a.is_private and not p.is_private):
+    # 100.64.0.0/10 — ни «частный», ни «из интернета»: сравниваются оба признака
+    inner = not a.is_global and (a.is_private, a.is_global) != (p.is_private, p.is_global)
+    if a.version != p.version or a.is_unspecified or a.is_loopback or a.is_multicast or a.is_link_local or inner:
         return proxy, port
     return ip, port
 

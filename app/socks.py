@@ -4,23 +4,27 @@
 UDP — через UDP ASSOCIATE. Здесь — адрес прокси и его проверка.
 
 Здоровье выхода: раз в минуту панель подключается к прокси сама, проходит вход по логину,
-просит соединение с 1.1.1.1:443 (или 8.8.8.8:443) и посылает туда начало TLS-рукопожатия.
+просит соединение с 1.1.1.1:443 и посылает туда начало TLS-рукопожатия; не вышло — то же с тремя другими сайтами разом.
 Выход работает, только если из-за прокси пришёл ответ. Ответа «соединение открыто» мало: прокси на
 этом же сервере (Xray и подобные) отвечает так до того, как дозвонился дальше, и всегда успешно,
 даже когда за ним ничего нет.
 """
 from __future__ import annotations
 
+import ipaddress
 import os
+import queue
 import socket
 import struct
+import threading
 import time
 
 from . import netns
 from .awgconf import ConfigError, resolve_host
 from .i18n import Msg
+from .probe import BEYOND
 
-CHECK_TARGETS = (("1.1.1.1", 443), ("8.8.8.8", 443))
+CHECK_TARGETS = tuple((ip, 443) for ip in BEYOND)     # первый — всегда, остальные — когда он не ответил
 CHECK_EVERY = 60
 CHECK_DOWN = 15             # с: лежащий прокси — чаще: снова доступен — выход возвращается сразу, а не до минуты спустя
 CHECK_RETRY = 6             # с: неудачная проверка рабочего прокси повторяется; лежит — после двух неудач подряд (Л3.13)
@@ -42,9 +46,11 @@ def resolve(host: str, timeout: float | None = None) -> str:
 
 
 class SocksError(Exception):
-    def __init__(self, msg: Msg):
+    """asked — прокси уже впустил (логин принят), и соединения с сайтом у него попросили: дальше беда может быть и за ним."""
+
+    def __init__(self, msg: Msg, asked: bool = False):
         super().__init__(str(msg))
-        self.msg = msg
+        self.msg, self.asked = msg, asked
 
 
 def _recv(s: socket.socket, n: int) -> bytes:
@@ -93,7 +99,7 @@ def connect_check(host: str, port: int, user: str = "", password: str = "",
     """Вход на прокси и CONNECT к target. Возвращает время в мс или бросает SocksError.
     data — после CONNECT послать начало TLS и дождаться ответа цели (`socks.no_data`, если из-за
     прокси ничего не пришло): так видно, что за прокси что-то есть. Время тогда — до первого ответа."""
-    t0 = time.monotonic()
+    t0, asked = time.monotonic(), False
     try:
         s = _connect(host, port, timeout, mark)
     except OSError as e:
@@ -115,8 +121,11 @@ def connect_check(host: str, port: int, user: str = "", password: str = "",
         elif method != 0x00:
             raise SocksError(Msg("socks.not_socks5"))
         ip, tport = target
+        asked = True
         s.sendall(b"\x05\x01\x00\x01" + socket.inet_aton(ip) + struct.pack("!H", tport))
         head = _recv(s, 4)
+        if head[1] == 2:                # так 3proxy отвечает и на неверный логин: «принят», а отказ — уже в соединении (Я4б.16)
+            raise SocksError(Msg("socks.refused"))
         if head[1] != 0:
             raise SocksError(Msg("socks.connect_failed", code=head[1], reason=REPLY.get(head[1], "?")))
         atyp = head[3]
@@ -131,11 +140,11 @@ def connect_check(host: str, port: int, user: str = "", password: str = "",
                 raise SocksError(Msg("socks.no_data")) from None
         return round((time.monotonic() - t0) * 1000)
     except socket.timeout:
-        raise SocksError(Msg("socks.timeout")) from None
+        raise SocksError(Msg("socks.timeout"), asked) from None
     except SocksError:
         raise
     except OSError as e:
-        raise SocksError(Msg("socks.unreachable", error=str(e)[:120])) from None
+        raise SocksError(Msg("socks.unreachable", error=str(e)[:120]), asked) from None
     finally:
         s.close()
 
@@ -169,24 +178,43 @@ def burst_check(host: str, port: int, user: str = "", password: str = "", target
     return len(got) == need and got[1] == (2 if user else 0) and (not user or got[3] == 0) and got[-2] == 5
 
 
+def _first(ask, targets) -> tuple | None:
+    """Сайты спрашиваются все разом: (кто ответил первым, за сколько мс) | None — никто."""
+    box: queue.SimpleQueue = queue.SimpleQueue()
+
+    def one(target):
+        try:
+            box.put((target, ask(target)))
+        except Exception:  # noqa: BLE001 — не ответил, чем бы это ни было
+            box.put(None)
+    for target in targets:
+        threading.Thread(target=one, args=(target,), daemon=True).start()
+    return next((x for _ in targets if (x := box.get())), None)
+
+
 def check(conf: dict) -> dict:
     """Проверка выхода: {"ok", "ms", "error", "at"}. Успех — если хоть одна цель ответила из-за
     прокси (не просто открыла соединение, см. `connect_check(data=True)`). conf["burst"] — узнать заодно, понимает ли прокси
     пачку: ответ — в "burst" (burst_check)."""
-    err = None
-    for target in CHECK_TARGETS:
-        try:
-            ms = connect_check(conf["host"], conf["port"], conf.get("user", ""),
-                               conf.get("password", ""), target, data=True, mark=int(conf.get("mark") or 0))
-            more = {"burst": burst_check(conf["host"], conf["port"], conf.get("user", ""), conf.get("password", ""), target,
-                                         max(BURST_WAIT, 3 * ms / 1000), int(conf.get("mark") or 0))} if conf.get("burst") else {}
-            return {"ok": True, "ms": ms, "error": None, "at": time.time(), **more}
-        except SocksError as e:
-            err = e.msg
-            if e.msg.key in ("socks.unreachable", "socks.not_socks5", "socks.auth_failed",
-                             "socks.auth_required", "socks.timeout"):
-                break                       # до второй цели дело не дойдёт: прокси сам не пускает
-    return {"ok": False, "ms": None, "error": err, "at": time.time()}
+    who = (conf["host"], conf["port"], conf.get("user", ""), conf.get("password", ""))
+    mark, more = int(conf.get("mark") or 0), {}
+
+    def ask(target):
+        return connect_check(*who, target, data=True, mark=mark)
+    try:
+        got, err = (CHECK_TARGETS[0], ask(CHECK_TARGETS[0])), None
+    except SocksError as e:
+        # прокси сам не пускает — до других сайтов дело не дойдёт. Впустил, а первый сайт молчит, отказал или оборван — спросить остальные:
+        # из России 1.1.1.1 молчит в трети случаев, и рабочий прокси считался лежащим — клиенты уходили на резерв (Я4б.10). Разом, а не по
+        # очереди: прокси, за которым и правда ничего нет, должен быть замечен за те же секунды, сколько бы сайтов ни было
+        shut = not e.asked and e.msg.key in ("socks.unreachable", "socks.not_socks5", "socks.auth_failed", "socks.auth_required", "socks.timeout")
+        got, err = None if shut else _first(ask, CHECK_TARGETS[1:]), e.msg
+    if got is None:
+        return {"ok": False, "ms": None, "error": err, "at": time.time()}
+    target, ms = got
+    if conf.get("burst"):
+        more = {"burst": burst_check(*who, target, max(BURST_WAIT, 3 * ms / 1000), mark)}
+    return {"ok": True, "ms": ms, "error": None, "at": time.time(), **more}
 
 
 def check_in(t, conf: dict, ip: str, timeout: int = 30) -> dict:
@@ -195,6 +223,10 @@ def check_in(t, conf: dict, ip: str, timeout: int = 30) -> dict:
     наоборот. Имя прокси разобрано заранее (ip): в чужой сети может не быть DNS. Своим потоком, а не программой на каждый прокси
     (Я4а.04). Общей очереди нет нарочно: мёртвые прокси держали бы её десятки секунд, а живые за ними вставали бы на резерв."""
     try:
-        return netns.inside(t.pid, lambda: check({**conf, "host": ip}), timeout)
+        got = netns.inside(t.pid, lambda: check({**conf, "host": ip}), timeout)
     except Exception as e:  # noqa: BLE001  — нет сети сервера, прокси тянет ответ по байту: выход не работает
-        return {"ok": False, "ms": None, "error": Msg("socks.unreachable", error=str(e)[:120]), "at": time.time()}
+        got = {"ok": False, "ms": None, "error": Msg("socks.unreachable", error=str(e)[:120]), "at": time.time()}
+    if not got["ok"] and t.kind == "router" and ipaddress.ip_address(ip).is_loopback:
+        # режим контейнера: 127.0.0.1 — сам маршрутизатор, и прокси этого сервера там нет. Каким адресом сервер виден отсюда (Я4б.18)
+        got["error"] = Msg("socks.loopback", ip=ip, addr=netns.gateway(t.pid) or "172.17.0.1", port=conf["port"])
+    return got

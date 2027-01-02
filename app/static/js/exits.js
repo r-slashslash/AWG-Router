@@ -194,6 +194,7 @@ async function deleteUpstream(u, from) {
    socks5h://, socks://, логин:пароль@адрес:порт, адрес:порт:логин:пароль) */
 function socksParse(text) {
   const s = text.trim(); let m;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s) && !/^socks(5h?)?:\/\//i.test(s)) return null;     // «http://…» — не SOCKS5: логином стал бы «http» (Я4б.07)
   const dec = (x) => { try { return decodeURIComponent(x); } catch (e) { return x; } };
   if (!/^socks(5h?)?:\/\//i.test(s) && (m = s.match(/^([^\s:@\/\[\]]+):(\d{1,5}):([^:]*):(.*)$/)))
     return { host: m[1], port: m[2], user: m[3], pass: m[4] };
@@ -216,7 +217,7 @@ function socksBuild(f) {
 // («P» от PrivateKey) переключала окно на SOCKS5 (П65)
 const looksSocks = (s) => {
   const v = s.trim();
-  if (/^socks(5h?)?:\/\//i.test(v)) return true;
+  if (/^(socks(5h?)?:\/\/|https?:\/\/[^\s\/]+@)/i.test(v)) return true;       // HTTP-прокси — сюда же: отказ скажет о прокси, а не о ссылке vpn://
   if (!v || /[\[\]=\s]/.test(v) || /^vpn:\/\//i.test(v)) return false;
   const p = socksParse(v);
   return !!(p && p.host && p.port);
@@ -423,6 +424,9 @@ async function editUpstream(id) {
     if (some(ps)) route.default = ps;
     if (some(route)) body.routing = route;
     let c = ta.value.trim();
+    // прокси — так, как он разобран по полям: в строке продавца «/», «#» и «?» в пароле стоят как есть, и панель искала бы порт в нём (Я4б.07)
+    const f5 = kind === "socks5" && c !== conf.trim() && socksParse(c);
+    if (f5) c = socksBuild(f5);
     // окно в режиме SOCKS5: строка без схемы («proxy.example.com») — тоже прокси, а не ссылка vpn:// (П65)
     if (kind === "socks5" && c && !/^socks(5h?)?:\/\//i.test(c) && !/^[^\s:@\/\[\]]+:\d{1,5}:/.test(c)) c = "socks5://" + c;
     if (!u || c !== conf.trim()) body.config = c;

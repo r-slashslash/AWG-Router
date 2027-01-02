@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import socket
+import sys
 import threading
 
 
@@ -30,3 +32,16 @@ def inside(pid: int, fn, timeout: float):
     if "v" not in got:
         raise TimeoutError(f"no answer in {timeout} s")
     return got["v"]
+
+
+def gateway(pid: int) -> str | None:
+    """Шлюз по умолчанию (IPv4) в сети процесса pid: у маршрутизатора это сам сервер — мост Docker. None — его там нет."""
+    try:
+        with open(f"/proc/{pid}/net/route") as f:
+            for row in f.read().splitlines()[1:]:
+                _, dst, gw, flags, _, _, _, mask = row.split()[:8]
+                if dst == mask == "00000000" and int(flags, 16) & 2:                # RTF_GATEWAY; адрес — порядком байтов процессора
+                    return socket.inet_ntoa(int(gw, 16).to_bytes(4, sys.byteorder))
+    except (OSError, ValueError):
+        pass
+    return None

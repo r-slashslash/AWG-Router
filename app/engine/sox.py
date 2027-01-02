@@ -24,6 +24,7 @@ SOX_PAUSE = 10           # с: между запусками — столько:
 # с: программы (или порта выхода) нет столько — выход не работает, клиенты — по его резерву; до того — отказ. Дольше SOX_HANG: зависшую
 # панель успевает перезапустить раньше, чем уведёт клиентов на резерв (с «Напрямую» — мимо выхода)
 SOX_GRACE = SOX_HANG + 10
+SOX_BACKS = 3            # столько раз подряд срок SOX_GRACE начинается заново с её запуском: падает без конца — клиентам всё-таки резерв
 SOX_START = 3.0          # с: столько проход ждёт, пока запущенная программа ответит
 SOX_ASK = 2.0            # с: ответ программы на вопрос панели
 SOX_PAIRS_MAX = 512      # портов «выход, ограничение правила»; больше — такое правило на выходе SOCKS5 без своего ограничения
@@ -230,11 +231,10 @@ class SoxMixin:
             self._sox_retry, self._sox_ports, self._sox_late, self._shared = 0.0, {}, {}, frozenset()
             return
         if d and (d.key != t.key or d.proc.poll() is not None or self._sox_hung()):
-            if d.key == t.key:
+            fell = d.key == t.key                # сеть сервера новая — программа не падала
+            if fell:
                 self._sox_died(st)
-            else:
-                self._sox_retry = 0.0            # сеть сервера новая: программа не падала — ждать нечего
-            self._stop_sox()
+            self._stop_sox(fell)
             d = None
         for _ in range(4):                       # порт занят другой программой — с другим, сразу
             cfg = self._sox_conf(t, st, exits)
@@ -250,6 +250,7 @@ class SoxMixin:
             if d is None:
                 d = self._start_sox(t, h)
                 got = self.sox_ask({"op": "stats"}) if d else None
+                self._sox_back(got)
                 failed = {x["port"] for x in cfg["listen"]} - set(got["ports"]) if got else set()
             else:
                 got = self.sox_ask({"op": "reload"})
@@ -298,9 +299,12 @@ class SoxMixin:
         self._sox_input(t, "add")
         return d
 
-    def _stop_sox(self) -> None:
-        """Остановить программу: открытые соединения она закрывает сбросом. Порты пар остаются за ними — до новых правил."""
+    def _stop_sox(self, fell: bool = False) -> None:
+        """Остановить программу: открытые соединения она закрывает сбросом. Порты пар остаются за ними — до новых правил. fell — упала или
+        зависла: следующий запуск — через SOX_PAUSE; остановили сами (новая сеть сервера, цель пропала) — сразу (Я4б.06)."""
         d, self.sox = self.sox, None
+        if not fell:
+            self._sox_retry = 0.0
         if d is None:
             return
         if d.proc.poll() is None:
@@ -397,11 +401,23 @@ class SoxMixin:
         """Нет программы меньше SOX_GRACE — выход ещё «работает»: панель поднимает её сразу, а на это время соединениям — отказ, а не
         резерв (с «Напрямую» — мимо выхода)."""
         if self.sox_serves(uid, stats):
-            r.sox_lost = None
+            steady = self.sox is None or clock() - self.sox.started >= SOX_PAUSE
+            if steady or r.sox_back < SOX_BACKS:
+                r.sox_lost = None
+            r.sox_back = 0 if steady else r.sox_back
             return True
         if r.sox_lost is None:
             r.sox_lost = clock()
         return clock() - r.sox_lost < SOX_GRACE
+
+    def _sox_back(self, stats: dict | None) -> None:
+        """Программа поднялась — SOX_GRACE снова с нуля: живой её застаёт только следующий проход, и упади она раньше него, срок шёл бы от
+        первого падения — клиенты с резервом «Напрямую» ушли бы мимо выхода, хотя между падениями всё работало (Я4б.05). Не больше
+        SOX_BACKS раз, пока она не проработает SOX_PAUSE, и только пока срок не вышел: ушедших на резерв возвращает проход, который видит её
+        живой."""
+        for uid, r in self.sox_runs().items():
+            if r.sox_lost is not None and r.sox_back < SOX_BACKS and clock() - r.sox_lost < SOX_GRACE and self.sox_serves(uid, stats):
+                r.sox_lost, r.sox_back = None, r.sox_back + 1
 
     def _sox_due(self) -> bool:
         """Присмотр раз в секунду: у какого-то выхода срок SOX_GRACE только что вышел — нужен проход."""
