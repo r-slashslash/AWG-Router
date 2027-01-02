@@ -143,7 +143,8 @@ def parse_socks(text: str) -> UpstreamConf:
         if not _HOSTNAME.match(host or ""):
             raise ConfigError(Msg("cfg.socks_host")) from None
         host = host.lower()
-    if len(user) > 255 or len(pw) > 255 or bool(pw) and not user:
+    # байты, а не буквы: длиннее SOCKS5 не передаёт, и программа выходов из-за одного такого не взяла бы настроек всех остальных (Я4б.03)
+    if len(user.encode()) > 255 or len(pw.encode()) > 255 or bool(pw) and not user:
         raise ConfigError(Msg("cfg.socks_auth"))
     q = lambda x: urllib.parse.quote(x, safe="")
     auth = f"{q(user)}:{q(pw)}@" if user else ""

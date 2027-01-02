@@ -1,6 +1,6 @@
 """Проверка выхода. Запускается внутри сети контейнера Amnezia:
     nsenter -t PID -n -- python3 probe.py <fwmark> [--udp] [--src=IP] [имя=IP ...]
-Проверки, которые идут сами раз в минуту, — beyond (идёт ли трафик за туннелем выхода, Л3.11) и udp_only (проходит ли UDP через
+Проверки, которые идут сами, — beyond (идёт ли трафик за туннелем выхода, Л3.11) и udp_only (проходит ли UDP через
 выход SOCKS5, Л3.14) — панель зовёт у себя, в потоках (netns.inside); метка им — словом mark.
 Помечает свои сокеты fwmark'ом, поэтому идёт тем же путём, что и трафик клиентов. --src (1.25.0) — сокеты
 привязаны к этому адресу сервера: так проверяется добавленный адрес (выходит ли с него интернет).
@@ -100,13 +100,13 @@ def ip_of(text) -> str:
     return str(ipaddress.ip_address(s))         # ValueError — не адрес
 
 
-def whoami():
+def whoami(cf=True):
     """Внешний IP и страна — только по HTTPS (ответ по HTTP можно подменить по дороге, а адрес попадает в конфиги
-    клиентов). Сначала 1.1.1.1 (без DNS и по 443: многие прокси пускают только 80/443), затем ipinfo.io
+    клиентов). Сначала 1.1.1.1 (без DNS и по 443: многие прокси пускают только 80/443; cf=False — уже промолчал), затем ipinfo.io
     (страна и провайдер) и ifconfig.me. Ответ, в котором не IP-адрес, не принимается."""
     errors = []
     try:
-        kv = dict(ln.split("=", 1) for ln in http_get("1.1.1.1", "/cdn-cgi/trace", tls=True).splitlines() if "=" in ln)
+        kv = dict(ln.split("=", 1) for ln in http_get("1.1.1.1", "/cdn-cgi/trace", tls=True).splitlines() if "=" in ln) if cf else {}
         if kv.get("ip"):
             return {"ip": ip_of(kv["ip"]), "cc": kv.get("loc") if kv.get("loc") not in (None, "XX", "T1") else None}
     except Exception as e:  # noqa: BLE001
@@ -200,29 +200,29 @@ def udp_only(timeout=3, mark=None) -> dict:
     return {"udp": bool(got) or udp_ok(timeout, mark)}
 
 
-def beyond(timeout=5, mark=None):
-    """Идёт ли трафик за туннелем: ответ на начало TLS любой из BEYOND — все сразу, в потоках. Рукопожатие туннеля
-    этого не говорит: программа на выходе жива, а интернета за ней нет — клиенты без связи, резерв не включался."""
+def beyond(timeout=5, mark=None, hosts=None):
+    """Идёт ли трафик за туннелем: ответ на начало TLS любой из hosts (BEYOND) — все сразу, в потоках, до первого ответившего.
+    Рукопожатие туннеля этого не говорит: программа на выходе жива, а интернета за ней нет — клиенты без связи, резерв не включался."""
+    import queue
     import threading
-    got = []
+    got, hosts = queue.SimpleQueue(), hosts or BEYOND
 
     def one(host):
         try:
-            got.append((answer_ms(host, timeout=timeout, mark=mark), host))
+            got.put((answer_ms(host, timeout=timeout, mark=mark), host))
         except OSError:
-            pass
-    ths = [threading.Thread(target=one, args=(h,), daemon=True) for h in BEYOND]
-    for th in ths:
-        th.start()
+            got.put(None)
+    for h in hosts:
+        threading.Thread(target=one, args=(h,), daemon=True).start()
     end = time.monotonic() + timeout + 1
-    for th in ths:
-        th.join(max(0.0, end - time.monotonic()))
-        if got:
+    for _ in hosts:
+        try:
+            x = got.get(timeout=max(0.0, end - time.monotonic()))
+        except queue.Empty:
             break
-    if not got:
-        return {"ok": False}
-    ms, host = min(got)
-    return {"ok": True, "ms": round(ms), "host": host}
+        if x:
+            return {"ok": True, "ms": round(x[0]), "host": x[1]}
+    return {"ok": False}
 
 
 def main():
@@ -232,15 +232,19 @@ def main():
     SRC = next((a[6:] for a in sys.argv[2:] if a.startswith("--src=")), "")
     HOSTS = dict(a.split("=", 1) for a in sys.argv[2:] if "=" in a and not a.startswith("--"))
     res = {"ok": False}
-    lat, err = [], None
-    for host in TARGETS:
-        for _ in range(3):
-            try:
-                lat.append(answer_ms(host, timeout=4))
-            except OSError as e:
-                err = e
-                break
-        if lat:
+    lat, err, host = [], None, BEYOND[0]
+    try:
+        lat.append(answer_ms(host, timeout=4))
+    except OSError as e:
+        # молчит 1.1.1.1 — остальные разом, как у проверки «за туннелем»: где закрыт он, бывает закрыт и 8.8.8.8, и рабочий выход был
+        # «нет соединения», а второй адрес сервера панель снимала (Я4а.15, Я5.16)
+        err, got = e, beyond(4, hosts=BEYOND[1:])
+        if got["ok"]:
+            host, lat = got["host"], [got["ms"]]
+    for _ in range(2 if lat else 0):
+        try:
+            lat.append(answer_ms(host, timeout=4))
+        except OSError:
             break
     if not lat:
         res.update(err="no_connection", detail=str(err or "?"))
@@ -248,11 +252,11 @@ def main():
         return
     res["latency_ms"] = round(min(lat))
     try:
-        res.update(ok=True, **whoami())
+        res.update(ok=True, **whoami(cf=host == BEYOND[0]))
     except Exception as e:  # noqa: BLE001
         res.update(ok=True, ip=None, warn="no_ip", detail=str(e)[:300])
     if UDP:
-        res["udp"] = udp_ok()
+        res["udp"] = udp_only(2)["udp"]             # та же проверка, что у карточки: QUIC к одним 1.1.1.1 и 8.8.8.8 спорил бы с ней
     print(json.dumps(res, ensure_ascii=False))
 
 

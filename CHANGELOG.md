@@ -370,6 +370,12 @@ rollback to 1.26.0 takes away is at the end.
   new source port, and again every 3 minutes, without restarting the tunnel. A SOCKS5 proxy that is down is checked
   every 15 seconds instead of up to a minute, and one set by name is found at its new address. So is an exit whose
   server answers but has no internet behind it.
+- **A working exit isn't taken for dead because of one address.** A SOCKS5 proxy was checked by one site, `1.1.1.1`; when
+  it stays silent behind the proxy — from Russia, in a third of the tries — the exit "didn't answer in time", and its
+  clients went to the fallback, with **Direct** past the exit. Now the panel asks a second site when the proxy has let
+  it in. And where both `1.1.1.1` and `8.8.8.8` are closed but the internet is there (China, parts of Russia and Iran),
+  **Check** no longer says "No connection through the exit" when its card is green, an additional address of the server isn't
+  taken off it, and "UDP doesn't pass" agrees with the card. 1.26.0 has all of it too.
 - **DNS on the server works in Chrome and Firefox too.** Chrome in its default "automatic" mode switches to its own
   DoH when one of the device's DNS servers is on its list of known ones — and the second DNS of every config with DNS
   on the server was such a one (the first of the **DNS servers**: `1.1.1.1`, `8.8.8.8`, `9.9.9.9`…), so in Chrome the
@@ -786,6 +792,11 @@ rollback to 1.26.0 takes away is at the end.
   or a rule. Connections whose way changed are still closed at once.
 - **Checking the exits takes almost no memory.** Every exit was checked by a program of its own, 9–18 MB each: with
   fifty exits, half a gigabyte for a few seconds every minute (1.26.0 has it too). Now the panel does it itself.
+- **A SOCKS5 exit says what is wrong.** A line from a proxy seller with `/`, `#` or `?` in the password was shown right in
+  the fields and refused with an error about the port; now it is taken as shown. A proxy that refuses every site "by its
+  rules" may mean a wrong password — 3proxy does — and the card says so. In container mode `127.0.0.1` is the panel's
+  own container: the card of an exit through a proxy on the same server names the address to enter instead. And an
+  `http://` proxy pasted there is refused as not SOCKS5, its login no longer read as `http`.
 - **Fewer words, and those that matter are seen.** Obvious hints are gone from the panel, the client's page and the
   bot. "Clients will need new configs" and other warnings at fields are orange again (they had turned grey), right
   under the field and larger. What can't be seen is said: deleting a client is for good; **Renew link and invitation**
