@@ -118,7 +118,8 @@ HAND_MAX = 1024             # соединений в очереди к прог
 SPLICE_FLAGS = getattr(os, "SPLICE_F_MOVE", 1) | getattr(os, "SPLICE_F_NONBLOCK", 2)
 LOOK_EVERY = 60             # как часто смотреть, живо ли соединение, где ничего не происходит
 IDLE_TIMEOUT = 900          # соединение без данных в обе стороны дольше — закрываем
-KEEPALIVE = (120, 30, 4)    # TCP keepalive: пропавший без FIN собеседник виден через ~4 мин
+KEEPALIVE = (120, 30, 4)    # TCP keepalive: пропавший без FIN сайт виден через ~4 мин
+KEEPALIVE_CLIENT = (120, 30, 26)    # а клиента ждём 15 минут (владелец 2026-12-30; как socksinput.py), сколько и молчащее соединение
 STATS_EVERY = 15
 ACCEPT_LOG_EVERY = 10.0     # повторяющуюся ошибку приёма пишем в журнал не чаще, с
 QUIC_ERR_LOG_EVERY = 60     # ошибка разбора QUIC в журнал — не чаще раза в столько секунд
@@ -294,13 +295,14 @@ async def direct_socket(ip: str, port: int, mark: int) -> socket.socket:
     return s
 
 
-def tune(sock: socket.socket) -> None:
+def tune(sock: socket.socket, client: bool = False) -> None:
     """Мелкие порции (рукопожатие TLS, кадры HTTP/2) уходят сразу, а не ждут подтверждения предыдущих; пропавший собеседник (телефон
     ушёл из сети без FIN) не держит соединение вечно; неотправленного в очереди — LOWAT; закрытие — сбросом, пока соединение не
     кончилось само (Sniffer.client)."""
     opts = [(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1), (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1),
             (socket.IPPROTO_TCP, TCP_NOTSENT_LOWAT, LOWAT), (socket.SOL_SOCKET, socket.SO_LINGER, LINGER0)]
-    opts += [(socket.IPPROTO_TCP, getattr(socket, o), v) for o, v in zip(("TCP_KEEPIDLE", "TCP_KEEPINTVL", "TCP_KEEPCNT"), KEEPALIVE)
+    opts += [(socket.IPPROTO_TCP, getattr(socket, o), v) for o, v in zip(("TCP_KEEPIDLE", "TCP_KEEPINTVL", "TCP_KEEPCNT"),
+                                                                          KEEPALIVE_CLIENT if client else KEEPALIVE)
              if hasattr(socket, o)]
     for lev, opt, v in opts:
         with contextlib.suppress(OSError):
@@ -1171,7 +1173,7 @@ class Sniffer:
                 sock.close()
                 sock = None
                 return
-            tune(sock)
+            tune(sock, client=True)
             if lim:
                 sock.setsockopt(socket.SOL_SOCKET, SO_MARK, with_lim(0, lim))
             cnt = self.bytes.setdefault(key, [0, 0]) if key else None
