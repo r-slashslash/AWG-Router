@@ -57,13 +57,18 @@ class EndpointTest(unittest.TestCase):
 
     def test_port(self):
         for ep, want in (("203.0.113.7:51820", None), ("203.0.113.7:1", None), ("203.0.113.7:65535", None), ("vpn.example.com:443", None), ("[2001:db8::1]:51820", None),
-                         ("203.0.113.7 : 51820", None),                          # пробелы `wg` пропускает
+                         # то, что `wg` берёт, хоть так и не пишут: пробелы, ноль впереди, порт словом, IPv6 без скобок
+                         ("203.0.113.7 : 51820", None), ("203.0.113.7:051820", None), ("203.0.113.7:https", None), ("2001:db8::1:51820", None), ("[fe80::1%eth0]:51820", None),
                          ("203.0.113.7:0", self.PORT), ("203.0.113.7:65536", self.PORT), ("203.0.113.7:99999", self.PORT), ("203.0.113.7:abc", self.PORT), ("203.0.113.7:51820x", self.PORT),
                          ("203.0.113.7:-1", self.PORT), ("203.0.113.7:٤٤٣", self.PORT), ("203.0.113.7:", self.NONE), ("203.0.113.7", self.NONE), (":51820", self.NONE),
-                         ("2001:db8::1", self.NONE), ("2001:db8::1:51820", self.NONE), ("[2001:db8::1]", self.NONE)):
+                         ("2001:db8::1", self.NONE), ("2001:db8:0:0:0:0:0:1", self.NONE), ("[2001:db8::1]", self.NONE), ("[]:51820", self.NONE)):
             with self.subTest(ep):
                 self.assertEqual(said(conf(ep=ep)), want)
                 self.assertEqual(said(conf(MASK, ep=ep)), want)
+
+    def test_spaces(self):
+        """«адрес : порт»: имя с пробелом панель не нашла бы."""
+        self.assertEqual(awgconf.parse_upstream(conf(ep="vpn.example.com : 51820")).endpoint, "vpn.example.com:51820")
 
     def test_the_field(self):
         with self.assertRaises(HTTPError) as cm:
@@ -136,28 +141,39 @@ class ValuesTest(unittest.TestCase):
     """Я4а.11: значение, с которым `awg setconf` откажет, — ошибка у поля с именем ключа. Сверено с настоящими awg и wg (стенд чата 4а)."""
 
     def test_refused(self):
-        for iface, peer, want in (({"Jc": "200"}, {}, "srv.int_max key=Jc max=126"), ({"Jc": "x"}, {}, "srv.bad_int key=Jc"), ({"Jc": "-1"}, {}, "srv.bad_int key=Jc"),
-                                  ({"Jmin": "900"}, {}, "srv.jmin_jmax"), ({"Jmax": None}, {}, "srv.jmin_jmax"), ({"H1": "22"}, {}, "srv.h_overlap a=H1 b=H2"), ({"H1": "10-30"}, {}, "srv.h_overlap a=H1 b=H2"),
+        for iface, peer, want in (({"Jc": "129"}, {}, "srv.int_max key=Jc max=128"), ({"Jc": "x"}, {}, "srv.bad_int key=Jc"), ({"Jc": "-1"}, {}, "srv.bad_int key=Jc"),
+                                  ({"Jmin": "900"}, {}, "srv.jmin_jmax"), ({"Jmin": "71"}, {}, "srv.jmin_jmax"), ({"H1": "22"}, {}, "srv.h_overlap a=H1 b=H2"), ({"H1": "10-30"}, {}, "srv.h_overlap a=H1 b=H2"),
                                   ({"H1": "200-100"}, {}, "srv.bad_range key=H1"), ({"H1": "4294967296"}, {}, "srv.bad_range key=H1"), ({"RekeyAfterTime": "x"}, {}, "srv.bad_range key=RekeyAfterTime"),
                                   ({"HeaderProtectionKey": "zzz"}, {}, "srv.bad_key key=HeaderProtectionKey"), ({"HeaderProtectionKey": PSK, "S3": "11", "S4": "30"}, {}, "srv.s_min key=S3 min=12"),
-                                  ({"DisableCookies": "maybe"}, {}, "srv.bad_bool key=DisableCookies"), ({}, {"PresharedKey": "abc"}, "srv.bad_key key=PresharedKey"),
+                                  ({"DisableCookies": "maybe"}, {}, "srv.bad_bool key=DisableCookies"), ({"RandomTrailers": "true"}, {}, "srv.bad_bool key=RandomTrailers"), ({"S4": "65536"}, {}, "srv.bad_int key=S4"),
+                                  ({"RekeyTimeout": "4294967296"}, {}, "srv.bad_range key=RekeyTimeout"), ({}, {"AdvancedSecurity": "x"}, "srv.bad_bool key=AdvancedSecurity"), ({}, {"PersistentKeepalive": "30-22"}, "srv.bad_keepalive"),
+                                  ({}, {"PresharedKey": "abc"}, "srv.bad_key key=PresharedKey"),
                                   ({}, {"PersistentKeepalive": "x"}, "srv.bad_keepalive"), ({}, {"PersistentKeepalive": "25s"}, "srv.bad_keepalive")):
             with self.subTest(iface=iface, peer=peer):
                 self.assertEqual(said(conf({**MASK, **iface}, peer)), want)
                 self.assertIsNone(said(conf({**MASK, **iface}, peer), strict=False))         # сохранённое раньше — как раньше
         self.assertEqual(said(conf(peer={"PresharedKey": "abc"})), "srv.bad_key key=PresharedKey")     # и у обычного WireGuard
+        # чего в конфиге нет, у AmneziaWG — по умолчанию: H1–H4 — 1, 2, 3, 4, S1–S4 — 0; имя ключа — в любом регистре
+        self.assertEqual(said(conf({"Jc": "4", "H1": "2"})), "srv.h_overlap a=H1 b=H2")
+        self.assertEqual(said(conf({"HeaderProtectionKey": PSK})), "srv.s_min key=S1 min=12")
+        self.assertEqual(said(conf({"jc": "200"})), "srv.int_max key=Jc max=128")
 
     def test_taken(self):
-        """Чего требует только наш сервер — теги I1–I5, Jmax до 1280, разные размеры рукопожатия, — у чужого не отказ: конфиг рабочий."""
-        for iface in ({"I1": "<b 0x01><c>"}, {"I1": "hello"}, {"Jmax": "9000"}, {"S1": "20", "S2": "76"}, {"H1": "100-200"}, {"Jmin": None, "Jmax": None}, {"jc": "5"},
+        """Чего требует только наш сервер — теги I1–I5, Jmax до 1280, S до 65000, сроки до 65535, разные размеры рукопожатия, — у чужого не отказ: конфиг рабочий."""
+        for iface in ({"I1": "<b 0x01><c>"}, {"I1": "hello"}, {"Jmax": "9000"}, {"S1": "20", "S2": "76"}, {"H1": "100-200"}, {"Jmin": None, "Jmax": None}, {"Jmax": None}, {"jc": "5"},
+                      {"Jc": "128"}, {"S1": "65535"}, {"RekeyAfterTime": "86400"}, {"RejectAfterTime": "4294967295"}, {"RandomTrailers": "ON", "DisableCookies": "0"},
                       {"HeaderProtectionKey": PSK, "S1": "15", "S2": "20", "S3": "25", "S4": "30"}, {"H1": "1", "H2": "2", "H3": "3", "H4": "4"}):
             self.assertIsNone(said(conf({**MASK, **iface})), iface)
-        for v in ("25", "0", "off", "22-30", "(22-30)", "3600", ""):
+        for v in ("25", "0", "off", "22-30", "(22-30)", "22 - 30", "3600", "70000", ""):
             self.assertIsNone(said(conf(MASK, {"PersistentKeepalive": v})), v)
+        self.assertIsNone(said(conf(MASK, {"PresharedKey": ""})))
+        for v in ("on", "off", "0", ""):
+            self.assertIsNone(said(conf(MASK, {"AdvancedSecurity": v})), v)
         self.assertIsNone(said(conf()))
-        for bad in ({"I1": "<c>"}, {"Jmax": "9000"}, {"S1": "20", "S2": "76"}):                      # а свой сервер — как прежде
+        for bad in ({"I1": "<c>"}, {"Jmax": "9000"}, {"S1": "20", "S2": "76"}, {"Jc": "127"}, {"S1": "65001"}, {"RekeyAfterTime": "65536"}):                      # а свой сервер — как прежде
             with self.assertRaises(awgserver.ServerConfError):
-                awgserver.validate_params({k: v for k, v in {**MASK, **bad}.items()})
+                awgserver.validate_params({**MASK, **bad})
+        self.assertEqual(awgserver.validate_params({"RandomTrailers": "true"}), {"RandomTrailers": "on"})
 
 
 class KeepaliveTest(unittest.TestCase):
@@ -165,7 +181,7 @@ class KeepaliveTest(unittest.TestCase):
 
     def test_rare_is_25(self):
         kept = lambda v, **kw: re.search(r"PersistentKeepalive = (.*)", awgconf.parse_upstream(conf(peer={"PersistentKeepalive": v}, **kw)).setconf)[1]  # noqa: E731
-        for v, want in (("3600", "25"), ("61", "25"), ("70000", "25"), ("22-3000", "25"), ("0", "25"), ("off", "25"), ("60", "60"), ("15", "15"), ("22-30", "22-30")):
+        for v, want in (("3600", "25"), ("61", "25"), ("70000", "25"), ("22-3000", "25"), ("0", "25"), ("off", "25"), ("60", "60"), ("15", "15"), ("22-30", "22-30"), ("(22-30)", "22-30"), ("22 - 30", "22-30")):          # скобок `awg` не берёт
             self.assertEqual(kept(v), want, v)
         self.assertIn("PersistentKeepalive = 3600", awgconf.parse_upstream(conf(peer={"PersistentKeepalive": "3600"})).raw)       # в окне — как вписано
 
@@ -187,7 +203,19 @@ class JsonTest(unittest.TestCase):
 
 # ================================================================================================ запуск
 class TypoStartTest(s31i.Case):
-    """Я4а.14: выход с опечаткой в порту, сохранённый раньше (или из копии): `wg setconf` на нём стоит 30 секунд, а с ним — все правки панели."""
+    """Выход с опечаткой, сохранённый раньше или из копии, — причина на карточке, и ни одна программа её не видит. На порту 99999 `wg setconf`
+    стоит 30 секунд, а с ним — все правки панели (Я4а.14); Jmin больше Jmax у модуля ядра роняет весь сервер."""
+
+    def test_jmin_above_jmax_never_reaches_the_kernel(self):
+        for text in (conf({**MASK, "Jmin": "71"}), conf({**MASK, "Jmin": "65535", "Jmax": "1"}), conf({"jmin": "900", "jmax": "70", "ListenPort": "51999"}, ep=None)):
+            for mod in (None, s31i.NO_MOD):
+                e, self.net.calls = s31i.eng("kernel" if mod is None else "go", mod), []
+                self.run_pass(e, s31i.up(1, text))
+                self.assertEqual([c for c in self.net.calls if c[1] == "setconf" or c[:3] == ["ip", "link", "add"] and c[3] == "awgr1"], [])
+                self.assertEqual((e.health["u1"]["state"], e.health["u1"]["error"].key, e.rt), ("error", "srv.jmin_jmax", {}))
+                self.assertIsNone(e.kernel_fallback)
+        for change in ({}, {"Jmin": "70"}, {"Jmax": "0"}, {"Jmax": None}, {"Jmin": None}, {"Jmin": "0"}):           # а эти модуль берёт
+            self.assertIsNone(awgconf.start_problem(awgconf.parse_upstream(conf({**MASK, **change}))), change)
 
     def test_no_program_is_asked(self):
         for text, how in ((conf(ep="203.0.113.7:99999"), "srv.bad_port"), (conf(MASK, ep="vpn.example.com:abc"), "srv.bad_port"), (conf(ep="2001:db8::1"), "cfg.no_endpoint")):
