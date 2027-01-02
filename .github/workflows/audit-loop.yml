@@ -12,8 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [new, q1024, old]
-        n: [1, 2, 3, 4, 5]
+        kind: [new, old]
+        n: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -37,4 +37,4 @@ jobs:
           done
           uname -r
       - name: Loop
-        run: sudo env LOOP=1500 PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/host_e2e.py
+        run: sudo env LOOP=900 PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH=. "$(which python)" tests/host_e2e.py

@@ -1198,16 +1198,44 @@ def loop6e(check, eng, passes, site_ns: str, site_gw: str, clients: dict[str, tu
         got = both(["DWG"])
         check("устройства: у клиента свой выход — через него и телефон (AmneziaWG), и роутер (WireGuard)", got == "DWG" and ups == ("up", "up"), (ups, tail()))
         import json as _j
+        real, seen = both, []
+
+        def show(t1, t2):
+            def at(ln):
+                try:
+                    return float(ln.split()[0].strip("[]"))
+                except (ValueError, IndexError):
+                    return 0
+            for t_, n_ in zip(talks, clients):
+                print("TALK", n_, [ln.strip() for ln in open(t_.log) if t1 - 3 < at(ln) < t2 and ln.split()[1] == "T"][:80], flush=True)
+            for nm in [n_ for n_, _ in clients.values()] + [w.ns, a.ns, "host", "events"]:
+                L_ = [ln.rstrip() for ln in open(f"/tmp/cap-{nm}.txt") if t1 - 3 < at(ln) < t2]
+                print("CAP", nm, len(L_))
+                print("\n".join("  | " + x for x in L_[:160]), flush=True)
+            print(sh("conntrack", "-L", "-d", X_SITE, check=False).stdout, flush=True)
+
+        def both(want, secs=20):  # noqa: F811
+            t1 = time.time()
+            got = real(want, secs)
+            if not got or time.time() - t1 > 12:
+                seen.append(len(res))
+                print("SLOW", len(res), want, repr(got), "since", round(t1, 2), "took", round(time.time() - t1, 1), flush=True)
+                if len(seen) <= 3:
+                    show(t1, time.time())
+            return got
         res = []
         t_end = time.time() + float(os.environ["LOOP"])
         while time.time() < t_end:
             k = len(res)
             dumps = []
-            for ns, dev, nm in [(n_, d_, n_) for n_, d_ in clients.values()] + [(w.ns, "any", "DWGns"), ("", "any", "host")]:
+            for ns, dev, nm in [(n_, d_, n_) for n_, d_ in clients.values()] + [(w.ns, "any", w.ns), (a.ns, "any", a.ns), ("", "any", "host")]:
                 cmd = (["nsenter", f"--net=/var/run/netns/{ns}", "--"] if ns else []) + ["tcpdump", "-tt", "-n", "-l", "-i", dev, "tcp port 5354"]
                 f_ = open(f"/tmp/cap-{nm}.txt", "w")
                 dumps.append(subprocess.Popen(cmd, stdout=f_, stderr=subprocess.DEVNULL))
             mark()
+            f_ = open("/tmp/cap-events.txt", "w")
+            dumps.append(subprocess.Popen(["conntrack", "-E", "-o", "timestamp", "-p", "tcp", "-d", X_SITE], stdout=f_, stderr=subprocess.DEVNULL))
+            time.sleep(0.5)
             save(own(outbound="up:ux10"))
             got = both(["DAWG"])
             check("устройства: выход клиента сменили — соединения обоих оборвались и открыты через новый, мимо — 0", got == "DAWG" and all(cut())
@@ -1256,17 +1284,8 @@ def loop6e(check, eng, passes, site_ns: str, site_gw: str, clients: dict[str, tu
                 x_.wait()
             res.append(round(took, 1))
             print("LOOP", k, round(t1, 2), round(took, 1), got, flush=True)
-            if took > 9 or not got:
-                print("SLOW", k, "up at", round(t1, 2), flush=True)
-                for t_, n_ in zip(talks, clients):
-                    print("TALK", n_, [ln.strip() for ln in open(t_.log) if t1 - 12 < float(ln.split()[0]) < t1 + took + 1 and ln.split()[1] == "T"], flush=True)
-                for nm in [n_ for n_, _ in clients.values()] + ["DWGns", "host"]:
-                    L_ = [ln.rstrip() for ln in open(f"/tmp/cap-{nm}.txt") if t1 - 10 < float(ln.split()[0]) < t1 + took + 1]
-                    print("CAP", nm, len(L_))
-                    print("\n".join(L_[:400]), flush=True)
-                print(sh("conntrack", "-L", "-d", X_SITE, check=False).stdout, flush=True)
             mark()
-        print("RESULT", _j.dumps(res), "max", max(res), "slow", sum(x > 9 for x in res), "of", len(res), flush=True)
+        print("RESULT", _j.dumps(res), "slow in", seen, "of", len(res), flush=True)
     finally:
         eng._wan, eng._addr_probe = wan, probe
         for x in talks:
