@@ -427,16 +427,25 @@ rollback to 1.26.0 takes away is at the end.
   that began before the rule doesn't stay on the old way until it ends. And if the server has no memory to close
   connections at that very moment, the panel tries again: before, a call that had started stayed silent.
 - **Save in an open window no longer undoes what was changed elsewhere.** A window sent everything it showed: while a
-  rule or a client was open on the computer, an exit or **Block** chosen from the phone or in the bot went back on
-  **Save** — often to **Direct**, without a word (1.26.0 has it too). Now a window sends only what was changed in it,
-  and saving **Default** no longer brings deleted rules back or drops new ones. **Valid until** set by the bot to the
-  second no longer moves to the end of its day when something else is saved; a client whose date ran out today was
-  even switched on again until midnight that way. A rule saved from a window opened before its monthly limit ran out
-  no longer reports the limit and cuts connections a second time.
+  rule, a client or an exit was open on the computer, an exit or **Block** chosen from the phone or in the bot went
+  back on **Save** — often to **Direct**, without a word (1.26.0 has it too). Now a window sends only what was changed
+  in it, and saving **Default** no longer brings deleted rules back or drops new ones. An exit's window whose own
+  sites couldn't be read (the connection blinked) doesn't open: it used to, with the field empty, and **Save** erased
+  them. **Valid until** set by the bot to the second no longer moves to the end of its day when something else is
+  saved; a client whose date ran out today was even switched on again until midnight that way. A rule saved from a
+  window opened before its monthly limit ran out no longer reports the limit and cuts connections a second time.
 - **A client whose limit or date was raised while the server didn't answer comes back.** If the server was restarting
   or down at that second, **Save** ended with an error, the new limit was saved, and the client stayed off for good:
   the panel had already forgotten that it had switched the client off itself. Now it switches the client on as soon as
   the server answers.
+- **A typo in an exit's config is an error at the field, and no longer holds the whole panel.** A wrong port of the
+  exit's server (`99999`, letters, an IPv6 without brackets) was saved without a word; the exit didn't start, and while
+  the panel tried it, every change — **Block** for another client, too — took effect almost half a minute later
+  (1.26.0 has it too). Now the window refuses it, as it does masking values AmneziaWG wouldn't take (H1 equal to H2,
+  Jmin above Jmax, a key of the wrong length), and names the key. An exit saved with such a port before says so on its
+  card and holds nothing. A config with notes at the ends of lines (`PrivateKey = … # home`), headers in small
+  letters, or exported JSON instead of a `vpn://` link is taken; it used to be "No valid PrivateKey". An exit with
+  `PersistentKeepalive = 3600` comes back after a failure in half a minute, not in an hour.
 - **A long chain of fallbacks works to its end.** With eight or more exits, each the fallback of the one before and
   only the last one working, clients got **Block** instead of that last exit.
 - **A download the site broke off no longer looks finished.** At a client with domain rules a connection reset by the

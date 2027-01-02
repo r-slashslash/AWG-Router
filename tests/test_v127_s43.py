@@ -342,7 +342,7 @@ class ReverseExitTest(unittest.TestCase):
     def test_saved(self):
         self.assertEqual(self.go(f'set("#u-call", "{A2}"); await press("#u-save"); return put()[0].call;', state()), A2)
         self.assertEqual(self.go('set("#u-call", ""); await press("#u-save"); return put()[0].call;', state(), call=A2), "")
-        self.assertEqual(self.go('await press("#u-save"); return put()[0].call;', state(), call=A2), A2)
+        self.assertEqual(self.go('await press("#u-save"); return put()[0];', state(), call=A2), {})          # не тронут — в запросе нет (Я4а.01)
 
     def test_the_port_follows_the_config_and_the_choice_stays(self):
         got = self.go(f'''set("#u-call", "{A2}"); const ta = $("#u-conf"); ta.value = ta.value.replace("51999", "52000"); ta.fire("input"); return call();''', state(awg=(A2,), wg=()))
@@ -350,8 +350,8 @@ class ReverseExitTest(unittest.TestCase):
 
     def test_an_address_of_a_switched_off_protocol(self):
         """Выбран адрес, который есть только у выключенного протокола: остаётся выбранным."""
-        got = self.go('const c = call(); await press("#u-save"); return [c, put()[0].call];', state(awg=(), wg=(A2,), on=("awg",)), call=A2)
-        self.assertEqual(got, [[["", f"{A1}:51999", False], [A2, f"{A2}:51999", True]], A2])
+        got = self.go('const c = call(); await press("#u-save"); return [c, put()[0]];', state(awg=(), wg=(A2,), on=("awg",)), call=A2)
+        self.assertEqual(got, [[["", f"{A1}:51999", False], [A2, f"{A2}:51999", True]], {}])
 
     def test_a_new_exit(self):
         s = state()
