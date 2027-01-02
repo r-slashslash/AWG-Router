@@ -136,6 +136,7 @@ LOWAT, LOWAT_FAST = 65_536, 262_144  # неотправленного в сок�
 FAST = 6_000_000                  # быстрая — от стольких байт/с (и пока не стала вчетверо медленнее)
 TCP_NOTSENT_LOWAT = 25            # в модуле socket есть не у каждого Python
 TCP_CLOSE = 7                     # состояние сокета в TCP_INFO
+TCPI_RECV = 52                    # tcp_info.tcpi_last_data_recv и следом tcpi_last_ack_recv, мс
 PIPES_FREE = 64                   # пустых каналов ядра в запасе (Н27): больше — закрываются
 ASSOC_QUIET = 5.0                 # сопоставление группы, которое молчит столько, — тихое: его и отдаёт кончившаяся связка (Н26)
 ASSOC_TURN = 3.0                  # очередь логинов одного адреса: связка, молчащая столько, закрывается, если ждёт другой (Ч6.09)
@@ -160,7 +161,11 @@ FAIL_ADDRS_MAX = 100_000          # адресов в счётчике «нев�
 CTL_SECS = 5.0                    # на одно сообщение управления
 CTL_MAX = 65_536                  # байт в сообщении панели
 ANSWER_MAX = 8 * CTL_MAX          # байт в ответе ("sites" — до SESSIONS_MAX адресов сайтов)
-KEEPIDLE, KEEPINTVL, KEEPCNT = 120, 30, 4   # исчезнувший клиент (телефон без сети) не держит соединение вечно
+KEEPIDLE, KEEPINTVL, KEEPCNT = 120, 30, 4   # другая сторона пропала — соединение с ней живёт ещё столько: сайт — 4 минуты,
+KEEPCNT_CLIENT = 26               # клиент — 15 (владелец 2026-12-30: закрытый ноутбук, телефон без сети). Спрашиваем по-прежнему с двух
+                                  # минут тишины: реже — и молчащее соединение забыл бы роутер или оператор
+AWAY = KEEPIDLE + 2 * KEEPINTVL   # от клиента ничего столько секунд — он не «в сети», хотя соединения его ещё ждут
+CC = b"bbr"                       # управление скоростью к клиенту (владелец 2026-12-30)
 
 IP_BIND_ADDRESS_NO_PORT = 24      # порт выбирает connect: у каждого адреса пользователя — свои порты
 IP_PKTINFO = getattr(socket, "IP_PKTINFO", 8)                 # адрес назначения датаграммы и адрес отправителя ответа (Н18)
@@ -466,6 +471,10 @@ def _listener(typ: int, host: str, port: int) -> socket.socket:
             s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
         if typ == socket.SOCK_STREAM:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                s.setsockopt(socket.IPPROTO_TCP, socket.TCP_CONGESTION, CC)       # принятые наследуют: на связи с потерями
+            except OSError:                                         # (телефон, дальняя страна) — в десятки раз быстрее (Я7.05)
+                pass                                                # ядро не умеет или нельзя (LXC) — как обычно
         s.bind((host, int(port)))
         if typ == socket.SOCK_STREAM:
             s.listen(1024)
@@ -846,6 +855,7 @@ class Session:
         if self.closed:
             return
         self.closed = True
+        quiet = _quiet(self.cli) if self.user is not None else 0.0
         if self.pkey is not None:
             self.srv.pre_done(self)   # место до логина — сразу, а не когда отменённая задача дойдёт до finally
         if self.timer is not None:
@@ -872,7 +882,8 @@ class Session:
                 pass
         if self.user is not None:
             self.user.sessions.discard(self)
-            self.user.seen = time.monotonic()
+            # пропавшего ждали минутами — «был в сети» он тогда, когда от него последний раз что-то пришло
+            self.user.seen = max(self.user.seen or 0.0, time.monotonic() - (quiet if quiet > AWAY else 0.0))
         self.srv.sessions.discard(self)
 
 
@@ -1100,11 +1111,13 @@ class Server:
             self.look()
 
     def look(self) -> None:
-        """Заметить обрыв там, где его не видно: приложение перестало читать, а сайт тем временем оборвал — его сокет мы не читаем,
-        пока не ушло прежнее."""
+        """Заметить обрыв там, где его не видно. Приложение перестало читать, а сайт тем временем оборвал — его сокет мы не читаем,
+        пока не ушло прежнее. Или сторона своё закончила, и её сокет больше не читается вовсе: клиента давно нет, а сайт своё не
+        закрывает — место держалось бы навсегда, и после USER_SESSIONS_MAX таких прокси у человека не работал бы (Я7.01). Кто закончил
+        только слать и ждёт ответа — жив: его ядро отвечает."""
         for s in list(self.sessions):
             for p in s.pumps:
-                if p.blocked and s.lost is None and _dead(p.src):
+                if (p.blocked or p.eof) and s.lost is None and _dead(p.src):
                     s.broken(p.src)
 
     def prune(self, now: float | None = None) -> None:
@@ -1244,7 +1257,7 @@ class Server:
             try:
                 c.setblocking(False)
                 c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                _keepalive(c)
+                _keepalive(c, KEEPCNT_CLIENT)
             except OSError:
                 c.close()
                 continue
@@ -2184,11 +2197,23 @@ class Server:
         return {a: x for a, x in got.items() if x}
 
     def seen(self, users) -> dict[str, int]:
-        """Когда эти пользователи были подключены: секунд назад, 0 — соединение открыто сейчас (этап 3.2, часть 5: «в сети» и
-        «последнее подключение» — рукопожатий, как у VPN, у прокси нет). Не входил с запуска программы — его здесь нет."""
+        """Когда эти пользователи были подключены: секунд назад, 0 — сейчас (этап 3.2, часть 5: «в сети» и «последнее подключение» —
+        рукопожатий, как у VPN, у прокси нет). Не входил с запуска программы — его здесь нет."""
         want, now = {str(a) for a in users}, time.monotonic()
-        return {u.addr: 0 if u.sessions else int(now - u.seen) for u in self.users.values()
-                if u.addr in want and (u.sessions or u.seen is not None)}
+        got = {u.addr: self.last_seen(u, now) for u in self.users.values() if u.addr in want}
+        return {a: int(t) for a, t in got.items() if t is not None}
+
+    @staticmethod
+    def last_seen(u: User, now: float) -> float | None:
+        """Секунд с тех пор, как пользователь был подключён. Открытое соединение — ещё не «в сети»: пропавшего ждём 15 минут (Я7.03),
+        а живое хоть раз в AWAY отвечает ядру."""
+        ago = None if u.seen is None else now - u.seen
+        for s in u.sessions:
+            q = _quiet(s.cli)
+            if q <= AWAY:
+                return 0
+            ago = q if ago is None else min(ago, q)
+        return ago
 
     def cut(self, conns) -> int:
         """Сбросить открытые соединения CONNECT, у которых сменился путь (Ч6.27): conns — [адрес пользователя, адрес сайта].
@@ -2202,11 +2227,11 @@ class Server:
         return len(gone)
 
     def stats(self) -> dict:
-        now = time.time()
+        now, mono = time.time(), time.monotonic()
         self._day_prune(now)
         # число, а не логины (Ч3а.08): список на ~7300 подключённых с логинами по 32 знака не помещался в ответ, который
         # панель читает, и она писала «не работает»
-        online = sum(1 for u in self.users.values() if u.sessions)
+        online = sum(1 for u in self.users.values() if u.sessions and self.last_seen(u, mono) == 0)
         # conf — отпечаток файла настроек, который сейчас в силе: панель сверяет его с файлом на диске каждый проход и
         # просит перечитать, если они разные (удалённый пользователь не остаётся с доступом, если reload не дошёл)
         return dict(self.st, version=VERSION, pid=os.getpid(), conf=self.conf.sum, users=len(self.users),
@@ -2384,9 +2409,9 @@ def _tcp_from(addr: str) -> socket.socket:
     return out
 
 
-def _keepalive(s: socket.socket) -> None:
+def _keepalive(s: socket.socket, tries: int = KEEPCNT) -> None:
     s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-    for opt, v in (("TCP_KEEPIDLE", KEEPIDLE), ("TCP_KEEPINTVL", KEEPINTVL), ("TCP_KEEPCNT", KEEPCNT)):
+    for opt, v in (("TCP_KEEPIDLE", KEEPIDLE), ("TCP_KEEPINTVL", KEEPINTVL), ("TCP_KEEPCNT", tries)):
         if hasattr(socket, opt):
             s.setsockopt(socket.IPPROTO_TCP, getattr(socket, opt), v)
 
@@ -2397,6 +2422,14 @@ def _dead(s: socket.socket) -> bool:
         return s.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 1)[0] == TCP_CLOSE
     except OSError:
         return True
+
+
+def _quiet(s: socket.socket) -> float:
+    """Сколько секунд от другой стороны не было ничего — ни данных, ни подтверждения."""
+    try:
+        return min(struct.unpack("2I", s.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, TCPI_RECV + 8)[TCPI_RECV:])) / 1000
+    except (OSError, struct.error):
+        return 0.0
 
 
 def _lowat(s: socket.socket, n: int) -> None:

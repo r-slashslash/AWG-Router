@@ -161,9 +161,12 @@ class OtherSitesTest(CheckCase):
             if len(seen) > 1:
                 raise MemoryError
             return real(*a, **kw)
-        px = self.proxy(**{FIRST: 5})
+        px, got = self.proxy(**{FIRST: 5}), []
         with mock.patch.object(socks, "connect_check", broken):
-            self.assertEqual(self.check(px)[:2], (False, "socks.connect_failed"))
+            th = threading.Thread(target=lambda: got.append(self.check(px)[:2]), daemon=True)
+            th.start()
+            th.join(5)
+        self.assertEqual(got, [(False, "socks.connect_failed")])
         self.assertEqual(sorted(seen), ALL)
 
     def test_first_site_answers(self):

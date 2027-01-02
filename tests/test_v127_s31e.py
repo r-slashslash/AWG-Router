@@ -678,7 +678,8 @@ class RelayTest(Case):
         self.says(self.conn(b), b"B" * 100_000)
 
     def test_sockets_to_the_client(self):
-        """К клиенту — BBR; обе стороны: пропавший собеседник не держит соединение вечно, неотправленного — немного."""
+        """К клиенту — BBR; обе стороны: пропавший собеседник не держит соединение вечно, неотправленного — немного. Срок на подтверждение —
+        только у прокси: клиента на паузе он обрывал бы (Я4б.04)."""
         with open("/proc/sys/net/ipv4/tcp_available_congestion_control") as f:
             have = "bbr" in f.read().split()
         with open("/proc/sys/net/ipv4/tcp_congestion_control") as f:
@@ -691,9 +692,9 @@ class RelayTest(Case):
         if have:
             self.assertEqual(cc[0], b"bbr")
         self.assertEqual(cc[1], usual, "BBR is for the clients' side only")
-        for x in (s.cli, s.px):
+        for x, gone in ((s.cli, 0), (s.px, so.GONE_MS)):
             got = [x.getsockopt(socket.IPPROTO_TCP, o) for o in (socket.TCP_USER_TIMEOUT, so.TCP_NOTSENT_LOWAT, socket.TCP_NODELAY)]
-            self.assertEqual(got, [so.GONE_MS, so.LOWAT, 1])
+            self.assertEqual(got, [gone, so.LOWAT, 1])
             self.assertEqual(x.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE), 1)
 
     def test_kernel_without_bbr(self):

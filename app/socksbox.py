@@ -431,10 +431,11 @@ def tg_link(host: str, port: int, login: str, password: str) -> str:
 
 
 def proxy_url(host: str, port: int, login: str, password: str) -> str:
-    """«Одной строкой» (Р28): socks5://логин:пароль@адрес:порт — для программ с прокси (curl, браузер); адрес IPv6 — в
-    квадратных скобках (awgserver.url_host)."""
+    """«Одной строкой» (Р28): socks5h://логин:пароль@адрес:порт — для программ с прокси (curl, git, боты); адрес IPv6 — в
+    квадратных скобках (awgserver.url_host). socks5h — имена сайтов разбирает прокси: с socks5 их спрашивает сам компьютер, и если
+    у него есть IPv6, просит у прокси адрес IPv6 — большинство сайтов не открывалось (Я7.02)."""
     q = lambda v: urllib.parse.quote(v, safe="")  # noqa: E731
-    return f"socks5://{q(login)}:{q(password)}@{awgserver.url_host(host)}:{int(port)}"
+    return f"socks5h://{q(login)}:{q(password)}@{awgserver.url_host(host)}:{int(port)}"
 
 
 # --------------------------------------------------------------------------------- настройки программы

@@ -1,14 +1,150 @@
 [
-{"id": "la", "mode": "container", "inst": "new", "dv": "basic,lfall,lrouter"},
-{"id": "lb", "mode": "host", "inst": "new", "dv": "basic,lfall"},
-{"id": "lc", "mode": "container", "inst": "new", "dv": "basic,pclosed,lcheck,llocal"},
-{"id": "ld", "mode": "host", "inst": "new", "dv": "basic,pclosed,lcheck,llocal"},
-{"id": "le", "mode": "container", "inst": "new", "dv": "basic,lfall", "one": 1},
-{"id": "lf", "mode": "container", "inst": "new", "dv": "basic,pping,pedit"},
-{"id": "lg", "mode": "host", "inst": "new", "dv": "basic,pping,pedit"},
-{"id": "lh", "mode": "container", "inst": "upd", "dv": "basic,back,pfall,pclosed"},
-{"id": "li", "mode": "host", "inst": "upd", "dv": "basic,back,pfall,pkinds"},
-{"id": "lj", "mode": "container", "inst": "new", "dv": "basic,pfall,pkinds,plife"},
-{"id": "lk", "mode": "container", "inst": "new", "dv": "basic,kfirst,kback,echeck"},
-{"id": "ll", "mode": "host", "inst": "new", "dv": "basic,kfirst,kback,falls,elife"}
+ {
+  "id": "la",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,lfall,lrouter"
+ },
+ {
+  "id": "lb",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,lfall"
+ },
+ {
+  "id": "lc",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,pclosed,lcheck,llocal"
+ },
+ {
+  "id": "ld",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,pclosed,lcheck,llocal"
+ },
+ {
+  "id": "le",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,lfall",
+  "one": 1
+ },
+ {
+  "id": "lf",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,pping,pedit"
+ },
+ {
+  "id": "lg",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,pping,pedit"
+ },
+ {
+  "id": "lh",
+  "mode": "container",
+  "inst": "upd",
+  "dv": "basic,back,pfall,pclosed"
+ },
+ {
+  "id": "li",
+  "mode": "host",
+  "inst": "upd",
+  "dv": "basic,back,pfall,pkinds"
+ },
+ {
+  "id": "lj",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,pfall,pkinds,plife"
+ },
+ {
+  "id": "lk",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,kfirst,kback,echeck"
+ },
+ {
+  "id": "ll",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,kfirst,kback,falls,elife"
+ },
+ {
+  "id": "ma",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,mbbr,mline,mforget,msleep"
+ },
+ {
+  "id": "mb",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,mbbr,mline,mforget,msleep"
+ },
+ {
+  "id": "mc",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,mquarter,g7cc"
+ },
+ {
+  "id": "md",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,mquarter,g7cc"
+ },
+ {
+  "id": "me",
+  "mode": "container",
+  "os": "ubuntu-22.04",
+  "docker": "20.10",
+  "inst": "new",
+  "dv": "basic,mbbr,g7ports,msleep"
+ },
+ {
+  "id": "mf",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,g7ports,g7up,g7users"
+ },
+ {
+  "id": "mg",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,g7ports,g7up,g7users"
+ },
+ {
+  "id": "mh",
+  "mode": "container",
+  "inst": "upd",
+  "dv": "basic,back,mbbr"
+ },
+ {
+  "id": "mi",
+  "mode": "host",
+  "inst": "upd",
+  "dv": "basic,back,mbbr"
+ },
+ {
+  "id": "mj",
+  "mode": "container",
+  "inst": "new",
+  "one": 1,
+  "dv": "basic,mbbr,g7die,g7rst"
+ },
+ {
+  "id": "mk",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,pfall,pkinds,plife"
+ },
+ {
+  "id": "ml",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,pfall,g7rst,g7bad"
+ }
 ]

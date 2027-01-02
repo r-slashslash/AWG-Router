@@ -1001,9 +1001,13 @@ class BigStatsTest(Base):
         cfg["users"] = {f"user-{i:05d}-" + "l" * 21: dict(h, addr=f"10.64.{1 + i // 250}.{1 + i % 250}") for i in range(7400)}
         self.assertEqual(self.box.write(cfg)["users"], 7400)
 
+        c, _ = ts.connect(self.port, "user-00000-" + "l" * 21, "x" * 20, ts.SITE, self.echo.port)
+        self.addCleanup(c.close)
+
         def busy():
+            one = next(iter(self.box.srv.sessions))           # живое соединение — будто у каждого своё
             for u in self.box.srv.users.values():
-                u.sessions.add(object())
+                u.sessions.add(one)
         self.box.call(busy)
         s = si.control(self.box.ctl, {"op": "stats"})
         self.assertEqual((s["ok"], s["online"]), (True, 7400))

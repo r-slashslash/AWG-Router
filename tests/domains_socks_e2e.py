@@ -447,6 +447,7 @@ def check(label, got, want):
 
 class AmzTarget:
     """Цель «сервер AWG» в сети amz: процесс, в чью сеть входит socks.check_in."""
+    kind = "container"
 
     def __init__(self):
         self.p = subprocess.Popen(["ip", "netns", "exec", "amz", "sleep", "60"])
