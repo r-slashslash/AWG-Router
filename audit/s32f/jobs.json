@@ -145,6 +145,24 @@
   "id": "ml",
   "mode": "host",
   "inst": "new",
-  "dv": "basic,pfall,g7rst,g7bad"
+  "dv": "basic,g7rst,g7bad"
+ },
+ {
+  "id": "mm",
+  "mode": "host",
+  "inst": "new",
+  "dv": "basic,pfall"
+ },
+ {
+  "id": "mn",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,g7bad,g7bans"
+ },
+ {
+  "id": "mo",
+  "mode": "container",
+  "inst": "new",
+  "dv": "basic,g7users,g7many"
  }
 ]
