@@ -194,3 +194,15 @@ jobs:
         run: |
           timeout 300 docker run --rm --privileged -e LAB_ENG -e LAB_ONLY -v "$PWD:/w" -v /lib/modules:/lib/modules:ro -w /w -e PYTHONDONTWRITEBYTECODE=1 --entrypoint python3 awgr-lab -u audit/ya4a/lab.py conf 2>&1 | cut -c1-600
           sudo dmesg | tail -5
+
+  vmj:      # Jmin больше Jmax у модуля ядра: в QEMU, с его сообщениями
+    if: contains(github.event.head_commit.message, 'vmj:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Kernel module
+        run: |
+          sudo env AWGR_YES=y bash install.sh --install-kernel 2>&1 | tail -4; sudo modprobe amneziawg
+      - run: docker build -q -t awgr-lab . >/dev/null
+      - run: bash audit/ya4a/vmj.sh
