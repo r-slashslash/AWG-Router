@@ -677,8 +677,11 @@ class BusyPortTest(PassBase):
             self.e._socks_last, self.e._socks_fw_key = self.srv, None
             t = system.HostTarget("awg0")
             with mock.patch.object(system, "_client_net", return_value="10.8.1.0/24"), mock.patch.object(type(self.e), "_wg_busy", return_value=[]), \
-                    mock.patch.object(system, "awg_place", return_value="10.8.1.0/24"), mock.patch.object(type(self.e), "_socks_clash", return_value=False):
-                self.input_pass(mock.Mock(side_effect=e), t=t)
+                    mock.patch.object(system, "awg_place", return_value="10.8.1.0/24"), mock.patch.object(type(self.e), "_socks_clash", return_value=False), \
+                    mock.patch.object(socksbox, "cable_now", return_value=None):
+                ensure = mock.Mock(side_effect=e)
+                self.input_pass(ensure, t=t)
+            ensure.assert_called_once()                                 # отказал именно Docker, а не команда до него
             self.assertIs(getattr(t, "socks", None), self.srv)
             self.assertEqual((t.socks_net, self.e._socks_fw_ok), (NET, True))
         self.assertEqual(self.keys(), [])
