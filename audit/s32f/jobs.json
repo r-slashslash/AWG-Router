@@ -1,0 +1,14 @@
+[
+{"id": "ka", "mode": "container", "inst": "new", "dv": "basic,kback,klinks,kloop"},
+{"id": "kb", "mode": "host", "inst": "new", "dv": "basic,kback,klinks,kloop"},
+{"id": "kc", "mode": "container", "inst": "new", "dv": "basic,kleft"},
+{"id": "kd", "mode": "host", "inst": "new", "dv": "basic,kleft"},
+{"id": "ke", "mode": "container", "inst": "new", "dv": "basic,kmany", "one": 1},
+{"id": "kf", "mode": "host", "inst": "new", "dv": "basic,kmany"},
+{"id": "kg", "mode": "container", "inst": "upd", "dv": "basic,back,kback,kleft"},
+{"id": "kh", "mode": "host", "inst": "upd", "dv": "basic,back,klinks"},
+{"id": "ki", "mode": "container", "inst": "new", "dv": "basic,erev,pfall"},
+{"id": "kj", "mode": "host", "inst": "new", "dv": "basic,erev,pfall"},
+{"id": "kk", "mode": "container", "inst": "new", "dv": "basic,espare,ehands,falls,elife"},
+{"id": "kl", "mode": "host", "inst": "new", "dv": "basic,espare,ehands,falls,elife"}
+]
