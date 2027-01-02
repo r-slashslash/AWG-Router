@@ -150,12 +150,16 @@ class InsideTest(unittest.TestCase):
         e = Engine.__new__(Engine)
         e.trigger = mock.Mock()
         e.store = mock.Mock(snapshot=lambda: {"upstreams": [{"id": "u1"}]})
-        r, d = UpRT(4, "h", "k"), tempfile.mkdtemp()
+        r, d = ruled(4), tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         self.t.ns.side_effect = AssertionError("программа")
         with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(probe, "BEYOND", (LO,)), mock.patch.object(probe, "TARGETS", (LO,)), \
                 mock.patch.object(tunnels, "BEYOND_SEEN", os.path.join(d, "b.json")), \
                 mock.patch.object(tunnels.subprocess, "Popen", side_effect=AssertionError("программа")):
+            where, asked = [], probe.udp_only
+            probe_ns = mock.patch.object(probe, "udp_only", lambda **kw: (where.append(os.readlink("/proc/thread-self/ns/net")), asked(**kw))[1])
+            probe_ns.start()
+            self.addCleanup(probe_ns.stop)
             self.assertEqual(e._beyond(self.t, "u1", r, time.time(), "H"), 0)
             self.assertIsNone(e._socks_udp(self.t, "u1", r, time.time()))
             self.wait(lambda: (e.__dict__.get("_beyond_res") or {}).get("u1") and not e._beyond_busy)
@@ -164,7 +168,7 @@ class InsideTest(unittest.TestCase):
             with open(tunnels.BEYOND_SEEN) as f:
                 self.assertEqual(json.load(f), {"u1": "H"})
             self.wait(lambda: (e.__dict__.get("_udp_res") or {}).get("u1"), 25)
-            self.assertIs(e._udp_res["u1"]["udp"], False)
+            self.assertEqual((e._udp_res["u1"]["udp"], where), (False, [os.readlink(f"/proc/{self.t.pid}/ns/net")]))
 
     def wait(self, what, secs=8):
         end = time.monotonic() + secs
@@ -191,6 +195,12 @@ class MarkTest(unittest.TestCase):
             self.assertEqual({m for _, m in marks}, {0x2001}, (what, marks))
             self.assertEqual({p for p, _ in marks}, {443} if what != "UDP" else {53, 443}, what)
 
+
+def ruled(num=1):
+    """Выход, правила которого уже стоят."""
+    r = UpRT(num, "h", "k")
+    r.ruled = True
+    return r
 
 
 class SeenTest(unittest.TestCase):
@@ -219,7 +229,7 @@ class SeenTest(unittest.TestCase):
         fell = []
         with mock.patch.object(tunnels.json, "dump", slow), mock.patch.object(threading, "excepthook", lambda a: fell.append(str(a.exc_value))):
             for x in self.ids:
-                self.e._beyond(mock.Mock(pid=1), x, UpRT(1, "h", "k"), time.time(), "H")
+                self.e._beyond(mock.Mock(pid=1), x, ruled(), time.time(), "H")
             end = time.monotonic() + 20
             while (self.e._beyond_busy or len(self.e._beyond_seen()) < 24 or any(t.name.startswith("beyond-") for t in threading.enumerate())) \
                     and time.monotonic() < end:
@@ -236,11 +246,20 @@ class SeenTest(unittest.TestCase):
                     self._target()
                 except RuntimeError:
                     pass
-        r = UpRT(1, "h", "k")
+        r = ruled()
         with mock.patch.object(Engine, "_seen_put", side_effect=RuntimeError("dictionary changed size during iteration")), \
                 mock.patch.object(tunnels.threading, "Thread", Now):
             self.e._beyond(mock.Mock(pid=1), "u1", r, 1000.0, "H")
         self.assertEqual((self.e._beyond_busy, self.e._beyond_res["u1"]["fails"]), (set(), 0))
+
+    def test_not_before_the_rules(self):
+        """Туннель поднят, а его правил ещё нет (тот же проход): соединение ушло бы без подмены адреса и не ожило бы никогда — ждём."""
+        r, asked = UpRT(1, "h", "k"), []
+        with mock.patch.object(tunnels.threading, "Thread", lambda target, **kw: mock.Mock(start=lambda: (asked.append(1), target()))):
+            self.assertEqual((self.e._beyond(mock.Mock(pid=1), "u1", r, 1000.0, "H"), asked), (0, []))
+            r.ruled = True
+            self.e._beyond(mock.Mock(pid=1), "u1", r, 1000.1, "H")                                    # следующий же проход, а не через минуту
+        self.assertEqual((asked, self.e._beyond_res["u1"]["fails"]), ([1], 0))
 
 
 # ==================================================================================== сертификат: учётная запись lego испорчена
@@ -303,6 +322,9 @@ class AccountTest(tc.LegoTest):
         for text in ("acme: error: 429 :: rateLimited", "get directory at …: dial tcp: i/o timeout", ""):
             self.assertFalse(self.go((1, text)))
             self.assertEqual((len(self.runs), os.path.isdir(self.mine)), (1, True), text)
+        with mock.patch.object(self.m, "_load", return_value=True):                 # выдал, а слова — из его рассказа о прошлом
+            self.assertTrue(self.go((0, self.LOST)))
+        self.assertEqual((len(self.runs), os.path.isdir(self.mine)), (1, True))
 
     def test_nothing_to_forget(self):
         """Папки нет, сервер назван не адресом или убрать не вышло — повтор ничего не даст."""
@@ -457,7 +479,7 @@ class LoopTest(unittest.TestCase):
     def test_the_card_is_quiet(self):
         one = ("Москва", self.IP + ":40000", 20, "awg")
         for what, kw in (("трафик клиента — не сюда", {}), ("ему выбрано «Напрямую»", {"default": "up:u1", "clients": [(*one, {"outbound": "direct"})]}),
-                         ("и своя балансировка — мимо", {"default": "up:u1", "clients": [(*one, {"balance": ["u7"]})]}), ("выход выключен", {"default": "up:u1", "up": {"enabled": False, "health": {"state": "disabled"}}}),
+                         ("и своя балансировка — мимо", {"default": "up:u1", "clients": [(*one, {"balance": ["u7"]})]}), ("выход выключен", {"default": "up:u1", "up": {"enabled": False, "endpoint": self.IP + ":51820", "health": {"state": "disabled"}}}),
                          ("не участвует в балансировке", {"balance": {"on": True, "skip": ["u1"]}}), ("клиентов с этого адреса нет", {"default": "up:u1", "clients": []})):
             self.assertEqual(self.card(**kw), [], what)
 

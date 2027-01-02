@@ -1025,7 +1025,9 @@ class TunnelsMixin:
     def _beyond(self, t: system.Target, uid: str, r: UpRT, now: float, chash: str = "") -> int:
         """Неудач подряд у проверки за туннелем этого запуска выхода; новая — в фоне раз в BEYOND_EVERY, у лежащего — в BEYOND_DOWN (пока
         идёт — в силе прежний итог). Неудача переходит порог или удача после неё — проход сразу. За выходом с этим конфигом
-        интернет ещё ни разу не отвечал — 0 (выход в сеть без интернета работает по рукопожатию, как до 1.26.0)."""
+        интернет ещё ни разу не отвечал — 0 (выход в сеть без интернета работает по рукопожатию, как до 1.26.0). Первая — когда стоят
+        правила с этим туннелем: соединение, начатое до них, идёт без подмены адреса и не оживает, сколько ни повторяй, — первая проверка
+        не проходила никогда, а следующая — через минуту (стенд чата 4б исправлений Я)."""
         known = self._beyond_seen().get(uid) == chash
         res = getattr(self, "_beyond_res", {}).get(uid)
         if res and res.get("since") != r.started:
@@ -1033,7 +1035,7 @@ class TunnelsMixin:
         busy = self.__dict__.setdefault("_beyond_busy", set())
         # лежит — спрашивать чаще; выход в сеть без интернета не лежит, а неудачи у него копятся всегда
         every = BEYOND_DOWN if known and res and res["fails"] >= BEYOND_FAILS else BEYOND_EVERY
-        if config.DRY_RUN or uid in busy or (res and now - res["at"] < every):
+        if config.DRY_RUN or uid in busy or not r.ruled or (res and now - res["at"] < every):
             return res["fails"] if res and known else 0
         busy.add(uid)
         mark, since, fails = nftgen.mark_for(r.num), r.started, res["fails"] if res else 0
