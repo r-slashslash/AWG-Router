@@ -30,9 +30,16 @@ WG_PEER_KEYS = PEER_KEYS - {"advancedsecurity"}
 KEY_RE = re.compile(r"^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw480]=\Z")
 
 
+# заголовок раздела в любом регистре: `wg` и `awg` понимают и «[interface]»
+IFACE_RE = re.compile(r"\[interface\]", re.I)
+
+
 class ConfigError(MsgError, ValueError):
     pass
 
+
+KEEPALIVE_RE = re.compile(r"(?:off|([0-9]{1,10})(?:-([0-9]{1,10}))?)?", re.I)
+KEEPALIVE_MAX = 60                  # с: реже выход не оживает сам (Я4а.12)
 
 # Сколько ждать ответа DNS при разборе имени из Endpoint (секунды)
 RESOLVE_TIMEOUT = 8
@@ -150,8 +157,8 @@ def _parse_sections(text: str, strict: bool = True) -> list[tuple[str, list[tupl
     sections: list[tuple[str, list[tuple[str, str]]]] = []
     cur = None
     for line in text.replace("\r", "").split("\n"):
-        s = line.strip()
-        if not s or s.startswith("#") or s.startswith(";"):
+        s = line.split("#", 1)[0].strip()       # подпись в конце строки («… # дом»): `wg` и `awg` отрезают её сами (Я4а.03)
+        if not s or s.startswith(";"):
             continue
         if s.startswith("[") and s.endswith("]"):
             cur = (s[1:-1].strip().lower(), [])
@@ -166,6 +173,19 @@ def _parse_sections(text: str, strict: bool = True) -> list[tuple[str, list[tupl
         k, v = s.split("=", 1)
         cur[1].append((k.strip(), v.strip()))
     return sections
+
+
+def _stored(text: str) -> str:
+    """Текст, который хранится: подпись из конца строки — своей строкой над ней, заголовки — «[Interface]». Иначе выпуск 1.26.0 такого
+    конфига не прочитал бы: после возврата на него выход не запустился бы, а копия не принималась бы целиком."""
+    out = []
+    for line in text.strip().split("\n"):
+        s, note, said = line.partition("#")
+        if note and s.strip() and not s.lstrip().startswith(";"):
+            out.append("#" + said)
+            line = s.rstrip()
+        out.append("[Interface]" if IFACE_RE.fullmatch(line.strip()) else line)
+    return "\n".join(out) + "\n"
 
 
 def _b64_any(s: str) -> bytes:
@@ -186,7 +206,7 @@ def _find_conf_in_json(obj) -> str | None:
                 return _find_conf_in_json(json.loads(st))
             except ValueError:
                 pass
-        return obj if "[Interface]" in obj else None
+        return obj if IFACE_RE.search(obj) else None
     if isinstance(obj, dict):
         # приоритет: containers[].awg.last_config.config
         for key in ("last_config", "config"):
@@ -230,12 +250,15 @@ def _extract_conf_text(user_input: str) -> str:
     t = user_input.strip()
     if not t:
         raise ConfigError(Msg("cfg.empty"))
-    if "[Interface]" in t:
+    if IFACE_RE.search(t) and not t.startswith("{"):      # внутри JSON эти слова тоже есть, но он — не готовый конфиг (Я13б.05)
         return t
     if t.startswith("vpn://"):
         t = t[len("vpn://"):]
     if t.startswith("{"):
-        conf = _find_conf_in_json(t)
+        try:
+            conf = _find_conf_in_json(json.loads(t))
+        except ValueError:
+            conf = None
         if conf:
             return conf
         raise ConfigError(Msg("cfg.no_awg_in_json"))
@@ -252,7 +275,7 @@ def _extract_conf_text(user_input: str) -> str:
     if data is None:
         data = raw
     text = data.decode("utf-8", errors="replace")
-    if "[Interface]" in text and not text.lstrip().startswith("{"):
+    if IFACE_RE.search(text) and not text.lstrip().startswith("{"):
         return text
     try:
         obj = json.loads(text)
@@ -264,8 +287,13 @@ def _extract_conf_text(user_input: str) -> str:
     return conf
 
 
+def _bare(v: str) -> str:
+    """PersistentKeepalive без скобок и пробелов: «(22-30)» `awg` не берёт."""
+    return re.sub(r"[()\s]", "", v)
+
+
 def _range_max(v: str, default: int) -> int:
-    nums = [int(x) for x in re.findall(r"\d+", v or "")]
+    nums = [int(x[:20]) for x in re.findall(r"\d+", v or "")]        # число в тысячи цифр int() не берёт: проход падал бы на таком выходе
     return max(nums) if nums else default
 
 
@@ -274,9 +302,58 @@ def rekey_after(params: dict) -> int:
     return _range_max(next((str(v) for k, v in params.items() if k.lower() == "rekeyaftertime"), ""), 120)
 
 
+def endpoint_problem(endpoint: str) -> Msg | None:
+    """Что не так с Endpoint конфига; None — всё в порядке. `wg setconf` на порту 99999 или буквами не отказывает, а полминуты пробует
+    снова (Я4а.02, Я4а.14). Отказ — только там, где не работает и он: IPv6 без скобок и порт словом («https») он берёт."""
+    host, _, port = endpoint.rpartition(":")
+    if ":" in host:
+        try:
+            ipaddress.IPv6Address(host[1:-1] if host[0] + host[-1] == "[]" else host)
+        except ValueError:                      # «2001:db8::1» — порта нет, а не порт 1
+            return Msg("cfg.no_endpoint")
+    if not host.strip("[]") or not port:
+        return Msg("cfg.no_endpoint")
+    if port.isascii() and port.isdigit():
+        return None if len(port) < 10 and 1 <= int(port) <= 65535 else Msg("srv.bad_port")
+    try:
+        return None if socket.getservbyname(port, "udp") else Msg("srv.bad_port")
+    except (OSError, ValueError):
+        return Msg("srv.bad_port")
+
+
+def start_problem(pc: UpstreamConf) -> Msg | None:
+    """С чем туннель нельзя даже пробовать запустить. Новый конфиг с таким окно не берёт, а здесь — сохранённый раньше и пришедший в копии.
+    Jmin больше Jmax роняет весь сервер: модуль ядра AmneziaWG (3.1.20261113) берёт буфер под Jmax, а пишет в него случайный размер до
+    65535 — мимо буфера; ядро падает, и после загрузки панель запускала бы выход снова (стенд чата 4а, vmj.sh)."""
+    if pc.endpoint and (bad := endpoint_problem(pc.endpoint)):
+        return bad
+    junk = {k.lower(): int(v) for k, v in pc.params.items() if k.lower() in ("jmin", "jmax") and re.fullmatch(r"[0-9]{1,9}", v)}
+    return Msg("srv.jmin_jmax") if junk.get("jmin", 0) > junk.get("jmax", 0) > 0 else None
+
+
+def _check_values(iface: list[tuple[str, str]], peer: list[tuple[str, str]]) -> None:
+    """Значения, с которыми `awg setconf` откажет («Invalid argument» на карточке), — ошибкой у поля, с именем ключа (Я4а.11). Сервер —
+    чужой: чего не берёт только наш (own), здесь не отказ."""
+    from . import awgserver
+    known = {k.lower(): k for k in awgserver.AWG_PARAMS}
+    vals = {known[k.lower()]: v for k, v in iface if v and k.lower() in known}
+    try:
+        if vals:
+            awgserver.validate_params({**dict.fromkeys(known.values(), ""), **vals}, own=False)
+    except awgserver.ServerConfError as e:
+        raise ConfigError(e.msg) from None
+    for k, v in peer:
+        if k.lower() == "presharedkey" and v and not KEY_RE.match(v):
+            raise ConfigError(Msg("srv.bad_key", key="PresharedKey"))
+        if k.lower() == "persistentkeepalive" and not ((m := KEEPALIVE_RE.fullmatch(_bare(v))) and int(m[1] or 0) <= int(m[2] or m[1] or 0)):
+            raise ConfigError(Msg("srv.bad_keepalive"))
+        if k.lower() == "advancedsecurity" and v and v.lower() not in awgserver.AWG_BOOL:
+            raise ConfigError(Msg("srv.bad_bool", key=k))
+
+
 def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
-    """strict — сохранение из окна выхода: строка, которой awg setconf не знает, — ошибка. Проход и восстановление
-    копии разбирают как раньше (сохранённое не перепроверяется: копия с такой строкой не отказывается целиком)."""
+    """strict — сохранение из окна выхода: строка, которой awg setconf не знает, и значение, которого он не берёт, — ошибка. Проход и
+    восстановление копии разбирают как раньше (сохранённое не перепроверяется: копия с такой строкой не отказывается целиком)."""
     if is_socks(user_input):
         return parse_socks(user_input)
     text = extract_conf_text(user_input)
@@ -299,6 +376,8 @@ def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
     for k, v in [(k, v) for k, v in iface if k.lower() not in known_i] + \
             [(k, v) for k, v in peer if k.lower() not in PEER_KEYS] if strict else ():
         raise ConfigError(Msg("cfg.bad_line", line=f"{k} = {v}"[:60]))
+    if strict:
+        _check_values(iface, peer)
     ilow = {k.lower(): v for k, v in iface}
     plow = {k.lower(): v for k, v in peer}
 
@@ -306,7 +385,7 @@ def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
         raise ConfigError(Msg("cfg.bad_privkey"))
     if not KEY_RE.match(plow.get("publickey", "")):
         raise ConfigError(Msg("cfg.bad_pubkey"))
-    endpoint = plow.get("endpoint", "")
+    endpoint = re.sub(r"\s", "", plow.get("endpoint", ""))           # «адрес : порт» `wg` берёт, а имя с пробелом не нашлось бы
     listen_port = 0
     if not endpoint:
         port = ilow.get("listenport", "")
@@ -317,6 +396,8 @@ def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
         listen_port = int(port)
     elif ":" not in endpoint:
         raise ConfigError(Msg("cfg.no_endpoint"))
+    elif strict and (bad := endpoint_problem(endpoint)):
+        raise ConfigError(bad)
 
     address = None
     for a in re.split(r"[,\s]+", ilow.get("address", "")):
@@ -361,8 +442,10 @@ def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
         if kl == "persistentkeepalive":
             has_keepalive = True
             # AWG 3 допускает диапазон «22-30»; выключенный keepalive включаем —
-            # без него не определить, жив ли туннель
-            if v.strip("() ").lower() in ("0", "off", ""):
+            # без него не определить, жив ли туннель. И слишком редкий: пока выход лежит, через туннель не шлёт никто, и новое
+            # рукопожатие начинает один keepalive — с 3600 выход возвращался бы через час (Я4а.12)
+            v = _bare(v)
+            if v.lower() in ("0", "off", "") or _range_max(v, 0) > KEEPALIVE_MAX:
                 v = "25"
         out.append(f"{k} = {v}")
     if not has_keepalive:
@@ -372,7 +455,7 @@ def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
     setconf = "\n".join(out) + "\n"
 
     return UpstreamConf(
-        raw=text.strip() + "\n",
+        raw=_stored(text),
         setconf=setconf,
         address=address,
         mtu=mtu,
@@ -396,7 +479,7 @@ def _is_plain(params: dict, peer: list[tuple[str, str]]) -> bool:
         kl = k.lower()
         if v and kl not in WG_PEER_KEYS:
             return False
-        if kl == "persistentkeepalive" and v and v.lower() != "off" and not (v.isascii() and v.isdigit() and int(v) < 65536):
+        if kl == "persistentkeepalive" and v and v.lower() != "off" and not (v.isascii() and v.isdigit() and len(v) < 10 and int(v) < 65536):
             return False
     return True
 

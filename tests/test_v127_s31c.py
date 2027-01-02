@@ -339,16 +339,18 @@ class ExitTest(unittest.TestCase):
         return node(code, state(**kw))
 
     def test_buttons(self):
-        self.assertEqual(self.window("u1", wg="block"), [[None, ["awg", "socks"]], ["awg", "socks"]])
-        self.assertEqual(self.window("u1", ["wg"], wg="block")[1], ["wg"])
-        self.assertEqual(self.window("u1", [], on=("awg", "wg"))[1], [])
+        self.assertEqual(self.window("u1", wg="block"), [[None, ["awg", "socks"]], "none"])     # не тронуты — и в запросе нет (Я4а.01)
+        self.assertEqual(self.window("u1", ["wg"], wg="block")[1], {"awg": False, "wg": True, "socks": False})
+        self.assertEqual(self.window("u1", ["awg"], wg="block")[1], {"socks": False})
+        self.assertEqual(self.window("u1", [], on=("awg", "wg"))[1], {"awg": False, "wg": False})
         # резерв балансировки — не «По умолчанию»: кнопка не нажата, иначе простое «Сохранить» выключило бы балансировку
         self.assertEqual(self.window("u1", balance={"on": True, "skip": []}, wg="up:u1")[0], [None, ["wg"]])
 
     def test_one_protocol_keeps_the_checkbox(self):
-        self.assertEqual(self.window("u1", on=("awg",)), [[True, []], True])
+        self.assertEqual(self.window("u1", on=("awg",)), [[True, []], "none"])
+        self.assertEqual(self.window("u1", on=("awg",), box=False)[1], False)
         self.assertEqual(self.window("u2", on=("awg",), box=True), [[False, []], True])
-        self.assertEqual(self.window("u3", on=("wg",), wg="up:u3"), [[True, []], True])       # его запись, а не AmneziaWG
+        self.assertEqual(self.window("u3", on=("wg",), wg="up:u3", box=False), [[True, []], False])       # его запись, а не AmneziaWG
         self.assertEqual(self.window("u1", on=("awg",), balance={"on": True, "skip": []})[0], [False, []])    # резерв балансировки (Щ4.03)
 
     def test_nothing_touched_sends_no_routing(self):
@@ -356,7 +358,7 @@ class ExitTest(unittest.TestCase):
 
     def test_new_exit(self):
         """Новый выход AWG — «По умолчанию» у тех, у кого сейчас «Напрямую»; ни у кого — routing не шлём."""
-        self.assertEqual(self.window(None, touch=False, default="direct", wg="block"), [[None, ["awg", "socks"]], ["awg", "socks"]])
+        self.assertEqual(self.window(None, touch=False, default="direct", wg="block"), [[None, ["awg", "socks"]], {"awg": True, "socks": True}])
         self.assertEqual(self.window(None, touch=False, default="direct", balance={"on": True, "skip": []}, wg="block"), [[None, []], "none"])
         self.assertEqual(self.window(None, touch=False, default="direct", on=("awg",)), [[True, []], True])
         self.assertEqual(self.window(None, touch=False, on=("awg",)), [[False, []], "none"])

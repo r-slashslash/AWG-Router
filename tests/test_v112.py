@@ -434,7 +434,7 @@ class ExitDialogRoutingTest(unittest.TestCase):
         self.assertEqual(st["routing"]["default"], "up:" + uid)
         self.assertEqual(st["routing"]["rules"][0]["outbound"], "block")    # чужое правило осталось первым
         self.assertIn("b.example", panel.store.list_text(Store.upstream(st, uid)["own_list"]))
-        exits.edit_upstream(Req({"name": "Seller", "routing": {"domains": "", "default": False}}), uid)
+        exits.edit_upstream(Req({"name": "Seller", "routing": {"domains": "", "net_lists": [], "default": False}}), uid)      # чего нет, остаётся (Я4а.01)
         st = panel.store.snapshot()
         self.assertEqual(st["routing"]["default"], "direct")
         self.assertEqual(self.mine(uid), [])

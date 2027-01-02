@@ -75,6 +75,7 @@ class ServerConfError(MsgError, ValueError):
 # Пределы меньше 65535: Jc от 127 amneziawg-go не принимает — новые конфиги не подключаются (Л4.05); S1–S4 от ~65 360
 # пакет рукопожатия не помещается в UDP, а S4 = 65535 роняет сервер (Л4.08). 65 000 — всё, что работает сейчас, проходит
 INT_MAX = {"Jc": 126, "S1": 65000, "S2": 65000, "S3": 65000, "S4": 65000}
+AWG_BOOL = ("on", "off", "1", "0")  # других слов сам `awg` не берёт (у сервера их пишет панель)
 S_MIN = 12                          # с HeaderProtectionKey каждое из S1–S4 — не меньше: иначе AmneziaWG не запускается (Я6а.08)
 
 
@@ -505,7 +506,7 @@ def generate_params(header_protection: bool = True) -> dict[str, str]:
 
 def _parse_range(v: str) -> tuple[int, int] | None:
     v = v.strip()
-    m = re.fullmatch(r"(\d+)\s*(?:-\s*(\d+))?", v)
+    m = re.fullmatch(r"(\d{1,12})\s*(?:-\s*(\d{1,12}))?", v)
     if not m:
         return None
     a = int(m.group(1))
@@ -513,10 +514,12 @@ def _parse_range(v: str) -> tuple[int, int] | None:
     return (a, b) if a <= b else None
 
 
-def validate_params(p: dict[str, str]) -> dict[str, str]:
+def validate_params(p: dict[str, str], own: bool = True) -> dict[str, str]:
     """Проверяет и нормализует параметры. Пустое значение = параметр не задан. С вкладки приходят только изменённые, поэтому сверка двух
     параметров — по тем, что в p есть; целиком набор сверяется вместе с сохранённым (users.update_server), и там пустой значит для
-    AmneziaWG вот что: Jmax и S1–S4 — 0, H1–H4 — 1, 2, 3, 4 (Я6а.01, 08)."""
+    AmneziaWG вот что: Jmax и S1–S4 — 0, H1–H4 — 1, 2, 3, 4 (Я6а.01, 08). own=False — конфиг выхода, сервер чужой (Я4а.11): отказ только
+    там, где не берёт ни модуль ядра, ни amneziawg-go (сверено с ними: стенд чата 4а, lab.py), и Jc больше 128 — предела самой AmneziaWG;
+    наши правила для своего сервера — теги I1–I5, Jmax до 1280, S до 65000, сроки до 65535, разные размеры рукопожатия — не в счёт."""
     out: dict[str, str] = {}
     for k, v in p.items():
         k = canon(k)
@@ -528,25 +531,26 @@ def validate_params(p: dict[str, str]) -> dict[str, str]:
             continue
         kind = AWG_PARAMS[k][0]
         if kind == "int":
-            if not (v.isascii() and v.isdigit()) or int(v) > 65535:        # «²» — isdigit(), но не число
+            if not (v.isascii() and v.isdigit()) or len(v) > 9 or int(v) > 65535:        # «²» — isdigit(), но не число; тысячи цифр int() не берёт
                 raise ServerConfError(Msg("srv.bad_int", key=k))
             v = str(int(v))
-            if int(v) > INT_MAX.get(k, 65535):
-                raise ServerConfError(Msg("srv.int_max", key=k, max=INT_MAX[k]))
+            top = (INT_MAX if own else {"Jc": 128}).get(k, 65535)
+            if int(v) > top:
+                raise ServerConfError(Msg("srv.int_max", key=k, max=top))
         elif kind in ("range", "hrange"):
             r = _parse_range(v)
-            limit = 2 ** 32 - 1 if kind == "hrange" else 65535
+            limit = 2 ** 32 - 1 if kind == "hrange" or not own else 65535
             if not r or r[1] > limit:
                 raise ServerConfError(Msg("srv.bad_range", key=k))
             v = f"{r[0]}-{r[1]}" if r[0] != r[1] else str(r[0])
         elif kind == "bool":
-            if v.lower() not in ("on", "off", "true", "false", "1", "0"):
+            if v.lower() not in AWG_BOOL + ("true", "false") * own:
                 raise ServerConfError(Msg("srv.bad_bool", key=k))
             v = "on" if v.lower() in ("on", "true", "1") else "off"
         elif kind == "key":
             if not KEY_RE.match(v):         # и лишние биты последнего знака — нули: другого awg не берёт (Я6а.08)
                 raise ServerConfError(Msg("srv.bad_key", key=k))
-        elif kind == "text":
+        elif kind == "text" and own:
             if "\n" in v or len(v) > 8000:
                 raise ServerConfError(Msg("srv.bad_junk", key=k))
             v = " ".join(v.split())
@@ -557,12 +561,12 @@ def validate_params(p: dict[str, str]) -> dict[str, str]:
         out[k] = v
     # связи между параметрами
     jmin, jmax = out.get("Jmin"), out.get("Jmax")
-    if jmin and jmax is not None and int(jmin) > int(jmax or 0):
+    if jmin and jmax is not None and int(jmin) > int(jmax or 0) and (own or int(jmax or 0)):      # Jmin без Jmax модуль ядра берёт
         raise ServerConfError(Msg("srv.jmin_jmax"))
-    if jmax and int(jmax) > 1280:
+    if own and jmax and int(jmax) > 1280:
         raise ServerConfError(Msg("srv.jmax_big"))
     s1, s2 = out.get("S1"), out.get("S2")
-    if s1 and s2 and int(s1) + 56 == int(s2):
+    if own and s1 and s2 and int(s1) + 56 == int(s2):
         raise ServerConfError(Msg("srv.s1_s2"))
     if out.get("HeaderProtectionKey"):
         for k in ("S1", "S2", "S3", "S4"):

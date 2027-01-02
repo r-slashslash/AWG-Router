@@ -154,7 +154,7 @@ class SmallThingsTest(unittest.TestCase):
             with self.assertRaises(awgconf.ConfigError):
                 awgconf.parse_upstream(conf.format(i=i, p=p), strict=True)
             awgconf.parse_upstream(conf.format(i=i, p=p))
-        awgconf.parse_upstream(conf.format(i="HeaderProtectionKey = " + k, p="AdvancedSecurity = on"), strict=True)
+        awgconf.parse_upstream(conf.format(i="HeaderProtectionKey = " + k + "".join(f"\nS{n} = 2{n}" for n in (1, 2, 3, 4)), p="AdvancedSecurity = on"), strict=True)
         self.assertEqual(read("app", "api", "exits.py").count("checks.exit_config(") , 2)
         self.assertEqual(read("app", "api", "exits.py").count("strict=True)"), 2)
 

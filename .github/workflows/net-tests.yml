@@ -92,7 +92,7 @@ jobs:
             tests.test_v127_backup.PrevReleaseTest tests.test_v127_ch8.OnceCopiedTest tests.test_v127_s31b.DowngradeTest \
             tests.test_v127_s32c.RealPreviousReleaseTest tests.test_v127_s32c.PrevBackupTest tests.test_v127_s32d.OwnBalancePrevTest \
             tests.test_v127_s32b.DowngradeTest tests.test_v127_s42.PreviousReleaseTest tests.test_v127_shch3.RealPreviousReleaseTest \
-            tests.test_v127_ya3d.ForeignAppTest tests.test_v127_ya6b.EnvWriteTest \
+            tests.test_v127_ya3d.ForeignAppTest tests.test_v127_ya6b.EnvWriteTest tests.test_v127_ya4a.PreviousReleaseTest \
             -v 2>&1 | tee "$RUNNER_TEMP/prev.log"
 
       # QUIC клиента и сервера есть в OpenSSL 3.5+ образа панели, а не в системной libssl машины GitHub: DoH по HTTP/3

@@ -15,7 +15,7 @@ from .. import awgconf, config, cps, groups, limits, nftgen, protos, revexit, so
 from ..i18n import Msg, msg_of
 from ..store import Store
 from ..traffic import month_key
-from .common import KERNEL_MIN, LOG_DIR, RUN_DIR, UpRT, _sha, link_kind, log
+from .common import KERNEL_MIN, LOG_DIR, RUN_DIR, UpRT, _sha, clock, link_kind, log
 
 SOCK_DIR = "/var/run/amneziawg"
 BURST_ODD = 2                # проверок прокси подряд, где пачка — без ответа, а по шагам он работает: дальше — по шагам (Щ2.14)
@@ -173,6 +173,10 @@ class TunnelsMixin:
         r.plain = pc.plain
         ifn = r.iface
         t.ns(["ip", "link", "del", ifn], check=False)
+        # опечатка, сохранённая раньше или пришедшая в копии: на порту 99999 `wg setconf` стоял бы 30 с, а с ним — все правки панели
+        # (Я4а.14); Jmin больше Jmax у модуля ядра роняет весь сервер
+        if pc.kind == "awg" and (bad := awgconf.start_problem(pc)):
+            raise system.SysError(bad)
         # обратный выход (PR #71; этап 3.1, часть 6а): туннель ждёт звонка своего сервера на порту из конфига. Его сокет — в сети
         # хоста в обоих режимах: в режиме контейнера туннель создаётся там и только потом переезжает в маршрутизатор — сокет
         # WireGuard (и модуля AmneziaWG, и amneziawg-go) остаётся в сети, где он создан. Порт виден снаружи без Docker
@@ -432,7 +436,8 @@ class TunnelsMixin:
         """Чем запускать выходы, пока не ясно: модуль 3.x загружен, выходы идут за сервером, а его интерфейса
         ещё нет (контейнер только что перезапущен). Запуск сейчас поднял бы их на amneziawg-go, а следующий
         проход, увидев сервер на модуле, пересоздал бы на модуле — два запуска вместо одного. Интерфейс есть,
-        но тип не распознан — не ждём: выходы идут на amneziawg-go, как раньше."""
+        но тип не распознан — не ждём: выходы идут на amneziawg-go, как раньше. Здесь срока нет: сколько ждать и кому, решает
+        _sync_upstreams — работающий выход из-за него не перезапускается."""
         return (not config.DRY_RUN and config.EXIT_ENGINE == "auto" and not self.kernel_fallback
                 and self.server_engine is None and not getattr(self, "_srv_iface", True)
                 and self.module_info()["ok"])
@@ -573,6 +578,13 @@ class TunnelsMixin:
         now = time.time()
         eng = self.exit_engine()
         wait_engine = self.engine_pending()
+        # ждать сервер — не дольше, чем ждёт любой новый выход: он может не встать вовсе (испорчен файл, сбой модуля), а выход нужен и
+        # клиентам WireGuard и SOCKS5. Дольше — незапущенные идут на amneziawg-go, а встанет сервер на модуле — перейдут сами (Я4а.19)
+        if not wait_engine:
+            self._wait_since = None
+        elif getattr(self, "_wait_since", None) is None:
+            self._wait_since = clock()
+        late = wait_engine and clock() - self._wait_since >= CONNECTING_SECS
         self._waiting = set()                       # выходы на движке AmneziaWG, которые этот проход не запустил, ожидая сервер
         plan = {}                                   # выход → (конфиг, метка адреса, движок): раньше имён — кому их разбирать
         for uid, u in wanted.items():
@@ -584,7 +596,7 @@ class TunnelsMixin:
                 self.health[uid] = {"state": "error", "error": e.msg}
         # кто ждёт сервер, тому разбирать имя незачем; выходы WireGuard и SOCKS5 его не ждут
         waits = {uid for uid, (pc, _, how) in plan.items() if wait_engine and pc.kind == "awg" and how != "wg"}
-        self._prefetch_hosts({uid: wanted[uid] for uid in plan if uid not in waits}, now)
+        self._prefetch_hosts({uid: wanted[uid] for uid in plan if late or uid not in waits}, now)
         for uid, (pc, mark, how) in plan.items():
             u = wanted[uid]
             h = self.up_hash(pc, mark)              # с другого адреса — другой туннель
@@ -617,7 +629,7 @@ class TunnelsMixin:
             if not r:
                 if f and now < f["next"]:
                     continue                            # пауза после неудачи (UP_PAUSES)
-                if uid in waits:
+                if uid in waits and not late:
                     self._waiting.add(uid)
                     continue                            # интерфейса сервера ещё нет: см. engine_pending
                 try:
