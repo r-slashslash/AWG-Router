@@ -690,6 +690,9 @@ class TabsTest(unittest.TestCase):
           await $("#u-save").onclick();
           return LOG.api.filter((x) => x[0] === "PUT")[0][2];'''
         body = c31.node(code, self.ups({}, {}, {}))
+        self.assertEqual(body, {"width_down": "300"})                   # вторую не трогали — её в запросе нет (Я4а.01)
+        new = code.replace('editUpstream("u1")', "editUpstream(null)").replace('"PUT"', '"POST"')
+        body = c31.node(new, self.ups({}, {}, {}))
         self.assertEqual((body["width_down"], body["width_up"]), ("300", None))
 
     def test_card_shows_the_width(self):

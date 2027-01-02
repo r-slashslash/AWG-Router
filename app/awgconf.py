@@ -300,7 +300,7 @@ def rekey_after(params: dict) -> int:
 def endpoint_problem(endpoint: str) -> Msg | None:
     """Что не так с Endpoint конфига; None — всё в порядке. `wg setconf` на порту 99999 или буквами не отказывает, а полминуты пробует
     снова (Я4а.02, Я4а.14)."""
-    m = re.fullmatch(r"(?:\[[^\[\]]+\]|[^\[\]:]+):(.+)", re.sub(r"\s", "", endpoint))        # IPv6 — в скобках: без них не понять, где порт
+    m = re.fullmatch(r"(?:\[[^\[\]]+\]|[^\[\]:]+):([^:]+)", re.sub(r"\s", "", endpoint))        # IPv6 — в скобках: без них не понять, где порт
     if not m:
         return Msg("cfg.no_endpoint")
     return None if re.fullmatch(r"[0-9]{1,5}", m[1]) and 1 <= int(m[1]) <= 65535 else Msg("srv.bad_port")
