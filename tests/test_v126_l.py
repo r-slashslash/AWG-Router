@@ -1433,6 +1433,16 @@ class PanelRequestsViaExitTest(unittest.TestCase):
             self.assertEqual(s.opts, [(tgreq.socket.SOL_SOCKET, tgreq.SO_MARK, mark)])
         self.assertEqual(tgreq._sock(0, 1).opts, [])
 
+    def test_the_request_itself_is_marked(self):
+        """Я13б.15: сокет, которым идёт сам запрос, и сокет имени — с меткой выхода, и раньше соединения."""
+        ctx = mock.Mock(wrap_socket=lambda s, server_hostname: (s, server_hostname))
+        c = tgreq.MarkedHTTPS("api.telegram.org", 0x2001, 5, ctx)
+        c.connect()
+        self.assertEqual((c.sock[0].opts, c.sock[1]), ([(tgreq.socket.SOL_SOCKET, tgreq.SO_MARK, 0x2001)], "api.telegram.org"))
+        ways = [x for x in _FakeSock.log if x[0] in ("opt", "connect")]
+        self.assertEqual(ways, [("opt", tgreq.SO_MARK, 0x2001), ("connect", ("1.1.1.1", 53)),
+                                ("opt", tgreq.SO_MARK, 0x2001), ("connect", ("149.154.167.220", 443))])
+
     def test_cut_short_answer_is_an_error(self):
         class Resp:
             status = 200

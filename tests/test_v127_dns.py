@@ -181,14 +181,16 @@ class BlockDefaultTest(Base):
 
 
 class TemporaryBlockTest(Base):
-    """Временный блок — отказ (REFUSED), как раньше: имена не уходят мимо выхода."""
+    """Временный блок — отказ (REFUSED), как раньше: имена не уходят мимо выхода. Правило «своя страна — Напрямую» есть везде: без
+    него отказывает другая проверка («не разрешено ничего»), и эту можно сломать незаметно (Я13б.15)."""
+    RU = [{"lists": ["ru"], "outbound": "direct"}]
 
     def test_default_exit_connecting(self):
-        st = state(default="up:de")
+        st = state(default="up:de", rules=self.RU)
         self.assertIsNone(self.routes(st, engine(healthy=(), connecting=("de",)))[0])
 
     def test_default_exit_down_fallback_block(self):
-        st = state(default="up:de")
+        st = state(default="up:de", rules=self.RU)
         self.assertIsNone(self.routes(st, engine(healthy=("nl",)))[0])
 
     def test_default_exit_down_fallback_direct(self):
@@ -197,7 +199,7 @@ class TemporaryBlockTest(Base):
         self.assertEqual(self.routes(st, engine(healthy=("de",)))[0], DIRECT)
 
     def test_default_exit_not_running(self):
-        st = state(default="up:de")
+        st = state(default="up:de", rules=self.RU)
         e = engine()
         e.rt = {}
         self.assertIsNone(self.routes(st, e)[0])
@@ -221,7 +223,7 @@ class TemporaryBlockTest(Base):
 
     def test_balance_all_down(self):
         # «По умолчанию» — балансировка: «Если все выходы недоступны» — «Блокировать» — это временный блок
-        st = state(default="block", balance={"on": True})
+        st = state(default="block", balance={"on": True}, rules=self.RU)
         self.assertIsNone(self.routes(st, engine(healthy=()))[0])
 
 
@@ -278,13 +280,15 @@ class RouteCheckTest(Base):
         via.assert_not_called()
 
     def test_temporary_block_has_no_path(self):
-        from app import system
-        e = engine(healthy=(), connecting=("de",))
-        e.store = mock.Mock(snapshot=lambda: state(default="up:de"))
-        e.target = mock.Mock(exists=True, pid=7)
-        with mock.patch.object(Engine, "dns_via_mark") as via, self.assertRaises(system.SysError):
-            e.resolve_name(None, "example.com")
-        via.assert_not_called()
+        for st in (state(default="up:de", rules=TemporaryBlockTest.RU),
+                   state(default="block", balance={"on": True}, rules=TemporaryBlockTest.RU)):
+            e = engine(healthy=(), connecting=("de",))
+            e.store = mock.Mock(snapshot=lambda st=st: st)
+            e.target = mock.Mock(exists=True, pid=7)
+            with mock.patch.object(Engine, "dns_via_mark") as via, mock.patch.object(config, "DRY_RUN", False), \
+                    self.assertRaises(system.SysError):
+                e.resolve_name(None, "example.com")
+            via.assert_not_called()
 
 
 class PerServerTest(Base):

@@ -692,9 +692,10 @@ class WgStartTest(unittest.TestCase):
         self.assertNotIn("awgr-hold", log)
 
     def test_nft_broken_no_server(self):
-        log = self.start(guard=False, NFT_RC="1")
-        self.assertNotIn("wg-quick up", log)
-        self.assertNotIn("awg-quick up", log)
+        for guard in (False, True):             # файл стража у людей есть всегда (Я13б.15)
+            log = self.start(guard=guard, NFT_RC="1")
+            self.assertNotIn("wg-quick up", log, guard)
+            self.assertNotIn("awg-quick up", log, guard)
 
     def test_amneziawg_input_unchanged(self):
         log = self.s.run_sh("start.sh", AWGR_AWG_DIR=self.s.input_dir(guard=False, hold=True),

@@ -1263,7 +1263,7 @@ class ReaderTest(unittest.TestCase):
             rd._ask(18, 0, b"")
 
     def test_a_socket_in_the_network_of_the_server(self):
-        with mock.patch.object(spare.os, "setns", create=True) as ns:
+        with mock.patch.object(spare.netns.os, "setns", create=True) as ns:
             sk = spare.sock_in(os.getpid(), split.socket.SOCK_RAW, tcread.NETLINK_ROUTE, 0, split.socket.AF_NETLINK)
         self.addCleanup(sk.close)
         self.assertEqual((sk.family, ns.call_count), (split.socket.AF_NETLINK, 1))

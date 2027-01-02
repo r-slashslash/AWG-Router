@@ -11,13 +11,12 @@ UDP — через UDP ASSOCIATE. Здесь — адрес прокси и ег
 """
 from __future__ import annotations
 
-import json
 import os
 import socket
 import struct
-import sys
 import time
 
+from . import netns
 from .awgconf import ConfigError, resolve_host
 from .i18n import Msg
 
@@ -190,32 +189,12 @@ def check(conf: dict) -> dict:
     return {"ok": False, "ms": None, "error": err, "at": time.time()}
 
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-
 def check_in(t, conf: dict, ip: str, timeout: int = 30) -> dict:
     """check() из сети сервера AWG — оттуда, откуда к прокси ходит программа выходов (1.22.0). Из сети панели
     проверка ошибалась: прокси на 127.0.0.1 самого VPS «работал», хотя из контейнера сервера его не видно, и
-    наоборот. Имя прокси разобрано заранее (ip): в чужой сети может не быть DNS. Пароль — через stdin, не в
-    командной строке (её видят все процессы)."""
-    code = f"import sys;sys.path.insert(0,{ROOT!r});from app import socks;socks.main()"
+    наоборот. Имя прокси разобрано заранее (ip): в чужой сети может не быть DNS. Своим потоком, а не программой на каждый прокси
+    (Я4а.04). Общей очереди нет нарочно: мёртвые прокси держали бы её десятки секунд, а живые за ними вставали бы на резерв."""
     try:
-        p = t.ns([sys.executable, "-c", code], input=json.dumps({**conf, "host": ip}), timeout=timeout,
-                 check=False)
-        d = json.loads(p.stdout or "{}")
-    except Exception as e:  # noqa: BLE001  — нет сети сервера, процесс не ответил: выход не работает
+        return netns.inside(t.pid, lambda: check({**conf, "host": ip}), timeout)
+    except Exception as e:  # noqa: BLE001  — нет сети сервера, прокси тянет ответ по байту: выход не работает
         return {"ok": False, "ms": None, "error": Msg("socks.unreachable", error=str(e)[:120]), "at": time.time()}
-    err = d.get("error")
-    if isinstance(err, dict) and err.get("$t"):
-        err = Msg(err["$t"], **(err.get("p") or {}))
-    elif not d.get("ok"):
-        err = err or Msg("socks.unreachable", error=(p.stderr or "no answer").strip()[:120])
-    return {"ok": bool(d.get("ok")), "ms": d.get("ms"), "error": None if d.get("ok") else err, "at": time.time(),
-            **({"burst": d["burst"]} if "burst" in d else {})}
-
-
-def main() -> None:
-    """Запуск в сети сервера (check_in): настройки прокси — JSON на stdin, ответ — JSON на stdout."""
-    r = check(json.loads(sys.stdin.read() or "{}"))
-    e = r.get("error")
-    print(json.dumps({**r, "error": e.to_json() if isinstance(e, Msg) else e}))

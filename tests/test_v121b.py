@@ -104,10 +104,13 @@ class SocksQuicApiTest(unittest.TestCase):
     def test_off_by_default(self):
         uid = self.add()
         self.assertIs(self.view(uid)["quic"], False)
+        panel.engine.reconcile()            # проход запускает выход: без него в списке его нет, и проверка не шла (Я13б.15)
         ups = {u["num"]: u for u in panel.engine._up_list(panel.store.snapshot())}
         num = Store.upstream(panel.store.snapshot(), uid)["num"]
-        if num in ups:                      # выход запущен (в демо — да)
-            self.assertTrue(ups[num]["no_quic"])
+        self.assertIs(ups[num]["no_quic"], True)
+        exits.edit_upstream(Req({"quic": True}), uid)
+        ups = {u["num"]: u for u in panel.engine._up_list(panel.store.snapshot())}
+        self.assertIs(ups[num]["no_quic"], False)
 
     def test_turn_on_and_off(self):
         uid = self.add(quic=True)
@@ -170,7 +173,7 @@ class ProbeTest(unittest.TestCase):
         threading.Thread(target=answer, daemon=True).start()
         real = probe.sock
         port = srv.getsockname()[1]
-        with mock.patch.object(probe, "sock", lambda h, p, t=6, k=socket.SOCK_STREAM: real("127.0.0.1", port, t, k)):
+        with mock.patch.object(probe, "sock", lambda h, p, t=6, k=socket.SOCK_STREAM, m=None: real("127.0.0.1", port, t, k, m)):
             self.assertTrue(probe.udp_ok(timeout=2))
 
     def test_udp_silent(self):
@@ -179,7 +182,7 @@ class ProbeTest(unittest.TestCase):
         self.addCleanup(srv.close)
         real = probe.sock
         port = srv.getsockname()[1]
-        with mock.patch.object(probe, "sock", lambda h, p, t=6, k=socket.SOCK_STREAM: real("127.0.0.1", port, t, k)):
+        with mock.patch.object(probe, "sock", lambda h, p, t=6, k=socket.SOCK_STREAM, m=None: real("127.0.0.1", port, t, k, m)):
             self.assertFalse(probe.udp_ok(timeout=0.2))
 
     def test_latency_is_time_to_first_answer(self):

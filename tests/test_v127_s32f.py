@@ -12,7 +12,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_v127_backup as tb  # noqa: E402
 
-from app import config, nftgen, panel, system  # noqa: E402
+from app import awgserver, config, nftgen, panel, system  # noqa: E402
 from app.api import backup  # noqa: E402
 from app.engine import server as server_mod  # noqa: E402
 from app.web import HTTPError  # noqa: E402
@@ -147,6 +147,17 @@ class RestoreTest(tb.Base):
         self.go(server=True, server_wg=True)
         self.assertEqual(sorted(self.log[0][1]), ["awg", "wg"])
         self.assertLess(self.log.index("state"), self.log.index("awg"))
+
+    def test_the_socks_server_of_the_copy(self):
+        """И вход SOCKS5: пользователь прокси с «Блокировать» иначе ходил бы напрямую до прохода (Я13б.15)."""
+        plan = {"sc": awgserver.parse("[Interface]\nAddress = 10.8.9.1/24\nListenPort = 4777\n"), "old": None}
+        b = self.backup_with_wg(tb.wg_conf(net="10.8.7.1/24"))
+        b["server"]["kind"], b["server_socks"] = "host", {}
+        body = {"backup": b, "server": False, "server_wg": False, "server_socks": True}
+        with mock.patch.object(backup, "_socks_plan", return_value=plan), mock.patch.object(backup, "_plan_ports", return_value=[]), \
+                mock.patch.object(backup, "_restore_socks", lambda *a: self.log.append("socks")):
+            backup.restore_backup(type("R", (), {"json": lambda s, *a: body})())
+        self.assertEqual([x for x in self.log if x != "trigger"], [("shut", {"socks": "10.8.9.0/24"}), "state", "socks"])
 
     def test_only_settings(self):
         """Клиенты серверов те же, правила с их адресами стоят: закрывать нечего."""

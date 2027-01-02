@@ -2,6 +2,23 @@
 "use strict";
 
 /* ================================================================ выходы */
+const hostOf = (ep) => ((/^\[?(.+?)\]?:\d+$/.exec((ep || "").trim()) || [])[1] || "").toLowerCase();
+/** клиент, который подключён сейчас с адреса этого сервера (ip) и чей трафик идёт в его же выход id (card — уже идёт, в окне — пойдёт и «как у всех»): может
+    быть, это сам сервер. Два сервера — выходы друг друга, и трафик пойдёт по кругу: интернета нет ни у кого, а обе панели зелёные (Я11б.15).
+    Двое и больше с одного адреса — дом или офис за роутером, а не сервер. Сервер, вписанный именем, виден только на карточке: его адрес знает
+    панель */
+function loopClient(ip, id, card) {
+  const here = (d) => isOnline(d) && hostOf(d.live.endpoint) === ip, at = ip ? people().filter((c) => c.devs.some(here)) : [];
+  if (at.length !== 1) return null;
+  const p = at[0].policy, own = clientOut(p);
+  const into = (d) => (d.balance.on ? !d.balance.skip.includes(id) : d.default === "up:" + id);
+  const back = own === "balance" ? p.balance.includes(id) : own !== "inherit" ? own === "up:" + id : !card || at[0].devs.some((d) => here(d) && into(defOf(d.proto || "awg")));
+  return back ? at[0] : null;
+}
+function loopHtml(u) {
+  const who = u.enabled && loopClient(hostOf((u.health || {}).endpoint || u.endpoint), u.id, true);
+  return who ? `<div class="small warn-text">${esc(t("ex.loop", { name: who.name || who.ip }))}</div>` : "";
+}
 /** вид выхода, как пометка на карточке: awg, wg, socks; конфиг не разобрался — "" (он виден только во «Все») */
 const exitProto = (u) => (u.kind === "socks5" ? "socks" : u.version ? "awg" : u.config_error ? "" : "wg");
 let exitKind = "";                              // кнопки над карточками (Р41): вид, чьи выходы показаны; "" — все
@@ -52,6 +69,7 @@ function viewExits() {
           <div><span>${esc(t("ex.on_fail"))}</span><b>${outChip(u.fallback)}</b></div>
         </div>
         ${throughHtml(u)}
+        ${loopHtml(u)}
         <div class="actions">
           <button class="btn sm" data-probe="up:${u.id}">${esc(t("btn.check"))}</button>
           <button class="btn sm" data-edit="${u.id}">${esc(t("btn.edit"))}</button>
@@ -263,6 +281,7 @@ async function editUpstream(id) {
       ${balRules.map(balLine).join("")}
       ${defPs.length > 1 ? `<div class="field"><span>${esc(t("ex.route_default_p"))}</span>${protoPicks("u-rdefs", defPs, out ? defPs.filter((p) => !defOf(p).balance.on && defOf(p).default === out) : [])}</div>`
     : `<label class="check"><input type="checkbox" id="u-rdef" ${out && !defOf(defPs[0]).balance.on && defOf(defPs[0]).default === out ? "checked" : ""}><span>${esc(t("ex.route_default"))}</span></label>`}
+      <span class="field-warn" id="u-loop" hidden></span>
     </fieldset>
     <label class="field" id="u-sparef"><span>${esc(t("ex.spare"))}</span>
       <input type="text" data-field="spare" id="u-spare" dir="ltr" spellcheck="false" autocomplete="off" maxlength="300" value="${esc(u ? u.spare || "" : "")}">
@@ -300,9 +319,10 @@ async function editUpstream(id) {
   let routeTouched = false, rdefTouched = false;
   // новый выход AWG становится основным, если основного ещё нет и в нём не вписаны свои сайты: вписали сайты — выход для
   // них, а не для всего трафика (решение владельца 2026-11-21). При балансировке «По умолчанию» — её резерв, и нажатая сама галочка
-  // молча меняла его на новый выход (Щ4.03)
+  // молча меняла его на новый выход (Щ4.03). Сервер выхода сам подключён сюда клиентом — решает человек (Я11б.15)
+  let loop = null;
   const rdefAuto = () => {
-    const auto = (p) => kind !== "socks5" && !$("#u-doms").value.trim() && !defOf(p).balance.on && defOf(p).default === "direct";
+    const auto = (p) => kind !== "socks5" && !loop && !$("#u-doms").value.trim() && !defOf(p).balance.on && defOf(p).default === "direct";
     if ($("#u-rdef")) $("#u-rdef").checked = auto(defPs[0]);
     $$("#u-rdefs [data-pp]").forEach((x) => { x.checked = auto(x.dataset.pp); });
   };
@@ -327,11 +347,16 @@ async function editUpstream(id) {
   const inside = () => {
     callAt();
     $("#u-sparef").hidden = kind === "socks5" || reverse();     // у SOCKS5 запасного адреса тоже нет
+    const ep = kind === "socks5" ? (socksParse(ta.value) || {}).host : (/^\s*Endpoint\s*=\s*([^#\n]*):\d+\s*(?:#.*)?$/im.exec(ta.value) || [])[1];
+    const same = u && ta.value.trim() === conf.trim();          // у сохранённого адрес сервера уже известен — и имени, и обратного выхода
+    loop = loopClient((same && hostOf((u.health || {}).endpoint)) || (ep || "").trim().replace(/^\[|\]$/g, "").toLowerCase(), u && u.id);
+    $("#u-loop").hidden = !loop;
+    $("#u-loop").textContent = loop ? t("ex.loop", { name: loop.name || loop.ip }) : "";
+    if (!u && !rdefTouched) rdefAuto();
     if (!$("#u-inside")) return;
     $("#u-bindf").hidden = reverse();
-    const ep = kind === "socks5" ? (socksParse(ta.value) || {}).host : (/^\s*Endpoint\s*=\s*([^#\n]*):\d+\s*(?:#.*)?$/im.exec(ta.value) || [])[1];
     const spare = kind === "socks5" ? "" : $("#u-spare").value.trim().replace(/:\d+$/, "");
-    $("#u-inside").hidden = !(privateIp((ep || "").trim()) || (u && u.inside && ta.value.trim() === conf.trim())) || !!(spare && !privateIp(spare));
+    $("#u-inside").hidden = !(privateIp((ep || "").trim()) || (same && u.inside)) || !!(spare && !privateIp(spare));
   };
   const draw = () => {
     const socks = kind === "socks5";

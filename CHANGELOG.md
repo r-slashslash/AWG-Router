@@ -368,7 +368,8 @@ rollback to 1.26.0 takes away is at the end.
   the sender's address and port — and keep it blocked after the server is reachable again, so the exit came back only
   after a restart by hand (#75, #76). An AmneziaWG or WireGuard exit that has been silent for 3 minutes now takes a
   new source port, and again every 3 minutes, without restarting the tunnel. A SOCKS5 proxy that is down is checked
-  every 15 seconds instead of up to a minute, and one set by name is found at its new address.
+  every 15 seconds instead of up to a minute, and one set by name is found at its new address. So is an exit whose
+  server answers but has no internet behind it.
 - **DNS on the server works in Chrome and Firefox too.** Chrome in its default "automatic" mode switches to its own
   DoH when one of the device's DNS servers is on its list of known ones — and the second DNS of every config with DNS
   on the server was such a one (the first of the **DNS servers**: `1.1.1.1`, `8.8.8.8`, `9.9.9.9`…), so in Chrome the
@@ -486,11 +487,24 @@ rollback to 1.26.0 takes away is at the end.
   until the server is up, then every change of its state, without touching what you are typing. "The exit stopped
   working" in Telegram says where its clients went — through which exit, directly, or that they have no internet
   because the fallback is Block; a server that doesn't start comes with the reason, once, not every 10 seconds.
+- **An exit that didn't come back after a reboot is reported.** The panel spoke only of exits that stopped while it was
+  running: one that had worked before a reboot of the server or a restart of the panel and didn't come back left its
+  clients on the fallback, and nobody was told (1.26.0 has it too). Now the journal and Telegram say so half a minute
+  after the start, and "working again" later. About an exit that has never worked the panel keeps quiet, as before.
+- **Two servers that are exits for each other are noticed.** When all traffic goes into an exit whose server is itself a
+  client here and does the same, it goes in circles: no internet on either side, and both panels are green. The card
+  and the window of such an exit now name the client connected from its server's address and say what to do: choose
+  **Direct** for that client. A new exit to such a server isn't ticked for **Default** by itself.
+- **The HTTPS certificate is issued after a first try that was cut off.** If the server or the panel restarted during
+  the very first request to Let's Encrypt, its key was saved without an account, and every later request ended with the
+  same error for good (1.26.0 has it too). The panel now starts with a new account and repeats the request at once.
 - **Exits no longer stop when Docker doesn't answer.** In container mode one silent Docker request (10 seconds), or one
   that Docker answered with an error, made the panel take the server for gone and stop the tunnels of every exit, and
   clients with an exit had no internet until Docker was back. The tunnels and rules now stay as they are, and a
   program of DNS on the server or of the domain rules that dies meanwhile is started again without Docker. When Docker
-  is updated without stopping the containers, the panel finds it again by itself.
+  is updated without stopping the containers, the panel finds it again by itself. One failed answer of `ip` no longer
+  restarts every exit at once either, and a tunnel turned down by hand (`ip link set … down`) is started again: it used
+  to stay down.
 - **The server's clock set back no longer holds the VPN up.** A VPS may boot with its clock hours ahead and correct it a
   minute later. An AmneziaWG server that fell after that was started again as many hours late, and in host mode its
   forwarding and NAT weren't checked for as long. In the same way a server that a cut-off update had set aside wasn't
@@ -766,9 +780,12 @@ rollback to 1.26.0 takes away is at the end.
   for a phone or a router behind the provider's NAT, it left the client without a connection.
 - **The route check says when everything is closed.** While domain rules don't work and **If domain rules don't work,
   block all traffic of their clients** is ticked, the check on **Routing** and the bot's `/route` kept naming an exit
-  for a client who had no internet at all. Now they say that the traffic is blocked, and why.
+  for a client who had no internet at all. Now they say that the traffic is blocked, and why. When a name was looked up
+  from an additional outgoing address, they name the address instead of `direct@…`.
 - **No more notice that open connections drop.** The panel and the bot showed it after almost every change of an exit
   or a rule. Connections whose way changed are still closed at once.
+- **Checking the exits takes almost no memory.** Every exit was checked by a program of its own, 9–18 MB each: with
+  fifty exits, half a gigabyte for a few seconds every minute (1.26.0 has it too). Now the panel does it itself.
 - **Fewer words, and those that matter are seen.** Obvious hints are gone from the panel, the client's page and the
   bot. "Clients will need new configs" and other warnings at fields are orange again (they had turned grey), right
   under the field and larger. What can't be seen is said: deleting a client is for good; **Renew link and invitation**

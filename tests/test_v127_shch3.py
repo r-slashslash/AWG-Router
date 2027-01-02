@@ -189,6 +189,8 @@ class BrokenRecordTest(unittest.TestCase):
     def test_not_readable_is_block_not_amneziawg(self):
         for r in ("up:u1", 5, {}, [], {"default": 5}, {"balance": {"on": True}}, "", False):
             self.assertEqual(protos.route(self.load({"on": True, "route": r}), "wg"), {"default": "block"}, r)
+            st = {"routing": {"default": "direct", "rules": []}, "settings": {"socks": {"on": True, "route": r}}, "upstreams": []}
+            self.assertEqual((protos.fix_broken(st), protos.route(st, "socks")), (True, {"default": "block"}), r)      # и у прокси (Я13б.15)
         for sec in ("x", [], 5):
             st = self.load(sec)
             self.assertEqual(protos.route(st, "wg"), {"default": "block"}, sec)

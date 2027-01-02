@@ -844,7 +844,8 @@ def ready_rules_host(eng, st, passes, wip, aip, inet):
     sh("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=site.test", "-keyout", pem, "-out", pem + ".crt")
     with open(pem, "a") as f:
         f.write(open(pem + ".crt").read())
-    tls = subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable, "-c", TLS_SRV, "0.0.0.0", pem])
+    # не на всех адресах: 77.88.8.8 на 443 ответил бы и проверке за выходом (probe.BEYOND) — выход стенда «увидел интернет», а через минуту лёг
+    tls = [subprocess.Popen(["ip", "netns", "exec", SITE_NS, sys.executable, "-c", TLS_SRV, a, pem]) for a in (S_DIRECT, S_EXIT)]
     who = (("WireGuard", WC_NS, wip), ("AmneziaWG", AC_NS, aip))
 
     def web(ns, name) -> tuple[str, str]:
@@ -927,7 +928,7 @@ def ready_rules_host(eng, st, passes, wip, aip, inet):
             got = json.loads(nx(WC_NS, sys.executable, os.path.join(ROOT, "app", "probe.py"), "0", check=False, timeout=60).stdout or "{}")
             check("5.1: каскад: проверка выхода у следующей панели видит IP и страну, хотя ipinfo.io закрыт", bool(got.get("ok") and got.get("ip") and got.get("cc")), got)
     finally:
-        for p in (*dns, tls):
+        for p in (*dns, *tls):
             p.kill()
             p.wait()
         shutil.rmtree(d, ignore_errors=True)

@@ -183,6 +183,20 @@ class PassTest(unittest.TestCase):
         self.assertIn("goto p_global", self.t.net.tables["ip " + config.NFT_TABLE])
         self.assertEqual(self.go(), expected("router"))
 
+    def test_exits_know_that_their_rules_are_in(self):
+        """Проверка за туннелем ждёт этой отметки (Engine._beyond): стоят правила — стоит и подмена адреса туннеля."""
+        self.text = "delete table ip nosuch\n"
+        r = self.e.rt["u1"] = common.UpRT(1, "h", "k")
+        with self.assertRaises(system.SysError):
+            self.go(tr.FakeRouter(tr.FakeSrv()))
+        self.assertFalse(r.ruled)
+        self.text = RULES
+        self.go()
+        self.assertTrue(r.ruled)
+        r2 = self.e.rt["u1"] = common.UpRT(1, "h2", "k")                    # туннель заново, набор тот же — ставить нечего, а правила его
+        self.assertNotIn("_put_rules", self.go())
+        self.assertTrue(r2.ruled)
+
     def test_quic_queue_is_remembered(self):
         self.quic = True
         self.go(tr.FakeRouter(tr.FakeSrv()))

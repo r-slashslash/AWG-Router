@@ -378,9 +378,11 @@ class GuardOffInTheNetworkTest(unittest.TestCase):
 
     def test_closed_until_the_older_panel(self):
         for before in (routernet.guard_ruleset("awg0", LAY, "10.8.1.0/24", link="eth1"), closed_text()):
-            r, logs = self.go(before)
+            r, logs = self.go(before + routernet.guard6_ruleset("awg0"))
             self.assertIn("rc=0", r.stdout, r.stderr)
-            self.assertNotIn("awgr_guard", r.stdout)
+            self.assertNotIn("awgr_guard", r.stdout)                      # и стража IPv6
+            self.assertIn("table ip6 awgr6 {", r.stdout)                  # и IPv6 клиентов закрыт до прохода прежней панели (Я13б.15)
+            self.assertIn('iifname "awg0" reject with icmpv6', r.stdout)
             self.assertIn("table ip awgr {", r.stdout)                    # прежняя панель заменит её своей
             self.assertIn('iifname "awg0" reject with icmp', r.stdout)
             self.assertIn("rule del pref 7000", logs["ip.log"])

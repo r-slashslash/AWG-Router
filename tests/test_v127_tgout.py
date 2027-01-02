@@ -110,8 +110,13 @@ class SetClientOutTest(unittest.TestCase):
         pk = next((c["public_key"] for c in panel.engine.clients if c.get("ip")), None)
         if not pk:
             self.skipTest("в демо нет подключённых клиентов")
+        ip = next(c["ip"] for c in panel.engine.clients if c["public_key"] == pk)
+        drops = panel.engine.__dict__.setdefault("_drops", {})
+        drops.clear()
         self.assertFalse(clients.set_client_out(pk, "direct"))     # тот же путь (по умолчанию direct)
+        self.assertNotIn(ip, drops)
         self.assertTrue(clients.set_client_out(pk, "block"))       # путь сменился — соединения закроются
+        self.assertIn(ip, panel.engine._drops)                     # и правда: очередь обрыва ждёт прохода (Я13б.15)
         self.assertFalse(clients.set_client_out(pk, "block"))      # тот же выход — ничего не меняется
 
     def test_own_exit_not_balanced(self):

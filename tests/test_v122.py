@@ -938,38 +938,22 @@ class BatchSwitchTest(unittest.TestCase):
 
 
 class SocksCheckInTest(unittest.TestCase):
-    """Здоровье выхода SOCKS5 — из сети сервера AWG (как hev), пароль — не в командной строке."""
+    """Здоровье выхода SOCKS5 — из сети сервера AWG, как сама программа выходов. Настоящая чужая сеть — test_v127_ya4b.InsideTest."""
 
     def test_runs_in_server_network(self):
-        seen = {}
+        seen = []
+        bad = {"ok": False, "ms": None, "error": socks.Msg("socks.auth_failed"), "at": 1}
+        with mock.patch.object(socks.netns, "inside", lambda pid, fn, timeout: (seen.append(pid), fn())[1]), \
+                mock.patch.object(socks, "check", lambda c: (seen.append(c), bad)[1]):
+            r = socks.check_in(mock.Mock(pid=77), {"host": "proxy.example", "port": 1080, "user": "u", "password": "s3cret"}, "192.0.2.80")
+        self.assertIs(r, bad)
+        self.assertEqual(seen, [77, {"host": "192.0.2.80", "port": 1080, "user": "u", "password": "s3cret"}])     # адрес, а не имя
 
-        class T:
-            def ns(self, cmd, input=None, timeout=30, check=True):
-                seen.update(cmd=cmd, input=input)
-                return subprocess.CompletedProcess(cmd, 0, json.dumps(
-                    {"ok": False, "ms": None, "error": {"$t": "socks.auth_failed", "p": {}}}), "")
-        r = socks.check_in(T(), {"host": "proxy.example", "port": 1080, "user": "u", "password": "s3cret"},
-                           "192.0.2.80")
-        self.assertFalse(r["ok"])
-        self.assertEqual(r["error"].key, "socks.auth_failed")
-        self.assertNotIn("s3cret", " ".join(seen["cmd"]))
-        self.assertEqual(json.loads(seen["input"])["host"], "192.0.2.80")      # адрес, а не имя
-
-    def test_broken_answer_is_down(self):
-        class T:
-            def ns(self, cmd, **kw):
-                return subprocess.CompletedProcess(cmd, 1, "", "Traceback")
-        r = socks.check_in(T(), {"port": 1080}, "192.0.2.80")
-        self.assertFalse(r["ok"])
-        self.assertEqual(r["error"].key, "socks.unreachable")
-
-    def test_main_round_trip(self):
-        out = subprocess.run([sys.executable, "-c", f"import sys;sys.path.insert(0,{ROOT!r});from app import socks;"
-                              "socks.check=lambda c: {'ok': False, 'ms': None, 'error': socks.Msg('socks.timeout'), 'at': 1};"
-                              "socks.main()"], input='{"host": "x", "port": 1}', capture_output=True, text=True,
-                             timeout=30)
-        self.assertEqual(json.loads(out.stdout)["error"], {"$t": "socks.timeout", "p": {}})
-        self.assertIn("socks.check_in(t, conf, ip)", read("app", "engine", "tunnels.py"))
+    def test_no_answer_is_down(self):
+        for e in (TimeoutError("no answer in 30 s"), FileNotFoundError(2, "No such file or directory"), ValueError("bytes must be in range")):
+            with mock.patch.object(socks.netns, "inside", side_effect=e):
+                r = socks.check_in(mock.Mock(pid=77), {"port": 1080}, "192.0.2.80")
+            self.assertEqual((r["ok"], r["error"].key), (False, "socks.unreachable"), e)
 
 
 class ContainerPortTest(unittest.TestCase):

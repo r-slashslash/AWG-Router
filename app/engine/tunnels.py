@@ -11,7 +11,7 @@ import subprocess
 import threading
 import time
 
-from .. import awgconf, config, cps, groups, limits, nftgen, protos, revexit, socks, system, traffic
+from .. import awgconf, config, cps, groups, limits, netns, nftgen, probe, protos, revexit, socks, system, traffic
 from ..i18n import Msg, msg_of
 from ..store import Store
 from ..traffic import month_key
@@ -30,25 +30,27 @@ AWG31_KEYS = re.compile(r"^\s*(HeaderProtectionKey|ContentPaddingAddition|Random
 SERVER_ENGINE_EVERY = 60     # с: как часто заново смотреть, чем работает интерфейс сервера
 FLAP_SECS = 60                          # туннель упал раньше — считаем неудачным запуском
 CONNECTING_SECS = 30     # с после запуска выхода без ответа: «подключается» — его клиенты в блоке, а не на резерве
-# Выход AWG с живым рукопожатием проверяется и за туннелем (probe.py --beyond) раз в BEYOND_EVERY; BEYOND_FAILS неудач
+# Выход AWG с живым рукопожатием проверяется и за туннелем (probe.beyond) раз в BEYOND_EVERY; BEYOND_FAILS неудач
 # подряд — выход лежит (резерв, событие): программа на выходе отвечает, а интернета за ним нет (Л3.11). Считается это
 # только у выхода, за которым интернет хоть раз отвечал (BEYOND_SEEN: выход → его конфиг; новый конфиг — заново): выход
 # в сеть офиса или дома, где интернета нет по замыслу, иначе через 3 минуты уходил бы на резерв (решение владельца)
 BEYOND_EVERY = 60
 BEYOND_FAILS = 3
+BEYOND_DOWN = 15         # с: …лежащий — чаще, как CHECK_DOWN у SOCKS5: интернет за ним починили — клиенты на нём сразу (Я4а.10)
 BEYOND_SEEN = os.path.join(config.DATA_DIR, "beyond-seen.json")
+UP_SEEN = os.path.join(config.DATA_DIR, "exits-up.json")         # выход → конфиг, с которым он работал: лёг ли он за перезапуск панели (_left_up)
 DOWN_TOLD = os.path.join(config.DATA_DIR, "exits-down.json")     # выходы, о которых сказано «лёг»: только им говорится «снова работает»
 REV_SEEN = os.path.join(config.DATA_DIR, "rexit-seen.json")      # обратные выходы: откуда их сервер звонил в последний раз
 # Выход SOCKS5: проходит ли UDP (UDP ASSOCIATE прокси) — сразу после запуска и раз в UDP_EVERY. Без UDP у клиентов без
 # «DNS на сервере» не находились имена сайтов, а панель писала «работает» (Л3.14); выход при этом рабочий — TCP идёт
 UDP_EVERY = 300
-PROBE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "probe.py")
 HANDSHAKE_POLL = 0.5     # с: как часто смотреть, ответил ли только что запущенный выход AWG
 CLIENT_SPEED_EVERY = 2.5  # с: скорость клиентов в списке — не чаще одного замера счётчиков сервера за столько секунд
 CLIENT_SPEED_GAP = 30    # с: прошлый замер старше (панель никто не смотрел) — скорость считается заново
 CLIENT_SPEED_WAIT = 1.0  # с: столько ответ опроса ждёт замер; дольше (сервер завис) — прежняя скорость, замер идёт дальше
 CLIENT_SPEED_PAUSE = 10  # с: замер не удался (сервер перезапускается, `awg show` не отвечает) — следующий не раньше
 _speed_lock = threading.Lock()
+_seen_lock = threading.Lock()       # проверки выходов кончаются по нескольку сразу, каждая в своём потоке, а пишут в один файл (Я4а.05)
 
 
 AWG_EACH_SECS = 2.0      # с: общий `awg show all dump` завис — каждый туннель AWG спрашивается отдельно, все сразу, столько
@@ -66,6 +68,15 @@ def tool_of(r) -> str:
 def _worked(h: dict | None) -> bool:
     """Выход работал до этой проверки: работает сейчас или работал до того, как туннель запустили заново (он ещё подключается)."""
     return bool(h and (h.get("healthy") or h.get("worked")))
+
+
+def _seen_from(path: str) -> dict[str, str]:
+    """Что панель помнила о выходах: uid → строка; файла нет или он испорчен — ничего."""
+    try:
+        with open(path) as f:
+            return {str(k): str(v) for k, v in json.load(f).items()}
+    except (OSError, ValueError, AttributeError):
+        return {}
 
 
 class TunnelsMixin:
@@ -525,10 +536,11 @@ class TunnelsMixin:
             raise system.SysError(Msg("sys.socks_start_failed", detail=why))
         r.socks_ip = ip
 
-    def _links(self, t: system.Target) -> set[str] | None:
-        """Интерфейсы сети сервера; None — не узнать (демо, `ip` завис): тогда живость туннелей по ним не проверяется.
-        Зависший `ip` (что-то зависло в ядре) обрывал проход каждый раз — здоровье выходов не обновлялось, и умерший
-        выход не уходил на резерв (Л3.06): его зависание — как ошибка чтения."""
+    def _links(self, t: system.Target, up: bool = False) -> set[str] | None:
+        """Интерфейсы сети сервера (up — только поднятые); None — не узнать (демо, `ip` завис или ответил ошибкой): тогда живость
+        туннелей по ним не проверяется. Зависший `ip` (что-то зависло в ядре) обрывал проход каждый раз — здоровье выходов не
+        обновлялось, и умерший выход не уходил на резерв (Л3.06): его зависание — как ошибка чтения. Ошибка и пустой ответ —
+        «не узнать», а не «интерфейсов нет»: в сети всегда есть хотя бы lo, а все выходы перезапускались разом (Я4а.07)."""
         if config.DRY_RUN:
             return None
         try:
@@ -537,9 +549,13 @@ class TunnelsMixin:
             log.warning("ip link show: no answer in 10 s")
             return None
         try:
-            return {x["ifname"] for x in json.loads(p.stdout or "[]")}
+            got = json.loads(p.stdout or "[]") if p.returncode == 0 else []
         except ValueError:
-            return set()
+            got = []
+        if not got:
+            log.warning("ip link show: %s", (p.stderr or p.stdout or "an empty answer").strip()[-200:])
+            return None
+        return {x["ifname"] for x in got if not up or "UP" in x.get("flags", ("UP",))}
 
     def exit_ports_known(self, st: dict) -> None:
         """Порты обратных выходов — в общую проверку портов (wginput.EXIT_PORTS): каждым проходом и сразу после сохранения выхода."""
@@ -574,7 +590,7 @@ class TunnelsMixin:
         for uid in list(self._up_fail):
             if uid not in wanted:
                 self._up_fail.pop(uid, None)
-        links = self._links(t)
+        links = self._links(t, up=True)         # выключенный (`ip link set … down`) — упал, как и удалённый: сам он не поднимется (Я4а.08)
         now = time.time()
         eng = self.exit_engine()
         wait_engine = self.engine_pending()
@@ -671,7 +687,7 @@ class TunnelsMixin:
         """Неудачный запуск выхода: следующая попытка — через растущую паузу (10 с … 5 мин),
         событие — только при первой неудаче или другой ошибке, чтобы не засорять журнал и Telegram."""
         prev = self._up_fail.get(uid) or {}
-        worked = _worked(self.health.get(uid))
+        worked = _worked(self.health.get(uid)) or self._left_up().get(uid) == _sha(u.get("config") or "")
         n, now = prev.get("n", 0) + 1, time.time()
         busy = getattr(err, "key", None) == "sys.exit_port_busy"
         since = prev.get("since", now) if busy and str(prev.get("err")) == str(err) else now
@@ -790,6 +806,7 @@ class TunnelsMixin:
             uid = u["id"]
             if not u.get("enabled", True):
                 self.health[uid] = {"state": "disabled"}
+                self._left_up().pop(uid, None)          # включит человек — о том, что было до перезапуска панели, говорить поздно
                 continue
             r = self.rt.get(uid)
             if not r and uid in getattr(self, "_waiting", ()):
@@ -828,9 +845,10 @@ class TunnelsMixin:
             age = now - hs if hs else None
             alive = age is not None and age < limit
             # рукопожатие — только «программа на выходе жива»: трафик за туннелем проверяется отдельно
-            no_traffic = alive and self._beyond(t, uid, r, now, _sha(u.get("config") or "")) >= BEYOND_FAILS
+            chash = _sha(u.get("config") or "")
+            no_traffic = alive and self._beyond(t, uid, r, now, chash) >= BEYOND_FAILS
             healthy = alive and not no_traffic
-            worked = _worked(self.health.get(uid))
+            worked = self._worked_before(uid, r, now, chash, healthy)
             if not alive and now - r.started >= RERESOLVE_AFTER and peer and not config.DRY_RUN:
                 self._reresolve(t, u, r, peer, now)
             connecting = not healthy and not hs and now - r.started < CONNECTING_SECS
@@ -851,6 +869,16 @@ class TunnelsMixin:
             else:
                 self._exit_turn(st, u, healthy, connecting, worked, "ev.upstream_no_traffic" if no_traffic else "ev.upstream_failed")
 
+    def _worked_before(self, uid: str, r: UpRT, now: float, chash: str, healthy: bool, checked: bool = True) -> bool:
+        """Работал ли выход до этой проверки. После запуска панели — и до него (_left_up), когда своё время на подключение он уже
+        получил (checked — его и проверили): сервер перезагрузился, выход не вернулся — клиенты молча шли по резерву, и не говорил об этом
+        никто (Я13а.07)."""
+        worked = _worked(self.health.get(uid)) or \
+            checked and now - r.started >= CONNECTING_SECS and self._left_up().get(uid) == chash
+        if healthy:
+            self._seen_put(UP_SEEN, self._up_seen(), uid, chash)
+        return worked
+
     def _exit_turn(self, st: dict | None, u: dict, healthy: bool, connecting: bool, worked: bool, key: str = "ev.upstream_failed") -> None:
         """Проверка выхода закончилась: работает — «снова работает» (его говорит _exit_said, и только после сказанного «лёг»); работал и
         перестал — «лёг». Пока подключается — ничего: туннель запущен заново (новый выход, правка конфига, выключили и включили,
@@ -863,11 +891,9 @@ class TunnelsMixin:
         после добавления или запуска панели) — «выходной сервер не подключается», один раз на простой; позвонил — «снова работает»."""
         if healthy:
             self._exit_said(st, u, True)
-            r.no_call_said = False
             return
         silent = age if age is not None else now - r.started
-        if silent >= limit and not r.no_call_said:
-            r.no_call_said = True
+        if silent >= limit and u["id"] not in self._down_told():            # на диске: и после перезапуска панели — не снова (Я13а.13)
             self._down_tell(u["id"], True)
             self.event("warn", Msg("ev.exit_no_call", name=u["name"], uid=u["id"]))
 
@@ -875,6 +901,7 @@ class TunnelsMixin:
         """Выход лёг или снова работает — событие и уведомление. «Снова работает» — только если о простое было сказано: у нового
         выхода первое соединение — не «снова» (владелец 2026-12-26); сказано до перезапуска панели — помнится (DOWN_TOLD). Лёг — и куда ушли его клиенты: «на резервном выходе» приходило и
         тогда, когда резерв — «Блокировать» (так у нового выхода), и человек думал, что клиенты работают (Ч2б2.09)."""
+        self._left_up().pop(u["id"], None)
         if healthy:
             if u["id"] in self._down_told():
                 self._down_tell(u["id"], False)
@@ -927,34 +954,42 @@ class TunnelsMixin:
     def _beyond_seen(self) -> dict[str, str]:
         """Выходы, за которыми интернет хоть раз отвечал: uid → хеш конфига (data/beyond-seen.json, переживает
         перезапуск панели — выход, который лёг до перезапуска, по-прежнему уходит на резерв)."""
-        seen = self.__dict__.get("_beyond_ok")
-        if seen is None:
-            try:
-                with open(BEYOND_SEEN) as f:
-                    seen = {str(k): str(v) for k, v in json.load(f).items()}
-            except (OSError, ValueError, AttributeError):
-                seen = {}
-            self.__dict__["_beyond_ok"] = seen
-        return seen
+        if self.__dict__.get("_beyond_ok") is None:
+            self.__dict__["_beyond_ok"] = _seen_from(BEYOND_SEEN)
+        return self.__dict__["_beyond_ok"]
 
-    def _beyond_learn(self, uid: str, chash: str) -> None:
-        seen = self._beyond_seen()
+    def _up_seen(self) -> dict[str, str]:
+        """Выходы, которые хоть раз работали: uid → хеш конфига (data/exits-up.json)."""
+        if self.__dict__.get("_up_ok") is None:
+            self.__dict__["_up_ok"] = _seen_from(UP_SEEN)
+        return self.__dict__["_up_ok"]
+
+    def _left_up(self) -> dict[str, str]:
+        """Выходы, которые работали, когда панель остановилась, и о которых с её запуска ещё ничего не сказано: uid → хеш конфига. О
+        лежавших уже сказано (_down_told). beyond-seen — ради панели, обновлённой с прежнего выпуска: exits-up у неё ещё нет."""
+        if self.__dict__.get("_left") is None:
+            told = self._down_told()
+            self.__dict__["_left"] = {k: v for k, v in {**self._beyond_seen(), **self._up_seen()}.items() if k not in told}
+        return self.__dict__["_left"]
+
+    def _seen_put(self, path: str, seen: dict[str, str], uid: str, chash: str) -> None:
+        """Запомнить о выходе с этим конфигом — в памяти и в файле path; удалённые выходы — прочь."""
         if seen.get(uid) == chash:
             return
-        seen[uid] = chash
-        try:                                              # удалённые выходы — прочь
-            ids = {u["id"] for u in self.store.snapshot().get("upstreams") or []}
-            for k in [k for k in seen if k not in ids and k != uid]:
-                del seen[k]
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            tmp = BEYOND_SEEN + ".tmp"
-            with open(tmp, "w") as f:
-                json.dump(seen, f)
-            os.replace(tmp, BEYOND_SEEN)
-        except OSError as e:
-            log.info("beyond-seen: %s", e)                # не записалось — помнится до перезапуска панели
+        with _seen_lock:
+            seen[uid] = chash
+            try:
+                ids = {u["id"] for u in self.store.snapshot().get("upstreams") or []}
+                for k in [k for k in seen if k not in ids and k != uid]:
+                    del seen[k]
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                with open(path + ".tmp", "w") as f:
+                    json.dump(seen, f)
+                os.replace(path + ".tmp", path)
+            except OSError as e:
+                log.info("%s: %s", os.path.basename(path), e)           # не записалось — помнится до перезапуска панели
 
     def _rev_seen(self) -> dict[str, str]:
         """Обратные выходы: uid → откуда их сервер звонил в последний раз (data/rexit-seen.json: переживает перезапуск панели, а
@@ -988,15 +1023,19 @@ class TunnelsMixin:
             log.info("rexit-seen: %s", e)                 # не записалось — помнится до перезапуска панели
 
     def _beyond(self, t: system.Target, uid: str, r: UpRT, now: float, chash: str = "") -> int:
-        """Неудач подряд у проверки за туннелем этого запуска выхода; новая — в фоне раз в BEYOND_EVERY (пока идёт — в
-        силе прежний итог). Неудача переходит порог или удача после неё — проход сразу. За выходом с этим конфигом
-        интернет ещё ни разу не отвечал — 0 (выход в сеть без интернета работает по рукопожатию, как до 1.26.0)."""
+        """Неудач подряд у проверки за туннелем этого запуска выхода; новая — в фоне раз в BEYOND_EVERY, у лежащего — в BEYOND_DOWN (пока
+        идёт — в силе прежний итог). Неудача переходит порог или удача после неё — проход сразу. За выходом с этим конфигом
+        интернет ещё ни разу не отвечал — 0 (выход в сеть без интернета работает по рукопожатию, как до 1.26.0). Первая — когда стоят
+        правила с этим туннелем: соединение, начатое до них, идёт без подмены адреса и не оживает, сколько ни повторяй, — первая проверка
+        не проходила никогда, а следующая — через минуту (стенд чата 4б исправлений Я)."""
         known = self._beyond_seen().get(uid) == chash
         res = getattr(self, "_beyond_res", {}).get(uid)
         if res and res.get("since") != r.started:
             res = None                                    # туннель запущен заново — счёт с начала
         busy = self.__dict__.setdefault("_beyond_busy", set())
-        if config.DRY_RUN or uid in busy or (res and now - res["at"] < BEYOND_EVERY):
+        # лежит — спрашивать чаще; выход в сеть без интернета не лежит, а неудачи у него копятся всегда
+        every = BEYOND_DOWN if known and res and res["fails"] >= BEYOND_FAILS else BEYOND_EVERY
+        if config.DRY_RUN or uid in busy or not r.ruled or (res and now - res["at"] < every):
             return res["fails"] if res and known else 0
         busy.add(uid)
         mark, since, fails = nftgen.mark_for(r.num), r.started, res["fails"] if res else 0
@@ -1004,18 +1043,17 @@ class TunnelsMixin:
         def run():
             ok = False
             try:
-                p = t.ns(["python3", PROBE, str(mark), "--beyond"], check=False, timeout=30)
-                ok = bool(json.loads(p.stdout or "{}").get("ok"))
-            except Exception as e:  # noqa: BLE001  — нет сети сервера, процесс не ответил: не прошло
+                ok = netns.inside(t.pid, lambda: probe.beyond(mark=mark), 30)["ok"]
+            except Exception as e:  # noqa: BLE001  — нет сети сервера, проверка не ответила: не прошло
                 log.info("exit %s beyond the tunnel: %s", uid, e)
-            finally:
-                n = 0 if ok else fails + 1
-                if ok:
-                    self._beyond_learn(uid, chash)
-                self.__dict__.setdefault("_beyond_res", {})[uid] = {"fails": n, "at": time.time(), "since": since}
-                busy.discard(uid)
-                if known and (n >= BEYOND_FAILS) != (fails >= BEYOND_FAILS):
-                    self.trigger()                        # выход лёг или ожил — пересчитать правила сразу
+            # итог и «проверка идёт» — раньше всего остального: сорвись оно, выход остался бы без проверок до перезапуска панели (Я4а.05)
+            n = 0 if ok else fails + 1
+            self.__dict__.setdefault("_beyond_res", {})[uid] = {"fails": n, "at": time.time(), "since": since}
+            busy.discard(uid)
+            if known and (n >= BEYOND_FAILS) != (fails >= BEYOND_FAILS):
+                self.trigger()                            # выход лёг или ожил — пересчитать правила сразу
+            if ok:
+                self._seen_put(BEYOND_SEEN, self._beyond_seen(), uid, chash)
         threading.Thread(target=run, name=f"beyond-{uid}", daemon=True).start()
         return fails if known else 0
 
@@ -1150,7 +1188,7 @@ class TunnelsMixin:
         if res and not res["ok"] and now - r.started >= RERESOLVE_AFTER and r.socks_ip:
             # у прокси, заданного именем, сменился адрес
             self._reresolve(t, u, r, {"endpoint": awgconf.hostport(r.socks_ip, self.parsed(u).socks["port"])}, now)
-        worked = _worked(self.health.get(uid))
+        worked = self._worked_before(uid, r, now, _sha(u.get("config") or ""), healthy, bool(res))
         mine = ((stats or {}).get("exits") or {}).get(uid) or {}        # байты данных с запуска программы: к клиентам и от них
         rx, tx = mine.get("down", 0), mine.get("up", 0)
         udp = self._socks_udp(t, uid, r, now) if healthy else None
@@ -1165,7 +1203,7 @@ class TunnelsMixin:
 
     def _socks_udp(self, t: system.Target, uid: str, r: UpRT, now: float) -> bool | None:
         """Проходит ли UDP через выход SOCKS5 (None — ещё не знаем); проверка — в фоне, первая сразу, потом раз в UDP_EVERY,
-        с меткой выхода, как трафик клиентов (probe.py --udp-only)."""
+        с меткой выхода, как трафик клиентов (probe.udp_only)."""
         res = self.__dict__.setdefault("_udp_res", {}).get(uid)
         if res and res.get("since") != r.started:
             res = None                                    # выход запущен заново (другой прокси) — проверить снова
@@ -1179,8 +1217,7 @@ class TunnelsMixin:
             def run():
                 udp = None
                 try:
-                    p = t.ns(["python3", PROBE, str(mark), "--udp-only"], check=False, timeout=30)
-                    udp = json.loads(p.stdout or "{}").get("udp")
+                    udp = netns.inside(t.pid, lambda: probe.udp_only(mark=mark), 30)["udp"]
                 except Exception as e:  # noqa: BLE001
                     log.info("exit %s udp: %s", uid, e)
                 finally:

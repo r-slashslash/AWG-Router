@@ -138,9 +138,9 @@ class GuardTextTest(unittest.TestCase):
 FAKE = r"""#!/bin/sh
 echo "$(basename "$0") $*" >>"$LOG"
 if [ "$(basename "$0")" = nft ]; then
-  cat >>"$LOG"; echo >>"$LOG"
+  cat >"$LOG.last"; cat "$LOG.last" >>"$LOG"; echo >>"$LOG"
   [ -n "$NFT_FAIL" ] && exit 1
-  case "$NFT_FAIL_REAL" in 1) grep -q nexthop "$LOG.last" 2>/dev/null; esac
+  [ -n "$NFT_FAIL_REAL" ] && grep -q nexthop "$LOG.last" && exit 1
   exit 0
 fi
 if [ "$1" = -j ]; then printf '%s' "$ADDRS"; exit 0; fi
@@ -164,7 +164,7 @@ class StartTest(unittest.TestCase):
         self.run_dir = os.path.join(self.d, "run")
         os.makedirs(self.run_dir)
         env = {"PATH": f"{self.bin}:{os.environ.get('PATH', '')}", "LOG": self.log, "ADDRS": "[]",
-               "NFT_FAIL": ""}
+               "NFT_FAIL": "", "NFT_FAIL_REAL": ""}
         p = mock.patch.dict(os.environ, env)
         p.start()
         self.addCleanup(p.stop)
@@ -201,6 +201,15 @@ class StartTest(unittest.TestCase):
         self.assertIn('oifname "eth7" rt ip nexthop', log)
         self.assertNotIn(routernet.LINK_TOKEN, log)
         self.assertIn(f"rule add pref 7000 from {NET} lookup 7000", log)
+
+    def test_real_guard_refused(self):
+        """Связь есть, а настоящий страж ядро не взяло: закрытый, и дороги из входа нет (Я13б.15)."""
+        self.guard()
+        os.environ["ADDRS"], os.environ["NFT_FAIL_REAL"] = tr.addr_json("eth7", LAY["socks"]), "1"
+        self.assertEqual(socksstart.setup(self.run_dir), "closed")
+        with open(self.log + ".last") as f:
+            self.assertEqual(f.read(), socksstart.CLOSED)                 # последним встал закрытый
+        self.assertNotIn(f"from {NET} lookup", self.logged())
 
     def test_nft_broken(self):
         self.guard()

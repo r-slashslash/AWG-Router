@@ -1037,7 +1037,8 @@ class ScriptsTest(unittest.TestCase):
         self.log = os.path.join(self.d, "log")
         fakes = {
             "ip": 'if [ "$1 $2 $3" = "-o -4 addr" ]; then printf "%s\\n" "$FAKE_ADDRS"; else echo "ip $*" >> "$LOG"; fi',
-            "nft": 'if [ "$1 $2" = "-f -" ]; then echo "nft-stdin" >> "$LOG"; cat >> "$LOG"; '
+            "nft": 'if [ "$1 $2" = "-f -" ]; then cat > "$LOG.in"; echo "nft-stdin" >> "$LOG"; cat "$LOG.in" >> "$LOG"; '
+                   '[ -n "$NFT_REFUSE" ] && grep -q -- "$NFT_REFUSE" "$LOG.in" && exit 1; '
                    'else echo "nft $*" >> "$LOG"; [ -f "$2" ] && cat "$2" >> "$LOG"; fi; exit "${NFT_RC:-0}"',
             "awg-quick": 'echo "awg-quick $*" >> "$LOG"',
             "arping": 'echo "arping $*" >> "$LOG"',
@@ -1119,6 +1120,15 @@ class ScriptsTest(unittest.TestCase):
         self.assertNotIn("nexthop", log)
         self.assertNotIn("ip rule add", log)
         self.assertLess(log.index("reject"), log.index("awg-quick up"))
+        # закрытый страж — слово в слово тот, что знает панель: под другим именем таблицы его не убрал бы никто (Я13б.15)
+        self.assertIn("nft-stdin\n" + routernet.closed_ruleset("awg0"), log)
+
+    def test_input_real_guard_refused_is_closed(self):
+        """Связь есть, а настоящий страж ядро не взяло: сервер — только за закрытым (Я13б.15)."""
+        log = self.run_sh("start.sh", AWGR_AWG_DIR=self.input_dir(), NFT_REFUSE="nexthop",
+                          FAKE_ADDRS="9: eth1    inet 10.255.255.243/28 brd 10.255.255.255 scope global eth1")
+        self.assertIn(routernet.closed_ruleset("awg0"), log)
+        self.assertLess(log.index(routernet.closed_ruleset("awg0")), log.index("awg-quick up"))
 
     def test_input_without_guard_file_as_before(self):
         log = self.run_sh("start.sh", AWGR_AWG_DIR=self.input_dir(guard=False, hold=True),

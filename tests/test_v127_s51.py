@@ -31,6 +31,8 @@ class AgainTest(unittest.TestCase):
         self.path = os.path.join(self.dd, "exits-down.json")
         self.now = 1_000_000.0
         for p in (mock.patch.object(tunnels, "DOWN_TOLD", self.path), mock.patch.object(tunnels, "REV_SEEN", os.path.join(self.dd, "rev.json")),
+                  mock.patch.object(tunnels, "UP_SEEN", os.path.join(self.dd, "up.json")),
+                  mock.patch.object(tunnels, "BEYOND_SEEN", os.path.join(self.dd, "beyond.json")),
                   mock.patch.object(config, "DRY_RUN", False), mock.patch.object(tunnels.time, "time", lambda: self.now),
                   mock.patch.object(common.time, "time", lambda: self.now)):
             p.start()
@@ -113,6 +115,72 @@ class AgainTest(unittest.TestCase):
         self.panel()
         self.start()
         self.assertEqual(self.step(5, True), [])
+
+    def test_did_not_come_back_after_a_restart(self):
+        """Сервер перезагрузился, а выход не вернулся (Я13а.07): сказано — через полминуты, своё время на подключение он получил, — один
+        раз; вернулся — «снова работает»."""
+        self.works()
+        self.panel()
+        self.start()
+        self.assertEqual(self.step(1) + self.step(20, False) + self.step(8), [])
+        self.assertEqual(self.step(300 if self.rev else 2, False), [NO_CALL if self.rev else FAILED])
+        self.assertEqual(self.step(30, False) + self.step(600, False), [])
+        self.panel()                                              # и после ещё одного перезапуска — не снова (Я13а.13)
+        self.start()
+        self.assertEqual(self.step(1) + self.step(300, False) + self.step(300, False), [])
+        self.assertEqual(self.step(10, True), [OK])
+
+    def test_never_worked_is_still_silent(self):
+        """Новый выход не подключился: о нём, как решено, молчим (владелец 2026-12-26), — и после перезапуска панели. Обратный — скажет."""
+        for _ in range(2):
+            self.start()
+            self.assertEqual(self.step(1) + self.step(300, False), [NO_CALL] if self.rev and _ == 0 else [])
+            self.panel()
+        self.assertFalse(os.path.exists(tunnels.UP_SEEN))
+
+    def test_worked_with_another_config(self):
+        """Конфиг поменяли, пока панель стояла (копия), или выход выключали: прежнее «работал» — не о нём."""
+        if self.rev:
+            return
+        self.works()
+        self.u["config"] = "C2"
+        self.panel()
+        self.start()
+        self.assertEqual(self.step(1) + self.step(300, False), [])
+        self.u["config"] = "C1"
+        self.panel()
+        self.u["enabled"] = False
+        self.assertEqual(self.step(1), [])
+        self.u["enabled"] = True
+        self.start()
+        self.assertEqual(self.step(1) + self.step(300, False), [])
+
+    def test_proxy_not_checked_yet(self):
+        """Проход после запуска панели затянулся, прокси ещё не проверен: «лёг» не говорим, пока не проверили."""
+        if self.kind != "socks5":
+            return
+        self.works()
+        self.panel()
+        self.start()
+        self.assertEqual(self.step(1) + self.step(50) + self.step(5, True), [])
+        self.assertEqual(self.step(60, False), [FAILED])
+
+    def test_falls_right_after_the_restart(self):
+        """Туннель после перезапуска панели падает сразу после запуска: клиенты на резерве — сказано и об этом, один раз."""
+        self.works()
+        self.panel()
+        for _ in range(3):
+            self.e._failed_up("u1", "sig", "boom", self.u, quiet=True)
+        self.assertEqual(self.said, [FAILED])
+
+    def test_memory_of_the_previous_release(self):
+        """1.26.0 помнит только, за кем отвечал интернет (beyond-seen): её хватает — первое же обновление, выход не вернулся, сказано."""
+        if self.kind == "socks5" or self.rev:
+            return
+        with open(tunnels.BEYOND_SEEN, "w") as f:
+            json.dump({"u1": tunnels._sha("C1")}, f)
+        self.start()
+        self.assertEqual(self.step(1) + self.step(300, False), [FAILED])
 
     def test_came_back_while_the_panel_was_down(self):
         """Первая же проверка новой панели видит его рабочим."""

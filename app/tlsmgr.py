@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import random
+import shutil
 import socket
 import ssl
 import subprocess
@@ -43,6 +44,9 @@ ACME_PROFILE_EXPLICIT = "ACME_PROFILE" in os.environ
 CF_API = "https://api.cloudflare.com/client/v4"
 CUSTOM_CHECK = 300            # с, как часто смотреть, не сменил ли certbot файлы своего сертификата
 ALT_RETRY = 24 * 3600         # с: Let's Encrypt не проверил второй адрес — столько не просим его снова
+# своя учётная запись lego испорчена, и само это не проходит никогда (Я4б.01): ключ записан, а у Let's Encrypt её нет — первую попытку
+# оборвали между двумя этими делами; или её файл порван
+ACCOUNT_LOST = ("accountDoesNotExist", "could not read the account file", "error loading the private key file")
 
 
 def cert_not_after(path: str) -> float | None:
@@ -283,16 +287,9 @@ class TLSManager:
             cmd = cmd + ["-d", n]
         self.last_try = time.time()
         try:
-            token = self.cf_token(names[0]) if "--dns" in cmd else ""
-            env = {**os.environ, "CF_DNS_API_TOKEN": token} if token else None
-            src = srcnet.source()
-            if src:
-                # «С какого адреса выходит сам сервер» (1.25.0): lego к адресу не привязать — свой посредник CONNECT
-                with srcnet.ConnectProxy(src) as px:
-                    env = {**(env or os.environ), "HTTPS_PROXY": px.url, "https_proxy": px.url, "NO_PROXY": ""}
-                    p = subprocess.run(cmd, capture_output=True, text=True, timeout=240, env=env)
-            else:
-                p = subprocess.run(cmd, capture_output=True, text=True, timeout=240, env=env)
+            p = self._run_lego(cmd, names)
+            if p.returncode != 0 and self._forget_account(f"{p.stderr}{p.stdout}"):
+                p = self._run_lego(cmd, names)
         except (OSError, subprocess.TimeoutExpired) as e:
             self.error = str(e)[:300]
             log.warning("lego: %s", e)
@@ -308,6 +305,29 @@ class TLSManager:
             return True
         self.error = "certificate not found after lego run"
         return False
+
+    def _run_lego(self, cmd: list[str], names: list[str]) -> subprocess.CompletedProcess:
+        token = self.cf_token(names[0]) if "--dns" in cmd else ""
+        env = {**os.environ, "CF_DNS_API_TOKEN": token} if token else None
+        src = srcnet.source()
+        if src:
+            # «С какого адреса выходит сам сервер» (1.25.0): lego к адресу не привязать — свой посредник CONNECT
+            with srcnet.ConnectProxy(src) as px:
+                env = {**(env or os.environ), "HTTPS_PROXY": px.url, "https_proxy": px.url, "NO_PROXY": ""}
+                return subprocess.run(cmd, capture_output=True, text=True, timeout=240, env=env)
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=240, env=env)
+
+    @staticmethod
+    def _forget_account(out: str) -> bool:
+        """lego не может работать со своей учётной записью (ACCOUNT_LOST): убрать её — следующий запуск заведёт новую. Папка — только этого
+        сервера ACME, сертификаты не трогаются. True — убрана, стоит повторить."""
+        host = urllib.parse.urlsplit(config.ACME_SERVER).netloc.replace(":", "_")       # так её называет lego
+        d = os.path.join(ACME_DIR, "accounts", host)
+        if not host or not any(x in out for x in ACCOUNT_LOST) or not os.path.isdir(d):
+            return False
+        log.warning("lego: the account in %s cannot be used — a new one will be made", d)
+        shutil.rmtree(d, ignore_errors=True)
+        return not os.path.exists(d)
 
     # ------------------------------------------------------------ работа
     def _apply(self) -> None:

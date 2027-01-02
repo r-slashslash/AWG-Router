@@ -671,6 +671,22 @@ class BusyPortTest(PassBase):
         self.assertEqual(self.keys(), [])
         self.drop.assert_not_called()
 
+    def test_docker_silent_input_alive_on_the_host(self):
+        """То же в режиме хоста: до этого места молчание Docker доходит именно там (Я13б.15)."""
+        for e in (TimeoutError("timed out"), ConnectionRefusedError(), http.client.BadStatusLine("")):
+            self.e._socks_last, self.e._socks_fw_key = self.srv, None
+            t = system.HostTarget("awg0")
+            with mock.patch.object(system, "_client_net", return_value="10.8.1.0/24"), mock.patch.object(type(self.e), "_wg_busy", return_value=[]), \
+                    mock.patch.object(system, "awg_place", return_value="10.8.1.0/24"), mock.patch.object(type(self.e), "_socks_clash", return_value=False), \
+                    mock.patch.object(socksbox, "cable_now", return_value=None):
+                ensure = mock.Mock(side_effect=e)
+                self.input_pass(ensure, t=t)
+            ensure.assert_called_once()                                 # отказал именно Docker, а не команда до него
+            self.assertIs(getattr(t, "socks", None), self.srv)
+            self.assertEqual((t.socks_net, self.e._socks_fw_ok), (NET, True))
+        self.assertEqual(self.keys(), [])
+        self.drop.assert_not_called()
+
     def test_docker_silent_after_a_panel_restart(self):
         """Жив ли вход — не знаем: правила порта не трогать (закрыли бы работающий прокси), сказать."""
         self.input_pass(mock.Mock(side_effect=TimeoutError("timed out")))
