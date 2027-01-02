@@ -127,6 +127,8 @@ def lab_conf():
             conf_ = awgconf.setconf_for(pc, awgconf.split_endpoint(pc.endpoint)[0])
         except awgconf.ConfigError as e:
             return f"RESULT {name:34} окно: {said}; проход не разобрал: {e.msg}", 0
+        if mod and not pc.plain and awgconf.start_problem(pc):
+            return f"RESULT {name:34} окно: {said:40} модулю не даём: {awgconf.start_problem(pc)}", said == "ok"
         got = {k: take(k, conf_, f"l{i}{k[0]}") for k in (["wg"] if pc.plain else ["module"] if mod else ["go"])}
         takes = [v == "да" for v in got.values() if v is not None]
         flag = "FALSE-REFUSAL" if said != "ok" and any(takes) else "MISSED" if said == "ok" and not any(takes) else "one-engine" if said == "ok" and not all(takes) else ""

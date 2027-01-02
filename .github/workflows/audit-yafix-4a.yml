@@ -143,42 +143,11 @@ jobs:
       fail-fast: false
       matrix:
         g:
-          - {"id": "x0", "eng": "module", "only": "=Jmin None Jmax 70"}
-          - {"id": "x1", "eng": "module", "only": "=Jmin 40 Jmax None"}
-          - {"id": "x2", "eng": "module", "only": "=Jmin None Jmax None"}
-          - {"id": "x3", "eng": "module", "only": "=Jmin 70 Jmax 70"}
-          - {"id": "x4", "eng": "module", "only": "=Jmin 71 Jmax 70"}
-          - {"id": "x5", "eng": "module", "only": "=Jmin 1280 Jmax 1280"}
-          - {"id": "x6", "eng": "module", "only": "=Jmin 1281 Jmax 1281"}
-          - {"id": "x7", "eng": "module", "only": "=Jmin 40 Jmax 1281"}
-          - {"id": "x8", "eng": "module", "only": "=Jmin 40 Jmax 9000"}
-          - {"id": "x9", "eng": "module", "only": "=Jmin 2000 Jmax 9000"}
-          - {"id": "x10", "eng": "module", "only": "=Jmin 40 Jmax 65535"}
-          - {"id": "x11", "eng": "module", "only": "=Jmin 40 Jmax 65536"}
-          - {"id": "x12", "eng": "module", "only": "=Jmin 0 Jmax 0"}
-          - {"id": "x13", "eng": "module", "only": "=Jmin 0 Jmax None"}
-          - {"id": "x14", "eng": "module", "only": "=RekeyTimeout 0"}
-          - {"id": "x15", "eng": "module", "only": "=RekeyTimeout 1"}
-          - {"id": "x16", "eng": "module", "only": "=RekeyTimeout 5"}
-          - {"id": "x17", "eng": "module", "only": "=RekeyTimeout 120"}
-          - {"id": "x18", "eng": "module", "only": "=RekeyTimeout 100-200"}
-          - {"id": "x19", "eng": "module", "only": "=RekeyTimeout 65535"}
-          - {"id": "x20", "eng": "module", "only": "=RekeyTimeout 4294967295"}
-          - {"id": "x21", "eng": "module", "only": "=I1 <b 0x01><r 10>"}
-          - {"id": "x22", "eng": "module", "only": "=I1 hello"}
-          - {"id": "x23", "eng": "module", "only": "=I1 <c>"}
-          - {"id": "x24", "eng": "module", "only": "=I1 <c><t>"}
-          - {"id": "x25", "eng": "module", "only": "=I1 <R 10>"}
-          - {"id": "x26", "eng": "module", "only": "=I1 <r 0>"}
-          - {"id": "x27", "eng": "module", "only": "=I1 <rc 5><rd 5>"}
-          - {"id": "x28", "eng": "module", "only": "=I1 <b 0xA>"}
-          - {"id": "x29", "eng": "module", "only": "=I1 <b 0xabababababababa"}
-          - {"id": "x30", "eng": "module", "only": "=I1 <d>"}
-          - {"id": "x31", "eng": "module", "only": "=I1 <ds>"}
-          - {"id": "x32", "eng": "module", "only": "=I1 <dz 2>"}
+          - {id: go, eng: go, only: ""}
+          - {id: module, eng: module, only: ""}
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    name: lab-${{ matrix.g.id }} ${{ matrix.g.only }}
+    timeout-minutes: 15
+    name: lab-${{ matrix.g.id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: Kernel module

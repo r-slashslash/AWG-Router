@@ -150,3 +150,32 @@ def tkeep():
     for x in xs:
         api("DELETE", f"upstreams/{x.uid}", {})
         x.gone()
+
+
+def tjunk():
+    """Jmin больше Jmax у выхода, сохранённого раньше, на сервере с модулем ядра: модуль портит память ядра, и падает весь сервер (vmj.sh). Панель такой выход
+    не запускает: причина на карточке, сервер жив, остальные выходы работают. На прежнем коде не гонять: умрёт машина."""
+    iv = evpn(T.iv)
+    note(f"engines {eeng()}")
+    x = Ex(9, True)
+    bad_conf = re.sub(r"(?m)^Jmin = .*$", "Jmin = 900", x.conf())
+    said_ = tsay("upstreams", {"name": "junk", "config": bad_conf, "fallback": "block"})
+    res(said_[0] == 400 and said_[1] == "srv.jmin_jmax", "Jmin above Jmax in the window — an error at the field", said_)
+    uid = api("POST", "upstreams", {"name": "junk", "config": x.conf(), "fallback": "block"})["id"]
+    ewait(uid, True, 60)
+    sh("docker", "stop", "-t", "15", "awg-router", timeout=90)
+    st = disk()
+    u = next(u for u in st["upstreams"] if u["id"] == uid)
+    u["config"] = re.sub(r"(?m)^Jmin = .*$", "Jmin = 900", u["config"])
+    with open(f"{DIR}/data/state.json", "w") as f:
+        json.dump(st, f)
+    t0 = time.time()
+    sh("docker", "start", "awg-router")
+    ok = settle(iv, E1, 120)
+    time.sleep(60)
+    taint = open("/proc/sys/kernel/tainted").read().strip()
+    res(ok is not None and euh(uid)[0] == "error" and euh(uid)[3] == "srv.jmin_jmax", "an exit saved with Jmin above Jmax: the reason is on its card, nobody else notices", f"{ok}s; {euh(uid)}; engines {eeng()}; taint {taint}; events {evc(t0)}")
+    api("PUT", f"upstreams/{uid}", {"config": x.conf()})
+    res(ewait(uid, True, 60) is not None, "the config is put right — the exit works", euh(uid))
+    api("DELETE", f"upstreams/{uid}", {})
+    x.gone()

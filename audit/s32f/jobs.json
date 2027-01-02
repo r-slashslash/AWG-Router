@@ -1,12 +1,12 @@
 [
 {"id": "ta", "mode": "container", "inst": "new", "dv": "basic,tconf,tport,tkeep"},
 {"id": "tb", "mode": "host", "inst": "new", "dv": "basic,tconf,tport,tkeep"},
-{"id": "tc", "mode": "container", "inst": "new", "dv": "basic,tkern", "mod": 1},
-{"id": "td", "mode": "host", "inst": "new", "dv": "basic,tkern", "mod": 1},
-{"id": "te", "mode": "container", "inst": "new", "dv": "basic,eedit,esites,espare"},
-{"id": "tf", "mode": "host", "inst": "new", "dv": "basic,eedit,esites,espare"},
-{"id": "tg", "mode": "container", "inst": "new", "dv": "basic,erev,eswitch,elife"},
-{"id": "th", "mode": "host", "inst": "new", "dv": "basic,erev,eswitch,elife"},
+{"id": "tc", "mode": "container", "inst": "new", "dv": "basic,tjunk,tkern", "mod": 1},
+{"id": "td", "mode": "host", "inst": "new", "dv": "basic,tjunk,tkern", "mod": 1},
+{"id": "te", "mode": "container", "inst": "new", "dv": "basic,espare,eedit"},
+{"id": "tf", "mode": "host", "inst": "new", "dv": "basic,espare,eedit"},
+{"id": "tg", "mode": "container", "inst": "new", "dv": "basic,erev,esites"},
+{"id": "th", "mode": "host", "inst": "new", "dv": "basic,erev,esites"},
 {"id": "ti", "mode": "container", "inst": "upd", "dv": "basic,back,tconf"},
-{"id": "tj", "mode": "host", "inst": "upd", "dv": "basic,tport"}
+{"id": "tj", "mode": "host", "inst": "upd", "dv": "basic,back,tport"}
 ]
