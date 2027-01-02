@@ -370,12 +370,12 @@ rollback to 1.26.0 takes away is at the end.
   new source port, and again every 3 minutes, without restarting the tunnel. A SOCKS5 proxy that is down is checked
   every 15 seconds instead of up to a minute, and one set by name is found at its new address. So is an exit whose
   server answers but has no internet behind it.
-- **A working exit isn't taken for dead because of one address.** A SOCKS5 proxy was checked by one site, `1.1.1.1`; when
-  it stays silent behind the proxy — from Russia, in a third of the tries — the exit "didn't answer in time", and its
-  clients went to the fallback, with **Direct** past the exit. Now the panel asks a second site when the proxy has let
-  it in. And where both `1.1.1.1` and `8.8.8.8` are closed but the internet is there (China, parts of Russia and Iran),
-  **Check** no longer says "No connection through the exit" when its card is green, an additional address of the server isn't
-  taken off it, and "UDP doesn't pass" agrees with the card. 1.26.0 has all of it too.
+- **A working exit isn't taken for dead because of one address.** A SOCKS5 proxy was checked by `1.1.1.1`, and when that
+  was silent behind it — from Russia, in a third of the tries — the exit "didn't answer in time" and its clients went to
+  the fallback, with **Direct** past the exit. Now, when the proxy has let the panel in and the first site doesn't answer,
+  three more in different countries are asked at once. Where both `1.1.1.1` and `8.8.8.8` are closed but the internet is
+  there (China, parts of Russia and Iran), a SOCKS5 exit works too, **Check** no longer says "No connection through the
+  exit" when its card is green, and an additional address of the server isn't taken off it. 1.26.0 has all of it.
 - **DNS on the server works in Chrome and Firefox too.** Chrome in its default "automatic" mode switches to its own
   DoH when one of the device's DNS servers is on its list of known ones — and the second DNS of every config with DNS
   on the server was such a one (the first of the **DNS servers**: `1.1.1.1`, `8.8.8.8`, `9.9.9.9`…), so in Chrome the

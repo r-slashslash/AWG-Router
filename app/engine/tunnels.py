@@ -169,7 +169,6 @@ class TunnelsMixin:
         for uid in list(self.rt):
             self._stop_up(uid)
         self._stop_sox()
-        self._sox_retry = 0.0           # остановили сами: запустится снова — сразу, без паузы после падения (Я4б.06)
 
     def _stop_awg(self) -> None:
         """Туннели на движке AmneziaWG — прочь: его модуль выгружают или меняют на amneziawg-go, а они его держат. Выходы

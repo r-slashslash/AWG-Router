@@ -231,11 +231,10 @@ class SoxMixin:
             self._sox_retry, self._sox_ports, self._sox_late, self._shared = 0.0, {}, {}, frozenset()
             return
         if d and (d.key != t.key or d.proc.poll() is not None or self._sox_hung()):
-            if d.key == t.key:
+            fell = d.key == t.key                # сеть сервера новая — программа не падала
+            if fell:
                 self._sox_died(st)
-            else:
-                self._sox_retry = 0.0            # сеть сервера новая: программа не падала — ждать нечего
-            self._stop_sox()
+            self._stop_sox(fell)
             d = None
         for _ in range(4):                       # порт занят другой программой — с другим, сразу
             cfg = self._sox_conf(t, st, exits)
@@ -300,9 +299,12 @@ class SoxMixin:
         self._sox_input(t, "add")
         return d
 
-    def _stop_sox(self) -> None:
-        """Остановить программу: открытые соединения она закрывает сбросом. Порты пар остаются за ними — до новых правил."""
+    def _stop_sox(self, fell: bool = False) -> None:
+        """Остановить программу: открытые соединения она закрывает сбросом. Порты пар остаются за ними — до новых правил. fell — упала или
+        зависла: следующий запуск — через SOX_PAUSE; остановили сами (новая сеть сервера, цель пропала) — сразу (Я4б.06)."""
         d, self.sox = self.sox, None
+        if not fell:
+            self._sox_retry = 0.0
         if d is None:
             return
         if d.proc.poll() is None:
