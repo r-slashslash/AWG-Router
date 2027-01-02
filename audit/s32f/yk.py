@@ -218,7 +218,7 @@ def kleft():
 
 def kloop():
     """Я11б.15: клиент подключён с адреса сервера выхода — одинаковы ли эти адреса в /api/state (по ним решает страница)."""
-    c, k = new_client("Circle", [("Server", "awg")])
+    k = [api("POST", "users", {"name": "Circle", "proto": "awg"})["public_key"]]
     conf = api("GET", f"users/{q(k[0])}/config")["conf"]
     port = re.search(r"^Endpoint *= *.*:(\d+)", conf, re.M)[1]
     no_sock("dxc")
@@ -239,4 +239,53 @@ def kloop():
     res(h(live.get("endpoint")) and h(live.get("endpoint")) in {h(v) for v in ups.values()}, "a client on the exit's own server: the page sees one address", f"client {live.get('endpoint')}, exits {ups}")
     nx("de", "ip", "link", "del", "dxc", check=False)
     p.kill()
-    api("DELETE", f"clients/{q(c)}", {})
+    api("DELETE", f"users/{q(k[0])}", {})
+
+
+TRACE = """
+import json, os, socket, sys, threading, time
+pid, mark, secs = int(sys.argv[1]), int(sys.argv[2]), float(sys.argv[3])
+fd = os.open(f"/proc/{pid}/ns/net", os.O_RDONLY); os.setns(fd, os.CLONE_NEWNET)
+out, t0 = [], time.time()
+def one():
+    t = time.time(); s = socket.socket()
+    try:
+        s.setsockopt(1, 36, mark); s.settimeout(5); s.connect(("1.1.1.1", 443)); r = "connected from " + s.getsockname()[0]
+        try:
+            s.sendall(bytes.fromhex("16030100050100000100")); r += " " + repr(s.recv(3))
+        except OSError as e: r += " then " + repr(e)
+    except OSError as e: r = repr(e)
+    finally: s.close()
+    out.append((t, round(time.time() - t, 3), r))
+while time.time() - t0 < secs:
+    threading.Thread(target=one, daemon=True).start(); time.sleep(0.04)
+time.sleep(5.2)
+last = None
+for t, d, r in sorted(out):
+    k = (r, d > 0.9)
+    if k != last: print(json.dumps([t, d, r]), flush=True)
+    last = k
+"""
+
+
+def kfirst():
+    """Первая проверка за туннелем у нового выхода: когда выход узнан и что в этот миг видит сокет с его меткой."""
+    for i in range(6):
+        x = Ex(8 - i % 2, masked=bool(i % 2), kern=not i % 2)
+        pid = sh("docker", "inspect", "-f", "{{.State.Pid}}", "awg-router" if MODE == "host" else "awg-router-net").stdout.strip()
+        num = max([u["num"] for u in disk()["upstreams"]] or [0]) + 1
+        tr = subprocess.Popen([sys.executable, "-c", TRACE, pid, str(0x20000 + num), "4"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) if i > 1 else None
+        time.sleep(0.5)
+        t0 = time.time()
+        x.add("block")
+        seen_at = None
+        while time.time() - t0 < 75 and seen_at is None:
+            with contextlib.suppress(Exception):
+                if x.uid in json.load(open(f"{DIR}/data/beyond-seen.json")):
+                    seen_at = round(time.time() - t0, 2)
+            time.sleep(0.05)
+        rows = [(round(z[0] - t0, 2), z[1], z[2]) for z in (json.loads(ln) for ln in (tr.communicate()[0] if tr else "").split("\n") if ln.startswith("["))]
+        res(seen_at is not None and seen_at < 15, f"a new exit, {i + 1}: the first check behind the tunnel", f"num {num} ({enum(x.uid)}), known in {seen_at}s; up {ewait(x.uid, True, 5)}; a socket with its mark: {rows[:12]}")
+        api("DELETE", f"upstreams/{x.uid}", {})
+        x.gone()
+        time.sleep(4)
