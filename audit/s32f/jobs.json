@@ -1,0 +1,14 @@
+[
+{"id": "la", "mode": "container", "inst": "new", "dv": "basic,lfall,lrouter"},
+{"id": "lb", "mode": "host", "inst": "new", "dv": "basic,lfall"},
+{"id": "lc", "mode": "container", "inst": "new", "dv": "basic,pclosed,lcheck,llocal"},
+{"id": "ld", "mode": "host", "inst": "new", "dv": "basic,pclosed,lcheck,llocal"},
+{"id": "le", "mode": "container", "inst": "new", "dv": "basic,lfall", "one": 1},
+{"id": "lf", "mode": "container", "inst": "new", "dv": "basic,pping,pedit"},
+{"id": "lg", "mode": "host", "inst": "new", "dv": "basic,pping,pedit"},
+{"id": "lh", "mode": "container", "inst": "upd", "dv": "basic,back,pfall,pclosed"},
+{"id": "li", "mode": "host", "inst": "upd", "dv": "basic,back,pfall,pkinds"},
+{"id": "lj", "mode": "container", "inst": "new", "dv": "basic,pfall,pkinds,plife"},
+{"id": "lk", "mode": "container", "inst": "new", "dv": "basic,kfirst,kback,echeck"},
+{"id": "ll", "mode": "host", "inst": "new", "dv": "basic,kfirst,kback,falls,elife"}
+]
