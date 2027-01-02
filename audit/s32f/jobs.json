@@ -164,5 +164,17 @@
   "mode": "container",
   "inst": "new",
   "dv": "basic,g7users,g7many"
+ },
+ {
+  "id": "mp",
+  "mode": "container",
+  "inst": "new",
+  "dv": "g7cc"
+ },
+ {
+  "id": "mq",
+  "mode": "host",
+  "inst": "new",
+  "dv": "g7cc"
  }
 ]

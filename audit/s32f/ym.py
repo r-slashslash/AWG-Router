@@ -23,7 +23,7 @@ def serve(port, fn):
         c, a = s.accept()
         if fn is keep: keep(c, a)
         else: threading.Thread(target=fn, args=(c, a), daemon=True).start()
-for p, f in ((80, echo), (5003, echo), (5002, source), (5090, keep)): threading.Thread(target=serve, args=(p, f), daemon=True).start()
+for p, f in ((80, echo), (6003, echo), (6002, source), (6090, keep)): threading.Thread(target=serve, args=(p, f), daemon=True).start()
 time.sleep(1e6)
 '''
 MCLI = r'''
@@ -124,9 +124,9 @@ def mstats():
 def mroads(u):
     """Четыре дороги одного молчащего соединения: [(как называть, устройство, как открыть)]."""
     A = T.pe[0]
-    rows = [("the proxy, Direct", A, dict(to=MSITE, port=5003, via=[A.host, u.port, u.login, u.pw]), "hello"),
-            ("VPN, Direct", A, dict(to=MSITE, port=5003), "hello"),
-            ("VPN, a SOCKS5 exit", T.iv[0], dict(to=MSITE, port=5003), "hello")]
+    rows = [("the proxy, Direct", A, dict(to=MSITE, port=6003, via=[A.host, u.port, u.login, u.pw]), "hello"),
+            ("VPN, Direct", A, dict(to=MSITE, port=6003), "hello"),
+            ("VPN, a SOCKS5 exit", T.iv[0], dict(to=MSITE, port=6003), "hello")]
     if T.gl:
         rows.append(("VPN, a site of a domain rule", T.gl[0], dict(to=MSITE, port=80), "GET / HTTP/1.1\r\nHost: rule.t.test\r\n\r\n"))
     return rows
@@ -156,7 +156,7 @@ def msleep():
     pz = Mc(T.iv[1].ns)
     off = sorted({d.ns for _, d, _, _ in rows})
     try:
-        note(f"the paused download through a SOCKS5 exit: {pz('open', k='p', to=MSITE, port=5002)}, {pz('drain', k='p', secs=1)}")
+        note(f"the paused download through a SOCKS5 exit: {pz('open', k='p', to=MSITE, port=6002)}, {pz('drain', k='p', secs=1)}")
         t0 = time.time()
         time.sleep(12)
         res((mseen(u.pk) or 999) < 180, "the proxy's user is online", f"{mseen(u.pk)}s ago, {(mstats() or {}).get('online')} online in the program")
@@ -217,17 +217,17 @@ def mforget():
     try:
         time.sleep(5)
         base = soxstat()["exits"][P.a]["tcp"]
-        x = e("many", n=60, to=MSITE, port=5090)
+        x = e("many", n=60, to=MSITE, port=6090)
         time.sleep(3)
         note(f"the exit: opened and closed {x}; connections of the program {base} → {soxstat()['exits'][P.a]['tcp']}")
         t0 = time.time()
-        n, why = a("many", n=2060, to=MSITE, port=5090, via=via)
+        n, why = a("many", n=2060, to=MSITE, port=6090, via=via)
         note(f"the proxy: {n} opened and closed in {time.time() - t0:.0f}s, then: {why or 'all of them'}; {({k: mstats().get(k) for k in ('sessions', 'user_full')})}")
         res(n >= 2000, "the login has reached its limit (or nearly)", n)
         ok = None
         while time.time() - t0 < 320 and ok is None:
             time.sleep(10)
-            if a("open", k="x", to=MSITE, port=5003, via=via) == "OPEN":
+            if a("open", k="x", to=MSITE, port=6003, via=via) == "OPEN":
                 ok = round(time.time() - t0)
         res(ok is not None, "the proxy works for him again by itself", f"after {ok}s; {({k: mstats().get(k) for k in ('sessions', 'user_full')})}")
         left = soxstat()["exits"][P.a]["tcp"]
@@ -270,7 +270,7 @@ def mbbr():
     def look(what, port):
         c = Mc("de")
         try:
-            a = [c("open", k=i, to=MSITE, port=5003, via=[NETV4, port, u.login, u.pw]) for i in range(3)]
+            a = [c("open", k=i, to=MSITE, port=6003, via=[NETV4, port, u.login, u.pw]) for i in range(3)]
             got = [x for x in sh("ss", "-Hnti", "state", "established", f"( sport = :{port} )").stdout.split("\n") if "cwnd" in x]
             same = sh("sysctl", "-n", "net.ipv4.tcp_congestion_control").stdout.strip()
             res(a == ["OPEN"] * 3 and len(got) >= 3 and all(" bbr " in f" {x} " for x in got) and same == usual != "bbr", f"{what}: connections to the client go by BBR, the server's own setting is the same",
