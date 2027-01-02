@@ -138,7 +138,8 @@ def mopen(u):
         c = cs.setdefault(d.ns, Mc(d.ns)) if d.ns not in cs else cs[d.ns]
         a = c("open", k=name, **kw)
         b = c("say", k=name, data=hi) if a == "OPEN" else a
-        src = NAMES.get(str(b[0]).split(" ")[0], b) if isinstance(b, list) else b
+        ip = str(b[0]).split(" ")[0] if isinstance(b, list) else ""
+        src = "D" if ip.startswith("10.8.") else NAMES.get(ip, b)        # на хосте сети стенда не за NAT: «Напрямую» видно под своим адресом
         rows.append((name, d, c, src))
     want = {"the proxy, Direct": "D", "VPN, Direct": "D", "VPN, a SOCKS5 exit": "SX", "VPN, a site of a domain rule": "E2"}
     res(all(src == want[n] for n, _, _, src in rows), "the four roads are open and go where chosen", {n: s for n, _, _, s in rows})
@@ -211,7 +212,10 @@ def mforget():
     u = guser("mforget", {"outbound": "direct"})
     a, e = Mc(T.pe[0].ns), Mc(T.iv[0].ns)
     via = [T.pe[0].host, u.port, u.login, u.pw]
+    for d in T.iv + T.bo:                       # прокси не закрывает ничего и за ними: считать только своё
+        d.halt()
     try:
+        time.sleep(5)
         base = soxstat()["exits"][P.a]["tcp"]
         x = e("many", n=60, to=MSITE, port=5090)
         time.sleep(3)
@@ -227,9 +231,14 @@ def mforget():
                 ok = round(time.time() - t0)
         res(ok is not None, "the proxy works for him again by itself", f"after {ok}s; {({k: mstats().get(k) for k in ('sessions', 'user_full')})}")
         left = soxstat()["exits"][P.a]["tcp"]
-        res(left < base + 25, "the exit has forgotten its sixty too", f"{base} → {left} in {time.time() - t0:.0f}s")
+        while left > base + 6 and time.time() - t0 < 320:      # и проверки самой панели ходят через этот прокси
+            time.sleep(10)
+            left = soxstat()["exits"][P.a]["tcp"]
+        res(left <= base + 6, "the exit has forgotten its sixty too", f"{base} → {left} in {time.time() - t0:.0f}s")
     finally:
         pctl()
+        for d in T.iv + T.bo:
+            d.start()
         a.close()
         e.close()
         gdel(u)
@@ -291,5 +300,14 @@ def mbbr():
 Y7 = dict(globals())
 exec(compile(open(f"{HERE}/y7.py", encoding="utf-8").read(), "y7.py", "exec"), Y7)
 guser, gdel, gcfg, NETV4 = Y7["guser"], Y7["gdel"], Y7["gcfg"], Y7["NETV4"]
+
+
+def y7run(n):
+    def run():
+        Y7.update(seen=seen)                    # появляется только в setup
+        Y7[n]()
+    return run
+
+
 for _n in ("gports", "gdest", "gup", "gusers", "gbad", "gmtu", "gsee", "gcc", "grst", "gdie", "gbans", "gro", "gmany", "ghang", "gweak"):
-    globals()["g7" + _n[1:]] = Y7[_n]
+    globals()["g7" + _n[1:]] = y7run(_n)
