@@ -1,11 +1,11 @@
 """ВРЕМЕННЫЙ стенд исправлений Я, чат 4а: что берут настоящие awg и wg образа панели (amneziawg-go, модуль ядра, WireGuard ядра) и что говорит окно выхода.
 lab.py conf — таблица значений; отказ окна там, где берёт хоть один движок, — FALSE-REFUSAL, молчание там, где не берёт никто, — MISSED."""
-import os, subprocess, sys, tempfile, time
+import concurrent.futures, contextlib, os, subprocess, sys, tempfile, time
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp()); sys.path.insert(0, os.environ.get("YA_SRC", "/w"))
 from app import awgconf
 
 
-def sh(*c, inp=None, t=40):
+def sh(*c, inp=None, t=10):
     try:
         return subprocess.run(c, input=inp, capture_output=True, text=True, timeout=t)
     except subprocess.TimeoutExpired:
@@ -70,6 +70,8 @@ CASES.update({"note everywhere": conf(tail=" # дом"), "note everywhere, awg":
 
 def go(name):
     os.makedirs("/var/run/amneziawg", exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.remove(f"/var/run/amneziawg/{name}.sock")            # от прошлой, убитой: «готов» раньше времени
     q = subprocess.Popen(["amneziawg-go", "-f", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(100):
         if os.path.exists(f"/var/run/amneziawg/{name}.sock") or q.poll() is not None:
@@ -78,18 +80,18 @@ def go(name):
     return q
 
 
-def take(kind, text):
+def take(kind, text, dev):
     """Берёт ли конфиг движок kind: «да» или причина."""
-    dev, q = "lab0", None
+    q = None
     sh("ip", "link", "del", dev)
     if kind == "go":
         q = go(dev)
     elif sh("ip", "link", "add", dev, "type", {"wg": "wireguard", "module": "amneziawg"}[kind]).returncode:
         return None
-    with open("/tmp/c.conf", "w") as f:
+    with open(f"/tmp/{dev}.conf", "w") as f:
         f.write(text)
     t0 = time.time()
-    r = sh("wg" if kind == "wg" else "awg", "setconf", dev, "/tmp/c.conf", t=4)
+    r = sh("wg" if kind == "wg" else "awg", "setconf", dev, f"/tmp/{dev}.conf", t=4)
     ok = r.returncode == 0
     if ok:
         ok = sh("ip", "link", "set", dev, "up").returncode == 0 and (q is None or q.poll() is None)
@@ -105,8 +107,10 @@ def lab_conf():
     mod = sh("ip", "link", "add", "labm", "type", "amneziawg").returncode == 0
     sh("ip", "link", "del", "labm")
     print("module:", mod, sh("cat", "/sys/module/amneziawg/version").stdout.strip(), flush=True)
-    bad = 0
-    for name, text in CASES.items():
+    t0 = time.time()
+
+    def one(row):
+        i, (name, text) = row
         try:
             awgconf.parse_upstream(text, strict=True)
             said = "ok"
@@ -114,17 +118,19 @@ def lab_conf():
             said = str(e.msg)
         try:
             pc = awgconf.parse_upstream(text)
-            host = awgconf.split_endpoint(pc.endpoint)[0]
-            conf_ = awgconf.setconf_for(pc, host)
+            conf_ = awgconf.setconf_for(pc, awgconf.split_endpoint(pc.endpoint)[0])
         except awgconf.ConfigError as e:
-            print(f"RESULT {name:34} окно: {said}; проход не разобрал: {e.msg}", flush=True)
-            continue
-        got = {k: take(k, conf_) for k in (["wg"] if pc.plain else ["go"] + ["module"] * mod)}
+            return f"RESULT {name:34} окно: {said}; проход не разобрал: {e.msg}", 0
+        got = {k: take(k, conf_, f"l{i}{k[0]}") for k in (["wg"] if pc.plain else ["go"] + ["module"] * mod)}
         takes = [v == "да" for v in got.values() if v is not None]
         flag = "FALSE-REFUSAL" if said != "ok" and any(takes) else "MISSED" if said == "ok" and not any(takes) else "one-engine" if said == "ok" and not all(takes) else ""
-        bad += flag in ("FALSE-REFUSAL", "MISSED")
-        print(f"RESULT {name:34} окно: {said:40} {got} {flag}", flush=True)
-    print(f"TOTAL {len(CASES)} cases, {bad} to look at")
+        return f"RESULT {name:34} окно: {said:40} {got} {flag}", flag in ("FALSE-REFUSAL", "MISSED")
+    bad = 0
+    with concurrent.futures.ThreadPoolExecutor(8) as ex:
+        for line, odd in ex.map(one, enumerate(CASES.items())):
+            bad += odd
+            print(line, flush=True)
+    print(f"TOTAL {len(CASES)} cases, {bad} to look at, {time.time() - t0:.0f} s")
 
 
 for x in sys.argv[1].split(","):
