@@ -103,7 +103,7 @@ def kback():
 
 
 IPW = """#!/bin/sh
-case " $* " in *" link show "*) [ "$(cat /tmp/ipmode 2>/dev/null)" = rc ] && { echo "Cannot open netlink socket: Too many open files" >&2; exit 1; }; [ "$(cat /tmp/ipmode 2>/dev/null)" = empty ] && exit 0;; esac
+if [ "$*" = "-j link show" ]; then case "$(cat /tmp/ipmode 2>/dev/null)" in rc) echo "Cannot open netlink socket: Too many open files" >&2; exit 1;; empty) exit 0;; esac; fi
 exec %s "$@"
 """
 

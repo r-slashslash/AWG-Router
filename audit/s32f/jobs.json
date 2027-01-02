@@ -1,6 +1,6 @@
 [
-{"id": "ka", "mode": "container", "inst": "new", "dv": "basic,kback,klinks,kloop"},
-{"id": "kb", "mode": "host", "inst": "new", "dv": "basic,kback,klinks,kloop"},
+{"id": "ka", "mode": "container", "inst": "new", "dv": "basic,kfirst,kback,klinks,kloop"},
+{"id": "kb", "mode": "host", "inst": "new", "dv": "basic,kfirst,kback,klinks,kloop"},
 {"id": "kc", "mode": "container", "inst": "new", "dv": "basic,kleft"},
 {"id": "kd", "mode": "host", "inst": "new", "dv": "basic,kleft"},
 {"id": "ke", "mode": "container", "inst": "new", "dv": "basic,kmany", "one": 1},

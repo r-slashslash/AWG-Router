@@ -400,7 +400,8 @@ class PassTest(Case):
 
     def test_ip_failed(self):
         """`ip` ответил ошибкой, пусто или не тем (Я4а.07): «не узнать», а не «интерфейсов нет» — ни один выход не перезапускается."""
-        for rc, out in ((1, ""), (0, ""), (0, "[]"), (0, "Cannot open netlink socket"), (255, "[]")):
+        for rc, out in ((1, ""), (0, ""), (0, "[]"), (0, "Cannot open netlink socket"), (255, "[]"),
+                        (1, '[{"ifname": "lo", "flags": ["UP"]}]')):                        # оборвался на середине списка
             e = eng()
             self.run_pass(e, up(1, WG), up(2, AWG), net=Net())
             was = dict(e.rt)
@@ -415,6 +416,8 @@ class PassTest(Case):
         e = eng()
         self.net.links, self.net.off = {"awgr1": "wireguard", "ifb7": "ifb"}, {"ifb7"}
         self.assertEqual(e._links(self.net), {"lo", "awgr1", "ifb7"})
+        self.assertEqual(e._links(self.net, up=True), {"lo", "awgr1"})
+        self.net.ns = lambda cmd, **kw: done(cmd, '[{"ifname": "lo"}, {"ifname": "awgr1"}]', 0)          # флагов в ответе нет — не гадаем
         self.assertEqual(e._links(self.net, up=True), {"lo", "awgr1"})
 
     def test_stopped(self):

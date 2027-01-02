@@ -902,6 +902,8 @@ class Engine(TunnelsMixin, SoxMixin, ShareMixin, RoadsMixin, SpareMixin, RoutesM
                 if flushed:
                     self._socks_hooks_key = None    # и пересылку входа SOCKS5 на хосте (часть 3в2) — заново, по факту
                     self._input_ifs = None          # и разрешения INPUT (Я1б.13): тот же сброс стёр и их
+            for r in self.rt.values():
+                r.ruled = True
             self._pol_memo = None
             self._save_hold(t, st)
             try:

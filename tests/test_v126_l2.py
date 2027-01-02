@@ -896,7 +896,7 @@ class BeyondTunnelTest(unittest.TestCase):
         e._pass_dumps = lambda t, st: (None, None)
         self.e, self.tunnels, self.config = e, tunnels, config
         self.r = UpRT(4, "h", "k")
-        self.r.started = 100
+        self.r.started, self.r.ruled = 100, True
         e.rt["u1"] = self.r
         self.st = {"upstreams": [{"id": "u1", "name": "NL", "enabled": True, "config": "CONF-1"}]}
         self.seen_file = os.path.join(tempfile.mkdtemp(prefix="beyond-"), "beyond-seen.json")
