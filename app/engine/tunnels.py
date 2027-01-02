@@ -173,6 +173,10 @@ class TunnelsMixin:
         r.plain = pc.plain
         ifn = r.iface
         t.ns(["ip", "link", "del", ifn], check=False)
+        # опечатка, сохранённая раньше или пришедшая в копии: на порту 99999 `wg setconf` стоял бы 30 с, а с ним — все правки панели
+        # (Я4а.14); Jmin больше Jmax у модуля ядра роняет весь сервер
+        if pc.kind == "awg" and (bad := awgconf.start_problem(pc)):
+            raise system.SysError(bad)
         # обратный выход (PR #71; этап 3.1, часть 6а): туннель ждёт звонка своего сервера на порту из конфига. Его сокет — в сети
         # хоста в обоих режимах: в режиме контейнера туннель создаётся там и только потом переезжает в маршрутизатор — сокет
         # WireGuard (и модуля AmneziaWG, и amneziawg-go) остаётся в сети, где он создан. Порт виден снаружи без Docker
@@ -198,8 +202,6 @@ class TunnelsMixin:
             # имя из Endpoint разбираем здесь, в сети панели, до создания интерфейса: в сети
             # контейнера Amnezia свой резолвер не работает (127.0.0.53 от systemd-resolved)
             host = awgconf.split_endpoint(pc.endpoint)[0]
-            if bad := awgconf.endpoint_problem(pc.endpoint):   # сохранён раньше, чем окно стало это проверять, или пришёл в копии:
-                raise system.SysError(bad)                     # `wg setconf` стоял бы на нём 30 с, а с ним — все правки панели (Я4а.14)
             if host in getattr(self, "_pre_failed", ()):       # уже ждали его в _prefetch_hosts
                 raise system.SysError(Msg("cfg.endpoint_resolve", host=host))
             ip = getattr(self, "_pre", {}).get(host)

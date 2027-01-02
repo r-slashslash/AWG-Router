@@ -439,13 +439,15 @@ rollback to 1.26.0 takes away is at the end.
   the panel had already forgotten that it had switched the client off itself. Now it switches the client on as soon as
   the server answers.
 - **A typo in an exit's config is an error at the field, and no longer holds the whole panel.** A wrong port of the
-  exit's server (`99999`, letters, an IPv6 without brackets) was saved without a word; the exit didn't start, and while
-  the panel tried it, every change — **Block** for another client, too — took effect almost half a minute later
+  exit's server (`99999`, letters, an IPv6 address with no port) was saved without a word; the exit didn't start, and
+  while the panel tried it, every change — **Block** for another client, too — took effect almost half a minute later
   (1.26.0 has it too). Now the window refuses it, as it does masking values AmneziaWG wouldn't take (H1 equal to H2,
-  Jmin above Jmax, a key of the wrong length), and names the key. An exit saved with such a port before says so on its
-  card and holds nothing. A config with notes at the ends of lines (`PrivateKey = … # home`), headers in small
-  letters, or exported JSON instead of a `vpn://` link is taken; it used to be "No valid PrivateKey". An exit with
-  `PersistentKeepalive = 3600` comes back after a failure in half a minute, not in an hour.
+  Jmin above Jmax, a key of the wrong length), and names the key. On a server with the AmneziaWG kernel module Jmin
+  above Jmax was worse than an error: the module writes past its own buffer, and the whole server crashed, again after
+  every reboot (1.26.0 has it too). An exit saved with such a port or such a Jmin before says so on its card and isn't
+  started. A config with notes at the ends of lines (`PrivateKey = … # home`), headers in small letters, or exported
+  JSON instead of a `vpn://` link is taken; it used to be "No valid PrivateKey". An exit with `PersistentKeepalive =
+  3600` comes back after a failure in half a minute, not in an hour.
 - **A long chain of fallbacks works to its end.** With eight or more exits, each the fallback of the one before and
   only the last one working, clients got **Block** instead of that last exit.
 - **A download the site broke off no longer looks finished.** At a client with domain rules a connection reset by the

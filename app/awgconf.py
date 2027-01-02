@@ -38,7 +38,7 @@ class ConfigError(MsgError, ValueError):
     pass
 
 
-KEEPALIVE_RE = re.compile(r"(?:off|[0-9]+(?:-[0-9]+)?)?", re.I)
+KEEPALIVE_RE = re.compile(r"(?:off|([0-9]+)(?:-([0-9]+))?)?", re.I)
 KEEPALIVE_MAX = 60                  # с: реже выход не оживает сам (Я4а.12)
 
 # Сколько ждать ответа DNS при разборе имени из Endpoint (секунды)
@@ -287,6 +287,11 @@ def _extract_conf_text(user_input: str) -> str:
     return conf
 
 
+def _bare(v: str) -> str:
+    """PersistentKeepalive без скобок и пробелов: «(22-30)» `awg` не берёт."""
+    return re.sub(r"[()\s]", "", v)
+
+
 def _range_max(v: str, default: int) -> int:
     nums = [int(x) for x in re.findall(r"\d+", v or "")]
     return max(nums) if nums else default
@@ -299,11 +304,31 @@ def rekey_after(params: dict) -> int:
 
 def endpoint_problem(endpoint: str) -> Msg | None:
     """Что не так с Endpoint конфига; None — всё в порядке. `wg setconf` на порту 99999 или буквами не отказывает, а полминуты пробует
-    снова (Я4а.02, Я4а.14)."""
-    m = re.fullmatch(r"(?:\[[^\[\]]+\]|[^\[\]:]+):([^:]+)", re.sub(r"\s", "", endpoint))        # IPv6 — в скобках: без них не понять, где порт
-    if not m:
+    снова (Я4а.02, Я4а.14). Отказ — только там, где не работает и он: IPv6 без скобок и порт словом («https») он берёт."""
+    host, _, port = endpoint.rpartition(":")
+    if ":" in host:
+        try:
+            ipaddress.IPv6Address(host[1:-1] if host[0] + host[-1] == "[]" else host)
+        except ValueError:                      # «2001:db8::1» — порта нет, а не порт 1
+            return Msg("cfg.no_endpoint")
+    if not host.strip("[]") or not port:
         return Msg("cfg.no_endpoint")
-    return None if re.fullmatch(r"[0-9]{1,5}", m[1]) and 1 <= int(m[1]) <= 65535 else Msg("srv.bad_port")
+    if port.isascii() and port.isdigit():
+        return None if 1 <= int(port) <= 65535 else Msg("srv.bad_port")
+    try:
+        return None if socket.getservbyname(port, "udp") else Msg("srv.bad_port")
+    except (OSError, ValueError):
+        return Msg("srv.bad_port")
+
+
+def start_problem(pc: UpstreamConf) -> Msg | None:
+    """С чем туннель нельзя даже пробовать запустить. Новый конфиг с таким окно не берёт, а здесь — сохранённый раньше и пришедший в копии.
+    Jmin больше Jmax роняет весь сервер: модуль ядра AmneziaWG (3.1.20261113) берёт буфер под Jmax, а пишет в него случайный размер до
+    65535 — мимо буфера; ядро падает, и после загрузки панель запускала бы выход снова (стенд чата 4а, vmj.sh)."""
+    if pc.endpoint and (bad := endpoint_problem(pc.endpoint)):
+        return bad
+    junk = {k.lower(): int(v) for k, v in pc.params.items() if k.lower() in ("jmin", "jmax") and v.isascii() and v.isdigit()}
+    return Msg("srv.jmin_jmax") if junk.get("jmin", 0) > junk.get("jmax", 0) > 0 else None
 
 
 def _check_values(iface: list[tuple[str, str]], peer: list[tuple[str, str]]) -> None:
@@ -320,8 +345,10 @@ def _check_values(iface: list[tuple[str, str]], peer: list[tuple[str, str]]) -> 
     for k, v in peer:
         if k.lower() == "presharedkey" and v and not KEY_RE.match(v):
             raise ConfigError(Msg("srv.bad_key", key="PresharedKey"))
-        if k.lower() == "persistentkeepalive" and not KEEPALIVE_RE.fullmatch(v.strip("() ")):
+        if k.lower() == "persistentkeepalive" and not ((m := KEEPALIVE_RE.fullmatch(_bare(v))) and int(m[1] or 0) <= int(m[2] or m[1] or 0)):
             raise ConfigError(Msg("srv.bad_keepalive"))
+        if k.lower() == "advancedsecurity" and v and v.lower() not in awgserver.AWG_BOOL:
+            raise ConfigError(Msg("srv.bad_bool", key=k))
 
 
 def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
@@ -358,7 +385,7 @@ def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
         raise ConfigError(Msg("cfg.bad_privkey"))
     if not KEY_RE.match(plow.get("publickey", "")):
         raise ConfigError(Msg("cfg.bad_pubkey"))
-    endpoint = plow.get("endpoint", "")
+    endpoint = re.sub(r"\s", "", plow.get("endpoint", ""))           # «адрес : порт» `wg` берёт, а имя с пробелом не нашлось бы
     listen_port = 0
     if not endpoint:
         port = ilow.get("listenport", "")
@@ -417,7 +444,8 @@ def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
             # AWG 3 допускает диапазон «22-30»; выключенный keepalive включаем —
             # без него не определить, жив ли туннель. И слишком редкий: пока выход лежит, через туннель не шлёт никто, и новое
             # рукопожатие начинает один keepalive — с 3600 выход возвращался бы через час (Я4а.12)
-            if v.strip("() ").lower() in ("0", "off", "") or _range_max(v, 0) > KEEPALIVE_MAX:
+            v = _bare(v)
+            if v.lower() in ("0", "off", "") or _range_max(v, 0) > KEEPALIVE_MAX:
                 v = "25"
         out.append(f"{k} = {v}")
     if not has_keepalive:
