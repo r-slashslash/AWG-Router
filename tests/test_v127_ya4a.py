@@ -18,7 +18,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app import awgconf, awgserver, lists, panel, protos, system, tgbot  # noqa: E402
+from app import awgconf, awgserver, lists, panel, protos, tgbot  # noqa: E402
 from app.api import exits, routing as api_routing  # noqa: E402
 from app.engine import tunnels  # noqa: E402
 from app.store import Store  # noqa: E402
@@ -115,13 +115,17 @@ class NotesTest(unittest.TestCase):
             self.assertIn("[Interface]\nPrivateKey" if "#" not in ih else "# дом\n[Interface]\n", pc.raw)     # 1.26.0 знает только такой
             self.assertEqual(pc.setconf, awgconf.parse_upstream(conf(MASK)).setconf)
 
-    @unittest.skipUnless(os.environ.get("AWGR_PREV_SRC"), "нужен код прошлого выпуска: AWGR_PREV_SRC")
-    def test_the_previous_release_reads_it(self):
-        spec = importlib.util.spec_from_file_location("prev_app", os.path.join(os.environ["AWGR_PREV_SRC"], "app", "__init__.py"), submodule_search_locations=[os.path.join(os.environ["AWGR_PREV_SRC"], "app")])
+
+@unittest.skipUnless(os.environ.get("AWGR_PREV_SRC"), "нужен код прошлого выпуска: AWGR_PREV_SRC")
+class PreviousReleaseTest(unittest.TestCase):
+    def test_a_noted_config_is_read_after_going_back(self):
+        """Конфиг с подписями, сохранённый здесь, 1.26.0 читает (сам он отказал бы): после возврата выход работает, копия принимается."""
+        src = os.path.join(os.environ["AWGR_PREV_SRC"], "app")
+        spec = importlib.util.spec_from_file_location("prev_app", os.path.join(src, "__init__.py"), submodule_search_locations=[src])
         sys.modules["prev_app"] = importlib.util.module_from_spec(spec)
         self.addCleanup(lambda: [sys.modules.pop(m) for m in list(sys.modules) if m.split(".")[0] == "prev_app"])
         prev = importlib.import_module("prev_app.awgconf")
-        for text in (self.NOTED, conf(MASK, ih="[interface]", ph="[peer]"), conf(MASK, tail=" # x")):
+        for text in (NotesTest.NOTED, conf(MASK, ih="[interface]", ph="[peer]"), conf(MASK, tail=" # x")):
             pc = awgconf.parse_upstream(text, strict=True)
             with self.assertRaises(prev.ConfigError):
                 prev.parse_upstream(text, strict=True)
