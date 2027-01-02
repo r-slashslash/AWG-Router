@@ -602,11 +602,10 @@ class ExitWindowTest(unittest.TestCase):
     def test_reverse(self):
         """Щ4.01: у обратного выхода нет ни запасного адреса, ни адреса подключения."""
         both, none = [[True, True], "198.51.100.12:5", s31c.A2], [[False, False], "", ""]
-        as_it_was = lambda seen: [[seen, seen], None, None]                                     # не тронуто — в запросе нет (Я4а.01)  # noqa: E731
-        self.assertEqual(self.window(ORD)[:3], as_it_was(True))
-        self.assertEqual(self.window(rev(endpoint="198.51.100.1:5"))[:3], as_it_was(True))
-        self.assertEqual(self.window(rev(), listen_port=51936)[:3], as_it_was(False))
-        self.assertEqual(self.window("vpn://AAAA", listen_port=51936)[:3], as_it_was(False))     # сохранён ссылкой: порт знает сервер
+        self.assertEqual(self.window(ORD)[:3], both)
+        self.assertEqual(self.window(rev(endpoint="198.51.100.1:5"))[:3], both)
+        self.assertEqual(self.window(rev(), listen_port=51936)[:3], none)
+        self.assertEqual(self.window("vpn://AAAA", listen_port=51936)[:3], none)                 # сохранён ссылкой: порт знает сервер
         self.assertEqual(self.window(ORD, rev())[:3], none)                                     # вписали обратный — сразу
         self.assertEqual(self.window(rev(), rev(endpoint="198.51.100.1:5"), listen_port=51936)[:3], both)
         self.assertEqual(self.window("socks5://h:1", kind="socks5")[0], [False, True])
@@ -626,7 +625,7 @@ class RestOfTheTrafficTest(unittest.TestCase):
         one = {"on": ("awg",), "balance": self.BAL}
         self.assertEqual(w(None, touch=False, default="direct", **one), [[False, []], "none"])           # новый выход: резерв не тронут
         self.assertEqual(w(None, default="direct", **one), [[False, []], "none"])                        # и после «Свои сайты»
-        self.assertEqual(w("u1", default="up:u1", **one), [[False, []], "none"])                         # выход стоит резервом балансировки
+        self.assertEqual(w("u1", default="up:u1", **one), [[False, []], False])                          # выход стоит резервом балансировки
         self.assertEqual(w("u1", box=True, default="up:u1", **one)[1], True)
 
     def test_server(self):

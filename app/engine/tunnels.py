@@ -15,7 +15,7 @@ from .. import awgconf, config, cps, groups, limits, nftgen, protos, revexit, so
 from ..i18n import Msg, msg_of
 from ..store import Store
 from ..traffic import month_key
-from .common import KERNEL_MIN, LOG_DIR, RUN_DIR, UpRT, _sha, clock, link_kind, log
+from .common import KERNEL_MIN, LOG_DIR, RUN_DIR, UpRT, _sha, link_kind, log
 
 SOCK_DIR = "/var/run/amneziawg"
 BURST_ODD = 2                # проверок прокси подряд, где пачка — без ответа, а по шагам он работает: дальше — по шагам (Щ2.14)
@@ -198,8 +198,6 @@ class TunnelsMixin:
             # имя из Endpoint разбираем здесь, в сети панели, до создания интерфейса: в сети
             # контейнера Amnezia свой резолвер не работает (127.0.0.53 от systemd-resolved)
             host = awgconf.split_endpoint(pc.endpoint)[0]
-            if bad := awgconf.endpoint_problem(pc.endpoint):   # сохранён раньше, чем окно стало это проверять, или пришёл в копии:
-                raise system.SysError(bad)                     # `wg setconf` стоял бы на нём 30 с, а с ним — все правки панели (Я4а.14)
             if host in getattr(self, "_pre_failed", ()):       # уже ждали его в _prefetch_hosts
                 raise system.SysError(Msg("cfg.endpoint_resolve", host=host))
             ip = getattr(self, "_pre", {}).get(host)
@@ -575,13 +573,6 @@ class TunnelsMixin:
         now = time.time()
         eng = self.exit_engine()
         wait_engine = self.engine_pending()
-        # ждать сервер — не дольше, чем ждёт любой новый выход: он может не встать вовсе (испорчен файл, сбой модуля), а выход нужен и
-        # клиентам WireGuard и SOCKS5. Дольше — незапущенные идут на amneziawg-go, а встанет сервер на модуле — перейдут сами (Я4а.19)
-        if not wait_engine:
-            self._wait_since = None
-        elif getattr(self, "_wait_since", None) is None:
-            self._wait_since = clock()
-        late = wait_engine and clock() - self._wait_since >= CONNECTING_SECS
         self._waiting = set()                       # выходы на движке AmneziaWG, которые этот проход не запустил, ожидая сервер
         plan = {}                                   # выход → (конфиг, метка адреса, движок): раньше имён — кому их разбирать
         for uid, u in wanted.items():
@@ -593,7 +584,7 @@ class TunnelsMixin:
                 self.health[uid] = {"state": "error", "error": e.msg}
         # кто ждёт сервер, тому разбирать имя незачем; выходы WireGuard и SOCKS5 его не ждут
         waits = {uid for uid, (pc, _, how) in plan.items() if wait_engine and pc.kind == "awg" and how != "wg"}
-        self._prefetch_hosts({uid: wanted[uid] for uid in plan if late or uid not in waits}, now)
+        self._prefetch_hosts({uid: wanted[uid] for uid in plan if uid not in waits}, now)
         for uid, (pc, mark, how) in plan.items():
             u = wanted[uid]
             h = self.up_hash(pc, mark)              # с другого адреса — другой туннель
@@ -626,7 +617,7 @@ class TunnelsMixin:
             if not r:
                 if f and now < f["next"]:
                     continue                            # пауза после неудачи (UP_PAUSES)
-                if uid in waits and not late:
+                if uid in waits:
                     self._waiting.add(uid)
                     continue                            # интерфейса сервера ещё нет: см. engine_pending
                 try:

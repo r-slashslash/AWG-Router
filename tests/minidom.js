@@ -66,7 +66,6 @@ class El {
     if (this.tagName === "OPTION") return this.attrs.has("value") ? this.attrs.get("value") : this.textContent;
     if (this._v !== null) return this._v;
     if (this.tagName === "SELECT") return ([...this.options].reverse().find((o) => o.selected) || this.options[0] || { value: "" }).value;
-    if (this.tagName === "TEXTAREA") return this.textContent;
     return this.attrs.has("value") ? this.attrs.get("value") : this.type === "checkbox" ? "on" : "";
   }
   set value(v) { this._v = this.tagName === "SELECT" && !this.options.some((o) => o.value === String(v)) ? "" : String(v); }

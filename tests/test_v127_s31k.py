@@ -598,7 +598,7 @@ class FieldTest(unittest.TestCase):
           await save("u2", " 203.0.113.9:5 ");
           await save("u3", "203.0.113.9");
           return seen;""", st)
-        self.assertEqual(got, [SPARE, MAIN, MAIN, True, "203.0.113.9:5", False, None])          # у SOCKS5 поля нет — и в запросе нет
+        self.assertEqual(got, [SPARE, MAIN, MAIN, True, "203.0.113.9:5", False, ""])
 
 
 if __name__ == "__main__":

@@ -30,16 +30,9 @@ WG_PEER_KEYS = PEER_KEYS - {"advancedsecurity"}
 KEY_RE = re.compile(r"^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw480]=\Z")
 
 
-# заголовок раздела в любом регистре: `wg` и `awg` понимают и «[interface]»
-IFACE_RE = re.compile(r"\[interface\]", re.I)
-
-
 class ConfigError(MsgError, ValueError):
     pass
 
-
-KEEPALIVE_RE = re.compile(r"(?:off|[0-9]+(?:-[0-9]+)?)?", re.I)
-KEEPALIVE_MAX = 60                  # с: реже выход не оживает сам (Я4а.12)
 
 # Сколько ждать ответа DNS при разборе имени из Endpoint (секунды)
 RESOLVE_TIMEOUT = 8
@@ -157,8 +150,8 @@ def _parse_sections(text: str, strict: bool = True) -> list[tuple[str, list[tupl
     sections: list[tuple[str, list[tuple[str, str]]]] = []
     cur = None
     for line in text.replace("\r", "").split("\n"):
-        s = line.split("#", 1)[0].strip()       # подпись в конце строки («… # дом»): `wg` и `awg` отрезают её сами (Я4а.03)
-        if not s or s.startswith(";"):
+        s = line.strip()
+        if not s or s.startswith("#") or s.startswith(";"):
             continue
         if s.startswith("[") and s.endswith("]"):
             cur = (s[1:-1].strip().lower(), [])
@@ -173,19 +166,6 @@ def _parse_sections(text: str, strict: bool = True) -> list[tuple[str, list[tupl
         k, v = s.split("=", 1)
         cur[1].append((k.strip(), v.strip()))
     return sections
-
-
-def _stored(text: str) -> str:
-    """Текст, который хранится: подпись из конца строки — своей строкой над ней, заголовки — «[Interface]». Иначе выпуск 1.26.0 такого
-    конфига не прочитал бы: после возврата на него выход не запустился бы, а копия не принималась бы целиком."""
-    out = []
-    for line in text.strip().split("\n"):
-        s, note, said = line.partition("#")
-        if note and s.strip() and not s.lstrip().startswith(";"):
-            out.append("#" + said)
-            line = s.rstrip()
-        out.append("[Interface]" if IFACE_RE.fullmatch(line.strip()) else line)
-    return "\n".join(out) + "\n"
 
 
 def _b64_any(s: str) -> bytes:
@@ -206,7 +186,7 @@ def _find_conf_in_json(obj) -> str | None:
                 return _find_conf_in_json(json.loads(st))
             except ValueError:
                 pass
-        return obj if IFACE_RE.search(obj) else None
+        return obj if "[Interface]" in obj else None
     if isinstance(obj, dict):
         # приоритет: containers[].awg.last_config.config
         for key in ("last_config", "config"):
@@ -250,15 +230,12 @@ def _extract_conf_text(user_input: str) -> str:
     t = user_input.strip()
     if not t:
         raise ConfigError(Msg("cfg.empty"))
-    if IFACE_RE.search(t) and not t.startswith("{"):      # внутри JSON эти слова тоже есть, но он — не готовый конфиг (Я13б.05)
+    if "[Interface]" in t:
         return t
     if t.startswith("vpn://"):
         t = t[len("vpn://"):]
     if t.startswith("{"):
-        try:
-            conf = _find_conf_in_json(json.loads(t))
-        except ValueError:
-            conf = None
+        conf = _find_conf_in_json(t)
         if conf:
             return conf
         raise ConfigError(Msg("cfg.no_awg_in_json"))
@@ -275,7 +252,7 @@ def _extract_conf_text(user_input: str) -> str:
     if data is None:
         data = raw
     text = data.decode("utf-8", errors="replace")
-    if IFACE_RE.search(text) and not text.lstrip().startswith("{"):
+    if "[Interface]" in text and not text.lstrip().startswith("{"):
         return text
     try:
         obj = json.loads(text)
@@ -297,36 +274,9 @@ def rekey_after(params: dict) -> int:
     return _range_max(next((str(v) for k, v in params.items() if k.lower() == "rekeyaftertime"), ""), 120)
 
 
-def endpoint_problem(endpoint: str) -> Msg | None:
-    """Что не так с Endpoint конфига; None — всё в порядке. `wg setconf` на порту 99999 или буквами не отказывает, а полминуты пробует
-    снова (Я4а.02, Я4а.14)."""
-    m = re.fullmatch(r"(?:\[[^\[\]]+\]|[^\[\]:]+):([^:]+)", re.sub(r"\s", "", endpoint))        # IPv6 — в скобках: без них не понять, где порт
-    if not m:
-        return Msg("cfg.no_endpoint")
-    return None if re.fullmatch(r"[0-9]{1,5}", m[1]) and 1 <= int(m[1]) <= 65535 else Msg("srv.bad_port")
-
-
-def _check_values(iface: list[tuple[str, str]], peer: list[tuple[str, str]]) -> None:
-    """Значения, с которыми `awg setconf` откажет («Invalid argument» на карточке), — ошибкой у поля, с именем ключа (Я4а.11). Сервер —
-    чужой: чего не берёт только наш (own), здесь не отказ."""
-    from . import awgserver
-    known = {k.lower(): k for k in awgserver.AWG_PARAMS}
-    vals = {known[k.lower()]: v for k, v in iface if v and k.lower() in known}
-    try:
-        if vals:
-            awgserver.validate_params({**dict.fromkeys(known.values(), ""), **vals}, own=False)
-    except awgserver.ServerConfError as e:
-        raise ConfigError(e.msg) from None
-    for k, v in peer:
-        if k.lower() == "presharedkey" and v and not KEY_RE.match(v):
-            raise ConfigError(Msg("srv.bad_key", key="PresharedKey"))
-        if k.lower() == "persistentkeepalive" and not KEEPALIVE_RE.fullmatch(v.strip("() ")):
-            raise ConfigError(Msg("srv.bad_keepalive"))
-
-
 def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
-    """strict — сохранение из окна выхода: строка, которой awg setconf не знает, и значение, которого он не берёт, — ошибка. Проход и
-    восстановление копии разбирают как раньше (сохранённое не перепроверяется: копия с такой строкой не отказывается целиком)."""
+    """strict — сохранение из окна выхода: строка, которой awg setconf не знает, — ошибка. Проход и восстановление
+    копии разбирают как раньше (сохранённое не перепроверяется: копия с такой строкой не отказывается целиком)."""
     if is_socks(user_input):
         return parse_socks(user_input)
     text = extract_conf_text(user_input)
@@ -349,8 +299,6 @@ def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
     for k, v in [(k, v) for k, v in iface if k.lower() not in known_i] + \
             [(k, v) for k, v in peer if k.lower() not in PEER_KEYS] if strict else ():
         raise ConfigError(Msg("cfg.bad_line", line=f"{k} = {v}"[:60]))
-    if strict:
-        _check_values(iface, peer)
     ilow = {k.lower(): v for k, v in iface}
     plow = {k.lower(): v for k, v in peer}
 
@@ -369,8 +317,6 @@ def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
         listen_port = int(port)
     elif ":" not in endpoint:
         raise ConfigError(Msg("cfg.no_endpoint"))
-    elif strict and (bad := endpoint_problem(endpoint)):
-        raise ConfigError(bad)
 
     address = None
     for a in re.split(r"[,\s]+", ilow.get("address", "")):
@@ -415,9 +361,8 @@ def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
         if kl == "persistentkeepalive":
             has_keepalive = True
             # AWG 3 допускает диапазон «22-30»; выключенный keepalive включаем —
-            # без него не определить, жив ли туннель. И слишком редкий: пока выход лежит, через туннель не шлёт никто, и новое
-            # рукопожатие начинает один keepalive — с 3600 выход возвращался бы через час (Я4а.12)
-            if v.strip("() ").lower() in ("0", "off", "") or _range_max(v, 0) > KEEPALIVE_MAX:
+            # без него не определить, жив ли туннель
+            if v.strip("() ").lower() in ("0", "off", ""):
                 v = "25"
         out.append(f"{k} = {v}")
     if not has_keepalive:
@@ -427,7 +372,7 @@ def parse_upstream(user_input: str, strict: bool = False) -> UpstreamConf:
     setconf = "\n".join(out) + "\n"
 
     return UpstreamConf(
-        raw=_stored(text),
+        raw=text.strip() + "\n",
         setconf=setconf,
         address=address,
         mtu=mtu,
