@@ -2774,6 +2774,7 @@ def socks_host(eng, st, passes) -> None:
     check("2.4, 3в2: пересылка с кабеля и NAT подсети пользователей — от панели (Docker ставит пересылке DROP)",
           f"-i {S} -j ACCEPT" in fw and f"-s {net} " in nat and "MASQUERADE" in nat, (fw[-300:], nat[-300:]))
     check("2.4, 3в2: порт открыт панелью и передан программе — TCP и UDP", up, (port, eng.events[-5:]))
+    check("Я7.05: на порту прокси — BBR, настройка сервера прежняя", *in_srv.socks_bbr(port))
 
     # ---- пользователи через API
     def creds(pk):

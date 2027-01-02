@@ -1321,6 +1321,7 @@ def socks_input(results, eng, passes, pid_of, in_ns, lay, kind, wg) -> None:
         ss = sh("ss", "-Hlntu", f"sport = :{port}", check=False).stdout
         results.append(("2.4: порт открыт панелью и передан программе — TCP и UDP",
                         "tcp" in ss and "udp" in ss, ss))
+        results.append(("Я7.05: на порту прокси — BBR, настройка сервера прежняя", *in_srv.socks_bbr(port)))
         results.append(("2.4: включение SOCKS5 клиенты AmneziaWG не заметили", fail == 0 and ok > 0, (ok, fail)))
         # пользователь через API (часть 3б2): тот же путь, что у POST /api/users с "proto": "socks" (сеть стенда строит
         # свой Engine без app.panel — ServerManager напрямую, как в обработчике)

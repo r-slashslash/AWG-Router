@@ -106,6 +106,17 @@ class Far:
         sh("ip", "link", "del", self.veth, check=False)
 
 
+def socks_bbr(port: int) -> tuple:
+    """Порт прокси SOCKS5 слушает с BBR (принятые соединения наследуют; Я7.05), а настройку самого сервера панель не трогает. Ядро не умеет —
+    проверять нечего."""
+    def cc(what):
+        with open(f"/proc/sys/net/ipv4/tcp_{what}congestion_control") as f:
+            return f.read().split()
+    got = sh("ss", "-Hlnti", f"sport = :{port}", check=False).stdout
+    usual, can = cc(""), cc("available_")
+    return "bbr" in got.split() and usual != ["bbr"] or "bbr" not in can, (got[-200:], usual, can)
+
+
 def own_ports(check, eng, passes, site_ns: str, site_gw: str, again=None) -> None:
     """Второй адрес сервера и свои порты: оба протокола, тот же адрес второй раз, домен; клиент, который стучался раньше правила; «Блокировать»;
     порт убрали; адрес входа сменился (режим контейнера); сервер обратного выхода звонит на второй адрес, и после перезагрузки к нему стучатся с
