@@ -115,7 +115,7 @@ class MoveHostTest(unittest.TestCase):
         self.assertIn("# I1 = <b 0x01>", self.host_file("awg0.conf"))
         self.assertIn("Phone", self.host_file("clientsTable"))
         self.assertIn(["systemctl", "enable", "--now", "awg-quick@awg0"], self.cmds)
-        system.open_firewall_udp.assert_called_once()
+        system.open_firewall_udp.assert_called_once_with(mock.ANY, 41234)       # порт этого сервера, а не 51820 (Я13б.17)
         with self.assertRaises(movehost.MoveError):                # второй раз — уже есть на хосте
             movehost.check(self.src)
 
@@ -156,7 +156,8 @@ case "$1" in
            [ "$(status "$2")" = running ] || { echo "Error response from daemon: container $2 is $(status "$2")" >&2; exit 1; }
            [ -f "$STATE/conf-$2" ] && exit 0
            case "$*" in *"exit 3"*) exit 3 ;; esac; exit 1 ;;   # busybox ls без файла — 1
-  update|stop) exit 0 ;;
+  update)  exit 0 ;;
+  stop)    [ -f "$STATE/all/$2" ] || exit 1; rm -f "$STATE/run/$2" ;;
   start)   [ -f "$STATE/all/$2" ] && [ -z "${NO_START:-}" ] && touch "$STATE/run/$2" ;;
   rename)  [ -f "$STATE/all/$2" ] || exit 1; mv "$STATE/all/$2" "$STATE/all/$3"; rm -f "$STATE/run/$2"
            [ -f "$STATE/conf-$2" ] && mv "$STATE/conf-$2" "$STATE/conf-$3"; exit 0 ;;
@@ -166,8 +167,10 @@ case "$1" in
              *RestartPolicy*) echo always ;;
              *Image*) echo sha256:img ;;
            esac ;;
-  cp)      exit "${CP_RC:-0}" ;;
-  rm)      rm -f "$STATE/all/$3" "$STATE/run/$3" ;;
+  cp)      case "$2" in *:/opt/amnezia/awg/.) [ -f "$STATE/all/${2%%:*}" ] && exit "${CP_RC:-0}" ;; esac; exit 1 ;;     # не любой путь
+  rm)      n="${*: -1}"; [ -f "$STATE/all/$n" ] || exit 1                             # нет такого — ошибка, работающий — только с -f
+           case " $* " in *" -f "*) ;; *) [ ! -f "$STATE/run/$n" ] || exit 1 ;; esac
+           rm -f "$STATE/all/$n" "$STATE/run/$n" ;;
   image)   [ -z "${NO_IMAGE:-}" ]; exit $? ;;
   network) [ "$2" = inspect ] && echo link ;;            # сеть связи есть, и она панели
   compose) shift; case "$1" in
@@ -230,13 +233,17 @@ class InstallerMoveTest(unittest.TestCase):
                     DIR="{self.tmp}"; ENV_FILE="$DIR/.env"; SRV_DATA="$DIR/awg-server/data"; IMAGE=awg-router:latest
                     HOSTCONF="$DIR/etc/amnezia/amneziawg/awg0.conf"; HAVE_DOCKER=1; RECONF=${{RECONF:-0}}
                     HOST_UNIT="$DIR/etc/systemd/system/awg-quick@.service"; HOST_BIN="$DIR/usr/local/bin"
-                    WG_BIN="$DIR/usr/local/lib/awg-router"; NAME=awg-router
+                    WG_BIN="$DIR/usr/local/lib/awg-router"; NAME=awg-router; SRV_NAME=amnezia-awg2
+                    WG_DATA="$DIR/awg-server/wg"; SOCKS_DATA="$DIR/awg-server/socks"
                     B=; N=; step() {{ echo "STEP $1"; }}; ok() {{ echo "OK $1"; }}; warn() {{ echo "WARN $1"; }}
                     die() {{ echo "DIE $1"; exit 1; }}
                     envget() {{ [ -f "$ENV_FILE" ] && grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- || true; }}
-                    random_port() {{ echo 41000; }}; port_busy() {{ return 1; }}; sleep() {{ :; }}
-                    """) + self.part("own_session() {", "\n}\n") + "\n}\n"   # модули — в своей сессии (Х1-03)
-                + self.part("our_container() {", "\n}\n") + "\n}\n" + self.part("# ------------------------------------------------------------------ the AWG server on the host",
+                    random_port() {{ echo 41000; }}; port_busy() {{ return 1; }}; udp_busy() {{ return 1; }}; sleep() {{ :; }}
+                    has_1270() {{ return 1; }}; router_up() {{ echo "ROUTER_UP $*"; }}
+                    """) + "".join(self.part(f"{n}() {{", "\n}\n") + "\n}\n" for n in (
+                        "own_session", "our_container", "app_autostart_back", "awg_port_problem", "replaced_port"))
+                + "".join(self.part(f"{n}() {{", "\n") + "\n" for n in ("conf_port", "last_line"))
+                + self.part("# ------------------------------------------------------------------ the AWG server on the host",
                                      "# ------------------------------------------------------------------ uninstall"))
 
     def run_sh(self, body, answers="", **env):
@@ -245,9 +252,12 @@ class InstallerMoveTest(unittest.TestCase):
         script = self.stubs() + textwrap.dedent("""\
             ask() { printf '%s' "$1"; REPLY="${ANSWERS%%,*}"; [ "$ANSWERS" = "${ANSWERS#*,}" ] && ANSWERS="" \
                     || ANSWERS="${ANSWERS#*,}"; REPLY="${REPLY:-$2}"; }
+            have_tty() { [ -n "$TTY" ]; }
             """) + body
-        r = subprocess.run(["bash", "-uo", "pipefail", "-c", script], env={**self.env, "ANSWERS": answers, **env},
+        r = subprocess.run(["bash", "-uo", "pipefail", "-c", script], env={**self.env, "ANSWERS": answers, "TTY": answers, **env},
                            capture_output=True, text=True, timeout=30)
+        # имя, которого нет, — ошибка теста или самого установщика, а не шум: опечатку в имени функции так и не увидели бы (Я13б.09)
+        self.assertNotRegex(r.stderr, "command not found|unbound variable")
         with open(self.log) as f:
             return r.stdout + r.stderr, f.read()
 
@@ -356,7 +366,9 @@ class InstallerMoveTest(unittest.TestCase):
         self.changed_nothing(log)
 
     def move_block(self):
-        return ('MODE_FROM="$DIR/data/mode-from"\n' + self.part("hooks_note() {", "\n}\n") + "\n}\n" +
+        return ('MODE_FROM="$DIR/data/mode-from"; mkdir -p "$DIR/data"\n' + self.part("hooks_note() {", "\n}\n") + "\n}\n" +
+                self.part("awg_off_mode() {", "\n}\n") + "\n}\n" + self.part("awg_up() {", "# A move of the host's AmneziaWG server into our") +
+                'LINK_NET=awgr-link\n' + self.part("dns_nets_of() {", "# Why our own container's server") +
                 self.part("move_server() {", "\n}\n") + "\n}\n" +
                 self.part('if [ -n "$MOVE_FROM" ]; then\n  step "Moving', "\nfi\n") + "\nfi\n" +
                 'echo "MODE=$AWG_MODE"; cat "$ENV_FILE"\n')
@@ -421,6 +433,7 @@ class InstallerMoveTest(unittest.TestCase):
         # «убрать всё» (этап 2.4, часть 6б) трогает систему — модуль ядра, источник пакетов, ufw, kernel.panic: в тестах только
         # подделки и пути, которых нет (тесты идут и от root на машинах, где модуль и его источник стоят по-настоящему)
         return (SAFE_SYSTEM + self.part("docker_up() {", "# Is anything of 1.27.0 here that only")
+                + self.part('RELAY=""\n', "# Host mode, and next to the server there a stopped")
                 + self.part("our_container() {", "if [ \"$UNINSTALL\" = 1 ]") + "uninstall\n")
 
     def test_uninstall_keeps_own_server_and_warns_about_folder(self):

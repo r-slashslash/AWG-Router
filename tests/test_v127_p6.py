@@ -27,7 +27,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, HERE)
 
 from app import awgserver, movehost, system  # noqa: E402
-from test_v127_p5 import CONF, KEY, SH, Shell, at, between, block, sh_fn  # noqa: E402
+from test_v127_p5 import BACK, CONF, DNS, KEY, SH, WHY, Shell, at, between, block, sh_fn  # noqa: E402
 
 DISABLED = f"\n#awgr:disabled\n#[Peer]\n#PublicKey = {'C' * 43}=\n#AllowedIPs = 10.8.1.3/32\n"
 HOST_CONF = (CONF.replace("Address = 10.8.1.0/24", "Address = 10.8.1.1/24")
@@ -84,8 +84,8 @@ class _HostBase(Shell):
         return os.path.join(self.data, "mode-from")
 
 
-MOVE = (sh_fn("host_server_files") + sh_fn("host_server_aside") + sh_fn("host_unit_off") + sh_fn("hooks_note") + sh_fn("own_log") + sh_fn("move_host") + sh_fn("run_server_container") + sh_fn("router_up") + sh_fn("dns_nets_of")
-        + sh_fn("link_mine") + sh_fn("has_1270") + sh_fn("awg_off_mode") + sh_fn("awg_off_to_container") + sh_fn("router_made_go")
+MOVE = (sh_fn("host_server_files") + sh_fn("host_server_aside") + sh_fn("host_unit_off") + sh_fn("hooks_note") + WHY + sh_fn("move_host") + sh_fn("run_server_container") + sh_fn("router_up") + DNS
+        + BACK + sh_fn("awg_off_to_container") + sh_fn("router_made_go")
         + sh_fn("port_busy") + sh_fn("udp_busy") + 'link_input_ip() { echo 10.255.255.243; }\n')
 
 
@@ -232,8 +232,8 @@ class MoveAppCheckOwnTest(Shell):
 
 
 # ============================================================ обрыв: следующий запуск доводит или возвращает
-RECOVER = (sh_fn("our_container") + sh_fn("envget") + sh_fn("awg_off_mode") + sh_fn("awg_off_to_container")
-           + sh_fn("link_mine") + sh_fn("router_made_go") + sh_fn("host_server_files") + sh_fn("host_server_aside") + sh_fn("host_unit_off") + sh_fn("recover_cut")
+RECOVER = (BACK + sh_fn("envget") + sh_fn("awg_off_to_container")
+           + sh_fn("router_made_go") + sh_fn("host_server_files") + sh_fn("host_server_aside") + sh_fn("host_unit_off") + sh_fn("recover_cut")
            + between("# A move or a switch of the mode cut off midway — put right before", 'AMN_STOPPED=""'))
 
 
@@ -329,7 +329,7 @@ class LeaveBlockTest(_HostBase):
 
 
 # ============================================================ вопрос и «новый сервер»
-QUESTION = (sh_fn("envget") + sh_fn("have_tty") + sh_fn("choose") + sh_fn("our_container")
+QUESTION = (sh_fn("envget") + sh_fn("choose") + sh_fn("our_container")
             + 'ask() { printf "%s" "$1"; REPLY="${ANSWER:-$2}"; }\n'
             + 'ask_install() { echo ASK_INSTALL; INSTALL_AWG=container; AWG_MODE=container; }\n'
             + between('[ -n "${AWGR_MODE:-}" ] && AWG_MODE="$AWGR_MODE"', "# A server on the host puts the panel's rules in by itself")
@@ -338,7 +338,8 @@ QUESTION = (sh_fn("envget") + sh_fn("have_tty") + sh_fn("choose") + sh_fn("our_c
 
 class QuestionTest(_HostBase):
     def q(self, reconf=1, mode="host", prev="host", **env):
-        body = (self.vars() + f'RECONF={reconf}; AWG_MODE={mode}; PREV_AWG_MODE={prev}; AMN=""; AMN_STOPPED=""\n'
+        # есть ответ — есть и терминал: без него reconfigure не спрашивает (Я8а.01)
+        body = (self.vars() + f'have_tty() {{ return {int("ANSWER" not in env)}; }}\n' + f'RECONF={reconf}; AWG_MODE={mode}; PREV_AWG_MODE={prev}; AMN=""; AMN_STOPPED=""\n'
                 'ACCESS=""; BROKEN=""; MOVE_FROM=""; INSTALL_AWG=""; HOST_MOVE=0\n' + QUESTION)
         r, _ = self.run_sh(body, **env)
         return r.stdout
@@ -385,7 +386,7 @@ class FreshAfterHostModeTest(_HostBase):
         self.assertNotIn("PORT=21892", r.stdout)
 
     def test_install_sets_the_old_files_aside(self):
-        body = (sh_fn("run_server_container") + sh_fn("router_up") + sh_fn("dns_nets_of") + sh_fn("app_left")
+        body = (sh_fn("run_server_container") + sh_fn("router_up") + DNS + BACK + WHY
                 + 'link_input_ip() { echo 10.255.255.243; }\nIMAGE=awg-router:latest; AWG_PORT=4321\n'
                 + 'INSTALL_AWG=container; SRV_FRESH=1\n' + block('if [ "$INSTALL_AWG" = container ]; then'))
         r, ls = self.run_sh(body)
@@ -501,7 +502,7 @@ class LeaveHostMovedTest(unittest.TestCase):
 
 
 # ============================================================ часть 6в (стенд audit-tmp-236c): Н8, Н9, Н10
-MODE_BLOCK = between("# A switch of the mode (Н8)", "HAD_ENV=0")
+MODE_BLOCK = between("# A switch of the mode (Н8)", "# Written beside, and takes its place")
 
 
 class ModeFromTest(_HostBase):
@@ -566,7 +567,7 @@ class ModeFromTest(_HostBase):
 
     def test_order_in_the_installer(self):
         i = SH.index(MODE_BLOCK)
-        self.assertLess(SH.index('cat > "$ENV_FILE" <<EOF', i) - i, 1200)   # перед записью .env
+        self.assertLess(SH.index('cat > "$ENV_NEW" <<EOF', i) - i, 1500)   # перед записью .env
         self.assertLess(SH.index("\nrecover_cut\n"), SH.index('PREV_AWG_MODE="$AWG_MODE"'))
         # Ч4б.02: отметки — до запуска новой панели, не раньше: после отключения посередине вернётся прежняя (always)
         end = SH.index('rm -f "${HOST_MOVE_MARK:-}" "${MODE_FROM:-}"')
@@ -575,7 +576,8 @@ class ModeFromTest(_HostBase):
         self.assertLess(end, SH.index("Waiting for start-up and the certificate"))
         main = SH[SH.index('AWG_MODE="$(envget AWG_MODE)"; ACCESS='):end]
         self.assertEqual(re.findall(r"^.*rm -f.*(?:MODE_FROM|HOST_MOVE_MARK).*$", main, re.M),
-                         ['    rm -f "$HOST_MOVE_MARK"; rm -rf "$tmp"',       # перенос не вышел: всё назад
+                         ['  rm -f "${MODE_FROM:-}"                      # nothing has moved yet',      # .env не записался (Я8а.09)
+                          '    rm -f "$HOST_MOVE_MARK"; rm -rf "$tmp"',       # перенос не вышел: всё назад
                           '  rm -f "${HOST_MOVE_MARK:-}"',                      # начат обратный: первый уже доведён (Ш1.09)
                           '    rm -f "$MODE_FROM"     # nothing has moved: the mode before this run again'])
 

@@ -121,6 +121,15 @@ def uptime(path: str = "/proc/uptime") -> int | None:
         return None
 
 
+def boot_id(path: str = "/proc/sys/kernel/random/boot_id") -> str:
+    """Номер загрузки сервера (pid: host — /proc общий с хостом): другой — сервер с тех пор загружался заново. Не прочитался — ""."""
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
 def memory(path: str = "/proc/meminfo") -> tuple[int, int] | None:
     """Память сервера в байтах: (занято, всего). Занято — всего минус MemAvailable."""
     vals = {}

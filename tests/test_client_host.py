@@ -28,7 +28,7 @@ step() { :; }; ok() { echo "OK $1"; }; warn() { echo "WARN $1"; }; die() { echo 
 envget() { [ -f "$ENV_FILE" ] && grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- || true; }
 ask() { REPLY="${ANSWER:-$2}"; }
 public_ip() { echo 203.0.113.5; }
-getent() { [ -n "$FAKE_DNS" ] && echo "$FAKE_DNS STREAM $3"; }
+getent() { [ "$1 $2" = "ahostsv4 vpn.example.com" ] && for a in $FAKE_DNS; do echo "$a STREAM $2"; done; }   # только спрошенное имя и IPv4
 random_port() { echo 4821; }; unsafe_port() { return 1; }; panel_port_problem() { :; }
 """
 
@@ -43,7 +43,8 @@ class InstallerTest(unittest.TestCase):
         b = self.sh.index("\n", self.sh.index('TLS_HOST="${PANEL_DOMAIN:-$PUBLIC_HOST}"'))
         self.assertIn("state.json", self.sh[a:b])
         c = self.sh.index("choose() {")
-        self.part = self.sh[c:self.sh.index("\n}\n", c) + 3] + self.sh[a:b]
+        p = self.sh.index("private_ip() {")
+        self.part = self.sh[c:self.sh.index("\n}\n", c) + 3] + self.sh[p:self.sh.index("\n", p) + 1] + self.sh[a:b]
         self.tmp = tempfile.mkdtemp()
 
     def run_part(self, env_public, *, domain="", tls_domain=None, dns="203.0.113.5", reconf=0,
@@ -73,7 +74,10 @@ class InstallerTest(unittest.TestCase):
             env["AWGR_DOMAIN"] = domain
         script = (STUBS + f"RECONF={reconf}; ACCESS=public; ASK_DOMAIN={ask_domain}\n" + self.part +
                   '\necho "PUBLIC_HOST=$PUBLIC_HOST"; echo "TLS_HOST=$TLS_HOST"\n')
-        out = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=30).stdout
+        # с теми же ключами, что у настоящего install.sh: опечатка в имени переменной или функции — красный тест, а не шум (Я13б.09)
+        r = subprocess.run(["bash", "-uo", "pipefail", "-c", script], env=env, capture_output=True, text=True, timeout=30)
+        self.assertNotRegex(r.stderr, "command not found|unbound variable")
+        out = r.stdout
         vals = dict(l.split("=", 1) for l in out.splitlines() if l.startswith(("PUBLIC_HOST=", "TLS_HOST=")))
         return vals, out
 

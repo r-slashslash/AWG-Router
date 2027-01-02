@@ -17,19 +17,27 @@ def apply_exit_routing(st: dict, uid: str, r: dict, name: str) -> tuple[str | No
     """Маршрутизация через выход из его окна: общие правила «списки доменов → выход»
     и «списки сетей → выход» заменяются выбранными; свои домены выхода — его собственный
     список доменов (u["own_list"]); «основной выход». → (список, который нужно обновить;
-    список, который нужно удалить)."""
+    список, который нужно удалить). Чего в запросе нет, остаётся как есть (Я4а.01): окно шлёт только тронутые галочки — lists {список:
+    нажата ли}, default {протокол: нажат ли}; списки целиком (domain_lists, net_lists, default списком) — как прежде."""
     out = "up:" + uid
     u = Store.upstream(st, uid)
     if not isinstance(r, dict) or not u:
         bad("err.bad_rules")
+    own = u.get("own_list") if Store.lst(st, u.get("own_list") or "") else None
+    ticks = r.get("lists")
+    if ticks is not None and not (isinstance(ticks, dict) and all(isinstance(on, bool) for on in ticks.values())):
+        bad("err.bad_rules")
+    now = [lid for x in st["routing"]["rules"] if _own_rule(x, out) for lid in x["lists"]]
+    now = [x for x in now if (ticks or {}).get(x, True)] + [x for x, on in (ticks or {}).items() if on]
     pick = lambda key, dom: list(dict.fromkeys(
-        lid for lid in (r.get(key) or []) if isinstance(lid, str) and Store.lst(st, lid)
+        lid for lid in ((r[key] or []) if key in r else now) if isinstance(lid, str) and Store.lst(st, lid)
         and (Store.lst(st, lid)["kind"] == "domains") == dom))
     dl, nl = pick("domain_lists", True), pick("net_lists", False)
     text = str(r.get("domains") or "").strip()
-    own = u.get("own_list") if Store.lst(st, u.get("own_list") or "") else None
     refresh = drop = None
-    if text:
+    if "domains" not in r:              # свои сайты не трогали — их список там, где стоит
+        dl = [own] * (own in now) + [x for x in dl if x != own]
+    elif text:
         text = checks.list_fields({"kind": "domains", "source": text, "name": name})["source"]
         if own:
             l = Store.lst(st, own)
@@ -47,6 +55,10 @@ def apply_exit_routing(st: dict, uid: str, r: dict, name: str) -> tuple[str | No
         drop = own
     st["routing"]["rules"] = checks.rules(st, merge_exit_rules(st, out, dl, nl, name))
     d = r.get("default")
+    if isinstance(d, dict):             # только тронутые кнопки: выход «По умолчанию» другого протокола могли сменить с телефона
+        if any(p not in protos.PROTOS or not isinstance(on, bool) for p, on in d.items()):
+            bad("err.bad_rules")
+        d = [p for p in protos.PROTOS if protos.is_on(st, p) and d.get(p, _is_default(st, p, out))]
     if isinstance(d, list):             # «По умолчанию для клиентов» (этап 3.1): отмеченные протоколы из включённых
         if any(p not in protos.PROTOS for p in d):
             bad("err.bad_rules")
@@ -65,6 +77,17 @@ def apply_exit_routing(st: dict, uid: str, r: dict, name: str) -> tuple[str | No
     return refresh, drop
 
 
+def _is_default(st: dict, p: str, out: str) -> bool:
+    """«По умолчанию» протокола p — этот выход (а не резерв его балансировки): так нажата кнопка в окне."""
+    x = protos.route(st, p)
+    return x["default"] == out and not (x.get("balance") or {}).get("on")
+
+
+def _own_rule(x: dict, out: str) -> bool:
+    """Включённое общее правило целиком на этот выход (не балансировка) — его списки отмечены в окне выхода."""
+    return x["outbound"] == out and not x.get("balance") and x.get("enabled", True)
+
+
 def merge_exit_rules(st: dict, out: str, dl: list[str], nl: list[str], name: str) -> list[dict]:
     """Общие правила после окна выхода: окно показывает списки ВКЛЮЧЁННЫХ правил на этот выход,
     поэтому меняются только они и только точечно. Снятый список убирается из правила (пустое
@@ -78,7 +101,7 @@ def merge_exit_rules(st: dict, out: str, dl: list[str], nl: list[str], name: str
     want = set(dl) | set(nl)
     rules = [dict(r) for r in st["routing"]["rules"]]
     whole = lambda r: r["outbound"] == out and not r.get("balance")
-    mine = lambda r: whole(r) and r.get("enabled", True)
+    mine = lambda r: _own_rule(r, out)
     have = {lid for r in rules if mine(r) for lid in r["lists"]}
     for r in rules:
         if mine(r):
@@ -268,12 +291,13 @@ def edit_upstream(req, uid):
             u.pop("spare", None)
             u.pop("bind", None)
         _call(st, u, body)
-        if "quota_gb" in body:
+        if "quota_gb" in body or "quota_action" in body:        # поменяли одно из двух — второе остаётся до байта: на экране лимит округлён
+            lim, acts = quota if "quota_gb" in body else u.get("quota"), "quota_action" in body
             with field("quota_action"):
-                action = checks.quota_action(st, body.get("quota_action"), uid)
-            if quota != u.get("quota") or action != (engine.quota_target(u) or "notify"):
+                action = checks.quota_action(st, body["quota_action"], uid) if acts else u.get("quota_action")
+            if lim != u.get("quota") or acts and action != (engine.quota_target(u) or "notify"):
                 u["quota_hit"] = u["quota_warned"] = None   # события квоты — заново
-            u["quota"], u["quota_action"] = quota, action
+            u["quota"], u["quota_action"] = lim, action
         for k, v in rates.items():
             if v:
                 u[k] = v

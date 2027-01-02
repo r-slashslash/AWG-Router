@@ -13,7 +13,12 @@
 
 Сборка старым сборщиком (решения Ч, часть 4, Ч4а.06) — DOCKER_BUILDKIT=0 и BUILD_LEAVES=1: шаги сборки остаются образами без
 имени ("parent" — на чём стоит шаг), скачанная основа — образом с одним отпечатком; образ, на котором стоит другой, не удаляется;
-сборка не прошла без --force-rm — остаётся и контейнер упавшего шага, он держит образ под собой. NO_BUILDX=1 — старый сборщик сразу."""
+сборка не прошла без --force-rm — остаётся и контейнер упавшего шага, он держит образ под собой. NO_BUILDX=1 — старый сборщик сразу.
+
+`docker compose up --force-recreate` панели (исправления Я, чат 6б) — когда в состоянии есть ключ "compose": как настоящий Compose 5.8
+на стенде проверки Я (Я8а.17): остаток оборванной замены `<12 знаков>_awg-router` рядом с работающей панелью — отказ «имя занято», и она
+остановлена; рядом с остановленной — код 0, а новая создана и не запущена. "refuses": N — первые N раз отказ до первого изменения (нет места);
+"broken": [Id] — образ, который не запускается: прежней уже нет, новая «created»; "silent": [Id] — запустилась и молчит (нет status.json)."""
 import hashlib
 import json
 import os
@@ -280,7 +285,7 @@ elif cmd == "inspect" or (cmd == "container" and args[1:2] == ["inspect"]):
         sys.exit(1)
     fmt = opt("-f") or ""
     if cmd == "container":
-        if fmt and (IMG is not None or fmt == "{{.State.Running}}"):
+        if fmt and (IMG is not None or fmt == "{{.State.Running}}" or "Labels" in fmt):
             out(fmt_container(name, fmt) + "\n")
         sys.exit(0)
     if "exit=" in fmt:
@@ -327,15 +332,22 @@ elif cmd == "rename":
     save()
 elif cmd == "rm":
     n = by_name_or_id(args[-1]) if IMG is not None else args[-1]
-    if n is not None:
-        C.pop(n, None)
+    if n not in C:
+        err(f"Error response from daemon: No such container: {args[-1]}")
+    if C[n].get("status") == "running" and "-f" not in args:          # как настоящий: работающий — только с -f (Я13б.09)
+        err(f"Error response from daemon: cannot remove container \"{n}\": container is running: stop the container before removing or force remove")
+    C.pop(n)
     save()
 elif cmd == "cp":
     src, dst = args[1], args[2]
     name, path = src.split(":", 1)
+    if name in C and path == "/tmp/awg-quick.log" and os.environ.get("QUICK_LOG"):       # что сказал awg-quick в своём контейнере
+        with open(dst, "w") as f:
+            f.write(os.environ["QUICK_LOG"])
+        sys.exit(0)
     d = os.path.join(os.path.dirname(ST), "files", name)
-    if name not in C or not os.path.isdir(d):
-        sys.exit(1)
+    if name not in C or not os.path.isdir(d) or path != "/opt/amnezia/awg/.":        # не любой путь: файлы сервера — здесь
+        err(f"Error response from daemon: Could not find the file {path} in container {name}")
     for x in os.listdir(d):
         shutil.copy(os.path.join(d, x), os.path.join(dst, x))
 elif cmd == "port":
@@ -347,8 +359,8 @@ elif cmd == "exec":
     c = C.get(args[1]) or {}
     if c.get("status") != "running":
         sys.exit(1)
-    if "ip link show awg0" in " ".join(args):
-        sys.exit(0 if os.environ.get("AWG_UP", "1") == "1" else 1)
+    if "ip link show awg0" in " ".join(args):              # AWG_DOWN — образы, на которых сервер не поднимается
+        sys.exit(0 if os.environ.get("AWG_UP", "1") == "1" and c.get("image") not in os.environ.get("AWG_DOWN", "").split() else 1)
     if "cat" in " ".join(args):
         out(c.get("conf", "") + "\n")
     sys.exit(0)
@@ -364,10 +376,33 @@ elif cmd == "network":
     if name not in C:
         sys.exit(1)
     nets = C[name].setdefault("nets", [])
+    if sub == "connect" and net in os.environ.get("CONNECT_FAILS", "").split():
+        err("Error response from daemon: Address already in use")
     if sub == "connect" and net not in nets:
         nets.append(net)
     if sub == "disconnect" and net in nets:
         nets.remove(net)
+    save()
+elif cmd == "compose" and "up" in args and "compose" in S:
+    K, me = S["compose"], "awg-router"
+    rest = [n for n in C if re.fullmatch(r"[0-9a-f]{12}_awg-router", n)]
+    K.setdefault("seen", []).append({n: dict(c) for n, c in C.items() if me in n})      # что было в миг запуска
+    new = {"status": "created", "policy": "unless-stopped", "image": find_image("awg-router:latest")}
+    if K.get("refuses", 0) > 0:
+        K["refuses"] -= 1
+        err("Error response from daemon: no space left on device")
+    if rest and C.get(me, {}).get("status") == "running":
+        C[me]["status"] = "exited"
+        err(f'Error response from daemon: Conflict. The container name "/{me}" is already in use')
+    for n in [me, *rest]:
+        C.pop(n, None)
+    C[me] = new
+    if new["image"] in K.get("broken", []):
+        err('Error response from daemon: failed to create task for container: exec: "python3": executable file not found in $PATH')
+    if not rest:
+        new["status"] = "running"
+        if new["image"] not in K.get("silent", []):
+            open("data/status.json", "w").close()
     save()
 elif cmd == "create":
     name = opt("--name")
@@ -438,9 +473,10 @@ elif cmd == "compose":
         sys.exit(0)
     if "app.leave --start" in line:
         name = args[-1]
-        if name in C:
-            C[name]["status"] = "running"
-            save()
+        if name not in C or name in os.environ.get("START_FAILS", "").split():        # как app.leave: остался остановленным — код 3
+            sys.exit(3)
+        C[name]["status"] = "running"
+        save()
         sys.exit(0)
     if "app.leave --host" in line:
         out("stopped the host server\n")

@@ -54,7 +54,7 @@ _CANON = {k.lower(): k for k in list(AWG_PARAMS) + [
 KEY_RE = re.compile(r"^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw480]=\Z")
 DISABLED_MARK = "#awgr:disabled"
 DISABLED_END = "#[end]"             # конец блока отключённого (render)
-LAST_MARK = "#awgr:last"            # последний занятый адрес — для приложения (ServerConf._last)
+LAST_MARK = "#awgr:last"            # последний занятый адрес — для приложения (ServerConf._last_seen)
 
 DEFAULT_I1 = cps.ICLOUD_I1         # DNS-ответ icloud.com со случайными ID и TTL
 
@@ -513,10 +513,11 @@ def _parse_range(v: str) -> tuple[int, int] | None:
     return (a, b) if a <= b else None
 
 
-def validate_params(p: dict[str, str]) -> dict[str, str]:
+def validate_params(p: dict[str, str], own: bool = True) -> dict[str, str]:
     """Проверяет и нормализует параметры. Пустое значение = параметр не задан. С вкладки приходят только изменённые, поэтому сверка двух
     параметров — по тем, что в p есть; целиком набор сверяется вместе с сохранённым (users.update_server), и там пустой значит для
-    AmneziaWG вот что: Jmax и S1–S4 — 0, H1–H4 — 1, 2, 3, 4 (Я6а.01, 08)."""
+    AmneziaWG вот что: Jmax и S1–S4 — 0, H1–H4 — 1, 2, 3, 4 (Я6а.01, 08). own=False — конфиг выхода, сервер чужой (Я4а.11): только то, от
+    чего отказывается сам AmneziaWG; наши правила для своего сервера — теги I1–I5, Jmax до 1280, разные размеры рукопожатия — не в счёт."""
     out: dict[str, str] = {}
     for k, v in p.items():
         k = canon(k)
@@ -546,7 +547,7 @@ def validate_params(p: dict[str, str]) -> dict[str, str]:
         elif kind == "key":
             if not KEY_RE.match(v):         # и лишние биты последнего знака — нули: другого awg не берёт (Я6а.08)
                 raise ServerConfError(Msg("srv.bad_key", key=k))
-        elif kind == "text":
+        elif kind == "text" and own:
             if "\n" in v or len(v) > 8000:
                 raise ServerConfError(Msg("srv.bad_junk", key=k))
             v = " ".join(v.split())
@@ -559,10 +560,10 @@ def validate_params(p: dict[str, str]) -> dict[str, str]:
     jmin, jmax = out.get("Jmin"), out.get("Jmax")
     if jmin and jmax is not None and int(jmin) > int(jmax or 0):
         raise ServerConfError(Msg("srv.jmin_jmax"))
-    if jmax and int(jmax) > 1280:
+    if own and jmax and int(jmax) > 1280:
         raise ServerConfError(Msg("srv.jmax_big"))
     s1, s2 = out.get("S1"), out.get("S2")
-    if s1 and s2 and int(s1) + 56 == int(s2):
+    if own and s1 and s2 and int(s1) + 56 == int(s2):
         raise ServerConfError(Msg("srv.s1_s2"))
     if out.get("HeaderProtectionKey"):
         for k in ("S1", "S2", "S3", "S4"):

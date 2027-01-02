@@ -4,7 +4,8 @@
 # релиза v<VERSION> с архивом кода awg-router.tar.gz, его .sha256 и текстом на 4 языках из
 # release-notes/v<VERSION>.md (нет файла — черновика нет, workflow падает).
 # Новые коммиты с той же версией обновляют этот черновик (архив, текст, коммит тега).
-# Черновик появляется, только когда его архив прошёл обновление с последнего выпуска, откат и удаление (задание try).
+# Черновик появляется, только когда его архив прошёл обновление с последнего выпуска, откат и удаление (задание try) и новую
+# установку (задание fresh).
 # Владелец открывает Releases и нажимает Publish: тег создаётся при публикации, вводить его не нужно.
 #
 # install.sh скачивает именно этот архив (releases/latest/download/awg-router.tar.gz), поэтому у
@@ -219,7 +220,7 @@ jobs:
         with:
           subject-path: awg-router.tar.gz
 
-      # готовый архив — заданиям try и ready: ставят, проверяют и прикладывают к черновику один и тот же файл
+      # готовый архив — заданиям try, fresh и ready: ставят, проверяют и прикладывают к черновику один и тот же файл
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         if: steps.v.outputs.state != 'published'
         with:
@@ -230,7 +231,8 @@ jobs:
 
   # Этот самый архив с готовым образом ставит настоящий установщик — раньше, чем черновик появится (решения Ч, Ч4а.10):
   # последний выпуск → этот → откат → снова этот → «удалить всё», с настоящим клиентом, на amd64 и arm64, в обоих
-  # режимах. До 1.27.0 новое обновление впервые проходило у людей. Упало — черновика нет: повтор — «Re-run failed jobs»
+  # режимах. До 1.27.0 новое обновление впервые проходило у людей. Упало — черновика нет: повтор — «Re-run failed jobs».
+  # Ubuntu 26.04 — своя: её AppArmor не даёт программе /usr/bin/wg читать файлы панели (Я8а.14), на 24.04 этого не видно
   try:
     needs: draft
     if: github.event_name != 'release' && needs.draft.outputs.state != 'published'
@@ -239,7 +241,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, ubuntu-26.04]
         mode: [container, host]
     permissions:
       contents: read
@@ -268,8 +270,47 @@ jobs:
           name: try-${{ matrix.os }}-${{ matrix.mode }}
           path: ${{ runner.temp }}/e2e
 
+  # Новая установка этого же архива — командой из README, как у человека, который ставит панель впервые (Я13б.28): задание try всегда
+  # начинает с прошлого выпуска, и сломанная первая установка уходила бы людям с зелёным прогоном. Протоколы после неё выключены,
+  # их включают, настоящий клиент доходит до сайта; onecore — то же на одном ядре, как на обычном VPS
+  fresh:
+    needs: draft
+    if: github.event_name != 'release' && needs.draft.outputs.state != 'published'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, ubuntu-26.04]
+        how: [container, host, onecore]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: archive
+
+      - name: A new install of this archive, protocols on, a real client (${{ matrix.how }})
+        env:
+          MODE: ${{ matrix.how == 'host' && 'host' || 'container' }}
+          ONE: ${{ matrix.how == 'onecore' && '1' || '0' }}
+        run: |
+          sha256sum -c awg-router.tar.gz.sha256
+          sudo E2E_MODE="$MODE" E2E_ONE="$ONE" E2E_SRC="file://$PWD/awg-router.tar.gz" E2E_LOGS="$RUNNER_TEMP/e2e" bash tests/e2e/restart.sh
+
+      - name: Logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: fresh-${{ matrix.os }}-${{ matrix.how }}
+          path: ${{ runner.temp }}/e2e
+
   ready:
-    needs: [draft, try]
+    needs: [draft, try, fresh]
     if: github.event_name != 'release' && needs.draft.outputs.state != 'published'
     runs-on: ubuntu-latest
     outputs:

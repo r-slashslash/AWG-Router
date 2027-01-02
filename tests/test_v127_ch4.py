@@ -95,7 +95,7 @@ class BlockBase(unittest.TestCase):
     def install_panel(self):
         """Папка панели 1.27.0: код, настройки и ключи."""
         for rel, text in (("app/version.py", 'VERSION = "1.27.0"\n'), ("app/engine/__init__.py", "# 1.27.0\n"),
-                          ("app/routernet.py", "# 1.27.0\n"), ("docker-compose.yml", "# 1.27.0\n"), ("docs/new.md", "1.27.0\n"),
+                          ("app/routernet.py", "# 1.27.0\n"), ("docker-compose.yml", "# awg-router 1.27.0\n"), ("docs/new.md", "1.27.0\n"),
                           ("IMAGES", f"PANEL_IMAGE={DIG}{'7' * 64}\n"), ("install.sh", "# THIS ONE\n" + SH),
                           ("data/state.json", "{}"), (".env", "AWG_MODE=container\n"), ("awg-server/start.sh", "# 1.27.0\n"),
                           ("awg-server/data/awg0.conf", "keys\n"), ("my-notes.txt", "mine\n")):
@@ -106,7 +106,7 @@ class BlockBase(unittest.TestCase):
         src = os.path.join(self.t, "src", "awg-router")
         shutil.rmtree(src, ignore_errors=True)
         files = [("app/version.py", f'VERSION = "{version}"\n'), ("app/engine.py", f"# {version}\n"),
-                 ("docker-compose.yml", f"# {version}\n"), ("awg-server/start.sh", f"# {version}\n"),
+                 ("docker-compose.yml", f"# awg-router {version}\n"), ("awg-server/start.sh", f"# {version}\n"),
                  ("docs/img/a.png", "png"), (".dockerignore", "data\n"),
                  ("install.sh", f'#!/bin/bash\n# RELEASE {version}\necho "EXEC {version} [$*] in $(dirname "$0")"\n'), *extra]
         if images:
@@ -216,7 +216,7 @@ class RollbackTest(BlockBase):
         self.assertEqual(sorted(k for k in got if k.startswith("app/")), ["app/engine.py", "app/version.py"])
         self.assertIn(b"RELEASE 1.26.0", got["install.sh"])
         self.assertIn(("6" * 64).encode(), got["IMAGES"])
-        self.assertEqual(got["docker-compose.yml"], b"# 1.26.0\n")
+        self.assertEqual(got["docker-compose.yml"], b"# awg-router 1.26.0\n")
         self.assertEqual(got["awg-server/start.sh"], b"# 1.26.0\n")
         for k, v in ((".env", b"AWG_MODE=container\n"), ("data/state.json", b"{}"), ("awg-server/data/awg0.conf", b"keys\n"),
                      ("my-notes.txt", b"mine\n"), ("docs/new.md", b"1.27.0\n"), ("docs/img/a.png", b"png"), (".dockerignore", b"data\n")):
@@ -378,7 +378,7 @@ class PutCodeTest(BlockBase):
         r = self.run_it("--update")
         self.assertNotIn("EXEC", r.stdout)
         got = tree(self.panel)
-        self.assertEqual(got["docker-compose.yml"], b"# 1.27.0\n")
+        self.assertEqual(got["docker-compose.yml"], b"# awg-router 1.27.0\n")
         self.assertIn(("7" * 64).encode(), got["IMAGES"])
         self.assertIn(b"# THIS ONE", got["install.sh"])
         os.unlink(os.path.join(self.bin, "mv"))

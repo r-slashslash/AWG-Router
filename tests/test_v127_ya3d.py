@@ -670,7 +670,7 @@ class ProgramsTest(unittest.TestCase):
         a = Sock(fileno=a.detach())
         with b, mock.patch.object(s, "decide_rule", wraps=s.decide_rule) as decide:
             b.sendall(b"GET / HTTP/1.1\r\nHost: video.example\r\n\r\n")
-            asyncio.run(s.client(a))
+            asyncio.run(asyncio.wait_for(s.client(a), 5))           # с поломкой посредник пошёл бы на сайт, которого нет, и ждал бы минутами
             return [c.args for c in decide.call_args_list]
 
     def test_handler(self):

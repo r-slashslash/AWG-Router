@@ -15,6 +15,7 @@
 #   a new server on the host next to a container that stays: AWGR_MODE=host AWGR_INSTALL=host
 #   an AmneziaWG container not made by the panel: move its server into the panel's own container (same keys, port,
 #     clients) or keep it as it is: AWGR_APP=move|keep (an update without a terminal moves nothing unless told)
+#   awg-router reconfigure without a terminal: whatever is not named here stays as it was answered before
 #   replace the AmneziaWG server found on the host with a new one (new keys): AWGR_REPLACE=yes
 #     (also a container not made by this script that has no config or doesn't run; without it nothing is changed)
 #   panel port:                AWGR_PORT=4821 (empty — a random free 4-digit one)
@@ -26,12 +27,17 @@
 #   go back to an earlier version (as root, not after sudo):
 #     AWGR_SRC_URL=https://github.com/r-slashslash/AWG-Router/releases/download/vX.Y.Z/awg-router.tar.gz awg-router update
 set -uo pipefail
+# "su" without a dash keeps an ordinary user's PATH, with no sbin folders in it: ufw, nft and modprobe were "not there", so the panel's port
+# stayed closed and the last line said "ready" all the same (Я8а.02). At the end of PATH; it goes over exec to the downloaded install.sh too
+export PATH="${PATH:-/usr/bin:/bin}:/usr/local/sbin:/usr/sbin:/sbin"
 
 REPO="${AWGR_REPO:-r-slashslash/AWG-Router}"
 BRANCH="${AWGR_BRANCH:-main}"
 # An update started from the panel downloads from the address the server goes out from (1.25.0, System > "Which
 # address the server itself uses"): the panel passes it as AWGR_FROM. Unset (from the console) - as before.
-curl() { command curl ${AWGR_FROM:+--interface "$AWGR_FROM"} "$@"; }
+# --connect-timeout: GitHub that loses the packets instead of refusing was waited for two minutes a try, nine with the repeats, before the way round
+# was taken (Я8а.29: so it is blocked in Russia and Iran); --speed-*: nor is an answer that stops halfway waited for till --max-time
+curl() { command curl --connect-timeout 10 --speed-limit 1 --speed-time 30 ${AWGR_FROM:+--interface "$AWGR_FROM"} "$@"; }
 
 INSTALL_DIR="${AWGR_DIR:-/opt/awg-router}"
 
@@ -61,68 +67,72 @@ install_lock() {
 
 # Downloads the code from GitHub into the new folder $1 (put_code moves it into the panel's folder later).
 # Branch main: the archive attached to the latest release (GitHub counts its downloads), checked
-# against its .sha256. If github.com fails to serve it (in Russia /releases/download/ sometimes
+# against its .sha256. If github.com fails to serve either of the two (in Russia /releases/download/ sometimes
 # answers HTTP 504), the same files come through api.github.com, which redirects straight to the
 # file storage. The branch archive is used only when the repository has no release yet (HTTP 404
 # from github.com): a network error or a bad checksum stops here, so an update never installs
-# unreleased code instead of the version it announced. Another branch or AWGR_SRC_URL: just that (a release of this
-# project given in AWGR_SRC_URL is checked against its .sha256 too).
+# unreleased code instead of the version it announced. A release of this project named in AWGR_SRC_URL (a rollback) comes
+# the very same way: it had none round github.com, and going back was impossible while updating worked (Я8а.06). Another
+# branch or any other address: just that, taken as it is.
 fetch_code() {
-  local tmp url sum_url ok=0 code sum assets api_url api_sum_url urls=()
+  local tmp url code sum="" assets api_url api_sum_url api rel="" ok=0 what later="Nothing was changed; try again later."
   local accept="Accept: application/octet-stream"
   tmp="$(mktemp -d)" || return 1
+  # $1 the file, $2 seconds for a try, then curl's arguments → "HTTP <code>" of an answer that came whole, otherwise curl's own words about it.
+  # "HTTP 000, try again later" was all that was said of a server without DNS (Я8а.28), and of an archive cut off halfway — that it is corrupted
+  _get() {
+    local c rc
+    c="$(curl -sSL --retry 3 --max-time "$2" -w '%{http_code}' -o "$1" "${@:3}" 2>"$tmp/err")"; rc=$?
+    if [ "$rc" != 0 ]; then c="$(tail -n 1 "$tmp/err" | sed 's/^curl: ([0-9]*) *//' | cut -c1-150)"; echo "${c:-curl: error $rc}"; return "$rc"; fi
+    echo "HTTP $c"
+  }
   if [ -z "${AWGR_SRC_URL:-}" ] && [ "$BRANCH" = main ]; then
-    url="https://github.com/$REPO/releases/latest/download/awg-router.tar.gz"
-    sum_url="$url.sha256"
-    code=$(curl -sSL --retry 3 --max-time 300 -w '%{http_code}' -o "$tmp/src.tgz" "$url" 2>/dev/null) || true
-    if [ "$code" != 200 ] && [ "$code" != 404 ]; then
-      echo "github.com did not serve the release (HTTP ${code:-000}), trying api.github.com …" >&2
-      # "name file-url" for each file of the release; grep -o makes it work whatever the JSON layout
-      assets=$(curl -fsSL --retry 2 --max-time 30 "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
-        | grep -oE '"(url|name)": *"[^"]*"' \
-        | awk -F'"' '$2 == "url" && $4 ~ /\/releases\/assets\/[0-9]+$/ { u = $4; next }
-                     $2 == "name" && u != "" { print $4, u; u = "" }') || true
-      api_url=$(printf '%s\n' "$assets" | awk '$1 == "awg-router.tar.gz" { print $2; exit }')
-      api_sum_url=$(printf '%s\n' "$assets" | awk '$1 == "awg-router.tar.gz.sha256" { print $2; exit }')
-      # only 200 counts: a 404 here must not be taken for "no release yet" and install the branch
-      if [ -n "$api_url" ] && [ -n "$api_sum_url" ] && [ "$(curl -sSL --retry 3 --max-time 300 -H "$accept" \
-           -w '%{http_code}' -o "$tmp/src.tgz" "$api_url" 2>/dev/null)" = 200 ]; then
-        code=200; sum_url="$api_sum_url"
+    rel=latest; url="https://github.com/$REPO/releases/latest/download/awg-router.tar.gz"
+  elif [[ "${AWGR_SRC_URL:-}" =~ ^https://github\.com/([^/]+/[^/]+)/releases/download/(v[0-9][0-9.]*)/awg-router\.tar\.gz$ ]] \
+       && [ "${BASH_REMATCH[1],,}" = "${REPO,,}" ]; then
+    rel="tags/${BASH_REMATCH[2]}"; url="$AWGR_SRC_URL"
+  fi
+  if [ -n "$rel" ]; then
+    code="$(_get "$tmp/src.tgz" 300 "$url")"
+    [ "$code" != "HTTP 200" ] || sum="$(_get "$tmp/sum" 60 "$url.sha256")"
+    case "$code|$sum" in
+      "HTTP 200|HTTP 200"|"HTTP 200|HTTP 404"|"HTTP 404|") ;;        # 404 is an answer: there is no such file, and no way round to it
+      *)
+        what="the release"; [ -z "$sum" ] || what="the checksum of the release"
+        echo "github.com did not serve $what (${sum:-$code}), trying api.github.com …" >&2
+        api="$(_get "$tmp/api" 30 "https://api.github.com/repos/$REPO/releases/$rel")"
+        # "name file-url" for each file of the release; grep -o makes it work whatever the JSON layout
+        assets=$([ "$api" != "HTTP 200" ] || grep -oE '"(url|name)": *"[^"]*"' "$tmp/api" \
+          | awk -F'"' '$2 == "url" && $4 ~ /\/releases\/assets\/[0-9]+$/ { u = $4; next }
+                       $2 == "name" && u != "" { print $4, u; u = "" }') || true
+        api_url=$(printf '%s\n' "$assets" | awk '$1 == "awg-router.tar.gz" { print $2; exit }')
+        api_sum_url=$(printf '%s\n' "$assets" | awk '$1 == "awg-router.tar.gz.sha256" { print $2; exit }')
+        if [ -n "$api_url" ] && [ -n "$api_sum_url" ]; then
+          [ "$code" = "HTTP 200" ] || api="$(_get "$tmp/src.tgz" 300 -H "$accept" "$api_url")"
+          [ "$api" != "HTTP 200" ] || api="$(_get "$tmp/sum" 60 -H "$accept" "$api_sum_url")"
+        elif [ "$api" = "HTTP 200" ]; then api="not all files of the release are there"; fi
+        # whole only with both files; and what both addresses answered is said: a 404 here must not be taken for "no release yet" (the branch)
+        if [ "$api" = "HTTP 200" ]; then code="$api"; sum="$api"
+        else sum="${sum:+$sum; api.github.com: $api}"; [ -n "$sum" ] || code="$code; api.github.com: $api"; fi ;;
+    esac
+    if [ "$code" = "HTTP 200" ]; then
+      if [ "$sum" != "HTTP 200" ]; then
+        rm -rf "$tmp"; echo "Could not download the checksum of the release ($sum). $later" >&2; return 1
       fi
-    fi
-    if [ "$code" = 200 ]; then
-      sum=$(curl -fsSL --retry 3 --max-time 60 -H "$accept" "$sum_url" 2>/dev/null | awk '{print $1; exit}')
-      if [ -z "$sum" ] || ! echo "$sum  $tmp/src.tgz" | sha256sum -c --status 2>/dev/null \
+      if ! echo "$(tr -d '\000' <"$tmp/sum" | awk '{print $1; exit}')  $tmp/src.tgz" | sha256sum -c --status 2>/dev/null \
          || ! tar -tzf "$tmp/src.tgz" >/dev/null 2>&1; then
-        rm -rf "$tmp"; echo "The release archive failed its checksum check. Try again later." >&2; return 1
+        rm -rf "$tmp"; echo "The release archive failed its checksum check. $later" >&2; return 1
       fi
       ok=1
-    elif [ "$code" != 404 ]; then
-      rm -rf "$tmp"; echo "Could not download the latest release (HTTP ${code:-000}). Try again later." >&2; return 1
+    elif [ "$code" != "HTTP 404" ] || [ "$rel" != latest ]; then
+      [ "$code" != "HTTP 404" ] || later="There is no such release. Nothing was changed."
+      rm -rf "$tmp"; echo "Could not download ${AWGR_SRC_URL:-the latest release} ($code). $later" >&2; return 1
     fi
   fi
   if [ "$ok" != 1 ]; then
-    if [ -n "${AWGR_SRC_URL:-}" ]; then urls=("$AWGR_SRC_URL")
-    else urls=("https://codeload.github.com/$REPO/tar.gz/refs/heads/$BRANCH"); fi
-    for url in "${urls[@]}"; do
-      if curl -fsSL --retry 3 --max-time 300 "$url" -o "$tmp/src.tgz" 2>/dev/null \
-         && tar -tzf "$tmp/src.tgz" >/dev/null 2>&1; then
-        ok=1; break
-      fi
-    done
-  fi
-  if [ "$ok" != 1 ]; then
-    rm -rf "$tmp"; echo "Could not download ${urls[*]:-https://github.com/$REPO}" >&2; return 1
-  fi
-  # AWGR_SRC_URL (a rollback, 1.26.0): a release of this project is checked against the .sha256 next to it, like the
-  # latest one above (releases since 1.10.6 have it). An archive from another address is taken as it is.
-  if [[ "${AWGR_SRC_URL:-}" =~ ^https://github\.com/([^/]+/[^/]+)/releases/download/v[0-9][0-9.]*/awg-router\.tar\.gz$ ]] \
-     && [ "${BASH_REMATCH[1],,}" = "${REPO,,}" ]; then
-    sum=$(curl -fsSL --retry 3 --max-time 60 "$AWGR_SRC_URL.sha256" 2>/dev/null | awk '{print $1; exit}')
-    if [ -z "$sum" ] || ! echo "$sum  $tmp/src.tgz" | sha256sum -c --status 2>/dev/null; then
-      rm -rf "$tmp"
-      echo "The archive failed its check against $AWGR_SRC_URL.sha256 (or that file did not download). Nothing was changed; try again later." >&2
-      return 1
+    url="${AWGR_SRC_URL:-https://codeload.github.com/$REPO/tar.gz/refs/heads/$BRANCH}"
+    if ! code="$(_get "$tmp/src.tgz" 300 -f "$url")" || ! { code="not an archive"; tar -tzf "$tmp/src.tgz" >/dev/null 2>&1; }; then
+      rm -rf "$tmp"; echo "Could not download $url ($code)" >&2; return 1
     fi
   fi
   # Installers before 1.25.0 update Docker Compose and buildx to the latest versions from GitHub on every run — not
@@ -239,7 +249,13 @@ docker_arch() { # this server's CPU in Docker's words (amd64, arm64 …)
 # cancelled at this very step went on to the end and took WireGuard and SOCKS5 away (Ч4а.04). Not every timeout knows it (busybox).
 pull_image() { # $1 reference, $2 local tag (empty — only downloaded), $3 log → 130: cancelled (Ctrl+C)
   [ -n "$1" ] || return 1
-  local rc=1 want got try left cut=0 fg=() max="${AWGR_PULL_TIMEOUT:-600}" t0=$SECONDS t1
+  local rc=1 want got try left cut=0 fg=() max="${AWGR_PULL_TIMEOUT:-600}" t0=$SECONDS t1 mark="${3%/*}/pulling" boot torn=0
+  # A download cut off by a power loss leaves layers that Docker takes for whole ones, with empty files in them: it never fetched them again, and the
+  # panel made of them didn't start, however many times the command was repeated (a new install: nor did the servers). So a mark stays from
+  # the start of a download until its files are on the disk. Found after another boot: see below, "torn"
+  boot="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
+  if [ -f "$mark" ] && [ "$(cat "$mark" 2>/dev/null)" != "$boot" ] && [ "${4:-}" != again ]; then torn=1
+  else echo "$boot" >"$mark"; sync "$mark"; fi 2>/dev/null
   [[ "$max" =~ ^[0-9]+$ ]] || max=600
   timeout --foreground 5 true 2>/dev/null && fg=(--foreground)
   trap 'cut=1' INT
@@ -265,11 +281,19 @@ pull_image() { # $1 reference, $2 local tag (empty — only downloaded), $3 log 
   kill -0 "$$" 2>/dev/null || cut=1
   [ "$cut" = 0 ] && [ "$rc" != 130 ] || return 130
   [ "$rc" = 0 ] || return 1
+  # Only now does an image hold these layers, and they go with it. Docker that keeps images in containerd (29) also holds what a cut download
+  # brought for eight hours, and lets go of it on a prune; the filter fits no image — others' without a name are not the panel's to remove
+  if [ "$torn" = 1 ]; then
+    { docker image rm -f "$1"; docker image prune -f --filter label=awg-router=none; } >/dev/null 2>&1
+    rm -f "$mark"; pull_image "$1" "$2" "$3" again; return
+  fi
   # an image of one CPU is pulled by digest on another too, and the container then restarts in a loop: built here instead
   want="$(docker_arch)"; got="$(docker image inspect -f '{{.Architecture}}' "$1" 2>/dev/null)"
   if [ -n "$got" ] && [ "$got" != "$want" ]; then
     echo "the ready image is for $got, this server is $want" >>"$3"; return 1
   fi
+  sync                                        # see build_image: a rollback's images too — the older installer doesn't do it
+  rm -f "$mark"
   [ -z "$2" ] || docker tag "$1" "$2" >>"$3" 2>&1
 }
 
@@ -304,18 +328,54 @@ old_images() { # $1 the panel's folder, $2 the downloaded version, $3 its folder
   rm -f "$log"
 }
 
-docker_up() { docker info >/dev/null 2>&1; }
+# Docker that hangs (no memory left, a full disk) neither answers nor refuses: asked without a limit, an update and an uninstall stood there for
+# good without a word (Я8а.12). --foreground: Ctrl+C reaches it; not every timeout knows it (busybox) — there without a limit, as before
+docker_up() { # → 124: it is there and doesn't answer
+  local t=()
+  timeout --foreground 5 true 2>/dev/null && t=(timeout --foreground "${AWGR_DOCKER_WAIT:-10}")
+  ${t[@]+"${t[@]}"} docker info >/dev/null 2>&1
+}
 # Docker is there but doesn't answer: its service is started and waited for. Every step that looks for containers asks this first:
 # without an answer they all look gone — an uninstall took the server's keys without a word (Ч4а.01), a rollback in host mode left
 # the SOCKS5 input with its open port next to a panel that knows nothing of it (Ч6.14)
 start_daemon() { # → 1: it does not start (the end of its log is shown)
-  docker_up && return 0
-  echo "  Starting the Docker service…"
-  systemctl reset-failed docker >/dev/null 2>&1 || true
-  systemctl enable --now docker >/dev/null 2>&1 || service docker start >/dev/null 2>&1 || true
-  for _ in $(seq 1 15); do docker_up && return 0; sleep 1; done
+  local rc pan="" end late=0
+  docker_up && return 0; rc=$?
+  # Late isn't hanging, and a restart takes everybody's connection: asked three times, and for a minute and a half while the service is still
+  # starting — right after a boot its socket already takes the question and holds it
+  while [ "$rc" = 124 ] && [ "$late" -lt 8 ]; do
+    [ "$late" -lt 2 ] || [ "$(systemctl is-active docker 2>/dev/null)" = activating ] || break
+    late=$((late + 1))
+    docker_up && return 0; rc=$?
+  done
+  if [ "$rc" != 124 ]; then
+    echo "  Starting the Docker service…"
+    systemctl reset-failed docker >/dev/null 2>&1 || true
+    systemctl enable --now docker >/dev/null 2>&1 || service docker start >/dev/null 2>&1 || true
+    late=0
+    for _ in $(seq 1 15); do
+      docker_up && return 0; rc=$?
+      [ "$rc" != 124 ] || late=$((late + 1))
+      [ "$late" -lt 3 ] || break
+      sleep 1
+    done
+  fi
+  # a restart of Docker that hangs takes its containers down, which went on without it, and systemd kills it only after a minute and a half:
+  # said before. The panel doesn't come back by itself then ("unless-stopped" and a killed Docker, Щ1.04): started again if it was running
+  if [ "$rc" = 124 ]; then
+    echo "  Docker does not answer: restarting it, up to 2 minutes (clients lose the connection for a moment)…"
+    pgrep -f '^python3 -m app\.main$' >/dev/null 2>&1 && pan=1
+  fi
   systemctl restart docker >/dev/null 2>&1 || true
-  for _ in $(seq 1 30); do docker_up && return 0; sleep 1; done
+  end=$((SECONDS + 60))
+  for _ in $(seq 1 30); do
+    if docker_up; then
+      [ -z "$pan" ] || docker start awg-router >/dev/null 2>&1
+      return 0
+    fi
+    [ "$SECONDS" -lt "$end" ] || break
+    sleep 1
+  done
   journalctl -u docker -n 20 --no-pager 2>/dev/null | sed 's/^/    /'
   return 1
 }
@@ -365,7 +425,7 @@ has_1270() { # $1 the panel's folder, $2 "router" — the router and its inputs 
 # the router, its volume and the link go last (app/leave.py). The older panel then puts everything up as before.
 # A stopped AmneziaWG container is started by the move itself, behind the port gate and the old rules (check F, F2-03).
 leave_router() { # $1 the panel's folder, $2 the version, $3 its folder → 1: nothing was moved back, the panel runs again
-  local rc=0 sid=()
+  local rc=0 sid=() failed="Could not take what version ${2:-} doesn't know off the host"
   command -v docker >/dev/null 2>&1 || return 0
   if ! start_daemon; then
     echo "Nothing was changed: the Docker service does not start (see the lines above). Run the same command again when it works." >&2
@@ -379,7 +439,9 @@ leave_router() { # $1 the panel's folder, $2 the version, $3 its folder → 1: n
     return 1
   fi
   old_images "$1" "${2:-}" "${3:-$1}" || return 1
-  if has_1270 "$1" router; then
+  # "container": the SOCKS5 input of host mode is no router, and there is no AmneziaWG container to move anything into (Я14.24)
+  if has_1270 "$1" container; then
+    failed="Could not move the routing back into the AmneziaWG container"
     echo "Moving the clients' routing back into the AmneziaWG container (the panel stops for it) …"
   elif [ -f "${WG_UNIT_FILE:-/etc/systemd/system/awg-router-wg.service}" ] || [ -f "$1/data/awg-off.json" ]; then
     echo "Removing the WireGuard server and switching AmneziaWG on (the panel stops for it) …"
@@ -391,6 +453,7 @@ leave_router() { # $1 the panel's folder, $2 the version, $3 its folder → 1: n
   # file, not through a pipe: a pipe to a closed terminal would end the move with it. The move runs in a session of its
   # own (setsid): Compose passes a hangup on into the container, and the move ended there, half done (check F, F2-04).
   trap '' HUP
+  keep_output
   command -v setsid >/dev/null 2>&1 && sid=(setsid -w)
   mkdir -p "$1/data"
   {
@@ -413,7 +476,7 @@ leave_router() { # $1 the panel's folder, $2 the version, $3 its folder → 1: n
   rm -f "$1/data/leave.out"
   if [ "$rc" != 0 ]; then
     docker start awg-router >/dev/null 2>&1
-    echo "Could not move the routing back into the AmneziaWG container: nothing was rolled back, the panel runs again." >&2
+    echo "$failed: nothing was rolled back, the panel runs again." >&2
     echo "Run the same command again." >&2
     return 1
   fi
@@ -441,6 +504,28 @@ leave_router() { # $1 the panel's folder, $2 the version, $3 its folder → 1: n
 # came up (check F, F2-04; check Kh, Kh1-03). The rollback's own move does the same with sid= in leave_router.
 own_session() {
   if command -v setsid >/dev/null 2>&1; then setsid -w "$@"; else "$@"; fi
+}
+
+# Without a terminal ("ssh server 'awg-router update'", "| tee file") the output is a pipe, and once its reader is gone — the connection dropped — the
+# next line written killed the installer half done, without a word: the servers on the new image, the panel still the old one (Я8а.08). From the
+# same place as the hangup trap it goes through a process that outlives the reader. Not for a file (an update from the panel writes one) and not for a
+# terminal: they don't do that. cat, not a loop of reads: a question without a newline is seen at once
+RELAY=""
+relay_to() { trap '' HUP INT TERM PIPE; exec 9>&-; cat 2>/dev/null; cat >/dev/null; }     # the second cat: nobody reads, the installer goes on
+keep_output() {
+  local same=0
+  if [ -p /dev/stdout ] || [ -S /dev/stdout ]; then
+    [ ! /dev/stdout -ef /dev/stderr ] || same=1
+    exec > >(relay_to); RELAY="$RELAY ${!:-}"
+    [ "$same" = 0 ] || { exec 2>&1; return 0; }      # one pipe for both: in one order
+  fi
+  if [ -p /dev/stderr ] || [ -S /dev/stderr ]; then exec 2> >(relay_to >&2); RELAY="$RELAY ${!:-}"; fi
+}
+relay_done() { # the last lines are out before the installer ends: what the caller prints after it comes after them
+  [ -n "$RELAY" ] || return 0
+  exec >&- 2>&-
+  # shellcheck disable=SC2086
+  for _ in $(seq 1 40); do kill -0 $RELAY 2>/dev/null || break; sleep 0.05; done
 }
 
 # Host mode, and next to the server there a stopped AmneziaWG container — not the panel's. An installer before 1.27.0 starts it and, when it
@@ -487,11 +572,37 @@ case " $* " in
      fi ;;
 esac
 
+# The panel's folder (AWGR_DIR) holds nothing else: put_code writes over what has the same name there, and "remove everything" takes the
+# folder whole, with whatever was in it before (Я8а.31). And its name: Docker Compose makes the project's name out of the Latin letters and
+# digits of the last part — from a Cyrillic one nothing is left, and the install ended halfway (Я8а.32); the panel itself takes only a path
+# like this one (selfupdate.DIR_RE), or it makes no WireGuard and no SOCKS5 server and doesn't update itself (Я14.09)
+panel_here() { grep -qs awg-router "$1/docker-compose.yml"; }      # is the panel installed in folder $1 (not just somebody's project)
+name_problem() { # $1 the folder → why the panel can't live there by its name, or nothing
+  local n="${1%/}"
+  { [[ "$1" =~ ^/[A-Za-z0-9._/-]{1,200}$ ]] && [[ "${n##*/}" =~ [A-Za-z0-9] ]]; } \
+    || echo "The panel's folder can't be $1: only Latin letters, digits, dots, dashes and underscores in the path"
+}
+dir_problem() { # $1 the folder → why the panel can't be put there, or nothing. Asked only where no panel is installed
+  local d="$1" why
+  [[ "$d" == /* ]] || d="$PWD/$d"
+  why="$(name_problem "$d")"
+  [ -z "$why" ] || { echo "$why"; return 0; }
+  [ -n "$(ls -A -I lost+found "$d" 2>/dev/null)" ] || return 0
+  # something of this panel's is there: an install cut off early, or data/ and .env brought from another server
+  compgen -G "$d/.new-[0-9]*" >/dev/null && return 0
+  grep -qs AWG-Router "$d/README.md" && return 0
+  grep -qs '"settings"' "$d/data/state.json" && return 0
+  grep -qsE '^(AWGR_VERSION|PANEL_PASSWORD)=' "$d/.env" && return 0
+  echo "$d is not empty, and what is in it is not the panel's: choose another folder for it (AWGR_DIR)"
+}
+
 # Started from a pipe (curl | bash) or without the rest of the files — fetch them first.
 {
   _src="${BASH_SOURCE[0]:-}"
   _here=""
   [ -n "$_src" ] && [ -f "$_src" ] && _here="$(cd "$(dirname "$_src")" && pwd)"
+  # install.sh saved next to a docker-compose.yml of somebody else's: that project is not the panel
+  panel_here "$_here" || _here=""
   _update=0
   for a in "$@"; do [ "$a" = "--update" ] && _update=1; done
   if [ -z "$_here" ] || [ ! -f "$_here/docker-compose.yml" ] || [ "$_update" = 1 ]; then
@@ -501,11 +612,15 @@ esac
     # what is asked is about the panel that is here: its own installer answers, nothing is downloaded (an older release downloaded for it
     # would take this version's layout away, and neither of these three starts the panel again)
     case "$_update $* " in 0*" --info "*|0*" --install-kernel "*|0*" --uninstall "*)
-      if [ -f "$_target/docker-compose.yml" ] && [ -f "$_target/install.sh" ]; then
+      if panel_here "$_target" && [ -f "$_target/install.sh" ]; then
         [ -n "$_src" ] || [ -t 0 ] || cat >/dev/null
         exec bash "$_target/install.sh" "$@" </dev/null
       fi ;;
     esac
+    if ! panel_here "$_target"; then
+      _why="$(dir_problem "$_target")"
+      [ -z "$_why" ] || { echo "$_why. Nothing was changed." >&2; exit 1; }
+    fi
     # what a run cut off while downloading left (under the lock: another installer's folder is not ours to take)
     case " $* " in *" --info "*) ;; *) install_lock; rm -rf "${_target:?}"/.new-[0-9]* ;; esac
     for b in curl tar; do
@@ -588,7 +703,9 @@ warn() { printf '  %s!%s %s\n' "$Y" "$N" "$1"; }
 die()  { printf '\n%s✗ %s%s\n' "$R" "$1" "$N"; [ "${PANEL_PAUSED:-0}" != 1 ] || docker start "$NAME" >/dev/null 2>&1; exit 1; }
 
 # 2>/dev/null: not as root .env is unreadable (0600) — "awg-router info" then says "Run as root" without a grep error first
-envget() { [ -f "$ENV_FILE" ] && grep -E "^$1=" "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- || true; }
+# -a: with zeros in it (what a power loss leaves of a line just added, by an installer before 1.27.0) the file is binary for grep, and every
+# setting came back empty: the panel was set up as a new one, open to the internet (Я8а.36)
+envget() { [ -f "$ENV_FILE" ] && grep -aE "^$1=" "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- || true; }
 SNI_PORT="$(envget SNI_PROXY_PORT)"   # where the panel's handler for domain rules listens (10443 unless set)
 
 # Reads an answer from the terminal; without a terminal returns the default.
@@ -609,7 +726,8 @@ choose() { # $1 question, then options; answer number in CHOICE
   while true; do
     ask "Enter a number [1]: " 1
     CHOICE="$REPLY"
-    [[ "$CHOICE" =~ ^[0-9]+$ ]] && [ "$CHOICE" -ge 1 ] && [ "$CHOICE" -le "$n" ] && return
+    # 10#: "01" is 1 — the answer is compared as text, and it was taken for the last option (Я8а.23)
+    [[ "$CHOICE" =~ ^[0-9]+$ ]] && [ "$CHOICE" -ge 1 ] && [ "$CHOICE" -le "$n" ] && { CHOICE=$((10#$CHOICE)); return; }
   done
 }
 
@@ -689,6 +807,9 @@ random_port() { # $1 min, $2 max, $3 check
   done
 }
 
+# An address of a private network, or of a provider's own (100.64/10): in a cloud the server has only such a one, the public one is outside
+private_ip() { [[ "$1" =~ ^(10|127|169\.254|192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\. ]]; }
+
 public_ip() {
   local ip=""
   for u in https://api.ipify.org https://ifconfig.me/ip https://ipv4.icanhazip.com; do
@@ -720,17 +841,55 @@ ssh_port() {
   return 0
 }
 
+# What is wrong with the panel, for the first line of "awg-router info": "AWG Router is ready" stood there over a stopped panel, one that restarts
+# without end because its port is taken, and a Docker that is down — and it is the command people are sent to when the panel doesn't open
+# (Я8а.04, Я10.35). Nothing printed — the panel works
+panel_problem() {
+  local s rc=0 p who t=() said=0
+  command -v docker >/dev/null || { echo "The panel is not running: there is no Docker on this server"; return 0; }
+  timeout --foreground 5 true 2>/dev/null && t=(timeout --foreground "${AWGR_DOCKER_WAIT:-10}")
+  for _ in $(seq 1 "${AWGR_INFO_WAIT:-30}"); do       # the panel writes its address when its port is open: a few seconds after a start
+    s="$(${t[@]+"${t[@]}"} docker container inspect -f '{{.State.Status}}' "$NAME" 2>&1)"; rc=$?
+    [ "$rc" = 0 ] && [ "$s" = running ] || break
+    [ ! -f "$DIR/data/status.json" ] || return 0
+    [ "$said" = 1 ] || echo "  Waiting for the panel…" >&2
+    said=1; sleep 1
+  done
+  # the panel is stopped and made again by an installer at work: "start it" would be the wrong advice. The awg-router command that has
+  # called us holds the same lock
+  p="$(cat "$INSTALL_LOCK" 2>/dev/null)"
+  if [[ "$p" =~ ^[0-9]+$ ]] && [ "$p" != "$PPID" ] && [ "$(basename "$(readlink "/proc/$p/exe" 2>/dev/null)")" = bash ] \
+     && command -v flock >/dev/null && ! flock -n "$INSTALL_LOCK" true; then
+    echo "An install or an update of AWG Router is running"
+  elif [[ "$s" == *"permission denied"* ]]; then echo "Run as root: sudo awg-router info"
+  elif [ "$rc" != 0 ] && [[ "${s,,}" == *"no such container"* ]]; then echo "The panel's container is gone. To make it again: awg-router update"
+  elif [ "$rc" = 124 ]; then echo "Docker does not answer. Look at: systemctl status docker"      # what it says when cut short is not the reason
+  elif [ "$rc" != 0 ]; then echo "Docker does not answer${s:+ ($(tail -n 1 <<<"$s" | cut -c1-120))}. Look at: systemctl status docker"
+  elif [ "$s" = running ]; then echo "The panel is still starting. What it is doing: awg-router logs"
+  elif [ "$s" = restarting ]; then
+    s="$(${t[@]+"${t[@]}"} docker logs --tail 30 "$NAME" 2>&1 | grep -v '^[[:space:]]*$' | tail -n 1 | cut -c1-160)"
+    if [[ "$s" == *"Address"*"in use"* ]]; then
+      p="$(envget PANEL_PORT)"
+      who="$(ss -Hltnp 2>/dev/null | awk -v p=":$p" 'substr($4, length($4) - length(p) + 1) == p' | sed -n 's/.*users:(("\([^"]*\)".*/\1/p' | head -n 1)"
+      s="port $p is taken${who:+ by $who}"
+    fi
+    echo "The panel does not start: ${s:-look at awg-router logs}"
+  else echo "The panel is not running ($s). To start it: docker start $NAME"; fi
+}
+
 print_info() {
-  local url pass access port tls_line sport lport
+  local url pass access port tls_line sport lport bad="" c="$G"
+  # the end of an install has just seen the panel answer
+  if [ "${INFO_ONLY:-0}" = 1 ]; then bad="$(panel_problem)"; [ -z "$bad" ] || c="$Y"; fi
   pass="$(envget PANEL_PASSWORD)"
   access="$(envget PANEL_ACCESS)"
   port="$(envget PANEL_PORT)"
   url=""
   [ -f "$DIR/data/status.json" ] && url=$(python3 -c "import json;print(json.load(open('$DIR/data/status.json'))['url'])" 2>/dev/null || true)
-  [ -n "$url" ] || url="?"
-  printf '\n%s════════════════════════════════════════════════════════%s\n' "$G" "$N"
-  printf '%s  AWG Router is ready%s\n' "$B" "$N"
-  printf '%s════════════════════════════════════════════════════════%s\n' "$G" "$N"
+  printf '\n%s════════════════════════════════════════════════════════%s\n' "$c" "$N"
+  printf '%s  %s%s\n' "$B" "${bad:-AWG Router is ready}" "$N"
+  printf '%s════════════════════════════════════════════════════════%s\n' "$c" "$N"
+  # no address — a panel that isn't up yet, as the first line says: "Link: ?" told nothing
   if [ "$access" = "ssh" ]; then
     echo "  The panel is reachable only through an SSH tunnel."
     echo "  1) On your phone (Termux) or computer run:"
@@ -739,15 +898,14 @@ print_info() {
     lport="$port"; [ "$port" -ge 1024 ] 2>/dev/null || { lport=$((port + 8000)); url="${url/:$port\//:$lport/}"; }
     printf '     %sssh -N -L %s:127.0.0.1:%s%s %s@%s%s\n' "$C" "$lport" "$port" "${sport:+ -p $sport}" \
       "$(ssh_user)" "$(envget PUBLIC_HOST)" "$N"
-    echo "  2) Keep it running and open in the browser:"
-    printf '     %s%s%s\n' "$C$B" "$url" "$N"
+    [ -z "$url" ] || printf '  2) Keep it running and open in the browser:\n     %s%s%s\n' "$C$B" "$url" "$N"
   else
-    printf '  Link:     %s%s%s\n' "$C$B" "$url" "$N"
+    [ -z "$url" ] || printf '  Link:     %s%s%s\n' "$C$B" "$url" "$N"
   fi
   if [ -f "$DIR/data/panel_password.json" ]; then
     echo "  Password: changed in the panel (reset: awg-router password)"
   else
-    printf '  Password: %s%s%s\n' "$B" "$pass" "$N"
+    printf '  Password: %s%s%s\n' "$B" "${pass:-not in $ENV_FILE}" "$N"
   fi
   if [ -f "$DIR/data/status.json" ] && [ "$access" != "ssh" ]; then
     tls_line=$(python3 - "$DIR/data/status.json" <<'PY' 2>/dev/null
@@ -844,6 +1002,23 @@ amnezia_ppa_debian() {
     > /etc/apt/sources.list.d/amnezia-ppa.list
 }
 
+# An installation of packages cut off earlier (a power loss, a reboot by the hosting's button) stops every later one with "dpkg was interrupted",
+# however many times it is repeated (Я8а.34). This finishes it; where nothing is pending — a moment and no change, where apt is busy — refused
+# at once, and apt-get waits by itself. Not only when dpkg --audit says so: a half-written record it doesn't name, and apt stops on it too
+dpkg_finish() {
+  local log="${APT_LOG:-${DIR:-}/data/apt.log}"
+  [ -d "${log%/*}" ] || log=/dev/null
+  [ -z "$(dpkg --audit 2>/dev/null)" ] || echo "  Finishing an installation of packages that was cut off earlier…"
+  DEBIAN_FRONTEND=noninteractive dpkg --force-confdef --force-confold --configure -a </dev/null >>"$log" 2>&1 || true
+}
+# The same cut tears or empties the lists of packages apt had just downloaded. "apt-get update" compares only the release files, finds them
+# unchanged and leaves the lists as they are, so every next run ended the same way, for weeks (the stand 2027-01-01). They are only a cache
+lists_torn() { # $1 how apt-get ended, $2 what it said → 0: that was it, the lists are removed, and the next update downloads them anew
+  # apt of Ubuntu 24.04 says nothing about a torn list: it crashes (134, 139)
+  [ "$1" = 134 ] || [ "$1" = 139 ] || grep -E '^E: (The package (cache|lists) |Unable to (locate package|correct problems)|Package .* has no installation candidate)' <<<"$2" >/dev/null || return 1
+  rm -rf "${AWGR_APT_LISTS:-/var/lib/apt/lists}"/*
+}
+
 # "apt-get update" fails when any source of packages on the server does not answer — an old PPA of somebody else's, a mirror that is being
 # synced — and every other list is fresh all the same. Taken for "no", it left the server on amneziawg-go with all the module needs at
 # hand (Ч4б.13). The packages decide: what can't be had after a failed update is asked for once more in 30 s
@@ -851,6 +1026,7 @@ KERNEL_APT=""                         # what the last update said when it failed
 kernel_apt_update() {
   local out
   out="$(apt-get update -qq -o DPkg::Lock::Timeout=300 2>&1 >/dev/null)" && { KERNEL_APT=""; return 0; }
+  if lists_torn "$?" "$out"; then out="$(apt-get update -qq -o DPkg::Lock::Timeout=300 2>&1 >/dev/null)" && { KERNEL_APT=""; return 0; }; fi
   printf '%s\n' "$out" >&2
   KERNEL_APT="apt-get update: $(grep -m1 '^E: ' <<<"$out" | cut -c4-123)"
 }
@@ -976,6 +1152,7 @@ install_kernel() {
     [[ "$REPLY" =~ ^[Yy] ]] || die "Cancelled: nothing was changed."
   fi
   export DEBIAN_FRONTEND=noninteractive    # a fresh VM may run unattended-upgrades: wait for the apt lock
+  dpkg_finish
   kernel_apt_update
   kernel_stale || return 1
   kernel_apt "linux-headers-$(uname -r)" dkms gnupg curl \
@@ -1051,6 +1228,9 @@ if [ "$INFO_ONLY" = 1 ]; then print_info; exit 0; fi
 [ "$(id -u)" = 0 ] || die "Run as root: sudo -i, then the same command again"
 install_lock
 if [ "$KERNEL_ONLY" = 1 ]; then install_kernel; exit $?; fi
+# An installer before 1.27.0 unpacked this version right over the panel's folder and started it: a power loss in the first half a minute left empty
+# files there, and every "awg-router …" command then said nothing at all (Я8а.40). put_code does it by itself
+sync -f "$DIR" 2>/dev/null || sync
 
 # ------------------------------------------------------------------ the AWG server on the host
 # Its files in its folder: the config, the clients' names, the keys a move from a container brings (movehost.KEY_FILES), the panel's
@@ -1221,6 +1401,46 @@ router_made_go() {
   link_mine && docker network rm "$LINK_NET" >/dev/null 2>&1
   rm -f "$DIR/data/link.json"
 }
+# Is the AmneziaWG server of a container up: asked of the container itself. "Runs again" was said without asking, over clients with no VPN
+# at all (Я13б.02, Я8а.20). Asked twice: a config AmneziaWG refuses shows its interface for a moment. An old container not made by the
+# panel calls it wg0
+awg_up() { # $1 container, $2 how many times to ask, a second apart (10) → 0
+  local i has='ip link show awg0 || ip link show wg0'
+  for ((i = 0; i < ${2:-10}; i++)); do
+    sleep 1
+    docker exec "$1" sh -c "$has" >/dev/null 2>&1 && sleep 1 && docker exec "$1" sh -c "$has" >/dev/null 2>&1 && return 0
+  done
+  return 1
+}
+# The server's container goes back to work after a move that failed or was cut off — by one rule everywhere. Ours sets its own guard (start.sh).
+# One not made by the panel that the panel leads ($3 "led", or the router is here) starts only behind the closed port (app.leave --start: the
+# panel's first guard opens it): started plainly, as after a move to the host that failed, it led its clients by its own NAT past the exits and
+# "Block" until the panel's first pass. One the panel never led — as it was before. Switched off in the panel, or stopped by hand — not started.
+# Didn't start — the panel tries again at every pass, by the mark of a cut port change (system.recover_renamed): without it a container stopped
+# by a docker command is one a person stopped, and it stays so
+srv_back() { # $1 container, $2 its restart policy before, $3 "led" or nothing → 0 its server is up (or is switched off)
+  local led="${3:-}" kind=prev st
+  if [ "$(awg_off_mode)" = "container:$1" ] || [ "${AMN_STOPPED:-}" = hand ]; then docker update --restart "${2:-no}" "$1" >/dev/null 2>&1; return 0; fi
+  if our_container "$1"; then
+    led=led
+    docker update --restart always "$1" >/dev/null 2>&1; docker start "$1" >>"$DIR/data/router.log" 2>&1
+  elif [ "$led" = led ] || has_1270 "$DIR" container; then
+    led=led; kind=app
+    docker update --restart "${2:-no}" "$1" >/dev/null 2>&1
+    docker image inspect "$IMAGE" >/dev/null 2>&1 \
+      && own_session docker compose run --rm --no-deps -T awg-router python3 -m app.leave --start "$1" >>"$DIR/data/router.log" 2>&1 </dev/null
+  else
+    docker update --restart "${2:-always}" "$1" >/dev/null 2>&1; docker start "$1" >>"$DIR/data/router.log" 2>&1
+  fi
+  st="$(docker inspect -f '{{.State.Status}}' "$1" 2>/dev/null)"
+  if [ "$st" = running ]; then awg_up "$1"; return; fi
+  if [ "$led" = led ] && [ -n "$st" ]; then
+    docker update --restart no "$1" >/dev/null 2>&1
+    (umask 077; printf '{"old": "%s-%s-%s"}\n' "$1" "$kind" "$(date +%Y%m%d-%H%M%S)" >"$DIR/data/port-change.json"); sync "$DIR/data/port-change.json" 2>/dev/null
+  fi
+  return 1
+}
+BACK_DOWN="the AmneziaWG server in it does not come up, and its clients have no VPN (see $DIR/data/router.log)"
 # A move of the host's AmneziaWG server into our container (move_host, below; stage 2.3, part 6b, Н5) cut off midway — a
 # power loss, a killed installer — is put right before anything is decided. The host's folder still in place (the point of
 # no return not reached): back to the server on the host as before the move — ours, made by that move, goes, the service on
@@ -1296,17 +1516,11 @@ recover_move() { # → 0: the server is in its container (or nothing was moved y
   fi
   if [ "$(awg_off_mode)" = "container:$c" ]; then
     ok "A move of the AmneziaWG server from container $c to the host was cut off: the server is in $c again, switched off as in the panel"
-    return 0
-  elif our_container "$c"; then
-    docker update --restart always "$c" >/dev/null 2>&1; docker start "$c" >/dev/null 2>&1
-  elif has_1270 "$DIR" router; then
-    docker update --restart "${pol:-no}" "$c" >/dev/null 2>&1
-    docker image inspect "$IMAGE" >/dev/null 2>&1 \
-      && own_session docker compose run --rm --no-deps -T awg-router python3 -m app.leave --start "$c" >>"$DIR/data/router.log" 2>&1 </dev/null
-  else                                        # the panel never led it (a new install): as it was before
-    docker update --restart "${pol:-always}" "$c" >/dev/null 2>&1; docker start "$c" >/dev/null 2>&1
+  elif srv_back "$c" "$pol"; then
+    ok "A move of the AmneziaWG server from container $c to the host was cut off: the server is in $c again"
+  else
+    warn "A move of the AmneziaWG server from container $c to the host was cut off: it is in $c again, but $BACK_DOWN"
   fi
-  ok "A move of the AmneziaWG server from container $c to the host was cut off: the server is in $c again"
   return 0
 }
 recover_cut() {
@@ -1341,7 +1555,7 @@ recover_cut() {
       case "$(awg_off_mode)" in
         host) awg_off_to_container "$SRV_NAME" moved ;;
         "container:$SRV_NAME") ;;
-        *) docker update --restart always "$SRV_NAME" >/dev/null 2>&1; docker start "$SRV_NAME" >/dev/null 2>&1 ;;
+        *) srv_back "$SRV_NAME" always || warn "The AmneziaWG server is in container $SRV_NAME now, but $BACK_DOWN" ;;
       esac
       ok "A move of the AmneziaWG server from the host into container $SRV_NAME was cut off: it is finished now"
     fi
@@ -1732,6 +1946,7 @@ ppa_gone() {
 # it), its boot file, the reboot after a kernel panic the installer set for it (kernel_panic_reboot: only where it was 0), its source
 module_gone() {
   local p pk=()
+  dpkg_finish
   if was_before module; then
     ok "The AmneziaWG kernel module stays: it was on the server before the panel"
   else
@@ -1791,7 +2006,7 @@ uninstall() {
   [ -d "$wgd" ] && wg=1
   [ -d "$sd" ] && socks=1
   ask "Remove AWG Router? Type yes: " ""
-  [ "$REPLY" = yes ] || die "Cancelled: nothing was changed."
+  [ "${REPLY,,}" = yes ] || die "Cancelled: nothing was changed."      # a phone's keyboard writes "Yes" (Я8а.22)
   local drop=0
   if [ -n "$srv" ]; then
     if [ "$srv" = container ]; then where="container $amn"; else where="the host ($HOSTCONF)"; fi
@@ -1854,6 +2069,7 @@ uninstall() {
   # panel to start it — after a reboot its clients had no VPN at all (check Kh, Kh1-03). The panel's module writes into a
   # file, not to a terminal that may be gone.
   trap '' HUP
+  keep_output
   cd "$DIR" || exit 1
   docker compose down >/dev/null 2>&1
   # The panel takes its rules off the AWG server itself. Without its image (an earlier uninstall removed it, after this
@@ -1864,7 +2080,7 @@ uninstall() {
   # no way to repeat it (Ч4а.09, Ч5.10). So: once more at once (the panel is stopped, its memory is free); again — stop here, before
   # the router, the image, the command and the folder go: the same command again finishes the removal. If the module fails then
   # too, the removal goes on without it and says what is left
-  local rc=0 try failed="$DIR/data/uninstall-failed"
+  local rc=0 try failed="$DIR/data/uninstall-failed" down=""
   if docker image inspect "$IMAGE" >/dev/null 2>&1; then
     mkdir -p "$DIR/data"
     # a cut move of the host's server into our container, finished by recover_cut above: what the panel of host mode had put on the
@@ -1911,11 +2127,17 @@ uninstall() {
   [ "$rc" != 0 ] && [ -n "$amn" ] && [ "$srv" != container ] \
     && [ "$(docker inspect -f '{{.State.Status}}' "$amn" 2>/dev/null)" = running ] && docker restart -t 3 "$amn" >/dev/null 2>&1
   # an earlier uninstall to remove the server on the host was cut off after the panel had stopped it (Н21; its mark): kept now —
-  # it runs again, as "keep" says
+  # it runs again, as "keep" says. Only then the mark goes: it did not start, and "keeps running" was said over a server that is stopped,
+  # with nothing left to tell the same command that it has to be started (Я13б.01). The unit itself is asked: "enable --now" answers 0
+  # for one that failed to start as well
   if [ "$srv" = host ] && [ "$drop" = 0 ] && [ -f "$(dirname "$HOSTCONF")/$HOST_STOP_MARK" ]; then
-    systemctl enable --now awg-quick@awg0 >/dev/null 2>&1 \
-      && ok "The AmneziaWG server on the host runs again (an uninstall cut off earlier had stopped it to remove it)"
-    rm -f "$(dirname "${HOSTCONF:?}")/${HOST_STOP_MARK:?}"
+    systemctl enable --now awg-quick@awg0 >/dev/null 2>&1
+    if systemctl is-active --quiet awg-quick@awg0 2>/dev/null; then
+      rm -f "$(dirname "${HOSTCONF:?}")/${HOST_STOP_MARK:?}"
+      ok "The AmneziaWG server on the host runs again (an uninstall cut off earlier had stopped it to remove it)"
+    else
+      down=" An uninstall cut off earlier had stopped it."
+    fi
   fi
   if [ "$drop" = 1 ] && [ "$srv" = container ]; then
     local img; img="$(docker inspect -f '{{.Image}}' "$amn" 2>/dev/null)"
@@ -1949,12 +2171,21 @@ uninstall() {
   fi
   panel_image_gone
   listed_images_gone        # images a cut-off update left behind (data/old-images)
-  rm -f /usr/local/bin/awg-router /usr/local/bin/awg-router.new
   [ "$all" = 1 ] && system_gone ${ports[@]+"${ports[@]}"}
   if [ "$srv" = container ] && [ "$drop" = 0 ]; then
-    echo "Done. The AmneziaWG server keeps running; its keys and clients are in $SRV_DATA — keep $DIR while it is in use."
+    case "$(docker inspect -f '{{.State.Status}}' "$amn" 2>/dev/null)" in       # one stopped by hand is not started by the removal
+      exited|created|dead) where="stays stopped (to start it: docker start $amn)" ;;
+      *) where="keeps running" ;;
+    esac
+    echo "Done. The AmneziaWG server $where; its keys and clients are in $SRV_DATA — keep $DIR while it is in use."
   elif [ "$srv" = host ] && [ "$drop" = 0 ]; then
-    echo "Done. The AmneziaWG server keeps running on the host ($(dirname "$HOSTCONF"))."
+    if systemctl is-active --quiet awg-quick@awg0 2>/dev/null || ip link show awg0 >/dev/null 2>&1; then
+      echo "Done. The AmneziaWG server keeps running on the host ($(dirname "$HOSTCONF"))."
+    else
+      warn "The AmneziaWG server stays on the host ($(dirname "$HOSTCONF")), but it does not run, and its clients have no VPN.$down"
+      echo "    To start it: systemctl enable --now awg-quick@awg0 (why it does not: journalctl -u awg-quick@awg0)"
+      echo "Done."
+    fi
   else
     echo "Done."
   fi
@@ -1974,6 +2205,9 @@ uninstall() {
       cd / && rm -rf "$DIR" && ok "Panel settings removed ($DIR)"
     fi
   fi
+  # last of all: cut off before (taking the kernel module away is the longest step), the same command again finishes the removal; without
+  # the command the folder with the password stayed, and there was nothing to finish it with (Я8а.33)
+  rm -f /usr/local/bin/awg-router /usr/local/bin/awg-router.new
 }
 # The panel image on uninstall. Since 1.27.0 it is also the image of our own AmneziaWG container (one image for everything):
 # kept, the container keeps it under its own name amnezia-awg2 — only the panel's name goes (the router's went with
@@ -2031,14 +2265,16 @@ leftovers() {
   echo "Left on the server:"
   printf '  - %s\n' "${l[@]}"
 }
-if [ "$UNINSTALL" = 1 ]; then uninstall; exit $?; fi
+if [ "$UNINSTALL" = 1 ]; then trap relay_done EXIT; uninstall; exit $?; fi
 
 # ------------------------------------------------------------------ system
 step "Checking the system"
+# unpacked by hand (git clone, the archive): the same rule for the folder's name, while the panel has never run there
+if [ ! -f "$DIR/data/state.json" ]; then why="$(name_problem "$DIR")"; [ -z "$why" ] || die "$why. Nothing was changed."; fi
 mkdir -p "$DIR/data"; chmod 700 "$DIR/data"
 rm -rf "${DIR:?}"/.new-[0-9]*           # left by a run cut off while it downloaded a version
 # While this runs, an open panel page says "Updating…" instead of "No connection" when the panel is replaced
-date +%s > "$DIR/data/installing"; trap 'rm -f "$DIR/data/installing"' EXIT
+date +%s > "$DIR/data/installing"; trap 'rm -f "$DIR/data/installing"; relay_done' EXIT
 rm -f "$DIR/data/uninstall-failed"      # an uninstall stopped halfway once: the next one starts over, with its own first stop
 APT_LOG="$DIR/data/apt.log"
 APT_UPDATED=0
@@ -2049,7 +2285,12 @@ apt_update() {
     DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 update -qq >>"$APT_LOG" 2>&1; APT_UPDATED=1; }
 }
 apt_install() {
+  local at
   apt_update || return 1
+  at="$(stat -c %s "$APT_LOG" 2>/dev/null || echo 0)"
+  DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq "$@" >>"$APT_LOG" 2>&1 && return 0
+  lists_torn "$?" "$(tail -c "+$((at + 1))" "$APT_LOG" 2>/dev/null)" || return 1
+  APT_UPDATED=0; apt_update
   DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq "$@" >>"$APT_LOG" 2>&1
 }
 # The answer is read whole, not through "| grep -q": apt-cache writes it in several pieces, grep -q left after the
@@ -2058,6 +2299,7 @@ apt_install() {
 apt_has() { # $1 package, $2 start of the version (any by default) → the package has an install candidate
   [[ "$(LC_ALL=C apt-cache policy "$1" 2>/dev/null)" == *"Candidate: "${2:-[0-9]}* ]]
 }
+dpkg_finish
 osr() { ( . /etc/os-release 2>/dev/null; eval "echo \"\${$1:-}\"" ); }       # a field of /etc/os-release
 
 OS_ID="$(osr ID)"; OS_VER="$(osr VERSION_ID)"; OS_LIKE="$(osr ID_LIKE)"; OS_NAME="$(osr PRETTY_NAME)"
@@ -2151,8 +2393,22 @@ buildx_ver() { docker buildx version 2>/dev/null | awk '{v=$2; sub(/^v/, "", v);
 
 # The panel itself always runs in a container, so Docker is needed in both modes.
 # It is installed after the questions; if it is already here, it must be running to find an Amnezia container.
+# Not everything called docker will do. podman under that name (podman-docker) has no networks like Docker's: the panel said "ready", and its
+# servers couldn't be switched on (Я8а.24). Docker from snap sees neither /opt nor the plugins installed below: "read-only file system"
+# in the middle of the install (Я8а.21); a panel that already runs on it somehow is left alone
+docker_kind() {
+  case "$(docker --version 2>/dev/null)" in
+    podman*) die "The docker command here is podman, and the panel needs Docker itself: apt remove podman-docker, then run the same command again" ;;
+  esac
+  local at; at="$(command -v docker)"
+  case "$at $(readlink -f "$at")" in
+    */snap/bin/docker\ *|*\ /snap/*|*/bin/snap|*/snapd) [ -f "$DIR/data/state.json" ] \
+      || die "Docker from snap can't see the panel's folder. If nothing else runs in it: snap remove docker (its containers go too), then run the same command again" ;;
+  esac
+}
 HAVE_DOCKER=0
 if command -v docker >/dev/null; then
+  docker_kind
   HAVE_DOCKER=1; ensure_daemon
 else
   ok "Docker will be installed after a few questions"
@@ -2356,7 +2612,10 @@ HOST_LEAVES=""
 # AWGR_REPLACE=yes about the server on the host — on a new install and with --reconfigure, never on an update. A new install that stopped
 # halfway is still new (no settings of the panel yet), though its .env names the mode already
 replace_said() { [[ "${AWGR_REPLACE:-}" =~ ^[Yy] ]] && { [ "$RECONF" = 1 ] || [ -z "${PREV_AWG_MODE:-}" ] || [ "${NEW_INSTALL:-0}" = 1 ]; }; }
-if { [ "$RECONF" = 1 ] && [ -z "${AWGR_MODE:-}" ]; } || [ -z "$AWG_MODE" ]; then
+# Asked again only when there is somebody to answer. Without a terminal every question took its first answer: a container left "as it is" moved
+# into the panel's own, the module was built in place of amneziawg-go, a panel hidden behind SSH opened to the internet (Я8а.01, Я5.23).
+# The same below, for the access and the engine. What AWGR_… names is done all the same, as on an update
+if { [ "$RECONF" = 1 ] && [ -z "${AWGR_MODE:-}" ] && have_tty; } || [ -z "$AWG_MODE" ]; then
   if [ -n "$AMN" ] && [ -f "$HOSTCONF" ] && app_movable && [ -z "${AWGR_APP:-}" ]; then
     choose "Found an AmneziaWG server in the Docker container $AMN and one on the host. What should the panel manage?" \
            "$APP_OPT$HOST_STOPS" \
@@ -2444,8 +2703,8 @@ elif [ "$AWG_MODE" = host ] && [ -n "$AMN" ] && [[ "${AWGR_MOVE:-}" =~ ^[Yy] ]];
   MOVE_FROM="$AMN"
 elif [ "$AWG_MODE" = host ] && [ -f "$HOSTCONF" ] && ! [[ "${AWGR_MOVE:-}" =~ ^[Yy] ]] && replace_said; then
   # AWGR_MODE=host named with it was taken as the whole answer, and the server stayed. Not with AWGR_MOVE: the same command again after
-  # the move would replace the server it had just moved
-  REPLACE_HOST=1; ask_install
+  # the move would replace the server it had just moved. Without a terminal and with no other place named the new one is on the host too
+  REPLACE_HOST=1; have_tty || AWGR_INSTALL="${AWGR_INSTALL:-host}"; ask_install
 elif [ "$AWG_MODE" = host ] && [ ! -f "$HOSTCONF" ] && [ -n "$AMN" ] && [ "${AWGR_MODE:-}" = host ] && [ "${AWGR_INSTALL:-}" != host ]; then
   # host mode is asked for, and the server is in a container. Taken for "not found", a new one was made — in a container again — and the one
   # that served everybody was stopped and renamed without a question (Ч4б.06)
@@ -2562,7 +2821,7 @@ new_install_off
 
 # ------------------------------------------------------------------ panel access
 ASK_DOMAIN=0
-if { [ "$RECONF" = 1 ] && [ -z "${AWGR_ACCESS:-}" ]; } || [ -z "$ACCESS" ]; then
+if { [ "$RECONF" = 1 ] && [ -z "${AWGR_ACCESS:-}" ] && have_tty; } || [ -z "$ACCESS" ]; then
   choose "How will you open the panel?" \
          "In a browser over HTTPS with a Let's Encrypt certificate (recommended)" \
          "Only through an SSH tunnel — the panel is hidden from the internet"
@@ -2573,7 +2832,8 @@ fi
 
 # ------------------------------------------------------------------ AmneziaWG engine
 # A new install or reconfigure (never an update) on a server that can take the module: the kernel module is
-# recommended. AWGR_ENGINE=kernel|go answers without the question; without a terminal — the module.
+# recommended. AWGR_ENGINE=kernel|go answers without the question; without a terminal a new install takes the module, and
+# reconfigure leaves the engine as it is.
 WANT_KERNEL=0
 if [ "$RECONF" = 1 ] || [ -z "$(envget PANEL_ACCESS)" ]; then
   KV=$(module_version)
@@ -2583,7 +2843,7 @@ if [ "$RECONF" = 1 ] || [ -z "$(envget PANEL_ACCESS)" ]; then
     :
   elif [ "${AWGR_ENGINE:-}" = kernel ]; then
     WANT_KERNEL=1
-  elif kernel_fit; then
+  elif { [ -z "$(envget PANEL_ACCESS)" ] || have_tty; } && kernel_fit; then
     choose "Which AmneziaWG engine should the server use?" \
            "The Linux kernel module (recommended)" \
            "amneziawg-go, a regular program"
@@ -2604,9 +2864,20 @@ if [ -n "$PUBLIC_HOST" ] && is_ipv4 "$PUBLIC_HOST" && [ "$RECONF" = 0 ]; then
 else
   SERVER_IP="$(public_ip)"
   [ -n "$SERVER_IP" ] || die "Could not detect the server's public IP"
+  # the sites that tell it didn't answer, and the one on the network card is a cloud's inner one: the public one known before is better
+  if private_ip "$SERVER_IP" && is_ipv4 "$PUBLIC_HOST" && ! private_ip "$PUBLIC_HOST"; then SERVER_IP="$PUBLIC_HOST"; fi
 fi
 { [ -z "$PUBLIC_HOST" ] || is_ipv4 "$PUBLIC_HOST"; } && PUBLIC_HOST="$SERVER_IP"
-ok "Public address: $SERVER_IP"
+# The panel keeps the address in client configs itself (Server → Server incoming address, 1.25.0) and the panel
+# address it was given (System → Panel address); both live in data/state.json.
+st_get() { python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["settings"].get(sys.argv[2]) or "")' \
+  "$DIR/data/state.json" "$1" 2>/dev/null || true; }
+CLIENT_HOST_SET="$(st_get client_host)"
+PANEL_HOST_SET="$(st_get public_host)"
+if ! private_ip "$SERVER_IP"; then ok "Public address: $SERVER_IP"
+elif [ "${CLIENT_HOST_SET:-$PUBLIC_HOST}" = "$SERVER_IP" ]; then      # with the green tick every config handed out led nowhere (Я8а.11)
+  warn "The public address is not known: $SERVER_IP is an inner one, clients can't reach it from outside. Open the panel by the public address and set it there: Server incoming address"
+fi
 
 PANEL_PORT="$(envget PANEL_PORT)"
 CUR_PORT="$PANEL_PORT"
@@ -2686,7 +2957,7 @@ if [ "$ACCESS" = public ] && [ -n "$PANEL_DOMAIN" ]; then
   dns=$(getent ahostsv4 "$PANEL_DOMAIN" 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ' ')
   if [ -z "$dns" ]; then
     warn "$PANEL_DOMAIN is not found in DNS yet — the panel uses a temporary certificate until it is"
-  elif [[ " $dns" != *" $SERVER_IP "* ]]; then
+  elif [[ " $dns" != *" $SERVER_IP "* ]] && ! private_ip "$SERVER_IP"; then      # an inner address says nothing about the domain
     warn "$PANEL_DOMAIN points to ${dns% }, this server is $SERVER_IP — Let's Encrypt fails until DNS is fixed"
   else
     DNS_OK=1
@@ -2722,12 +2993,6 @@ if [ "$ACCESS" = public ] && [ -n "$PANEL_DOMAIN" ] \
   fi
   if [[ "$ans" =~ ^[Yy] ]]; then PUBLIC_HOST="$PANEL_DOMAIN"; else PUBLIC_HOST="$ip_host"; fi
 fi
-# The panel keeps the address in client configs itself (Server → Server incoming address, 1.25.0) and the panel
-# address it was given (System → Panel address); both live in data/state.json.
-st_get() { python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["settings"].get(sys.argv[2]) or "")' \
-  "$DIR/data/state.json" "$1" 2>/dev/null || true; }
-CLIENT_HOST_SET="$(st_get client_host)"
-PANEL_HOST_SET="$(st_get public_host)"
 if [ -f "$DIR/data/state.json" ] && [ -n "$OLD_PUBLIC_HOST" ] && [ "$PUBLIC_HOST" != "$OLD_PUBLIC_HOST" ]; then
   # the address changed here (new IP, the domain question): configs that used the old one follow it, as before
   # 1.25.0. The panel applies it on start, only if configs still use the old address
@@ -2736,7 +3001,7 @@ if [ -f "$DIR/data/state.json" ] && [ -n "$OLD_PUBLIC_HOST" ] && [ "$PUBLIC_HOST
 fi
 if [ -n "$CLIENT_HOST_SET" ] && [ "$CLIENT_HOST_SET" != "$PUBLIC_HOST" ]; then
   ok "Address in client configs: $CLIENT_HOST_SET (chosen in the panel)"
-else
+elif ! private_ip "$PUBLIC_HOST"; then
   ok "Address in client configs: $PUBLIC_HOST"
 fi
 if [ -n "$PANEL_HOST_SET" ] && [ "$PANEL_HOST_SET" != "$PUBLIC_HOST" ] && [ -z "$PANEL_DOMAIN" ]; then
@@ -2748,6 +3013,7 @@ TLS_HOST="${PANEL_DOMAIN:-$PUBLIC_HOST}"
 # must not kill the installer halfway through replacing the AmneziaWG container or the panel: the VPN would stay down
 # for everyone until the next update. Output to a closed terminal is just lost.
 trap '' HUP
+keep_output
 
 # ------------------------------------------------------------------ firewall
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep "Status: active" >/dev/null; then
@@ -2768,12 +3034,13 @@ if [ -n "${MOVE_FROM:-}" ] \
   # a second, empty server and left the one with the clients without a panel (Ш1.10)
   mkdir -p "$DIR/data"; (umask 077; printf '%s\n' "${PREV_AWG_MODE:-new}" >"$MODE_FROM"); sync "$MODE_FROM" 2>/dev/null
 fi
-HAD_ENV=0
+# Written beside, and takes its place only whole and on the disk. Written over, it was lost on a full disk — the lines added by hand, or the
+# password, with "ready" at the end (Я8а.09) —, and after a power loss its last lines came back as zeros (Я8а.36; envget)
+ENV_NEW="$ENV_FILE.new"; env_ok=1
 SSH_USER="$(ssh_user 2>/dev/null)"   # for the ssh tunnel command in --info, which may run without sudo later,
 SSH_PORT="$(ssh_port 2>/dev/null)"   # and in the Telegram bot (the panel can't see who logs in over ssh)
-[ -f "$ENV_FILE" ] && cp "$ENV_FILE" "$ENV_FILE.bak" && HAD_ENV=1
 umask 077
-cat > "$ENV_FILE" <<EOF
+cat > "$ENV_NEW" <<EOF || env_ok=0
 # Generated by install.sh $(date '+%Y-%m-%d %H:%M')
 AWGR_VERSION=2
 PANEL_PASSWORD=$PANEL_PASSWORD
@@ -2787,37 +3054,63 @@ TLS_DOMAIN=$TLS_DOMAIN
 ACME_EMAIL=$ACME_EMAIL
 AWG_MODE=$AWG_MODE
 AWG_INIT_PORT=$AWG_INIT_PORT
-AWG_APP=${AWG_APP:-}
 RECONCILE_INTERVAL=$RECONCILE_INTERVAL
 SSH_USER=$SSH_USER
 SSH_PORT=$SSH_PORT
 EOF
-umask 022
-chmod 600 "$ENV_FILE"; [ -f "$ENV_FILE.bak" ] && chmod 600 "$ENV_FILE.bak"   # the panel password: an old 0644 too
+# Only with a value: 1.26.0 doesn't know this line and, on a rollback, added it to its own .env in a second step — the very zeros after a power loss
+[ -z "${AWG_APP:-}" ] || printf 'AWG_APP=%s\n' "$AWG_APP" >>"$ENV_NEW" || env_ok=0
 # Everything else the previous .env had (EXIT_ENGINE, AWG_CONTAINER, SNI_PROXY_PORT, ACME_HTTP_PORT …) is
 # carried over: this file is rewritten on every update, and settings added by hand must not vanish with it.
-# tac: for a name written twice the last line wins, as it does for Docker. Only from this run's copy: a .env.bak
-# left from an earlier run (the .env was deleted on purpose) must not bring old settings back.
-keep_env() { # $1 previous .env, $2 new .env
-  local line k known
+# From the last line to the first: for a name written twice the last one wins, as it does for Docker. Read by the shell itself: tac ran a last
+# line without a newline together with the one before it ("ACME_HTTP_PORT=8080SSH_PORT="), and through a pipe it needs room in /tmp. Never from
+# .env.bak: left from an earlier run (the .env was deleted on purpose), it must not bring old settings back.
+keep_env() { # $1 previous .env, $2 new .env → 1: not written
+  local line k known i lines=()
   [ -f "$1" ] || return 0
+  mapfile -t lines <"$1" || return 1
   known=" $(grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' "$2" | tr -d '=' | tr '\n' ' ')"
-  while IFS= read -r line; do
+  for (( i = ${#lines[@]} - 1; i >= 0; i-- )); do
+    line="${lines[i]}"
     [[ "$line" == *=* ]] || continue
     k="${line%%=*}"
     [[ "$k" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
     [[ "$known" == *" $k "* ]] && continue
     [ "$k" = UPSTREAM_BACKEND ] && continue     # written by installers before 1.20.0, never did anything
-    printf '%s\n' "$line" >> "$2"; known="$known$k "
-  done < <(tac "$1")
+    [ "$k" = AWG_APP ] && continue              # this run's answer is above; none — the earlier "keep" is over
+    printf '%s\n' "$line" >> "$2" || return 1
+    known="$known$k "
+  done
+  return 0
 }
-if [ "$HAD_ENV" = 1 ]; then keep_env "$ENV_FILE.bak" "$ENV_FILE"; fi
+[ "$env_ok" = 1 ] && keep_env "$ENV_FILE" "$ENV_NEW" && { sync "$ENV_NEW" 2>/dev/null || sync; } || env_ok=0
+if [ "$env_ok" = 1 ] && [ -f "$ENV_FILE" ]; then
+  ln -f "$ENV_FILE" "$ENV_FILE.bak" 2>/dev/null || cp "$ENV_FILE" "$ENV_FILE.bak" || rm -f "$ENV_FILE.bak"
+fi
+if [ "$env_ok" = 0 ] || ! mv -f "$ENV_NEW" "$ENV_FILE"; then
+  rm -f "$ENV_NEW"
+  rm -f "${MODE_FROM:-}"                      # nothing has moved yet
+  die "Could not write the settings to $ENV_FILE (is the disk full?): they stay as they were. Free some space and run the same command again"
+fi
+umask 022
+[ ! -f "$ENV_FILE.bak" ] || chmod 600 "$ENV_FILE.bak"      # the panel password: an old 0644 too
+sync -f "$ENV_FILE" 2>/dev/null || sync
 
 # ------------------------------------------------------------------ Docker
 step "Docker"
 if ! command -v docker >/dev/null; then
   echo "  Installing Docker…"
-  apt_install docker.io || { tail -n 15 "$APT_LOG" 2>/dev/null; die "Failed to install Docker, see $APT_LOG"; }
+  if ! apt_install docker.io; then
+    tail -n 15 "$APT_LOG" 2>/dev/null
+    [ "$OS_ID ${OS_VER%%.*}" != "debian 11" ] \
+      || die "Failed to install Docker: Debian 11 is no longer supported and its packages are gone. Update the system to Debian 12 or newer, then run the same command again"
+    die "Failed to install Docker, see $APT_LOG"
+  fi
+  # Debian 13 keeps the docker command in a package of its own, docker-cli, and docker.io only recommends it. Cut off between the two (or with
+  # recommended packages switched off) the service runs and the command isn't there, and for docker.io apt has nothing left to do: every
+  # next run said "the Docker service does not start" under the lines of a service that had started (the stand 2027-01-01, Я8а.34)
+  command -v docker >/dev/null || apt_install docker-cli \
+    || { tail -n 15 "$APT_LOG" 2>/dev/null; die "Failed to install Docker, see $APT_LOG"; }
   HAVE_DOCKER=1
 fi
 ensure_daemon
@@ -2901,6 +3194,10 @@ build_image() { # $1 tag, $2 context dir, $3 log (the classic attempt goes to $3
   [ "$known" = 0 ] || build_leftovers "$was"
   # the build cache would stay on the disk for good; after the images: a piece of it an image still shares is not pruned
   docker builder prune -f >/dev/null 2>&1
+  # On the disk before anything goes by it: Docker writes an image's files without waiting for them, and after a power loss in the next seconds
+  # its name was there and the files were empty. Every later run took it for the right one — "The panel did not start", however many times
+  # the command was repeated (Я8а.39). All of the disk: Docker 29 keeps images not only in /var/lib/docker
+  [ "$rc" != 0 ] || sync
   return "$rc"
 }
 
@@ -3012,8 +3309,23 @@ dns_nets_of() {
     done
   done | sort -u
 }
-# the app's container a move left behind (move_app: kept stopped as $SRV_NAME-app-<time> until the person removes it)
-app_left() { docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E "^$SRV_NAME-app-[0-9]{8}-[0-9]{6}\$"; }
+# the container a move left behind, kept stopped until the person removes it: <name>-app-<time> into ours (move_app), <name>-moved-<time> to the
+# host (move_server) — from there into ours again nothing was asked of it, and its clients found no sites by name (Я8б.09). The name of before is
+# amnezia-awg as well (Я14.08)
+app_left() { docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-awg2?-(app|moved)-[0-9]{8}-[0-9]{6}$'; }
+# Every network of AmneziaDNS our container is to be in: of the given containers, of those left behind, and of data/dns-nets — the installer
+# itself says "when everything works: docker rm …", and with that container gone nothing else knew them
+dns_nets_all() { # containers
+  local n
+  { dns_nets_of "$@" $(app_left)
+    while read -r n; do
+      [ -n "$n" ] && docker ps -a --filter "network=$n" --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-dns' >/dev/null && echo "$n"
+    done < <(cat "$DIR/data/dns-nets" 2>/dev/null); } | sort -u
+}
+dns_nets_note() { # containers: what is known now is written down
+  local all; all="$(dns_nets_all "$@")"
+  [ -z "$all" ] || printf '%s\n' "$all" >"$DIR/data/dns-nets"
+}
 # Why our own container's server did not come up → data/awg-new.log: the container's state and what awg-quick said (start.sh keeps it
 # in the container: Docker keeps no log of it, and the file used to say only "running exit=0"; Ч4б.10)
 own_log() {
@@ -3021,6 +3333,17 @@ own_log() {
   docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}} {{.State.Error}}' "$SRV_NAME" >"$DIR/data/awg-new.log" 2>&1
   docker cp "$SRV_NAME:/tmp/awg-quick.log" "$q" >/dev/null 2>&1 && cat "$q" >>"$DIR/data/awg-new.log" 2>/dev/null
   rm -f "$q"
+}
+own_why() { # the reason in it, one line: what the last command of awg-quick that said anything said — not its clean-up, not its notes, not
+  # what it got over on the way ("Unknown device type" without the kernel module), not the box amneziawg-go draws
+  local w; w="$(sed 1d "$DIR/data/awg-new.log" 2>/dev/null | awk '/^\[#\] ip link del/ {exit}
+    /^\[!\]/ {w = c = ""; next}
+    /^\[#\]/ {if (c != "") w = c; c = ""; next}
+    /│|^┌|^└|^[[:space:]]*$/ {next}
+    {c = c (c == "" ? "" : " ") $0}
+    END {if (c != "") w = c; print substr(w, 1, 200)}')"
+  # nothing from it: the container itself did not start — Docker's reason is at the end, after the name and the 64 digits of an endpoint
+  echo "${w:-$(head -n 1 "$DIR/data/awg-new.log" 2>/dev/null | sed -E 's/.* on endpoint [^ ]+ \([0-9a-f]+\): //; s/ *$//' | cut -c1-200)}"
 }
 run_server_container() { # our own AmneziaWG container from the image $SRV_NAME, port $AWG_PORT; --guard: a new server
   local ip v6=() name="${SRV_AS:-$SRV_NAME}"        # SRV_AS — made beside the one that has the name (refresh_off_server)
@@ -3127,7 +3450,7 @@ if [ "$INSTALL_AWG" = container ]; then
   # a move out of an app container cut off after its rename (move_app) leaves it as $SRV_NAME-app-<time> and its server here
   # in $SRV_DATA — the same clients, who ask its AmneziaDNS (stage 2.3, part 5b stand: the same command again made ours
   # without that network)
-  mapfile -t EXTRA_NETS < <(dns_nets_of $(app_left))
+  mapfile -t EXTRA_NETS < <(dns_nets_all)
   run_server_container --guard >"$DIR/data/awg-run.log" 2>&1 \
     || { cat "$DIR/data/awg-run.log"; die "Failed to start the AmneziaWG container"; }
   EXTRA_NETS=(); SRV_POLICY=always; SRV_START=1
@@ -3140,7 +3463,11 @@ if [ "$INSTALL_AWG" = container ]; then
     sleep 3
     docker ps --format '{{.Names}}' | grep -x "$SRV_NAME" >/dev/null \
       || { docker logs --tail 20 "$SRV_NAME" 2>&1; die "The AmneziaWG container did not start"; }
-    ok "AmneziaWG is running: container $SRV_NAME, UDP port $AWG_PORT"
+    if awg_up "$SRV_NAME"; then
+      ok "AmneziaWG is running: container $SRV_NAME, UDP port $AWG_PORT"
+    else
+      own_log; warn "Container $SRV_NAME runs, but the AmneziaWG server in it did not come up: $(own_why)"
+    fi
   fi
 fi
 
@@ -3163,7 +3490,12 @@ hooks_note() { # $1 the module's output, $2 where the old config is
   warn "Your own PostUp/PostDown commands didn't move: they stay in $2"
 }
 move_app() { # $1 container → 0 moved (AMN is $SRV_NAME), 1 nothing changed (the container runs as before)
-  local c="$1" tmp out port pub pol old bak="" nets=() i
+  local c="$1" tmp out port pub pol="" old bak="" nets=() mark="$DIR/data/port-change.json" why=""
+  # another container has the name of ours (a stopped one next to an old "amnezia-awg"): ours could not be made, and putting everything back
+  # removed that one, with the keys inside it
+  if [ "$c" != "$SRV_NAME" ] && docker container inspect "$SRV_NAME" >/dev/null 2>&1; then
+    warn "A container named $SRV_NAME is there already: container $c stays as it is"; return 1
+  fi
   tmp="$(mktemp -d)"; chmod 700 "$tmp"
   if ! docker cp "$c:/opt/amnezia/awg/." "$tmp/" >/dev/null 2>&1; then
     rm -rf "$tmp"; warn "Could not copy the server files out of $c: it stays as it is"; return 1
@@ -3189,31 +3521,35 @@ move_app() { # $1 container → 0 moved (AMN is $SRV_NAME), 1 nothing changed (t
     mv "$SRV_DATA" "$bak" || { rm -rf "$tmp"; warn "Could not set $SRV_DATA aside: container $c stays as it is"; return 1; }
   fi
   mkdir -p "$SRV_DATA"; chmod 700 "$DIR/awg-server" "$SRV_DATA"
-  move_app_back() { # put everything back: $1 — the old container was renamed already
+  move_app_back() { # put everything back: $1 — the old container was "stopped" or "renamed" already → what to say of it
     # ours exists only after the rename — before it $SRV_NAME may be the old container itself (the app names it amnezia-awg2)
     [ "${1:-}" = renamed ] && docker rm -f "$SRV_NAME" >/dev/null 2>&1
-    rm -rf "$SRV_DATA"
+    rm -rf "$SRV_DATA" "$tmp"
     [ -n "$bak" ] && mv "$bak" "$SRV_DATA"
-    if [ "${1:-}" = renamed ]; then
-      docker rename "$old" "$c" >/dev/null 2>&1
-      docker update --restart "$pol" "$c" >/dev/null 2>&1
-      own_session docker compose run --rm --no-deps -T awg-router python3 -m app.leave --start "$c" >>"$DIR/data/router.log" 2>&1
+    BACK="container $c stays as it is"
+    [ -n "${1:-}" ] || return 0
+    # asked, not taken for granted (Я13б.02). Neither its name nor the start came back — the mark stays, and the panel puts it right
+    # (system.recover_renamed)
+    if [ "$1" = renamed ] && ! docker rename "$old" "$c" >/dev/null 2>&1; then
+      BACK="container $c is stopped and is named $old, its clients have no VPN: the panel tries to bring it back"
+    else
+      rm -f "$mark"
+      if srv_back "$c" "$pol" led; then BACK="container $c runs again as before"; else BACK="container $c is back, but $BACK_DOWN"; fi
     fi
-    rm -rf "$tmp"
   }
   if ! out="$(own_session docker compose run --rm --no-deps -T -v "$tmp:/move:ro" -v "$SRV_DATA:/own" awg-router python3 -m app.movehost own /move /own 2>&1)"; then
-    move_app_back; warn "$(echo "$out" | tail -n 1): container $c stays as it is"; return 1
+    move_app_back; warn "$(echo "$out" | tail -n 1): $BACK"; return 1
   fi
   pol="$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$c" 2>/dev/null)"; pol="${pol:-no}"
   old="$c-app-$(date +%Y%m%d-%H%M%S)"
+  # the mark of a cut move, the same as an update's: by it alone the panel brings the old container back. By its name it did so with one left by
+  # a move long done — the server of that day, with the clients of then (Я13а.14)
+  (umask 077; printf '{"old": "%s", "policy": {"Name": "%s"}}\n' "$old" "$pol" >"$mark"); sync "$mark" 2>/dev/null
   docker update --restart no "$c" >/dev/null 2>&1
   docker stop "$c" >/dev/null 2>&1                     # frees the UDP port
   docker network disconnect -f "$LINK_NET" "$c" >/dev/null 2>&1   # its address in the link is the input's
   if ! docker rename "$c" "$old" >/dev/null 2>&1; then
-    docker update --restart "$pol" "$c" >/dev/null 2>&1
-    move_app_back; own_session docker compose run --rm --no-deps -T awg-router python3 -m app.leave --start "$c" \
-      >>"$DIR/data/router.log" 2>&1
-    warn "Could not rename container $c: it stays as it is"; return 1
+    move_app_back stopped; warn "Could not rename container $c: $BACK"; return 1
   fi
   docker tag "$ROUTER" "$SRV_NAME" >/dev/null 2>&1
   # the guard closed until the router answers (start.sh: no link — the clients wait); app.linkup writes the real one
@@ -3222,14 +3558,10 @@ move_app() { # $1 container → 0 moved (AMN is $SRV_NAME), 1 nothing changed (t
   EXTRA_NETS=(${nets[@]+"${nets[@]}"})
   run_server_container --guard >"$DIR/data/awg-run.log" 2>&1
   EXTRA_NETS=()
-  for i in 1 2 3 4 5 6 7 8 9 10; do
-    sleep 1
-    docker exec "$SRV_NAME" ip link show awg0 >/dev/null 2>&1 && break
-  done
-  if ! docker exec "$SRV_NAME" ip link show awg0 >/dev/null 2>&1; then
-    own_log
+  if ! awg_up "$SRV_NAME"; then
+    own_log; why="$(own_why)"
     move_app_back renamed
-    warn "The server did not come up in the panel's container (see $DIR/data/awg-run.log, $DIR/data/awg-new.log): container $c runs again as before"
+    warn "The server did not come up in the panel's container: $why (see $DIR/data/awg-run.log, $DIR/data/awg-new.log). Now $BACK"
     return 1
   fi
   # the old container's line in app-autostart.json: its name is our container's now
@@ -3243,8 +3575,10 @@ if isinstance(d, dict) and d.pop(n, None) is not None:
     tmp = p + ".tmp"
     with open(tmp, "w") as f:
         json.dump(d, f)
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, p)' "$DIR/data/app-autostart.json" "$c" 2>/dev/null
-  rm -rf "$tmp"
+  rm -rf "$tmp"; rm -f "$mark"
   ok "The AmneziaWG server runs in the panel's container $SRV_NAME: UDP port $port, the same keys and clients — client configs stay the same"
   ok "The old container is kept stopped as $old — when everything works: docker rm $old"
   hooks_note "$out" "the config of container $old"
@@ -3275,7 +3609,7 @@ fi
 # Switched off in the panel (data/awg-off.json, host): it moves switched off — ours made but not started, its guard closed,
 # the record names it; a port, subnet or masking waiting for switching on waits here too, as on a move to the host (Ч2а6.04).
 move_host() { # → 0 moved (AMN is $SRV_NAME), 1 nothing changed (the server on the host as before, AWG_MODE=host)
-  local d tmp out port new bak="" off=() made=0 rnew=0 i aside
+  local d tmp out port new bak="" off=() made=0 rnew=0 aside why
   d="$(dirname "$HOSTCONF")"
   if docker container inspect "$SRV_NAME" >/dev/null 2>&1; then
     warn "A container named $SRV_NAME is there already: the AmneziaWG server stays on the host"; AWG_MODE=host
@@ -3291,7 +3625,9 @@ move_host() { # → 0 moved (AMN is $SRV_NAME), 1 nothing changed (the server on
     sed -i 's/^AWG_MODE=.*/AWG_MODE=host/' "$ENV_FILE" 2>/dev/null; return 1
   fi
   [ "$(awg_off_mode)" = host ] && off=(--off)
-  has_1270 "$DIR" router || rnew=1                     # the router and the link this move makes (app.linkup) go with it
+  # the router and the link this move makes (app.linkup) go with it. "container": the SOCKS5 input of host mode is no router — taken for one, what
+  # this move had made stayed, and the clean-up below then took the WireGuard service and the SOCKS5 input of the host away with it (Я13а.15)
+  has_1270 "$DIR" container || rnew=1
   move_host_back() { # $1 why: everything as before the move
     [ "$made" = 1 ] && docker rm -f "$SRV_NAME" >/dev/null 2>&1
     [ "$rnew" = 1 ] && router_made_go
@@ -3326,23 +3662,18 @@ move_host() { # → 0 moved (AMN is $SRV_NAME), 1 nothing changed (the server on
   (umask 077; printf '# awgr-guard iface=awg0\n' >"$SRV_DATA/awgr-guard-awg0.nft")
   AWG_PORT="$port"
   SRV_POLICY=no; SRV_START=1; [ ${#off[@]} = 0 ] || SRV_START=0
+  mapfile -t EXTRA_NETS < <(dns_nets_all)               # it came from an app container once: its clients ask AmneziaDNS
   run_server_container --guard >"$DIR/data/awg-run.log" 2>&1
-  SRV_POLICY=always; SRV_START=1
+  EXTRA_NETS=(); SRV_POLICY=always; SRV_START=1
   docker container inspect "$SRV_NAME" >/dev/null 2>&1 && made=1
   if [ ${#off[@]} != 0 ]; then
     [ "$made" = 1 ] || { move_host_back "Could not make the container (see $DIR/data/awg-run.log)"; return 1; }
     # switched off: its guard closed as the panel keeps it (system.CLOSED_GUARD) — started by hand, it takes no client
     (umask 077; printf '# awgr-guard iface=awg0 off=1\n' >"$SRV_DATA/awgr-guard-awg0.nft")
-  else
-    for i in 1 2 3 4 5 6 7 8 9 10; do
-      sleep 1
-      docker exec "$SRV_NAME" ip link show awg0 >/dev/null 2>&1 && break
-    done
-    if ! docker exec "$SRV_NAME" ip link show awg0 >/dev/null 2>&1; then
-      own_log
-      move_host_back "The server did not come up in the panel's container (see $DIR/data/awg-run.log, $DIR/data/awg-new.log)"
-      return 1
-    fi
+  elif ! awg_up "$SRV_NAME"; then
+    own_log; why="$(own_why)"
+    move_host_back "The server did not come up in the panel's container: $why (see $DIR/data/awg-run.log, $DIR/data/awg-new.log)"
+    return 1
   fi
   # the point of no return: the service no longer starts at boot, its folder set aside — then ours starts at boot
   systemctl disable awg-quick@awg0 >/dev/null 2>&1
@@ -3400,7 +3731,7 @@ refresh_off_server() { # $1 the container, $2 the image it is on
   step "Updating the AmneziaWG container $1 (switched off, it stays so)"
   prev="$1-prev-$(date +%Y%m%d-%H%M%S)"; next="$1-next-$(date +%Y%m%d-%H%M%S)"
   AWG_PORT="$port"; SRV_AS="$next"; SRV_POLICY=no; SRV_START=0
-  mapfile -t EXTRA_NETS < <(dns_nets_of "$1" $(app_left))
+  mapfile -t EXTRA_NETS < <(dns_nets_all "$1")
   if run_server_container >"$DIR/data/awg-run.log" 2>&1; then
     # cut off between the two names, the panel gives the old one its name back by this mark (system.recover_renamed)
     (umask 077; printf '{"old": "%s"}\n' "$prev" >"$DIR/data/port-change.json"); sync "$DIR/data/port-change.json" 2>/dev/null
@@ -3422,7 +3753,7 @@ refresh_off_server() { # $1 the container, $2 the image it is on
 refresh_own_server() {
   [ "$AWG_MODE" = container ] && [ -z "$INSTALL_AWG" ] && [ -n "$AMN" ] || return 0
   our_container "$AMN" || return 0
-  local old_img new_img prev port i
+  local old_img new_img prev port i was=1
   for i in $(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E "^$SRV_NAME-next-[0-9]{8}-[0-9]{6}\$"); do
     docker rm -f "$i" >/dev/null 2>&1         # refresh_off_server cut off before the new one had its name
   done
@@ -3440,6 +3771,7 @@ refresh_own_server() {
   port="$(saved_port)"
   [ -n "$port" ] || { warn "No ListenPort in $SRV_DATA/awg0.conf: the AmneziaWG container keeps its old image"; return 0; }
   step "Updating the AmneziaWG container $AMN (clients reconnect within seconds)"
+  awg_up "$AMN" 3 || was=0                  # a server that lay before this update too is not one that "runs again" after it (Я8а.20)
   prev="$AMN-prev-$(date +%Y%m%d-%H%M%S)"
   # the same mark as a port change in the panel (system.recover_renamed): cut off between the stop and the rename,
   # the container is left stopped under its usual name with no restart policy, and the panel brings it back by the mark
@@ -3454,16 +3786,10 @@ refresh_own_server() {
   AWG_PORT="$port"
   # a server moved out of an app container keeps AmneziaDNS: its networks, and those of the app's container still kept (a
   # move cut off between making ours and joining it got none — healed here)
-  mapfile -t EXTRA_NETS < <(dns_nets_of "$prev" $(app_left))
+  mapfile -t EXTRA_NETS < <(dns_nets_all "$prev")
   run_server_container >"$DIR/data/awg-run.log" 2>&1; i=$?
   EXTRA_NETS=()
-  if [ "$i" = 0 ]; then
-    for i in 1 2 3 4 5 6 7 8 9 10; do
-      sleep 1
-      docker exec "$SRV_NAME" ip link show awg0 >/dev/null 2>&1 && break
-    done
-  fi
-  if docker exec "$SRV_NAME" ip link show awg0 >/dev/null 2>&1; then
+  if [ "$i" = 0 ] && awg_up "$SRV_NAME"; then
     rm -f "$DIR/data/port-change.json"
     docker rm -f "$prev" >/dev/null 2>&1
     # without -f: an image something still uses stays (since 1.27.0 the previous one is the panel's too — it goes at the end)
@@ -3476,7 +3802,13 @@ refresh_own_server() {
     docker update --restart always "$SRV_NAME" >/dev/null 2>&1
     docker start "$SRV_NAME" >/dev/null 2>&1
     rm -f "$DIR/data/port-change.json"
-    warn "The new AmneziaWG container did not come up (see $DIR/data/awg-new.log): the old one is running again"
+    if awg_up "$SRV_NAME"; then
+      warn "The new AmneziaWG container did not come up (see $DIR/data/awg-new.log): the old one is running again"
+    elif [ "$was" = 0 ]; then
+      warn "The AmneziaWG server did not work before this update either, and its clients have no VPN: $(own_why) (see $DIR/data/awg-new.log)"
+    else
+      warn "The new AmneziaWG container did not come up, and neither does the old one — no VPN for its clients: $(own_why) (see $DIR/data/awg-new.log)"
+    fi
   fi
 }
 refresh_own_server
@@ -3487,10 +3819,11 @@ heal_dns_nets() {
   [ "$AWG_MODE" = container ] && [ -n "$AMN" ] && our_container "$AMN" || return 0
   local n have
   have=" $(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$AMN" 2>/dev/null) "
-  for n in $(dns_nets_of $(app_left)); do
+  for n in $(dns_nets_all); do
     case "$have" in *" $n "*) continue ;; esac
     docker network connect "$n" "$AMN" >/dev/null 2>&1 && ok "Container $AMN joined network $n (the DNS of its clients)"
   done
+  dns_nets_note "$AMN"
   return 0
 }
 heal_dns_nets
@@ -3524,11 +3857,13 @@ move_server() { # $1 container → 0 moved, 1 nothing changed
     printf 'aside %s %s\n' "$aside" "$on" >>"$MODE_FROM"; sync "$MODE_FROM" 2>/dev/null
     retire_host_server "$aside"; REPLACE_HOST=0
   fi
+  dns_nets_note "$c"                                # back in a container one day, its clients still ask its AmneziaDNS
   docker update --restart no "$c" >/dev/null 2>&1
   docker stop "$c" >/dev/null 2>&1                  # frees the UDP port
   if ! docker rename "$c" "$old" >/dev/null 2>&1; then
-    docker update --restart "$pol" "$c" >/dev/null 2>&1; docker start "$c" >/dev/null 2>&1
-    rm -rf "$tmp"; warn "Could not rename container $c"; host_server_back; return 1
+    rm -rf "$tmp"; warn "Could not rename container $c"
+    srv_back "$c" "$pol" || warn "Container $c is back, but $BACK_DOWN"
+    host_server_back; return 1
   fi
   # switched off in the panel: on the host too (the switch holds there) — its service is installed, not started; the
   # port, subnet or masking changed while it was off move with it and wait for switching on as before (Ч2а6.04)
@@ -3554,10 +3889,11 @@ move_server() { # $1 container → 0 moved, 1 nothing changed
   fi
   warn "$(echo "$out" | tail -n 1)"
   mover undo >/dev/null 2>&1
-  docker rename "$old" "$c" >/dev/null 2>&1
-  docker update --restart "$pol" "$c" >/dev/null 2>&1
-  docker start "$c" >/dev/null 2>&1
-  rm -rf "$tmp"; host_server_back; return 1
+  rm -rf "$tmp"
+  if ! docker rename "$old" "$c" >/dev/null 2>&1; then
+    warn "Container $c is stopped and is named $old, its clients have no VPN. To run it: docker rename $old $c && docker start $c"
+  elif ! srv_back "$c" "$pol"; then warn "Container $c is back, but $BACK_DOWN"; fi
+  host_server_back; return 1
 }
 # The WireGuard server kept from host mode was given a subnet next to the host's AmneziaWG server; the container the panel
 # leads now may have that very subnet (check Ts, the tocont-host stand: an app-like container on 10.8.2.0/24). The panel then
@@ -3693,18 +4029,29 @@ if [ "${INSTALL_AWG:-}" = host ]; then
   printf 'want %s\n' "$AWG_INIT_PORT" >"$DIR/data/init-server"
 fi
 rm -f "$DIR/data/status.json"
-docker compose up -d --no-build --force-recreate >"$DIR/data/up.log" 2>&1 || { cat "$DIR/data/up.log"; die "Failed to start"; }
-PANEL_PAUSED=0
+up_leftovers() { # the panel's containers an "up" cut off midway left under Compose's temporary name
+  local c
+  for c in $(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E "^[0-9a-f]{12}_$NAME\$"); do docker rm -f "$c" >/dev/null 2>&1; done
+}
+# Compose makes the new container beside (<12 hex digits>_awg-router), stops and removes the previous one, then renames the new one and starts it. Cut off
+# in between — a power loss, Ctrl+C —, both stay, and the next "up" stumbled over them: "the name is already in use", then a panel made but not
+# started and five minutes of waiting for it; the third try worked (Я8а.17). And for these seconds the previous panel gets the policy it has in every
+# other step that stops it (panel_pause): after a power loss it is back with the boot. Its own comes back with the new container
+up_leftovers
+docker update --restart always "$NAME" >/dev/null 2>&1
+UP=1
+docker compose up -d --no-build --force-recreate >"$DIR/data/up.log" 2>&1 || { cat "$DIR/data/up.log"; UP=0; up_leftovers; }
 # A move of a server and a switch of the mode are through only now (recover_cut): with the marks gone before, a boot in between brought
 # the previous panel back with nothing to tell it where the server is
-rm -f "${HOST_MOVE_MARK:-}" "${MODE_FROM:-}"
-echo "  Waiting for start-up and the certificate (up to 5 minutes)…"
-for _ in $(seq 1 300); do
+[ "$UP" = 0 ] || { PANEL_PAUSED=0; rm -f "${HOST_MOVE_MARK:-}" "${MODE_FROM:-}"; }
+# not even started — nothing to wait for: the previous panel is put back below, as for one that doesn't answer (Я8а.16)
+[ "$UP" = 0 ] || echo "  Waiting for start-up and the certificate (up to 5 minutes)…"
+for _ in $(seq 1 "$((UP * 300))"); do
   [ -f "$DIR/data/status.json" ] && break
   sleep 1
 done
 if [ ! -f "$DIR/data/status.json" ]; then
-  docker logs --tail 30 "$NAME"
+  [ "${UP:-1}" = 0 ] || docker logs --tail 30 "$NAME"
   # an update whose new panel doesn't start: the previous image is still here (untagged) — put it back and start it,
   # so the server isn't left without a panel until someone fixes it by hand
   if [ -n "$OLD_IMAGE_ID" ] && [ "$OLD_IMAGE_ID" != "$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)" ]; then
@@ -3746,6 +4093,13 @@ if [ ! -f "$DIR/data/status.json" ]; then
       warn "The new panel did not start: the previous one is started again"
       docker compose up -d --no-build --force-recreate >>"$DIR/data/up.log" 2>&1 || true
     fi
+  fi
+  if [ "${UP:-1}" = 0 ]; then
+    # whatever panel is left runs (the same version again, Ctrl+C: stopped, still there) and has its own policy back — stopped for a move of the
+    # servers, not before that is through
+    [ "${PANEL_PAUSED:-0}" = 1 ] || docker update --restart unless-stopped "$NAME" >/dev/null 2>&1
+    docker start "$NAME" >/dev/null 2>&1
+    die "Failed to start"
   fi
   die "The panel did not start"
 fi
@@ -3842,23 +4196,161 @@ HELPER=/usr/local/bin/awg-router
 cat > "$HELPER.new" <<EOF && chmod 755 "$HELPER.new" && mv -f "$HELPER.new" "$HELPER" || { rm -f "$HELPER.new"; warn "Could not write $HELPER"; }
 #!/usr/bin/env bash
 # AWG Router helper
-DIR="$DIR"
-case "\${1:-info}" in
+DIR="$DIR"; CMD="\${1:-info}"
+no() { echo "\$1" >&2; exit 1; }
+root() { [ "\$(id -u)" = 0 ] || no "Run as root: sudo awg-router \$1"; }
+# Docker that hangs or is down is said, not waited for without end
+docker_answers() { # \$1 what didn't happen
+  local t=() e
+  timeout --foreground 5 true 2>/dev/null && t=(timeout --foreground "\${AWGR_DOCKER_WAIT:-20}")
+  e="\$(\${t[@]+"\${t[@]}"} docker version 2>&1 >/dev/null)" && return 0
+  [[ "\$e" != *"permission denied"* ]] || root "\$CMD"       # not root and not of the docker group: Docker itself is all right
+  no "\${1:-}Docker does not answer\${e:+ (\$(tail -n 1 <<<"\$e"))}. Look at: systemctl status docker"
+}
+# The installer changes the same container: both at once broke an update halfway, with the panel left under a wrong name. Only a live
+# installer counts, as in install_lock: without systemd a daemon an earlier run started can hold the descriptor
+alone() {
+  local p lock="\${AWGR_LOCK:-/run/awg-router-install.lock}"
+  command -v flock >/dev/null 2>&1 || return 0
+  { exec 9>>"\$lock"; } 2>/dev/null || return 0
+  if ! flock -n 9; then
+    sleep 1                                     # the holder writes its number right after taking the lock
+    p="\$(cat "\$lock" 2>/dev/null)"
+    [ "\$(basename "\$(readlink "/proc/\${p:-none}/exe" 2>/dev/null)")" != bash ] \\
+      || no "An install or an update of AWG Router is running: nothing was changed. Run the same command again when it ends."
+    exec 9>&-
+    return 0
+  fi
+  echo "\$\$" >"\$lock"
+}
+# A word these three don't take: "update 1.26.0" put the latest version in without a word, "uninstall --help" began to uninstall (Я14.23)
+if [ "\$#" -gt 1 ]; then
+  case "\$CMD" in update|reconfigure|uninstall)
+    V="\${2#v}"; [ "\$CMD" = update ] && [[ "\$V" =~ ^[0-9]+(\.[0-9]+)+\$ ]] || no "awg-router \$CMD takes no other words: nothing was changed"
+    no "awg-router update installs only the latest version: nothing was changed. To go to \$V, as root:
+  AWGR_SRC_URL=https://github.com/${REPO:-r-slashslash/AWG-Router}/releases/download/v\$V/awg-router.tar.gz awg-router update" ;;
+  esac
+fi
+case "\$CMD" in
   info)        bash "\$DIR/install.sh" --info ;;
-  restart)     cd "\$DIR" && docker compose restart && bash "\$DIR/install.sh" --info ;;
-  logs)        if [ -t 1 ]; then docker logs --tail 100 -f awg-router; else docker logs --tail 2000 awg-router 2>&1; fi ;;
+  # 3 seconds, as after a new password: the address of the start before is still there, and a panel that can't start would look ready
+  restart)     docker_answers; alone; cd "\$DIR" && docker compose restart && sleep 3 && bash "\$DIR/install.sh" --info ;;
+  logs)        docker_answers
+               if [ -t 1 ]; then docker logs --tail 100 -f awg-router; else docker logs --tail 2000 awg-router 2>&1; fi ;;
   update)      exec bash "\$DIR/install.sh" --update ;;
   install-kernel) bash "\$DIR/install.sh" --install-kernel ;;
   reconfigure) exec bash "\$DIR/install.sh" --reconfigure ;;
-  password)    P=\$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 16)
-               sed -i "s/^PANEL_PASSWORD=.*/PANEL_PASSWORD=\$P/" "\$DIR/.env"
-               rm -f "\$DIR/data/panel_password.json"
-               cd "\$DIR" && docker compose up -d >/dev/null 2>&1; sleep 3; bash "\$DIR/install.sh" --info ;;
-  2fa-off)     rm -f "\$DIR/data/totp.json"
+  # The panel takes the password when its container is made: shown before that, a new one didn't open a panel that Docker had not made again, and the
+  # one that did was written nowhere any more. Not made — the earlier .env is back, as it was
+  password)    root password; docker_answers "The password was not changed: "; alone; W="The password was not changed"
+               cd "\$DIR" || exit 1
+               P=\$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 16)
+               cp -p .env .env.was || { rm -f .env.was; no "\$W"; }
+               sed -i "s/^PANEL_PASSWORD=.*/PANEL_PASSWORD=\$P/" .env || { mv -f .env.was .env; no "\$W"; }
+               E="\$(docker compose up -d 2>&1)" || { mv -f .env.was .env; no "\$W: \$(tail -n 1 <<<"\$E")"; }
+               rm -f .env.was data/panel_password.json
+               sleep 3; bash "\$DIR/install.sh" --info ;;
+  2fa-off)     root 2fa-off; rm -f "\$DIR/data/totp.json"
                echo "Two-factor sign-in is off: the panel password alone is enough now." ;;
   uninstall)   exec bash "\$DIR/install.sh" --uninstall ;;
   *) echo "awg-router info | restart | logs | password | 2fa-off | update | reconfigure | install-kernel | uninstall" ;;
 esac
 EOF
 
+# ------------------------------------------------------------------ the server's own firewall
+# A cloud's image may come with rules of its own: Oracle's lets in only SSH. Docker opens its containers' ports past them; the panel, and
+# the servers on the host, stay closed, and the end said "ready" (Я8а.10). Such rules are not the panel's to change, and it doesn't make
+# out every one of them: closed is only what a refusal for everybody stops with nothing above it that lets the port in — anything less
+# plain (a set of addresses, an interface, a chain of one's own that may let it in), and nftables without iptables, is left unsaid
+input_closed() { # $1 tcp or udp, then ports → those of them iptables closes to everybody
+  iptables -S 2>/dev/null | python3 -c '
+import re, shlex, sys
+proto, ports, rules, policy = sys.argv[1], sys.argv[2:], {}, "ACCEPT"
+for line in sys.stdin:
+    w = shlex.split(line)
+    if w[:2] == ["-P", "INPUT"]:
+        policy = w[2]
+    elif w[:1] == ["-A"]:
+        opts, no = [], False                    # [option, its values, is there "!" before it]
+        for x in w[2:]:
+            if x == "!":
+                no = True
+            elif x.startswith("-"):
+                opts.append([x, [], no])
+                no = False
+            else:
+                opts[-1][1].append(x)
+        rules.setdefault(w[1], []).append(opts)
+
+def sees(rule, port):           # new connections to the port from outside: 0 none of them, 1 some, 2 all
+    n = 2
+    for k, v, no in rule:
+        v = (v or [""])[0]
+        if k == "-p":
+            hit = v == proto
+        elif k in ("--ctstate", "--state"):
+            hit = "NEW" in v.split(",")
+        elif k in ("--dport", "--dports"):
+            hit = any(int(x) <= port <= int(y or x) for x, y in re.findall(r"(\d+)(?::(\d+))?", v))
+        elif k == "-i" and v == "lo":
+            hit = False
+        elif k in ("-m", "--comment", "-j", "-g", "--reject-with"):
+            continue
+        else:
+            n = 1
+            continue
+        if hit == no:
+            return 0
+    return n
+
+def verdict(chain, port, deep=0):               # "open", "closed", or None: the chain says nothing
+    for rule in rules.get(chain, []):
+        n, keys = sees(rule, port), {k for k, v, no in rule}
+        to = next((v[0] for k, v, no in rule if k in ("-j", "-g") and v), "")
+        got = {"ACCEPT": "open", "DROP": "closed", "REJECT": "closed"}.get(to)
+        if n and to in rules and deep < 8:
+            got = verdict(to, port, deep + 1)
+        if n == 2 and to == "RETURN":
+            return None
+        # a refusal of some, or a way in for some senders: whoever else comes goes on to the next rule
+        if n == 2 and got or n == 1 and got == "open" and not keys & {"-s", "--src-range", "--sport", "--sports"}:
+            return got
+    return None
+
+for p in ports:
+    if (verdict("INPUT", int(p)) or ("open" if policy == "ACCEPT" else "closed")) == "closed":
+        print(p)' "$@" 2>/dev/null
+}
+say_closed() { # a new install and reconfigure: the ports the panel needs and this server closes, with the commands that open them
+  local p t=() u=() closed=() rule=() file="${AWGR_RULES_V4:-/etc/iptables/rules.v4}"
+  [ "${NEW_INSTALL:-0}" = 1 ] || [ "$RECONF" = 1 ] || return 0
+  command -v iptables >/dev/null || return 0
+  if command -v ufw >/dev/null && ufw status 2>/dev/null | grep "Status: active" >/dev/null; then return 0; fi
+  if [ "$ACCESS" = public ]; then
+    [ "$TLS_MODE" != letsencrypt ] || [ "$PANEL_PORT" = 80 ] || t+=(80)
+    t+=("$PANEL_PORT")
+  fi
+  # in containers Docker opens the servers' ports itself; the SOCKS5 server's the panel opens in both modes
+  if [ "$AWG_MODE" = host ]; then
+    for _ in $(seq 1 10); do          # a new install: the panel makes both files in its first pass
+      [ "${NEW_INSTALL:-0}" = 1 ] && { [ ! -f "$HOSTCONF" ] || [ ! -f "$WG_DATA/awgw0.conf" ]; } || break
+      sleep 1
+    done
+    u=($(conf_port "$HOSTCONF") $(conf_port "$WG_DATA/awgw0.conf"))
+  fi
+  for p in $(input_closed tcp ${t[@]+"${t[@]}"}); do closed+=("$p/tcp"); rule+=("INPUT -p tcp --dport $p -j ACCEPT"); done
+  for p in $(input_closed udp ${u[@]+"${u[@]}"}); do closed+=("$p/udp"); rule+=("INPUT -p udp --dport $p -j ACCEPT"); done
+  [ ${#rule[@]} != 0 ] || return 0
+  warn "The server's own firewall (iptables) closes ${closed[*]}. To open:"
+  printf '      iptables -I %s\n' "${rule[@]}"
+  if [ -f "$file" ]; then       # as in the README: above the refusal, and never "iptables-restore" — it wipes Docker's rules (Я8а.18)
+    echo "    and for the next boots:"
+    for p in "${rule[@]}"; do printf '      %s\n' "sed -i '0,/^-A INPUT/s//-A $p\\n&/' $file"; done
+  else
+    echo "    A reboot forgets these rules: add them to the firewall's settings as well."
+  fi
+  echo
+}
+
 print_info
+say_closed

@@ -489,6 +489,10 @@ class KernelInstallTest(unittest.TestCase):
             "sysctl": 'case "$1" in -n) echo "${PANIC:-0}";; *) echo "sysctl $*" >> "$LOG";; esac',
             # пакетов хоста тест не видит: на машинах GitHub стоит linux-image-azure, и «вид ядра» брался оттуда (этап 3.1, часть 6а)
             "dpkg-query": 'exit 1',
+            # недоделанную установку пакетов доделывает dpkg (Я8а.34) — не настоящий: тесты идут от root. Перезагрузка — тоже запись в
+            # журнал: без этого «установщик не перезагружает» было зелёным и с вписанным reboot (Я13б.09)
+            "dpkg": 'echo "dpkg $*" >> "$LOG"', "reboot": 'echo "reboot $*" >> "$LOG"', "shutdown": 'echo "shutdown reboot $*" >> "$LOG"',
+            "systemctl": 'echo "systemctl $*" >> "$LOG"',
         }
         for name, body in stubs.items():
             path = os.path.join(self.bin, name)
@@ -507,7 +511,8 @@ class KernelInstallTest(unittest.TestCase):
         script = ("set -uo pipefail\nstep() { echo \"STEP $1\"; }; ok() { echo \"OK $1\"; }; warn() { echo \"WARN $1\"; }\n"
                   "die() { echo \"DIE $1\"; exit 1; }\nask() { REPLY=\"$2\"; }\n" + self.part + "\ninstall_kernel\n")
         self.modload = os.path.join(self.tmp, "modules-load.d", "amneziawg.conf")
-        e = {"PATH": self.bin + ":/usr/bin:/bin", "AWGR_SYS": self.sys, "AWGR_OS_RELEASE": osr, "LOG": self.log,
+        # DIR — своя: без неё журнал пакетов шёл в /data машины, где идут тесты, а закрытая для записи /data останавливала бы сам dpkg
+        e = {"PATH": self.bin + ":/usr/bin:/bin", "AWGR_SYS": self.sys, "AWGR_OS_RELEASE": osr, "LOG": self.log, "DIR": self.tmp,
              "AWGR_MODLOAD": self.modload, "AWGR_MODBLOCK": os.path.join(self.tmp, "modprobe.d", "block.conf"),
              "AWGR_PANIC_CONF": os.path.join(self.tmp, "sysctl.d", "panic.conf"),
              "NEWVER": newver, "VIRT": virt, "AWGR_YES": yes, "AWGR_BOOT": os.path.join(self.tmp, "boot"), **env}

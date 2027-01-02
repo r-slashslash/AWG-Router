@@ -23,6 +23,8 @@ if command -v docker >/dev/null; then
   done
   docker volume rm awgr-router 2>/dev/null || true
   docker network rm awgr-link 2>/dev/null || true
+  # сеть своего адреса «Напрямую» (1.25.0) — по метке: имя у каждой своё
+  for n in $(docker network ls -q --filter label=awg-router.addr 2>/dev/null); do docker network rm "$n" || true; done
   for i in $(docker images -q awg-router; docker images -q amnezia-awg2; docker images -q awg-router-net
              docker images -q 'ghcr.io/r-slashslash/awg-router'); do
     docker image rm -f "$i" || true
@@ -35,34 +37,38 @@ systemctl disable --now awg-quick@awg0 2>/dev/null || true
 rm -f /etc/systemd/system/awg-quick@.service /etc/systemd/system/awg-router-wg.service && systemctl daemon-reload 2>/dev/null || true
 ip link del awg0 2>/dev/null || true
 ip link del awgw0 2>/dev/null || true
-# кабель входа SOCKS5 режима хоста (этап 2.4, часть 3в2: уходит с контейнером, но и без него) и пересылка с него
+# кабель входа SOCKS5 режима хоста (этап 2.4, часть 3в2: уходит с контейнером, но и без него)
 ip link del awgs0 2>/dev/null || true
-while iptables -D FORWARD -i awgs0 -j ACCEPT 2>/dev/null; do :; done
-while iptables -D FORWARD -o awgs0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null; do :; done
-# файрвол порта SOCKS5 (этап 2.4, часть 4): правила INPUT с пометкой awgr-socks-… и таблица inet awgr_sport
+# Правила файрвола и таблицы — по образцу имени, а не списком (Я8а.38): список отставал от кода, таблицы 1.27.0 оставались
+# после панели, которая не убрала за собой сама (убита, образа нет), и следующая проверка шла по чужому следу.
+# iptables: пометка awgr-…, интерфейсы клиентов (DNS на сервере, посредник, пересылка), метка выхода SOCKS5 и NAT подсетей
+# серверов (подсети — из их файлов, поэтому до удаления папок)
+nets=$(grep -rhsE '^Address *=' "$DIR/awg-server" /etc/amnezia 2>/dev/null | python3 -c 'import ipaddress, re, sys
+for x in re.findall(r"(?:\d+\.){3}\d+/\d+", sys.stdin.read()): print("-s", ipaddress.ip_interface(x).network)' 2>/dev/null | sort -u)
+ours='--comment "?awgr-|-[io] (awg0|awgw0|awgs0)( |$)|--mark 0x2000/0xffffff00'
 for t in iptables ip6tables; do
   command -v "$t" >/dev/null || continue
-  "$t" -S INPUT 2>/dev/null | grep -- '--comment awgr-socks-' | sed 's/^-A /-D /' | while read -r r; do
-    "$t" $r 2>/dev/null || true
+  for c in "filter INPUT" "filter FORWARD" "nat POSTROUTING"; do
+    { "$t" -t "${c% *}" -S "${c#* }" 2>/dev/null | grep -E -- "$ours"
+      [ -z "$nets" ] || [ "$c" != "nat POSTROUTING" ] || "$t" -t nat -S POSTROUTING 2>/dev/null | grep -F -- "$nets" | grep -vE -- "$ours"
+    } | sed 's/^-A /-D /' | while read -r r; do
+      # shellcheck disable=SC2086
+      "$t" -t "${c% *}" $r 2>/dev/null || true
+    done
   done
 done
-nft delete table inet awgr_sport 2>/dev/null || true
-# дорога выходов SOCKS5 (этап 3.1): метка выхода во входе хоста и правило «к клиентам»
-iptables -S INPUT 2>/dev/null | grep -- '--mark 0x2000/0xffffff00' | sed 's/^-A /-D /' | while read -r r; do
-  iptables $r 2>/dev/null || true
-done
+nft list tables 2>/dev/null | grep -oE '[a-z0-9]+ awgr[a-z0-9_]*$' | while read -r f t; do nft delete table "$f" "$t" || true; done
 while ip rule del priority 19990 2>/dev/null; do :; done
 for l in $(ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | grep -E '^awgr[0-9]+' | cut -d@ -f1); do
   ip link del "$l" || true
 done
-nft delete table ip awgr 2>/dev/null || true
-nft delete table ip awgr_acct 2>/dev/null || true
-nft delete table ip awgr_racct 2>/dev/null || true
-nft delete table ip awgr_dom 2>/dev/null || true
-nft delete table ip6 awgr6 2>/dev/null || true
 ip rule show 2>/dev/null | awk -F: '$1 >= 20000 && $1 < 21000 {print $1}' | while read -r p; do
   ip rule del priority "$p" || true
 done
+# свой адрес сервера, добавленный панелью (режим хоста): метка <интерфейс>:awgr
+ip -o -4 addr show 2>/dev/null | awk '$0 ~ /:awgr/ {print $2, $4}' | while read -r d a; do ip addr del "$a" dev "$d" || true; done
 rm -rf "$DIR" /etc/amnezia /usr/local/bin/awg /usr/local/bin/awg-quick /usr/local/bin/amneziawg-go \
-       /usr/local/bin/wg /usr/local/bin/wg-quick /usr/local/bin/awg-router /usr/local/lib/awg-router
+       /usr/local/bin/wg /usr/local/bin/wg-quick /usr/local/bin/awg-router /usr/local/lib/awg-router \
+       /etc/modules-load.d/amneziawg.conf /etc/modprobe.d/awg-router-amneziawg.conf \
+       /etc/sysctl.d/90-awg-router.conf /etc/sysctl.d/90-awg-router-panic.conf /run/awgr-rules
 echo "cleaned"

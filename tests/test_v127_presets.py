@@ -207,7 +207,8 @@ class IncludeTest(unittest.TestCase):
                 if url.endswith("one") and fails:
                     raise fails.pop()
                 return self.files[url.removeprefix(BASE)]
-            with mock.patch.object(lists, "_fetch", side_effect=fetch), mock.patch.object(lists.time, "sleep") as pause:
+            pause = mock.Mock()             # time — только у lists: чужой поток, оставшийся от другого теста, в счёт пауз не попадёт
+            with mock.patch.object(lists, "_fetch", side_effect=fetch), mock.patch.object(lists, "time", mock.Mock(wraps=lists.time, sleep=pause)):
                 self.assertEqual((self.get(), self.asked.count(BASE + "one"), pause.call_count), (want, n, n - 1), (left, exc))
         with mock.patch.object(lists, "_fetch", side_effect=busy) as f, mock.patch.object(lists.time, "sleep"), self.assertRaises(lists.ListError):
             self.get()                      # и самому списку

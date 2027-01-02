@@ -220,6 +220,17 @@ def dns_moved() -> None:
         print(f"DNS connections of the clients keep their old way: {_say(e)}")
 
 
+def _gone(remove, what: str, free: bool = False) -> bool:
+    """Вход прочь; не убрался — причина словами, и откат дальше не идёт (free — режим хоста: идёт, его уберёт установщик)."""
+    try:
+        for line in remove():
+            print(line)
+        return True
+    except FAILED as e:
+        print(f"{what} can't be removed: {_say(e)}" + ("" if free else ". Nothing was rolled back"))
+        return False
+
+
 def main(argv=None) -> int:
     # обрыв SSH посреди переноса: установщик его переживает, а Compose пересылал сигнал сюда — перенос обрывался на
     # полпути, откат молча отменялся (проверка Ф, Ф2-04)
@@ -238,7 +249,13 @@ def main(argv=None) -> int:
         # вёл бы клиентов мимо маршрутизатора до прохода панели. Ворота снимает первый страж входа у панели 1.27.0, прежней
         # панели до 1.27.0 — уход «новая панель не запустилась» (dismantle)
         return 0 if start_input(a.start) is not None else 3
-    from . import wginput
+    from . import socksbox, wginput
+    # откат в режиме хоста: вход SOCKS5 — раньше всего остального. Docker его не отдал — «ничего не откачено» и прежняя панель снова
+    # работает, а к этому мигу служба WireGuard была уже убрана, свои порты сняты, и выключенный человеком AmneziaWG — снова включён, с
+    # открытым портом: его панель назад не выключала (Я13а.09). Только когда от 1.27.0 есть хоть что-то в Docker: иначе его не спрашивать
+    first = config.AWG_MODE == "host" and not a.free and routernet.present()
+    if first and not _gone(socksbox.remove, f"The SOCKS5 input ({config.SOCKS_NAME})"):
+        return 1
     if wginput.host_present():
         # режим хоста (этап 2.2, часть 3): служба WireGuard на хосте — первой, как вход WireGuard в режиме контейнера: прежняя
         # версия её не знает, и её клиенты шли бы NAT из её PostUp мимо выходов и лимитов (С17). Не убралась — отката нет
@@ -263,8 +280,7 @@ def main(argv=None) -> int:
             print(line[:1].upper() + line[1:])
         if config.AWG_MODE == "host":
             # режим хоста: кабель входа SOCKS5, пересылка и NAT его подсети (часть 3в2) — и когда контейнера входа уже нет
-            # (ниже, с контейнером, — то же): прежняя версия их не знает
-            from . import socksbox
+            # (выше, с контейнером, — то же): прежняя версия их не знает
             for line in socksbox.host_down():
                 print(line[:1].upper() + line[1:])
             # и дорога выходов SOCKS5 (этап 3.1, часть 3г): прежняя версия ведёт их своей программой и этого не знает
@@ -280,17 +296,10 @@ def main(argv=None) -> int:
     # не знает — клиенты WireGuard шли бы мимо выходов и лимитов (решение владельца 2026-12-04), а у входа SOCKS5 открытый
     # порт: программа принимала бы логины, а вошедшим без маршрутизатора идти некуда. Не убрался — отката нет: панель
     # запускается снова; режим хоста (--free) идёт дальше — установщик уберёт его сам (router_down)
-    from . import socksbox
-    for remove, what in ((socksbox.remove, f"The SOCKS5 input ({config.SOCKS_NAME})"),
+    for remove, what in (*(() if first else ((socksbox.remove, f"The SOCKS5 input ({config.SOCKS_NAME})"),)),
                          (wginput.remove, f"The WireGuard server ({config.WG_NAME})")):
-        try:
-            for line in remove():
-                print(line)
-        except FAILED as e:
-            if not a.free:
-                print(f"{what} can't be removed: {_say(e)}. Nothing was rolled back")
-                return 1
-            print(f"{what} can't be removed: {_say(e)}")
+        if not _gone(remove, what, a.free) and not a.free:
+            return 1
     # --free — и контейнер, который вела панель до перехода (его страж — прочь); и остановленный. Откат в режиме хоста —
     # никакой: сервер — служба хоста, а контейнер AmneziaWG рядом панель не ведёт. Сюда откат приводит вход SOCKS5 (он
     # контейнер и здесь), и чужой контейнер получал правила панели, запускался, если его остановил человек, или не пускал

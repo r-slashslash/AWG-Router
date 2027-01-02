@@ -73,6 +73,10 @@ class InstallerTest(unittest.TestCase):
             "modinfo": '[ -f "$AWGR_SYS/dkms" ] && echo 3.1.20260812 || exit 1',
             "sysctl": 'case "$1" in -n) echo 10;; *) echo "sysctl $*" >> "$LOG";; esac',
             "sleep": 'echo "sleep $*" >> "$LOG"',
+            # недоделанную установку пакетов доделывает dpkg (Я8а.34) — не настоящий: тесты идут от root. Перезагрузка — тоже запись в
+            # журнал: без этого «установщик не перезагружает» было зелёным и с вписанным reboot (Я13б.09)
+            "dpkg": 'echo "dpkg $*" >> "$LOG"', "reboot": 'echo "reboot $*" >> "$LOG"', "shutdown": 'echo "shutdown reboot $*" >> "$LOG"',
+            "systemctl": 'echo "systemctl $*" >> "$LOG"',
         }
         for name, body in stubs.items():
             write(os.path.join(self.bin, name), "#!/bin/bash\n" + body + "\n")

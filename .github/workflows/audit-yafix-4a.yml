@@ -1,9 +1,9 @@
-# ВРЕМЕННЫЙ стенд исправлений Я, чат 3г: сеть за роутером-клиентом, файл сервера и приложение на настоящей панели (audit/s32f). Задания — слово в сообщении коммита:
-# «go:<id>,<id>;» или «go:all;» (audit/s32f/jobs.json). Удалить с веткой audit-tmp-yafix-3d-st; метка audit-ya-4b в ghcr.io — владелец.
-name: audit-yafix-3d
+# ВРЕМЕННЫЙ стенд исправлений Я, чат 4а: окно выхода и его конфиг на настоящей панели (audit/s32f). Задания — слово в сообщении коммита:
+# «go:<id>,<id>;» или «go:all;» (audit/s32f/jobs.json). Удалить с веткой audit-tmp-yafix-4a-st; метка audit-yafix-4a в ghcr.io — владелец.
+name: audit-yafix-4a
 on:
   push:
-    branches: [audit-tmp-yafix-3d-st, audit-tmp-yafix-3d-ctl]
+    branches: [audit-tmp-yafix-4a-st, audit-tmp-yafix-4a-ctl]
 permissions:
   contents: read
 jobs:
@@ -48,9 +48,9 @@ jobs:
           set -e
           echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           r=ghcr.io/r-slashslash/awg-router
-          for i in 1 2 3 4; do docker build -q -t "$r:audit-ya-4b" . && break; [ $i = 4 ] && exit 1; sleep 40; done
-          for i in 1 2 3; do docker push -q "$r:audit-ya-4b" >/dev/null && break; sleep 15; done
-          echo "panel=$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$r:audit-ya-4b" | grep awg-router@ | head -1)" >>"$GITHUB_OUTPUT"
+          for i in 1 2 3 4; do docker build -q -t "$r:audit-yafix-4a" . && break; [ $i = 4 ] && exit 1; sleep 40; done
+          for i in 1 2 3; do docker push -q "$r:audit-yafix-4a" >/dev/null && break; sleep 15; done
+          echo "panel=$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$r:audit-yafix-4a" | grep awg-router@ | head -1)" >>"$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
   stand:
@@ -136,3 +136,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: The nft of old systems reads the table
         run: bash audit/s32f/oldnft.sh
+
+  lab:
+    if: contains(github.event.head_commit.message, 'lab:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Kernel module
+        run: |
+          sudo env AWGR_YES=y bash install.sh --install-kernel 2>&1 | tail -4; sudo modprobe amneziawg; modinfo amneziawg | grep -E '^(version|srcversion)' || true
+      - name: What awg and wg really take
+        run: |
+          docker build -q -t awgr-lab . >/dev/null
+          sudo modprobe wireguard || true
+          docker run --rm --privileged -v "$PWD:/w" -v /lib/modules:/lib/modules:ro -w /w -e PYTHONDONTWRITEBYTECODE=1 --entrypoint python3 awgr-lab -u audit/ya4a/lab.py conf 2>&1 | cut -c1-600

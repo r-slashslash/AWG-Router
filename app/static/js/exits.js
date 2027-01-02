@@ -210,7 +210,8 @@ async function editUpstream(id) {
   let conf = "", ownText = "";
   if (u) {
     try { conf = (await api("GET", `upstreams/${id}/config`)).config; } catch (e) { toast(e.message, true); return; }
-    if (u.own_list && listObj(u.own_list)) { try { ownText = (await api("GET", "lists/" + u.own_list)).source || ""; } catch (e) { /* пусто */ } }
+    // не прочитались — окна нет: с пустым полем «Сохранить» стёрло бы вписанные сайты (Я14.06)
+    if (u.own_list && listObj(u.own_list)) { try { ownText = (await api("GET", "lists/" + u.own_list)).source || ""; } catch (e) { toast(e.message, true); return; } }
   }
   let kind = u ? (u.kind === "socks5" ? "socks5" : "awg") : "awg";
   const buf = { awg: kind === "awg" ? conf : "", socks5: kind === "socks5" ? conf : "" };
@@ -328,7 +329,7 @@ async function editUpstream(id) {
     $("#u-sparef").hidden = kind === "socks5" || reverse();     // у SOCKS5 запасного адреса тоже нет
     if (!$("#u-inside")) return;
     $("#u-bindf").hidden = reverse();
-    const ep = kind === "socks5" ? (socksParse(ta.value) || {}).host : (/^\s*Endpoint\s*=\s*(.*):\d+\s*$/im.exec(ta.value) || [])[1];
+    const ep = kind === "socks5" ? (socksParse(ta.value) || {}).host : (/^\s*Endpoint\s*=\s*([^#\n]*):\d+\s*(?:#.*)?$/im.exec(ta.value) || [])[1];
     const spare = kind === "socks5" ? "" : $("#u-spare").value.trim().replace(/:\d+$/, "");
     $("#u-inside").hidden = !(privateIp((ep || "").trim()) || (u && u.inside && ta.value.trim() === conf.trim())) || !!(spare && !privateIp(spare));
   };
@@ -375,26 +376,31 @@ async function editUpstream(id) {
     if (!$("#u-name").value) $("#u-name").value = f.name.replace(/\.(conf|txt|vpn)$/i, "").slice(0, 40);
   };
   draw();
-  $("#u-save").onclick = async () => {
-    const body = { name: $("#u-name").value.trim(), fallback: $("#u-fb").value, spare: $("#u-sparef").hidden ? "" : $("#u-spare").value.trim(),
+  // «Сохранить» у готового выхода шлёт только то, что в окне поменяли: «Блокировать», лимит, скорость, «По умолчанию» тем временем могли
+  // сменить с телефона или ботом, и прежнее вернулось бы молча (Я4а.01). was — каким окно нарисовано; у нового — всё, что заполнено
+  const ticks = (sel, key) => Object.fromEntries($$(sel).map((x) => [x.dataset[key], x.checked]));
+  const now = () => ({
+    body: { name: $("#u-name").value.trim(), fallback: $("#u-fb").value, spare: $("#u-sparef").hidden ? "" : $("#u-spare").value.trim(),
       quota_gb: $("#u-quota").value.trim(), quota_action: $("#u-qa").value,
       rate_down: $("#u-rd").value.trim() || null, rate_up: $("#u-ru").value.trim() || null,
-      width_down: $("#u-wd").value.trim() || null, width_up: $("#u-wu").value.trim() || null };
+      width_down: $("#u-wd").value.trim() || null, width_up: $("#u-wu").value.trim() || null,
+      ...(kind === "socks5" ? { quic: $("#u-quic").checked } : {}),
+      ...($("#u-bind") ? { bind: $("#u-bindf").hidden ? "" : $("#u-bind").value } : {}),          // «Подключаться с адреса» (1.25.0)
+      ...($("#u-callf").hidden ? {} : { call: $("#u-call").value }) },
+    route: { domains: $("#u-doms").value.trim(), ...($("#u-rdef") ? { default: $("#u-rdef").checked } : {}) },
+    lists: ticks("#u-route [data-rl]", "rl"), protos: ticks("#u-rdefs [data-pp]", "pp") });
+  const was = u ? now() : { body: {}, route: { domains: "", default: false }, lists: {}, protos: {} };
+  $("#u-save").onclick = async () => {
+    const f = now(), some = (x) => Object.keys(x).length > 0;
+    const diff = (k, none) => Object.fromEntries(Object.entries(f[k]).filter(([x, v]) => v !== (x in was[k] ? was[k][x] : none)));
+    const body = diff("body"), route = diff("route"), lists = diff("lists", false), ps = diff("protos", false);
+    if (some(lists)) route.lists = lists;
+    if (some(ps)) route.default = ps;
+    if (some(route)) body.routing = route;
     let c = ta.value.trim();
     // окно в режиме SOCKS5: строка без схемы («proxy.example.com») — тоже прокси, а не ссылка vpn:// (П65)
     if (kind === "socks5" && c && !/^socks(5h?)?:\/\//i.test(c) && !/^[^\s:@\/\[\]]+:\d{1,5}:/.test(c)) c = "socks5://" + c;
     if (!u || c !== conf.trim()) body.config = c;
-    if (kind === "socks5") body.quic = $("#u-quic").checked;
-    if ($("#u-bind")) body.bind = $("#u-bindf").hidden ? "" : $("#u-bind").value;          // «Подключаться с адреса» (1.25.0)
-    if (!$("#u-callf").hidden) body.call = $("#u-call").value;
-    if (routeTouched || !u) {
-      const ticked = $$("#u-route [data-rl]").filter((x) => x.checked).map((x) => x.dataset.rl);
-      const def = $("#u-rdef") ? $("#u-rdef").checked : picked($("#u-rdefs"));
-      body.routing = { domains: $("#u-doms").value.trim(), default: def,
-        domain_lists: ticked.filter((x) => dlists.some((l) => l.id === x)),
-        net_lists: ticked.filter((x) => nlists.some((l) => l.id === x)) };
-      if (!u && !body.routing.domains && !ticked.length && (def === false || def.length === 0)) delete body.routing;
-    }
     const btn = $("#u-save"); btn.disabled = true;
     try {
       const r = u ? await api("PUT", "upstreams/" + u.id, body) : await api("POST", "upstreams", body);

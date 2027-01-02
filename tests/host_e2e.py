@@ -615,6 +615,15 @@ def panel_443(wip, aip):
         shutil.rmtree(d, ignore_errors=True)
 
 
+class Events(list):
+    """События движка — все: панель хранит последние 100, а сцены смотрят, что было после отметки, по номеру — на сотом событии отметка указывала в
+    никуда, и проверка в конце файла краснела от новой сцены в середине."""
+
+    def __setitem__(self, i, x):
+        if i != slice(None):
+            super().__setitem__(i, x)
+
+
 def run(procs, exit_conf):
     st = Store(os.path.join(DATA, "state.json"))
 
@@ -634,6 +643,7 @@ def run(procs, exit_conf):
     add_list(st, "lblock", "manual", f"{S_BLOCK}/32\n", "Blocked")
     st.mutate(prep)
     eng = Engine(st)
+    eng.events = Events()
 
     def passes(n=3, gap=1.5, e=None):
         for _ in range(n):
