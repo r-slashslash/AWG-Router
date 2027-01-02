@@ -3,7 +3,7 @@
 настроек и reload (SocksTarget.sync — как «awg syncconf» у клиентов VPN). Переименование, выключение (руками, сроком и
 лимитом — set_enabled_many), удаление и «Новый пароль» находят его по номеру на его сервере (_owner) и обрывают соединения
 только его; проход по отпечатку файла в stats программы перечитывает, если reload не дошёл. Что ему нужно для подключения —
-адрес, порт, логин, пароль, tg://socks и socks5h:// (адрес IPv6 — одной функцией awgserver.url_host). Выключатель — через
+адрес, порт, логин, пароль, tg://socks и socks5:// (адрес IPv6 — одной функцией awgserver.url_host). Выключатель — через
 `PUT /api/server` с `socks` (поля «Сервера» — часть 4). Каждая защита — тестом, который краснеет при её поломке (проверено
 ломкой: скрипт вне репозитория)."""
 import hashlib
@@ -316,12 +316,12 @@ class ConfigTest(Base):
                          ("socks", "vpn.example.com", 4777, login, pw))
         self.assertIsNone(got["conf"])
         self.assertEqual(got["link"], f"tg://socks?server=vpn.example.com&port=4777&user={login}&pass={pw}")
-        self.assertEqual(got["url"], f"socks5h://{login}:{pw}@vpn.example.com:4777")
+        self.assertEqual(got["url"], f"socks5://{login}:{pw}@vpn.example.com:4777")
 
     def test_ipv6_one_function(self):
         self.assertEqual(socksbox.tg_link("2001:db8::7", 4777, "a", "b"),
                          "tg://socks?server=2001%3Adb8%3A%3A7&port=4777&user=a&pass=b")
-        self.assertEqual(socksbox.proxy_url("2001:db8::7", 4777, "a", "b"), "socks5h://a:b@[2001:db8::7]:4777")
+        self.assertEqual(socksbox.proxy_url("2001:db8::7", 4777, "a", "b"), "socks5://a:b@[2001:db8::7]:4777")
         self.assertEqual(awgserver.url_host("2001:db8::7"), "[2001:db8::7]")
         self.assertEqual(awgserver.url_host("[2001:db8::7]", brackets=False), "2001:db8::7")
         self.assertEqual(awgserver.url_host("vpn.example"), "vpn.example")
@@ -336,7 +336,7 @@ class ConfigTest(Base):
     def test_signs_in_a_password_do_not_break_links(self):
         link = socksbox.tg_link("vpn.example", 1, "u&x", "p=1&q#")
         self.assertEqual(link, "tg://socks?server=vpn.example&port=1&user=u%26x&pass=p%3D1%26q%23")
-        self.assertEqual(socksbox.proxy_url("vpn.example", 1, "u@", "p:/"), "socks5h://u%40:p%3A%2F@vpn.example:1")
+        self.assertEqual(socksbox.proxy_url("vpn.example", 1, "u@", "p:/"), "socks5://u%40:p%3A%2F@vpn.example:1")
 
     def test_personal_page_and_bot_show_no_vpn_config(self):
         """Личная страница и бот дают пользователю SOCKS5 его ссылку, а не конфиг VPN (этап 3.2, часть 5; подробно — test_v127_s32h)."""

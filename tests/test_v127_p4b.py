@@ -163,11 +163,10 @@ class AcceptTest(unittest.TestCase):
     def test_lines_before_the_hint(self):
         out = page("return socksAccept(true);")
         hint = out.index('class="hint"')                                       # первая подсказка в блоке
-        for wid in ("w-acc-none", "w-acc-local", "w-acc-vpn"):
+        for wid in ("w-acc-none", "w-acc-local"):
             self.assertLess(out.index(f'id="{wid}"'), hint, wid)               # строки — до подсказки (Р21)
         self.assertIn('<span class="field-warn field-bad" id="w-acc-none" hidden>srv.socks_accept_none</span>', out)
         self.assertIn('<span class="field-warn" id="w-acc-local" hidden>', out)
-        self.assertIn('<span class="field-warn" id="w-acc-vpn" hidden>', out)
 
     def test_local_only_line_with_addresses(self):
         out = page("return socksAccept(true);", sx={"accept": LOCAL})
@@ -180,29 +179,21 @@ class AcceptTest(unittest.TestCase):
         self.assertEqual(page('return hostPort("2001:db8::1", 4777);'), "[2001:db8::1]:4777")
         self.assertEqual(page('return hostPort("10.0.0.5", 4777);'), "10.0.0.5:4777")
 
-    def test_internet_only_says_who_is_left_out(self):
-        """Снята «Из локальной сети» — строка о клиентах VPN этого же сервера (Я7.10): на их телефоне прокси молчит, а почему — не догадаться."""
-        out = page("return socksAccept(true);", sx={"accept": {"internet": True, "local": False}})
-        self.assertIn('id="w-acc-vpn" >srv.socks_vpn_local</span>', out)
-        self.assertIn('id="w-acc-local" hidden>', out)
-        for acc in (LOCAL, {"internet": False, "local": False}):                # локальным открыто или закрыто всем
-            self.assertIn('id="w-acc-vpn" hidden>', page("return socksAccept(true);", sx={"accept": acc}))
-
     def _warns(self, net, loc, on=True, sx=None):
         dom = {"#s-on": {"checked": on}, "#s-pdns": {"checked": False, "dataset": {}}, "#s-dns": {"value": "", "dataset": {}},
                "#s-acc-net": {"checked": net}, "#s-acc-local": {"checked": loc}, "#w-acc-none": {"hidden": True},
-               "#w-acc-local": {"hidden": True}, "#w-acc-vpn": {"hidden": True}, "#s-accept": {"hidden": not on}}
-        return page('srvFieldWarns(); return [DOM["#w-acc-none"].hidden, DOM["#w-acc-local"].hidden, DOM["#w-acc-vpn"].hidden, '
+               "#w-acc-local": {"hidden": True}, "#s-accept": {"hidden": not on}}
+        return page('srvFieldWarns(); return [DOM["#w-acc-none"].hidden, DOM["#w-acc-local"].hidden, '
                     'DOM["#s-accept"].hidden, socksAcceptOk()];', sx=sx, dom=dom)
 
     def test_live_lines(self):
-        self.assertEqual(self._warns(True, True), [True, True, True, False, True])
-        self.assertEqual(self._warns(False, True), [True, False, True, False, True])      # только локальная — оранжевая
-        self.assertEqual(self._warns(True, False), [True, True, False, False, True])      # только из интернета: клиенты VPN — локальные (Я7.10)
-        self.assertEqual(self._warns(False, False), [False, True, True, False, False])    # ни одной — красная, сохранить нельзя
+        self.assertEqual(self._warns(True, True), [True, True, False, True])
+        self.assertEqual(self._warns(False, True), [True, False, False, True])      # только локальная — оранжевая
+        self.assertEqual(self._warns(True, False), [True, True, False, True])
+        self.assertEqual(self._warns(False, False), [False, True, False, False])    # ни одной — красная, сохранить нельзя
         # выключатель сняли — блок скрыт; но ни одной — виден (сохранить нельзя — видно почему)
-        self.assertEqual(self._warns(True, True, on=False), [True, True, True, True, True])
-        self.assertEqual(self._warns(False, False, on=False), [False, True, True, False, False])
+        self.assertEqual(self._warns(True, True, on=False), [True, True, True, True])
+        self.assertEqual(self._warns(False, False, on=False), [False, True, False, False])
 
     def test_unsaved(self):
         dom = {"#s-acc-net": {"checked": False}, "#s-acc-local": {"checked": True}}

@@ -446,7 +446,7 @@ class BotTest(Panel):
 # ============================================================================================ окно клиента
 CFG = {"name": "Анна", "proto": "socks", "conf": None, "filename": None, "server": "203.0.113.5", "port": 4777, "at": "203.0.113.5:4777", "login": "k4m9x2qa",
        "password": "Zp7RkT3vWq9LmXc2Hs8D", "link": "tg://socks?server=203.0.113.5&port=4777&user=k4m9x2qa&pass=Zp7RkT3vWq9LmXc2Hs8D",
-       "url": socksbox.proxy_url("203.0.113.5", 4777, "k4m9x2qa", "Zp7RkT3vWq9LmXc2Hs8D"), "warn_host": False, "local_hosts": []}
+       "url": "socks5://k4m9x2qa:Zp7RkT3vWq9LmXc2Hs8D@203.0.113.5:4777", "warn_host": False, "local_hosts": []}
 
 
 class WindowTest(unittest.TestCase):
@@ -470,10 +470,10 @@ class WindowTest(unittest.TestCase):
         return page(self.PRE + code, state or self.one(), srv=srv, **kw)
 
     def test_what_the_window_shows(self):
-        """QR и ссылка для Telegram, четыре строки; пароля на странице нет — ни строкой, ни внутри socks5h://."""
+        """QR и ссылка для Telegram, четыре строки; пароля на странице нет — ни строкой, ни внутри socks5://."""
         got = self.run_('await open(); return [see(), QR, $("#modal").innerHTML, !!$("#c-dl"), !!$("#c-dial-on"), $("#c-cps-box").innerHTML, $("#c-host-box").innerHTML, $("#c-save").hidden];')
         self.assertEqual(got[0], [["Сервер и порт", "203.0.113.5:4777"], ["Логин", "k4m9x2qa"], ["Пароль", "•" * 20],
-                                  ["Одной строкой", "socks5h://k4m9x2qa:••••@203.0.113.5:4777"]])
+                                  ["Одной строкой", "socks5://k4m9x2qa:••••@203.0.113.5:4777"]])
         self.assertEqual(got[1], [CFG["link"]])
         self.assertNotIn(CFG["password"], got[2])
         self.assertEqual(got[3:], [False, False, "", "", True])                # ни .conf, ни звонка, ни маскировки
@@ -483,9 +483,9 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(got, [CFG["link"], CFG["at"], CFG["login"], CFG["password"], CFG["url"]])
 
     def test_signs_in_the_password_stay_hidden(self):
-        """Свой пароль со знаками — в socks5h:// он в кодировке адреса; логин с «%» — тоже: точки встают на место пароля."""
-        got = self.run_('await open(); return see()[3][1];', cfg={"password": "p:@/w%", "url": socksbox.proxy_url("2001:db8::7", 4777, "u@", "p:@/w%")})
-        self.assertEqual(got, "socks5h://u%40:••••@[2001:db8::7]:4777")
+        """Свой пароль со знаками — в socks5:// он в кодировке адреса; логин с «%» — тоже: точки встают на место пароля."""
+        got = self.run_('await open(); return see()[3][1];', cfg={"password": "p:@/w%", "url": "socks5://u%40:p%3A%40%2Fw%25@[2001:db8::7]:4777"})
+        self.assertEqual(got, "socks5://u%40:••••@[2001:db8::7]:4777")
 
     def test_new_password(self):
         """Сначала вопрос; «да» — новый пароль, ссылка и QR уже с ним; «отмена» — ничего."""
@@ -552,7 +552,7 @@ class WindowTest(unittest.TestCase):
 
 # ============================================================================================ личная страница
 class SharePageTest(unittest.TestCase):
-    SRV = "globalThis.PW ??= 'Zp7RkT3vWq9LmXc2Hs8D'; const cfg = " + json.dumps(CFG) + """; cfg.password = PW; cfg.url = `socks5h://k4m9x2qa:${PW}@203.0.113.5:4777`; cfg.link = cfg.link.replace(/pass=.*/, 'pass=' + PW);
+    SRV = "globalThis.PW ??= 'Zp7RkT3vWq9LmXc2Hs8D'; const cfg = " + json.dumps(CFG) + """; cfg.password = PW; cfg.url = `socks5://k4m9x2qa:${PW}@203.0.113.5:4777`; cfg.link = cfg.link.replace(/pass=.*/, 'pass=' + PW);
       return { enabled: true, now: 1000, handshake: 990, traffic: {}, limits: {}, has_config: true, proto: 'socks', config: cfg };"""
     PRE = '''const $$ = (s) => [...document.querySelectorAll(s)]; const COPIED = []; copyText = (x) => COPIED.push(x);
       const see = () => $$(".sx-rows bdi").map((x) => x.textContent);\n'''

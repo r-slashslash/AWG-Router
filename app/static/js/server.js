@@ -252,7 +252,6 @@ function socksAccept(on) {
     ${box("s-acc-net", "internet")}${box("s-acc-local", "local")}
     <span class="field-warn field-bad" id="w-acc-none" hidden>${esc(t("srv.socks_accept_none"))}</span>
     <span class="field-warn" id="w-acc-local" ${a.internet === false ? "" : "hidden"}>${esc(t("srv.socks_local_only", { addrs: hosts }))}</span>
-    <span class="field-warn" id="w-acc-vpn" ${a.local === false && a.internet !== false ? "" : "hidden"}>${esc(t("srv.socks_vpn_local"))}</span>
     <span class="hint">${esc(t("srv.socks_local_hint"))}</span>
   </div>`;
 }
@@ -631,7 +630,6 @@ function srvFieldWarns() {
     const none = !net.checked && !loc.checked;
     show("w-acc-none", none);
     show("w-acc-local", !net.checked && loc.checked);
-    show("w-acc-vpn", net.checked && !loc.checked);
     show("s-accept", srvBox("#s-on", srvOn()) || none);      // ни одной — видно и у снятого выключателя: сохранить нельзя
   }
 }

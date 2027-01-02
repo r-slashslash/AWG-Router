@@ -294,7 +294,7 @@ function hostSelect(id, cur, proto = "awg") {
 /** Подключение к прокси по частям — для программ, которые ссылку Telegram не понимают (Р28): [подпись, что копируется, что видно]. Пароль —
     точками, и на самой странице его нет */
 const socksRows = (cfg) => [["cl.sx_server", cfg.at, cfg.at], ["cl.sx_login", cfg.login, cfg.login], ["cl.sx_pass", cfg.password, "•".repeat(20)],
-  ["cl.sx_url", cfg.url, cfg.url.replace(/^(socks5h?:\/\/[^:@]*:)[^@]*@/, "$1••••@")]];
+  ["cl.sx_url", cfg.url, cfg.url.replace(/^(socks5:\/\/[^:@]*:)[^@]*@/, "$1••••@")]];
 
 /** Растровая картинка, где каждый модуль — целое число физических пикселей (не меньше 3):
  *  SVG с дробным или даже целым размером сканер AmneziaWG на Android читает плохо или не читает.

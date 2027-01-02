@@ -1624,7 +1624,7 @@ class ServerManager:
 
     def _socks_config(self, st: dict, sc: ServerConf, rows: list[dict], p) -> dict:
         """Что нужно для подключения к прокси (этап 2.4, часть 3б2; окно клиента, личная страница и бот — этап 3.2, часть 5, Р28): не
-        конфиг VPN, а адрес и порт, логин, пароль, ссылка tg://socks (Telegram) и «одной строкой» socks5h://. Адрес —
+        конфиг VPN, а адрес и порт, логин, пароль, ссылка tg://socks (Telegram) и «одной строкой» socks5://. Адрес —
         входящий адрес протокола (client_host); в ссылках — одной функцией (awgserver.url_host: IPv6 — в скобках, у
         tg://socks — без)."""
         from . import socksbox

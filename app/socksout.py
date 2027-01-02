@@ -101,8 +101,7 @@ CLIENT_MAX = 4096                 # и у одного адреса: один к
 ACCEPT_PAUSE = 0.2                # дескрипторы кончились: столько ждём, прежде чем принимать снова
 CTL_SPARE = 8                     # запасных дескрипторов: панель слышно и тогда
 KEEPIDLE, KEEPINTVL, KEEPCNT = 120, 30, 4
-KEEPCNT_CLIENT = 26               # пропавшего клиента ждём 15 минут (владелец 2026-12-30; как socksinput.py)
-GONE_MS = 300_000                 # отправленное прокси не подтверждает столько — его нет
+GONE_MS = 300_000                 # отправленное не подтверждают столько — другой стороны нет
 LOWAT, LOWAT_FAST = 65_536, 262_144  # неотправленного в сокете не больше: остальное ждёт у отправителя, а не в памяти
                                   # сервера. Мало — с начала: ядро растит окно по тому, как быстро мы читаем первые порции, и
                                   # медленному клиенту набирало мегабайты; быстрому — столько, чтобы не ждал нас
@@ -224,15 +223,12 @@ def big(s: socket.socket) -> None:
                 continue
 
 
-def keep(s: socket.socket, client: bool = False) -> None:
-    """Пропавшая сторона не держит соединение вечно: прокси — минуты, клиент (закрытый ноутбук, телефон без сети) — 15. Мелкие порции
-    уходят сразу. Срока на подтверждение (TCP_USER_TIMEOUT) у клиента нет: ядро применяет его и к тому, кто жив и отвечает, а просто
-    не читает, — загрузка на паузе обрывалась через пять минут (Я4б.04). Пропавшего с неотправленным ядро и так закрывает само, тоже минут
-    через 15."""
+def keep(s: socket.socket) -> None:
+    """Пропавшая сторона (телефон ушёл из сети) не держит соединение вечно; мелкие порции уходят сразу."""
     s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-    for opt, v in ((socket.TCP_KEEPIDLE, KEEPIDLE), (socket.TCP_KEEPINTVL, KEEPINTVL), (socket.TCP_KEEPCNT, KEEPCNT_CLIENT if client else KEEPCNT),
-                   (socket.TCP_USER_TIMEOUT, 0 if client else GONE_MS), (TCP_NOTSENT_LOWAT, LOWAT)):
+    for opt, v in ((socket.TCP_KEEPIDLE, KEEPIDLE), (socket.TCP_KEEPINTVL, KEEPINTVL), (socket.TCP_KEEPCNT, KEEPCNT),
+                   (socket.TCP_USER_TIMEOUT, GONE_MS), (TCP_NOTSENT_LOWAT, LOWAT)):
         s.setsockopt(socket.IPPROTO_TCP, opt, v)
 
 
@@ -1706,7 +1702,7 @@ class Port:
         self.addr = (host, port)
         self.tcp = self.socket(host, port, socket.SOCK_STREAM)
         try:
-            keep(self.tcp, client=True)       # принятые соединения наследуют всё это
+            keep(self.tcp)                    # принятые соединения наследуют всё это
             self.tcp.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, LINGER0)
             if prog.cc:
                 try:
@@ -1789,13 +1785,12 @@ class Program:
         return failed
 
     def look(self) -> None:
-        """Заметить обрыв там, где его не видно (Щ2.15; как socksinput.Server.look): приложение перестало читать, а сайт тем временем
-        оборвал — его сокет не читается, пока не ушло прежнее; или сторона своё закончила, и читать её больше незачем: клиента давно
-        нет, а прокси своё не закрывает — место держалось бы навсегда (Я2а.21). Дальше — как при любом обрыве: остаток, потом сброс."""
+        """Заметить обрыв там, где его не видно: приложение перестало читать, а сайт тем временем оборвал — его сокет не читается, пока
+        не ушло прежнее (Щ2.15; как socksinput.Server.look). Дальше — как при любом обрыве: остаток, потом сброс."""
         self._look = LOOP.call_later(LOOK_EVERY, self.look)
         for ex in self.exits.values():
             for s in list(ex.sessions):
-                p = next((p for p in s.pumps if (p.blocked or p.eof) and s.lost is None and gone(p.src)), None)
+                p = next((p for p in s.pumps if p.blocked and s.lost is None and gone(p.src)), None)
                 if p is not None:
                     s.broken(p.src)
 
@@ -1998,7 +1993,7 @@ class Program:
     def own(self, c: socket.socket) -> None:
         """Сокет клиента, который отдал посредник: всё то же, что у принятых здесь (Port)."""
         c.setblocking(False)
-        keep(c, client=True)
+        keep(c)
         c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, LINGER0)
         if self.cc and not self.no_cc:
             with contextlib.suppress(OSError):
