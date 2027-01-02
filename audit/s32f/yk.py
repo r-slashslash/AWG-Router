@@ -140,12 +140,14 @@ def kleft():
     """Я13а.07, Я13а.13 (3): что панель говорит о выходах после своего запуска. События — как их видит человек."""
     iv = evpn(T.iv)
     x, y, z = Ex(8, kern=True), Ex(9, True), Ex(7)
+    nx("de", "ip", "link", "del", z.dev, check=False)       # «fresh»: его сервера нет с самого начала
     for e, n in ((x, "left"), (y, "same"), (z, "fresh")):
-        e.uid = api("POST", "upstreams", {"name": n, "config": e.conf(), "fallback": "direct", "enabled": n != "fresh"})["id"]
+        e.uid = api("POST", "upstreams", {"name": n, "config": e.conf(), "fallback": "direct"})["id"]
     pctl()
     pstart()
     sx = api("POST", "upstreams", {"name": "leftsox", "config": PX, "fallback": "direct"})["id"]
-    note(f"up in {[ewait(u, True, 90) for u in (x.uid, y.uid, sx)]}s")
+    note(f"up in {[ewait(u, True, 90) for u in (x.uid, y.uid, sx)]}s; the new one {euh(z.uid)}")
+    api("PUT", f"upstreams/{z.uid}", {"enabled": False})
     rv = Ex(6, rev=47831, kern=True)
     rv.uid = api("POST", "upstreams", {"name": "revexit", "config": rv.conf(), "fallback": "block"})["id"]
     ewait(rv.uid, True, 90)
