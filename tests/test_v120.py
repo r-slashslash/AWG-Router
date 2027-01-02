@@ -381,6 +381,17 @@ class ServerWatchTest(unittest.TestCase):
         self.assertEqual(t.restart.call_count, 1)
         self.assertEqual(t.native.call_args[0][0][:2], ["systemctl", "enable"])
 
+    def test_container_mode_looks_at_the_server_not_the_router(self):
+        """Режим контейнера: сервер — вход, а цель прохода — маршрутизатор: он жив, а упавший AmneziaWG поднимать всё равно надо (Я13б.15)."""
+        from test_v127_router import FakeRouter, FakeSrv
+        srv = FakeSrv()
+        t = FakeRouter(srv)
+        srv.is_up, t.is_up, srv.restart, t.restart = lambda: False, lambda: True, mock.Mock(), mock.Mock()
+        self.e._watch_server(t)
+        self.now[0] += engine.server.SERVER_GRACE + 1
+        self.assertTrue(self.e._watch_server(t))
+        self.assertEqual((srv.restart.call_count, t.restart.call_count, self.ev), (1, 0, ["ev.server_iface_gone"]))
+
     def test_restart_failure_is_reported(self):
         t = self.target("container", [False])
         t.restart.side_effect = system.SysError("docker: no such container")

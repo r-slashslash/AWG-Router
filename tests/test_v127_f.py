@@ -148,6 +148,10 @@ class UnnattedTest(unittest.TestCase):
         routernet.flush_unnatted(t, "10.8.1.0/24")
         call = t.calls[-1]
         self.assertTrue(call[-1].endswith("ctflush.py"))
+        # и что именно просили: только эта подсеть и только записи без подмены (Я13б.15)
+        t.ns = mock.Mock()
+        routernet.flush_unnatted(t, "10.8.1.0/24")
+        self.assertEqual(json.loads(t.ns.call_args[1]["input"]), {"subnets": ["10.8.1.0/24"], "nonat": True})
 
 
 class RouterNewTest(unittest.TestCase):

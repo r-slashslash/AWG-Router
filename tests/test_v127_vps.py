@@ -24,12 +24,14 @@ os.environ.setdefault("DRY_RUN", "1")
 os.environ.setdefault("PANEL_PASSWORD", "test-password")
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import io  # noqa: E402
 import json  # noqa: E402
 
+import test_v127_router as tr  # noqa: E402
 from app import config, ctflush, routernet, system  # noqa: E402
-from app.engine import Engine  # noqa: E402
+from app.engine import Engine, common  # noqa: E402
 
 KERNEL = "7: awg0: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1376\n    link/none promiscuity 0\n    amneziawg \n"
 GO = "7: awg0: <POINTOPOINT,UP,LOWER_UP> mtu 1376\n    link/none\n    tun type tun pi off vnet_hdr off\n"
@@ -177,6 +179,19 @@ class ClientsConntrackTest(unittest.TestCase):
         e = Engine.__new__(Engine)
         e._clean_input(srv)
         self.assertEqual(flushed(srv), [{"subnets": ["10.8.2.0/24"]}])
+
+    def test_the_guard_first_then_the_records(self):
+        """Проход ставит стража и только потом убирает записи: убранные раньше завелись бы снова с прежней подменой адреса, и начатые
+        звонки повисли бы (Я13б.15)."""
+        srv = tr.FakeSrv()
+        t = tr.FakeRouter(srv)
+        os.makedirs(common.RUN_DIR, exist_ok=True)
+        with mock.patch.object(system, "gate_open"), mock.patch.object(config, "DRY_RUN", False):
+            tr.eng()._sync_guard(t, tr.st())
+        cmds = [" ".join(map(str, c)) for c in srv.calls]
+        guard = next(i for i, c in enumerate(cmds) if c.startswith("nft -f"))
+        flush = [i for i, c in enumerate(cmds) if c.endswith(routernet.CTFLUSH)]
+        self.assertTrue(flush and guard < flush[0], cmds)
 
     def test_unknown_subnet_flushes_nothing(self):
         srv = FlushSrv()

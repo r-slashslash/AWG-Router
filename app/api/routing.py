@@ -225,7 +225,7 @@ def trace_target(client: str | None, ip: str) -> dict:
         if via is None:
             res["steps"].insert(0, Msg("tr.resolved", host=ip, ip=resolved))
         else:
-            name = Msg("out.direct") if via == "direct" else \
+            name = Msg("out.direct") if via == "direct" else Msg("out.direct_at", addr=via[7:]) if via.startswith("direct@") else \
                 (Store.upstream(store.snapshot(), via[3:]) or {}).get("name", via)
             res["steps"].insert(0, Msg("tr.resolved_via", host=ip, ip=resolved, via=name))
         res["ip"] = resolved

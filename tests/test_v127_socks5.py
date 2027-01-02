@@ -435,6 +435,47 @@ class FirewallRealTest(unittest.TestCase):
         self.assertIn('comment "awgr-socks-7346-local"', listing[1])
         self.assertIn('comment "awgr-socks-7400-all"', listing[3])                              # одна «интернет» — есть
 
+    KNOCK = """import json, socket, subprocess, sys
+import sox_net, tun_net as tn
+from app import socksbox
+me, port = "203.0.113.1", 7346
+sox_net.link_up("lo")
+wan = tn.Tun("eth0", 1500, me + "/24")
+sox_net.route(dev="eth0")
+t = socket.create_server(("0.0.0.0", port))
+u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+u.bind(("0.0.0.0", port))
+u.settimeout(0.2)
+n = 40000
+def knock(src):
+    global n
+    n += 1
+    wan.put(tn.tcp(src, n, me, port))
+    tcp = any(x.startswith(f"TCP {me}:{port}->{src}:{n}") for x in wan.got(0.3))
+    wan.put(tn.udp(src, n, me, port, 5))
+    try:
+        return tcp, u.recvfrom(99)[1] == (src, n)
+    except TimeoutError:
+        return tcp, False
+out = []
+for acc in (None, {"internet": False, "local": True}, {"internet": True, "local": False}):
+    if acc:
+        subprocess.run(["nft", "-f", "-"], input=socksbox.fw_ruleset(port, acc), text=True, check=True)
+    out.append([knock("198.51.100.9"), knock("192.168.7.7")])
+print(json.dumps(out))
+t.close(), u.close(), wan.close()
+"""
+
+    @unittest.skipUnless(os.path.exists("/dev/net/tun"), "/dev/net/tun")
+    def test_who_gets_in(self):
+        """Кого таблица пускает на самом деле: из интернета и из частной сети, TCP и UDP. «Ищется текст правила» — мало: таблица не
+        на том крючке не закрывала ничего, а тесты были зелёными (Я13б.15)."""
+        r = subprocess.run(["unshare", "-n", sys.executable, "-c", self.KNOCK], capture_output=True, text=True, timeout=60, cwd=ROOT,
+                           env={**os.environ, "PYTHONPATH": f"{os.path.abspath(ROOT)}:{os.path.dirname(os.path.abspath(__file__))}"})
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        yes, no = [True, True], [False, False]
+        self.assertEqual(json.loads(r.stdout), [[yes, yes], [no, yes], [yes, no]])       # таблицы нет; «только локальная»; «только интернет»
+
 
 # ============================================================================================ проход
 class PassFwTest(unittest.TestCase):

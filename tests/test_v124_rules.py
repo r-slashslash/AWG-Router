@@ -822,6 +822,34 @@ class RuleSpeedTest(unittest.TestCase):
         self.assertEqual([x["to"].get("lim") for x in (seen[0], seen[-1])], [None, 1 << config.RULE_LIM_SHIFT])
 
 
+    def test_limit_in_the_quic_verdict(self):
+        """Правило по сайтам через выход с пределом скорости: номер предела — и в вердикте QUIC, иначе HTTP/3 (YouTube) шёл бы без
+        ограничения (Я13б.15). Вход: набор с rl_lab стоит и не стоит."""
+        t = mock.Mock(key="tk", iface="awg0", pid=1)
+        pol = {"rules": [], "default": "direct", "domain": [(["yt_t"], "direct")], "slots": [], "dslots": [0], "lims": [], "dlims": [3]}
+        st, got = panel.store.snapshot(), []
+        for key in (None, "tk"):
+            seen = []
+            with mock.patch.object(self.e, "tunnel_addr", return_value=("10.8.1.1", "10.8.1.0/24")), \
+                    mock.patch.multiple(self.e, _rlim_key=key, _qlab_key="tk", create=True), \
+                    mock.patch.object(self.e, "labels_on", return_value=True), mock.patch.object(self.e, "_policies", return_value=(pol, {})), \
+                    mock.patch.object(self.e, "_quic_mark", return_value=0x2001), \
+                    mock.patch("app.engine.sni.config.DRY_RUN", False), \
+                    mock.patch("app.engine.sni.json.dump", side_effect=lambda c, f, seen=seen: seen.append(c)), \
+                    mock.patch("app.engine.sni.os.replace"), mock.patch("app.engine.sni.os.open", return_value=-1), \
+                    mock.patch("app.engine.sni.os.fdopen", mock.mock_open()), \
+                    mock.patch("app.engine.sni.subprocess.Popen", side_effect=OSError("no")):
+                try:
+                    self.e._sync_sni(t, st)
+                except OSError:
+                    pass
+            got.append(json.dumps(seen[0]["policies"]["p_global"]))
+        slot, lim = 1 << config.QUIC_SLOT_SHIFT, 4 << config.RULE_LIM_SHIFT
+        self.assertIn(str(0x2001 | slot), got[0])
+        self.assertNotIn(str(0x2001 | slot | lim), got[0])
+        self.assertIn(str(0x2001 | slot | lim), got[1])
+
+
 class MonthlyReportTest(unittest.TestCase):
     def test_once_per_month_and_text(self):
         """Вход: первый проход после обновления, затем новый месяц. Ожидание: сначала только запомнить месяц (за неполный

@@ -912,10 +912,12 @@ class BeyondTunnelTest(unittest.TestCase):
             if cmd[0] == "awg":
                 return mock.Mock(returncode=0, stdout="PRIV\tPUB\t0\toff\nPEER\t(none)\t198.51.100.1:51820\t"
                                                       f"0.0.0.0/0\t{hs()}\t1\t1\toff\n")
-            self.probes.append(cmd)
-            return mock.Mock(returncode=0, stdout=_json.dumps({"ok": self.answers.pop(0)}))
-        self.t = mock.Mock(ns=ns)
+            raise AssertionError(f"лишняя программа: {cmd}")
+        self.t = mock.Mock(ns=ns, pid=77)
         for p in (mock.patch.object(config, "DRY_RUN", False),
+                  mock.patch.object(tunnels.netns, "inside", lambda pid, fn, timeout: (self.assertEqual(pid, 77), fn())[1]),
+                  mock.patch.object(tunnels.probe, "beyond", lambda mark: (self.probes.append(mark), {"ok": self.answers.pop(0)})[1]),
+                  mock.patch.object(tunnels, "UP_SEEN", self.seen_file + ".up"),
                   mock.patch.object(tunnels.threading, "Thread", _NowThread),
                   mock.patch.object(tunnels.time, "time", lambda: self.now),
                   mock.patch.object(tunnels, "BEYOND_SEEN", self.seen_file)):
@@ -945,6 +947,23 @@ class BeyondTunnelTest(unittest.TestCase):
         self.assertEqual(self.e.events, ["ev.upstream_no_traffic", "ev.upstream_ok"])
         self.assertNotIn("error", self.e.health["u1"])
 
+    def test_down_is_asked_more_often(self):
+        """Я4а.10: лежит — спрашивать каждые 15 с, а не раз в минуту: интернет за выходом вернулся — клиенты на нём сразу. Работает — по-прежнему."""
+        for at in (1000, 1060, 1120):
+            self.step(at, False)
+        self.step(1134)
+        self.step(1135, False)
+        self.step(1149)
+        n = len(self.e.triggers)
+        self.step(1150, True)
+        self.assertEqual(len(self.e.triggers), n + 1)
+        self.assertTrue(self.step(1151)["healthy"])
+        self.step(1209)
+        self.step(1210, False)
+        self.step(1269)
+        self.step(1270, False)                                      # две неудачи — ещё не лежит: раз в минуту
+        self.step(1329)
+
     def test_success_resets_the_count(self):
         self.step(1000, False)
         self.step(1060, False)
@@ -957,9 +976,7 @@ class BeyondTunnelTest(unittest.TestCase):
     def test_probe_goes_through_the_exit(self):
         from app import config
         self.step(1000, True)
-        cmd = self.probes[0]
-        self.assertEqual(cmd[2:], [str(config.MARK_BASE + 4), "--beyond"])
-        self.assertTrue(cmd[1].endswith("probe.py"))
+        self.assertEqual(self.probes, [config.MARK_BASE + 4])
 
     def test_restarted_tunnel_starts_afresh(self):
         self.step(1000, False)
@@ -971,8 +988,7 @@ class BeyondTunnelTest(unittest.TestCase):
 
     def test_no_check_without_a_handshake(self):
         from unittest import mock
-        self.t.ns = lambda cmd, **kw: (self.probes.append(cmd) or mock.Mock(returncode=0, stdout="")) \
-            if cmd[0] != "awg" else mock.Mock(returncode=0, stdout="PRIV\tPUB\t0\toff\n")
+        self.t.ns = lambda cmd, **kw: mock.Mock(returncode=0, stdout="PRIV\tPUB\t0\toff\n")
         self.step(1000)
         self.assertEqual(self.probes, [])
 
@@ -997,6 +1013,7 @@ class BeyondNeverSeenTest(BeyondTunnelTest):
     def _fails(self, start, n):
         for i in range(n):
             self.assertTrue(self.step(start + 60 * i, False)["healthy"], i)
+            self.assertTrue(self.step(start + 60 * i + 30)["healthy"], i)       # и между проверками: панель смотрит каждый проход (Я4а.22)
 
     def test_three_failures_in_a_row_mean_down(self):
         self._fails(1000, 6)                                        # без интернета по замыслу — не лежит
@@ -1017,6 +1034,13 @@ class BeyondNeverSeenTest(BeyondTunnelTest):
         self.step(1300, False)                                      # третья подряд после удачи — лежит
         self.assertFalse(self.step(1301)["healthy"])
         self.assertEqual(self.e.events, ["ev.upstream_no_traffic"])
+
+    def test_down_is_asked_more_often(self):
+        """Выход в сеть без интернета не лежит, сколько бы проверок ни прошло: раз в минуту, как раньше."""
+        self._fails(1000, 5)
+        for at in range(1241, 1300, 7):
+            self.step(at)
+        self.step(1300, False)
 
     def test_restarted_tunnel_starts_afresh(self):
         self.step(1000, True)
@@ -1065,7 +1089,7 @@ class BeyondProbeTest(unittest.TestCase):
         from unittest import mock
         from app import probe
 
-        def answer(host, timeout=6):
+        def answer(host, timeout=6, mark=None):
             if host != "223.5.5.5":
                 raise OSError("reset")
             return 12.0
@@ -1081,7 +1105,6 @@ class SocksUdpTest(unittest.TestCase):
     что без «DNS на сервере» у клиентов не найдутся имена сайтов."""
 
     def setUp(self):
-        import json as _json
         from unittest import mock
         from app import config, socks
         from app.engine import Engine, tunnels
@@ -1099,11 +1122,13 @@ class SocksUdpTest(unittest.TestCase):
         self.udp, self.probes = [], []
         self.now = 1000.0
 
-        def ns(cmd, **kw):
-            self.probes.append(cmd)
-            return mock.Mock(returncode=0, stdout=_json.dumps({"udp": self.udp.pop(0)}))
-        self.t = mock.Mock(ns=ns)
-        for p in (mock.patch.object(config, "DRY_RUN", False),
+        self.t = mock.Mock(pid=77)
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        for p in (mock.patch.object(config, "DRY_RUN", False), mock.patch.object(tunnels, "UP_SEEN", d.name + "/exits-up.json"),
+                  mock.patch.object(tunnels, "DOWN_TOLD", d.name + "/exits-down.json"), mock.patch.object(tunnels, "BEYOND_SEEN", d.name + "/beyond-seen.json"),
+                  mock.patch.object(tunnels.netns, "inside", lambda pid, fn, timeout: (self.assertEqual(pid, 77), fn())[1]),
+                  mock.patch.object(tunnels.probe, "udp_only", lambda mark: (self.probes.append(mark), {"udp": self.udp.pop(0)})[1]),
                   mock.patch.object(tunnels.threading, "Thread", _NowThread),
                   mock.patch.object(tunnels.time, "time", lambda: self.now),
                   mock.patch.object(socks, "check_in", lambda t, conf, ip: {"ok": True, "ms": 5, "at": self.now,
@@ -1126,7 +1151,7 @@ class SocksUdpTest(unittest.TestCase):
         self.assertTrue(h["healthy"])
         self.assertIs(h["udp"], False)
         self.assertNotIn("ev.upstream_failed", self.e.events)
-        self.assertEqual(self.probes[0][2:], [str(config.MARK_BASE + 5), "--udp-only"])     # путём клиентов
+        self.assertEqual(self.probes[0], config.MARK_BASE + 5)                             # путём клиентов
         for at in range(1060, 1001 + self.tunnels.UDP_EVERY, 60):                          # не чаще раза в 5 минут
             self.assertIs(self.step(at)["udp"], False, at)
         self.assertEqual(len(self.probes), 1)
@@ -1155,11 +1180,11 @@ class SocksUdpProbeTest(unittest.TestCase):
     def test_probe_dns_then_quic(self):
         from unittest import mock
         from app import probe
-        with mock.patch.object(probe, "dns_ok", lambda h, timeout=3: h == "77.88.8.8"), \
+        with mock.patch.object(probe, "dns_ok", lambda h, timeout=3, mark=None: h == "77.88.8.8"), \
                 mock.patch.object(probe, "udp_ok", side_effect=AssertionError("DNS ответил — QUIC не нужен")):
             self.assertEqual(probe.udp_only(timeout=1), {"udp": True})
         with mock.patch.object(probe, "dns_ok", side_effect=OSError("closed")), \
-                mock.patch.object(probe, "udp_ok", lambda timeout=3: False):
+                mock.patch.object(probe, "udp_ok", lambda timeout=3, mark=None: False):
             self.assertEqual(probe.udp_only(timeout=1), {"udp": False})
 
 

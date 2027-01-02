@@ -49,7 +49,7 @@ class Net:
 
     def __init__(self, key="k1", no=(), up=True):
         self.key, self.no, self.up, self.calls, self.links, self.kw = key, list(no), up, [], {}, []
-        self.confs, self.dumps, self.hang = {}, {}, set()
+        self.confs, self.dumps, self.hang, self.off = {}, {}, set(), set()      # off — выключенные (`ip link set … down`)
 
     def is_up(self):
         return self.up
@@ -67,10 +67,13 @@ class Net:
             if cmd[3] in self.links:
                 raise system.SysError("RTNETLINK answers: File exists")
             self.links[cmd[3]] = cmd[5]
+        elif cmd[:3] == ["ip", "link", "set"] and cmd[-1] == "up":
+            self.off.discard(cmd[3])
         elif cmd[:3] == ["ip", "link", "del"]:
             return done(cmd, rc=0 if self.links.pop(cmd[3], None) else 1)
         elif cmd[:4] == ["ip", "-j", "link", "show"]:
-            return done(cmd, json.dumps([{"ifname": n} for n in self.links]))
+            return done(cmd, json.dumps([{"ifname": "lo", "flags": ["LOOPBACK", "UP", "LOWER_UP"]}] + [
+                {"ifname": n, "flags": ["POINTOPOINT", "NOARP"] + ([] if n in self.off else ["UP", "LOWER_UP"])} for n in self.links]))
         elif cmd[1:2] == ["setconf"]:
             kind = self.links.get(cmd[2])
             # настоящие программы чужого вида интерфейса не видят
@@ -370,6 +373,49 @@ class PassTest(Case):
         self.assertEqual(self.run_pass(e, up(1, WG)), {"u1": "wg"})
         self.assertIn("ev.tunnel_down", e.events)
         self.assertEqual(self.net.links, {"awgr1": "wireguard"})
+
+    def test_tunnel_switched_off(self):
+        """`ip link set awgr1 down` — руками или чужой программой (Я4а.08): выключенный — тот же упавший: запускается снова, один он.
+        Раньше панель его не замечала, и клиенты оставались на резерве до её перезапуска."""
+        e = eng()
+        self.run_pass(e, up(1, WG), up(2, AWG))
+        was = e.rt["u2"]
+        for r in e.rt.values():
+            r.started -= tunnels.FLAP_SECS + 1
+        self.net.off.add("awgr1")
+        self.assertEqual(self.run_pass(e, up(1, WG), up(2, AWG)), {"u1": "wg", "u2": "kernel"})
+        self.assertEqual((e.events.count("ev.tunnel_down"), self.net.off), (1, set()))
+        self.assertIs(e.rt["u2"], was)
+
+    def test_switched_off_again_and_again(self):
+        """Гасят снова и снова — растущие паузы, а не перезапуск каждым проходом."""
+        e, n = eng(), 0
+        self.run_pass(e, up(1, WG))
+        for _ in range(6):
+            self.net.off.add("awgr1")
+            self.run_pass(e, up(1, WG))
+            n += "u1" in e.rt
+        self.assertEqual(n, 0)
+        self.assertEqual(len(self.net.ran("ip", "link", "add", "awgr1")), 1)
+
+    def test_ip_failed(self):
+        """`ip` ответил ошибкой, пусто или не тем (Я4а.07): «не узнать», а не «интерфейсов нет» — ни один выход не перезапускается."""
+        for rc, out in ((1, ""), (0, ""), (0, "[]"), (0, "Cannot open netlink socket"), (255, "[]")):
+            e = eng()
+            self.run_pass(e, up(1, WG), up(2, AWG), net=Net())
+            was = dict(e.rt)
+            real = self.net.ns
+            self.net.ns = lambda cmd, real=real, rc=rc, out=out, **kw: done(cmd, out, rc) if cmd[:4] == ["ip", "-j", "link", "show"] else real(cmd, **kw)
+            self.run_pass(e, up(1, WG), up(2, AWG))
+            self.assertEqual((e.rt, e.events.count("ev.tunnel_down")), (was, 0), (rc, out))
+            self.assertIsNone(e._links(self.net))
+
+    def test_speed_sees_what_is_switched_off(self):
+        """Очередям скорости нужны и выключенные ifb (их же и убирать): там — все интерфейсы."""
+        e = eng()
+        self.net.links, self.net.off = {"awgr1": "wireguard", "ifb7": "ifb"}, {"ifb7"}
+        self.assertEqual(e._links(self.net), {"lo", "awgr1", "ifb7"})
+        self.assertEqual(e._links(self.net, up=True), {"lo", "awgr1"})
 
     def test_stopped(self):
         e = eng()

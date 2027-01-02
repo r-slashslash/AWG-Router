@@ -506,19 +506,15 @@ class BurstCheckTest(Case):
             self.assertEqual(len(p.bursts), n + 1)
 
     def test_from_the_network_of_the_server(self):
-        class T:
-            @staticmethod
-            def ns(argv, input=None, timeout=None, check=True):
-                return subprocess.run(argv, input=input, capture_output=True, text=True, timeout=timeout)
-
         def site(c, _to):
             p.hello(c)
             c.recv(1000)
             c.sendall(b"tls")
         p = self.proxy(site=site)
         conf = {"port": p.port, "user": USER, "password": PW}
-        self.assertIs(socks.check_in(T(), {**conf, "burst": True}, LO)["burst"], True)
-        self.assertNotIn("burst", socks.check_in(T(), conf, LO))
+        with mock.patch.object(socks.netns, "inside", lambda pid, fn, timeout: fn()):       # чужая сеть — test_v127_ya4b.InsideTest
+            self.assertIs(socks.check_in(mock.Mock(pid=1), {**conf, "burst": True}, LO)["burst"], True)
+            self.assertNotIn("burst", socks.check_in(mock.Mock(pid=1), conf, LO))
 
 
 # --------------------------------------------------------------------------------- передача

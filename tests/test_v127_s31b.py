@@ -419,13 +419,10 @@ class DirectTest(unittest.TestCase):
     def setUp(self):
         # у AmneziaWG основной — A1, у WireGuard — A2, у SOCKS5 — адрес системы
         self.e = engine()
-        self.e._addr_live = {A1: 1, A2: 2}
+        self.e._addr_live = {1: {"ip": A1}, 2: {"ip": A2}}
+        self.e.addr_state = lambda ip: "ok"
         self.s = state("direct", out_hosts=[A1], out_main=A1)
-        self.s["settings"]["wg"].update(out_hosts=[A2], out_main=A2)
-        p = mock.patch.object(type(self.e), "direct_out", lambda s, out, st, proto="awg":
-                              (lambda a: "direct" if a == "system" else nftgen.Addr(a, s._addr_live[a]))(srcaddr.addr_of(st, out, proto)))
-        p.start()
-        self.addCleanup(p.stop)
+        self.s["settings"]["wg"].update(out_hosts=[A2], out_main=A2)            # direct_out — настоящая (Я13б.15)
 
     def test_default_rules_and_fallback(self):
         st = self.s

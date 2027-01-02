@@ -1215,13 +1215,13 @@ class CloudMetadataTest(unittest.TestCase):
 
     def rules(self, **kw):
         return nftgen.generate("awg0", {}, [{"num": 1, "snat": "10.9.0.2", "mtu": 1280}],
-                               {"rules": [], "default": kw.get("default", 1)}, {})
+                               {"rules": [], "default": kw.get("default", 1)}, {}, **({"hold": True} if kw.get("hold") else {}))
 
     def test_forward_rejects(self):
-        for default in (1, "direct", "block"):
-            fwd = self.rules(default=default).split("chain c_forward {")[1].split("}")[0]
+        for default, hold in ((1, False), ("direct", False), ("block", False), (1, True), ("direct", True)):
+            fwd = self.rules(default=default, hold=hold).split("chain c_forward {")[1].split("}")[0]
             line = 'iifname "awg0" ip daddr 169.254.0.0/16 reject with icmp type admin-prohibited'
-            self.assertIn(line, fwd, default)
+            self.assertIn(line, fwd, (default, hold))
             self.assertLess(fwd.index(line), fwd.index("meta mark"))         # раньше любых других решений
 
     @unittest.skipUnless(shutil.which("nft") and os.geteuid() == 0, "nft -c — только от root")

@@ -5,13 +5,11 @@
 from __future__ import annotations
 
 import contextlib
-import os
 import socket
 import struct
 import subprocess
-import threading
 
-from .. import config, nftgen, probe, srcaddr, system
+from .. import config, netns, nftgen, probe, srcaddr, system
 from ..i18n import Msg
 from .common import UpRT, clock, log
 from .tunnels import tool_of
@@ -145,31 +143,22 @@ def net_dev(pid: int) -> dict[str, tuple[int, int]]:
 
 
 def sock_in(pid: int, kind: int, proto: int, mark: int, family: int = socket.AF_INET) -> socket.socket | None:
-    """Сокет в сети процесса pid, пакеты — с меткой mark. Сеть у сокета та, в которой он создан; setns меняет сеть своего потока,
-    поэтому поток — отдельный."""
-    got: list[socket.socket] = []
-
-    def run():
-        s = None
+    """Сокет в сети процесса pid, пакеты — с меткой mark (сеть у сокета та, в которой он создан)."""
+    def make():
+        s = socket.socket(family, kind, proto)
         try:
-            fd = os.open(f"/proc/{pid}/ns/net", os.O_RDONLY)
-            try:
-                os.setns(fd, os.CLONE_NEWNET)
-            finally:
-                os.close(fd)
-            s = socket.socket(family, kind, proto)
             s.setblocking(False)
             if mark:
                 s.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, mark)
-            got.append(s)
-        except OSError as e:
-            if s:
-                s.close()
-            log.info("a socket in the network of the exits: %s", e)
-    th = threading.Thread(target=run, name="spare-socket", daemon=True)
-    th.start()
-    th.join(5)
-    return got[0] if got else None
+        except OSError:
+            s.close()
+            raise
+        return s
+    try:
+        return netns.inside(pid, make, 5)
+    except OSError as e:                # и TimeoutError
+        log.info("a socket in the network of the exits: %s", e)
+        return None
 
 
 # вопрос DNS «корень, SOA»: ответ — сотня байт, есть у любого сервера и ни о чём не говорит
