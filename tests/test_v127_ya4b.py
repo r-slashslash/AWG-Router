@@ -173,6 +173,26 @@ class InsideTest(unittest.TestCase):
         self.assertTrue(what())
 
 
+class MarkTest(unittest.TestCase):
+    """Каждое соединение проверки — с меткой выхода: без неё она идёт мимо выхода, и мёртвый выход «работает»."""
+
+    def test_every_connection_of_the_checks(self):
+        for what, check, n in (("за туннелем", lambda: probe.beyond(0.2, mark=0x2001), len(probe.BEYOND)),
+                               ("UDP", lambda: probe.udp_only(0.2, mark=0x2001), len(probe.TARGETS))):
+            marks = []
+
+            def sock(host, port, timeout=6, kind=socket.SOCK_STREAM, mark=None, marks=marks):
+                marks.append((port, mark))
+                raise OSError("закрыто")
+            with mock.patch.object(probe, "sock", sock):
+                got = check()
+            self.assertEqual(got, {"ok": False} if what != "UDP" else {"udp": False}, what)
+            self.assertGreaterEqual(len(marks), n, what)
+            self.assertEqual({m for _, m in marks}, {0x2001}, (what, marks))
+            self.assertEqual({p for p, _ in marks}, {443} if what != "UDP" else {53, 443}, what)
+
+
+
 class SeenTest(unittest.TestCase):
     """Я4а.05: проверки нескольких выходов кончились в один миг — память о них цела, и ни одна не застряла."""
 
