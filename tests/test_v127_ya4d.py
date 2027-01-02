@@ -371,7 +371,7 @@ class ForgottenExitTest(e31.Case):
     """Я2а.21: то же у выходов SOCKS5 — прокси своего конца не шлёт."""
 
     def start(self, site):
-        for k in ("KEEPIDLE", "KEEPINTVL"):
+        for k in ("KEEPIDLE", "KEEPINTVL", "HALF_IDLE"):
             p = mock.patch.object(so, k, 1)
             p.start()
             self.addCleanup(p.stop)
@@ -413,6 +413,30 @@ class ForgottenExitTest(e31.Case):
             time.sleep(0.7)
             self.assertEqual(self.look(b), 1)
         self.assertEqual(e31.recvn(c, 7), b"answer")
+
+    def test_who_finished_sending_is_asked_within_a_minute(self):
+        """Ядро сервера помнит соединение, где одна сторона закончила, минуту (nf_conntrack close_wait). Вопрос позже до клиента не дошёл
+        бы — место брошенного держалось бы все 15 минут, а ответ сайта после минуты тишины пропадал."""
+        def site(c, _to):
+            e31.Proxy.hello(c)
+            first = c.recv(100)
+            if first == b"finish":
+                c.shutdown(socket.SHUT_WR)
+            c.recv(100)
+            time.sleep(5)
+        b = self.box(self.proxy(site=site))
+        idle = lambda: [x.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE) for s in b.prog.exits["e1"].sessions for x in s.socks]
+        c = self.conn(b)
+        c.sendall(b"question")
+        e31.until(lambda: idle() == [120, 120])
+        c.shutdown(socket.SHUT_WR)
+        e31.until(lambda: idle() == [30, 120])
+        leave(c)
+        b.do(lambda: [s.abort() for s in [*b.prog.exits["e1"].sessions]])
+        c = self.conn(b)                                    # первым закончил сайт: клиента спрашиваем как обычно
+        c.sendall(b"finish")
+        self.assertEqual(c.recv(10), b"")
+        self.assertEqual(idle(), [120, 120])
 
 
 class QuarterOfAnHourTest(c5.Base):

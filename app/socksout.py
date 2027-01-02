@@ -102,6 +102,8 @@ ACCEPT_PAUSE = 0.2                # дескрипторы кончились: �
 CTL_SPARE = 8                     # запасных дескрипторов: панель слышно и тогда
 KEEPIDLE, KEEPINTVL, KEEPCNT = 120, 30, 4
 KEEPCNT_CLIENT = 26               # пропавшего клиента ждём 15 минут (владелец 2026-12-30; как socksinput.py)
+HALF_IDLE = 30                    # клиент своё закончил и ждёт ответа: спрашиваем с полуминуты тишины. Ядро помнит такое соединение минуту,
+                                  # а потом и наш вопрос, и ответ сайта до клиента не доходят (nftgen, c_socks_out)
 GONE_MS = 300_000                 # отправленное прокси не подтверждает столько — его нет
 LOWAT, LOWAT_FAST = 65_536, 262_144  # неотправленного в сокете не больше: остальное ждёт у отправителя, а не в памяти
                                   # сервера. Мало — с начала: ядро растит окно по тому, как быстро мы читаем первые порции, и
@@ -509,6 +511,9 @@ class Pump:
         if not k:
             self.eof = True
             self.deaf()
+            if not self.i:
+                with contextlib.suppress(OSError):
+                    self.src.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, HALF_IDLE)
             return
         s = self.s
         s.ex.bytes[self.i] += k
