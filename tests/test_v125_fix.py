@@ -783,7 +783,7 @@ class KernelOrDeadTargetTest(unittest.TestCase):
             return subprocess.CompletedProcess(cmd, 0, "", "")
         t = mock.Mock(iface="awg0", key="k")
         t.ns.side_effect = ns
-        pc = mock.Mock(kind="awg", endpoint="198.51.100.1:51820", setconf="[Interface]\n")
+        pc = mock.Mock(kind="awg", endpoint="198.51.100.1:51820", params={}, setconf="[Interface]\n")
         u = {"num": 1, "name": "NL"}
         with mock.patch.object(config, "DRY_RUN", False), \
                 mock.patch.object(tunnels.awgconf, "setconf_for", lambda pc, ip: "[Interface]\n"):
