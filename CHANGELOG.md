@@ -767,6 +767,8 @@ rollback to 1.26.0 takes away is at the end.
   Compose 5.6.1 → 5.8.1, buildx 0.38.1 → 0.39.1 (#69, #78). No security fixes among them; what the panel passes to
   lego is the same. Compose and buildx are pinned with the sha256 of every CPU as before; an install or an update
   brings the server to them.
+- **What the image is built on**: Python 3.15.3, OpenSSL 3.5.10 and Go 1.27.5 with their security fixes of December
+  2026, Alpine 3.25 (#84, #100, #101, #102).
 
 ### Removed
 
