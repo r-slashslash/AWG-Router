@@ -96,21 +96,32 @@ def lcheck():
     nx("de", "ip", "addr", "add", "77.88.8.8/32", "dev", "lo", check=False)
     spawn("de", sys.executable, "-I", f"{HERE}/../../tests/e2e_servers.py", "http", "chk", "77.88.8.8")
     time.sleep(1)
-    edrop(True, "INPUT", "-i", "dx1", "-d", "1.1.1.1", "-j", "DROP")
+    for x in ("1.1.1.1", "8.8.8.8"):            # 8.8.8.8 мог поднять прошлый сценарий
+        edrop(True, "INPUT", "-i", "dx1", "-d", x, "-j", "DROP")
     try:
         got, s = lask(u1)
-        res(got.get("ok") is True and s < 15, "WireGuard, 1.1.1.1 and 8.8.8.8 closed behind the exit: «Check» says it works", f"{got} in {s}s")
+        res(got.get("ok") is True and s < 20, "WireGuard, 1.1.1.1 and 8.8.8.8 closed behind the exit: «Check» says it works", f"{got} in {s}s")
         edrop(True, "INPUT", "-i", "dx1", "-d", "77.88.8.8", "-j", "DROP")
         got, s = lask(u1)
         res(not got.get("ok") and got.get("error") == "probe.no_connection" and s < 14, "WireGuard, everything closed: «Check» says so, and not later than before", f"{got} in {s}s")
         edrop(False, "INPUT", "-i", "dx1", "-d", "77.88.8.8", "-j", "DROP")
     finally:
-        edrop(False, "INPUT", "-i", "dx1", "-d", "1.1.1.1", "-j", "DROP")
+        for x in ("1.1.1.1", "8.8.8.8"):
+            edrop(False, "INPUT", "-i", "dx1", "-d", x, "-j", "DROP")
     pctl(drop=["1.1.1.1", "8.8.8.8"])
+    w, t0 = Watch(P.a), time.time()
+    time.sleep(140)
+    st, v = esay(P.a), bad(T.iv, SX, t0)
+    res(st[1] and not v, "SOCKS5, 1.1.1.1 and 8.8.8.8 silent behind the proxy for 140 s: the exit stays", f"{st}, states {w.end()}, {span(v)}")
     got, s = lask(P.a)
     res(got.get("ok") is True and s < 30, "SOCKS5, 1.1.1.1 and 8.8.8.8 silent behind the proxy: «Check» says it works", f"{got} in {s}s")
+    # за прокси нет ничего: через сколько клиенты на резерве
+    t0 = time.time()
+    pctl(drop=["1.1.1.1", "8.8.8.8", "77.88.8.8", "223.5.5.5"])
+    ok = settle(T.iv, D, 150)
+    res(ok is not None, "nothing answers the check behind the proxy: the clients go to the fallback", f"in {ok}s, the card {esay(P.a)}")
     pctl()
-    settle(T.iv + T.bo, SX, 90)
+    res(settle(T.iv + T.bo, SX, 90) is not None, "…and back", f"{round(time.time() - t0)}s")
     # настоящий интернет машины: с адреса самого сервера
     code = "import json,subprocess,sys; print(subprocess.run([sys.executable, '/app/app/probe.py', '0', *sys.argv[1:]], capture_output=True, text=True).stdout)"
     path = sh("docker", "exec", "awg-router", "sh", "-c", "find / -name probe.py -path '*app/probe.py' 2>/dev/null | head -1").stdout.strip()
