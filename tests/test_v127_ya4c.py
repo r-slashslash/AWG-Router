@@ -135,6 +135,7 @@ class OtherSitesTest(CheckCase):
         for good in REST:
             px = self.proxy(**{x: "silent" for x in ALL if x != good})
             ok, err, secs = self.check(px)
+            f31.e31.until(lambda: len(px.asked) >= len(ALL), what="the other sites asked")     # ответ одного бывает раньше вопроса другому
             self.assertEqual((ok, err, px.asked[0], sorted(px.asked)), (True, None, FIRST, ALL), good)
             self.assertLess(secs, 1.8 * self.WAIT)                                      # не дожидаясь молчащих
 
