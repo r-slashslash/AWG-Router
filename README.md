@@ -287,7 +287,7 @@ For devices that know only WireGuard: a router, a TV, a NAS.
 
 For Telegram or a program with proxy settings: only that program goes through the server, and the device needs no VPN.
 - It is off by default, after an update too.
-- Who can connect is set by **Server → SOCKS5 → Accept connections**: **From the internet** and **From the local network** (programs on the server itself and other computers of its private network); both are ticked at first. With the second alone, nobody can connect from the internet.
+- Who can connect is set by **Server → SOCKS5 → Accept connections**: **From the internet** and **From the local network** (programs on the server itself, other computers of its private network and the VPN clients of this server); both are ticked at first. With the second alone, nobody can connect from the internet.
 - The login, the password and the addresses of the sites travel unencrypted, so providers on the way can see them. If that matters, connect the device with AmneziaWG.
 - 8 wrong passwords block the address for 10 minutes. The same wrong password sent again counts once: a forgotten device doesn't block everyone at home.
 - Chrome and browsers built on it can't log in to a SOCKS5 proxy with a password, Firefox can only with an extension.

@@ -335,6 +335,23 @@ class ForgottenTest(c5.Base):
                 s.sendall(b"x")
                 time.sleep(0.05)
 
+    def test_a_paused_download_is_alive_both_ways(self):
+        """Приложение загрузку не читает (видео на паузе), но соединение живо: после взгляда от него к сайту байты идут, как шли."""
+        c, s = self.open()
+        s.setblocking(False)
+        sent = 0
+        end = time.monotonic() + 5
+        while time.monotonic() < end and not self.box.call(lambda: [p.blocked for x in self.box.srv.sessions for p in x.pumps])[1]:
+            try:
+                sent += s.send(bytes(65536))
+            except BlockingIOError:
+                time.sleep(0.01)
+        self.assertEqual(self.look(), 1)
+        c.sendall(b"still here")
+        s.settimeout(5)
+        self.assertEqual(ts.recvn(s, 10), b"still here")
+        self.assertEqual(len(ts.recvn(c, sent, 10)), sent)
+
     def test_who_only_finished_sending_is_alive(self):
         """Приложение закончило слать и ждёт ответа (`nc -N`, загрузка на сайт): взгляд его не трогает, ответ доходит."""
         c, s = self.open()

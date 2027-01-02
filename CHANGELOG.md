@@ -134,10 +134,10 @@ rollback to 1.26.0 takes away is at the end.
   - **Off by default**, after an update too: **Server → SOCKS5 → The SOCKS5 server is on**. The port is random (never
     1080), TCP and UDP. **SOCKS5 logins and passwords travel unencrypted**, and the tab says so.
   - **Accept connections**: **From the internet** and **From the local network** (the server itself, its Docker
-    containers and the private networks on its interfaces), both ticked. With the local network only, the server's own
-    firewall keeps the port closed to the internet, with ufw or without it; a connection from a side that was just
-    unticked is cut at once. Addresses you ban on the server (ufw, `iptables -I`, ipset, fail2ban) are banned from
-    this port too.
+    containers, its VPN clients and the private networks on its interfaces), both ticked. With the local network only,
+    the server's own firewall keeps the port closed to the internet, with ufw or without it; a connection from a side
+    that was just unticked is cut at once. Addresses you ban on the server (ufw, `iptables -I`, ipset, fail2ban) are
+    banned from this port too.
   - **Password guessing**: 8 wrong passwords in 10 minutes close the address for 10 minutes (for IPv6 — its /64, and
     32 for a /48). The same wrong pair sent again counts once, so a device with an old password doesn't lock out
     everyone behind its address. One address can hold up to 96 connections that haven't logged in, one login up to
@@ -148,12 +148,16 @@ rollback to 1.26.0 takes away is at the end.
     where the hosting's firewall keeps those eight closed, they share the first one and take turns. The tab names the
     ports to open.
   - **In the client's window** — the QR code and link for Telegram (`tg://socks`), the server, login and password to
-    copy, **New password**; the client's page and the bot give the same. A login and password of your own — in the
-    device's window (**Manage**) or through the API (`"proto": "socks"`). The list, the page and the bot show whether
-    the client is connected.
+    copy, all of it as one line for curl, git and bots (`socks5h://`: the proxy looks the names up, so sites open on a
+    computer with IPv6 too), **New password**; the client's page and the bot give the same. A login and password of
+    your own — in the device's window (**Manage**) or through the API (`"proto": "socks"`). The list, the page and the
+    bot show whether the client is connected.
   - A user that is removed, switched off or given a new password is cut at once, nobody else; when a user's exit
     changes, only the connections whose way changed are. A file the site cut short doesn't look whole: the app sees
     the break. Requests to IPv6 addresses are refused for now.
+  - On a line that loses packets, as mobile and faraway ones do, downloads stay fast (BBR towards the client; the
+    server's own setting isn't touched). A device that has gone silent — a laptop asleep, a phone without a network —
+    is waited for 15 minutes, and its open connections go on.
   - It is a container of its own (`awg-router-socks`, without root rights) in both modes, about 26 MB of memory. The
     panel opens the port only when the proxy's traffic is held to the rules. Chrome can't log in to a SOCKS5 proxy,
     Firefox can only with an extension. Backups carry the users **with their logins and passwords**.
@@ -370,6 +374,11 @@ rollback to 1.26.0 takes away is at the end.
   new source port, and again every 3 minutes, without restarting the tunnel. A SOCKS5 proxy that is down is checked
   every 15 seconds instead of up to a minute, and one set by name is found at its new address. So is an exit whose
   server answers but has no internet behind it.
+- **A pause or a nap no longer cuts what is open.** A download or a video paused for more than five minutes was broken
+  off when it went through a SOCKS5 exit, and so was everything a laptop asleep or a phone without a network had open;
+  sites of domain rules were cut after four minutes of it with any exit (1.26.0 has it too). Now a pause may last as
+  long as the site allows, and a device that has gone silent is waited for 15 minutes. The price: the place of a phone
+  that never comes back is held for as long at the exit's proxy.
 - **A working exit isn't taken for dead because of one address.** A SOCKS5 proxy was checked by `1.1.1.1`, and when that
   was silent behind it — from Russia, in a third of the tries — the exit "didn't answer in time" and its clients went to
   the fallback, with **Direct** past the exit. Now, when the proxy has let the panel in and the first site doesn't answer,
