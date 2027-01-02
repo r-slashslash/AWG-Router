@@ -1,4 +1,4 @@
-# ВРЕМЕННЫЙ стенд исправлений Я, чаты 4б и 4в: выходы; сертификат на настоящей панели (audit/s32f). Задания — слово в сообщении коммита:
+# ВРЕМЕННЫЙ стенд исправлений Я, чаты 4а–4в: выходы, конфиг выхода, сертификат на настоящей панели (audit/s32f). Задания — слово в сообщении коммита:
 # «go:<id>,<id>;» или «go:all;» (audit/s32f/jobs.json). Удалить с веткой audit-tmp-yafix-4c-st; метка audit-yafix-4c в ghcr.io — владелец.
 name: audit-yafix-4c
 on:
@@ -178,3 +178,54 @@ jobs:
           name: shots
           path: ${{ runner.temp }}/shots
           retention-days: 3
+
+  oldnft:
+    if: contains(github.event.head_commit.message, 'nft:yes')
+    needs: images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      PANEL_REF: ${{ needs.images.outputs.panel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: The nft of old systems reads the table
+        run: bash audit/s32f/oldnft.sh
+
+  lab:      # значение, от которого зависает модуль ядра, вешает всю машину — поэтому модуль по группам
+    if: contains(github.event.head_commit.message, 'lab:')
+    strategy:
+      fail-fast: false
+      matrix:
+        g:
+          - {id: go, eng: go, only: ""}
+          - {id: module, eng: module, only: ""}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    name: lab-${{ matrix.g.id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Kernel module
+        if: matrix.g.eng == 'module'
+        run: |
+          sudo env AWGR_YES=y bash install.sh --install-kernel 2>&1 | tail -4; sudo modprobe amneziawg; modinfo amneziawg | grep -E '^(version|srcversion)' || true
+      - name: The image
+        run: docker build -q -t awgr-lab . >/dev/null; sudo modprobe wireguard || true
+      - name: What awg and wg really take
+        env:
+          LAB_ENG: ${{ matrix.g.eng }}
+          LAB_ONLY: ${{ matrix.g.only }}
+        run: |
+          timeout 300 docker run --rm --privileged -e LAB_ENG -e LAB_ONLY -v "$PWD:/w" -v /lib/modules:/lib/modules:ro -w /w -e PYTHONDONTWRITEBYTECODE=1 --entrypoint python3 awgr-lab -u audit/ya4a/lab.py conf 2>&1 | cut -c1-600
+          sudo dmesg | tail -5
+
+  vmj:      # Jmin больше Jmax у модуля ядра: в QEMU, с его сообщениями
+    if: contains(github.event.head_commit.message, 'vmj:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Kernel module
+        run: |
+          sudo env AWGR_YES=y bash install.sh --install-kernel 2>&1 | tail -4; sudo modprobe amneziawg
+      - run: docker build -q -t awgr-lab . >/dev/null
+      - run: bash audit/ya4a/vmj.sh
