@@ -104,7 +104,13 @@ def take(kind, text, dev):
 
 
 def lab_conf():
-    mod = sh("ip", "link", "add", "labm", "type", "amneziawg").returncode == 0
+    """LAB_ENG=go — без модуля ядра, все случаи; LAB_ENG=module — только модуль, LAB_ONLY — начала имён через «|»: негодное значение вешает саму машину, и её журнал пропадает."""
+    eng, only = os.environ.get("LAB_ENG", "go"), os.environ.get("LAB_ONLY", "")
+    if only:
+        for k in list(CASES):
+            if not k.startswith(tuple(only.split("|"))):
+                CASES.pop(k)
+    mod = eng == "module" and sh("ip", "link", "add", "labm", "type", "amneziawg").returncode == 0
     sh("ip", "link", "del", "labm")
     print("module:", mod, sh("cat", "/sys/module/amneziawg/version").stdout.strip(), flush=True)
     t0 = time.time()
@@ -121,12 +127,12 @@ def lab_conf():
             conf_ = awgconf.setconf_for(pc, awgconf.split_endpoint(pc.endpoint)[0])
         except awgconf.ConfigError as e:
             return f"RESULT {name:34} окно: {said}; проход не разобрал: {e.msg}", 0
-        got = {k: take(k, conf_, f"l{i}{k[0]}") for k in (["wg"] if pc.plain else ["go"] + ["module"] * mod)}
+        got = {k: take(k, conf_, f"l{i}{k[0]}") for k in (["wg"] if pc.plain else ["module"] if mod else ["go"])}
         takes = [v == "да" for v in got.values() if v is not None]
         flag = "FALSE-REFUSAL" if said != "ok" and any(takes) else "MISSED" if said == "ok" and not any(takes) else "one-engine" if said == "ok" and not all(takes) else ""
         return f"RESULT {name:34} окно: {said:40} {got} {flag}", flag in ("FALSE-REFUSAL", "MISSED")
     bad = 0
-    with concurrent.futures.ThreadPoolExecutor(8) as ex:
+    with concurrent.futures.ThreadPoolExecutor(1 if mod else 8) as ex:
         for line, odd in ex.map(one, enumerate(CASES.items())):
             bad += odd
             print(line, flush=True)
