@@ -110,7 +110,7 @@ class Ex(Exit):
             self.proc.wait()
         if self.kern:
             if not os.path.exists(f"{W}/wg"):
-                sh("docker", "cp", "awg-router:/usr/bin/wg", f"{W}/wg")
+                sh("docker", "cp", "-L", "awg-router:/usr/bin/wg", f"{W}/wg")
                 os.chmod(f"{W}/wg", 0o755)
             self.tool = "wg"
             nx("de", "ip", "link", "add", self.dev, "type", "wireguard")
