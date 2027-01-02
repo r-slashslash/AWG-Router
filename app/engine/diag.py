@@ -110,7 +110,7 @@ class DiagMixin:
         if eff == "block":
             return {"ok": False, "error": Msg("probe.blocked")}
         mark = 0 if eff == "direct" else nftgen.addr_mark(eff.k) if isinstance(eff, nftgen.Addr) else nftgen.mark_for(eff)
-        # у выхода SOCKS5 ещё и UDP: пропускает ли прокси QUIC (галочка выхода)
+        # у выхода SOCKS5 ещё и UDP: пропускает ли его прокси — той же проверкой, что у карточки (probe.udp_only)
         socks = False
         if isinstance(eff, int):
             u = next((x for x in st["upstreams"] if x.get("num") == eff), None)

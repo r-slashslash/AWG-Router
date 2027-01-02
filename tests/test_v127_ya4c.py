@@ -33,7 +33,8 @@ from app.i18n import Msg  # noqa: E402
 from node_page import page  # noqa: E402
 
 LO = "127.0.0.1"
-FIRST, SECOND = (t[0] for t in socks.CHECK_TARGETS)
+FIRST, *REST = (t[0] for t in socks.CHECK_TARGETS)
+ALL = sorted([FIRST, *REST])
 
 
 def demo() -> dict:
@@ -121,31 +122,61 @@ class CheckCase(unittest.TestCase):
         return got["ok"], got["error"] and got["error"].key, time.monotonic() - t0
 
 
-class SecondSiteTest(CheckCase):
-    """Я4б.10: прокси впустил, а 1.1.1.1 за ним молчит (из России — в трети случаев) — спросить 8.8.8.8, а не считать прокси лежащим."""
+class OtherSitesTest(CheckCase):
+    """Я4б.10: прокси впустил, а 1.1.1.1 за ним молчит (из России — в трети случаев; в Китае закрыт и 8.8.8.8) — спросить другие сайты, а не
+    считать прокси лежащим."""
 
     def test_silent_first_site(self):
         px = self.proxy(**{FIRST: "silent"})
         ok, err, _ = self.check(px)
-        self.assertEqual((ok, err, px.asked), (True, None, [FIRST, SECOND]))
+        self.assertEqual((ok, err, px.asked[0]), (True, None, FIRST))
+
+    def test_one_of_four_answers(self):
+        for good in REST:
+            px = self.proxy(**{x: "silent" for x in ALL if x != good})
+            ok, err, secs = self.check(px)
+            self.assertEqual((ok, err, px.asked[0], sorted(px.asked)), (True, None, FIRST, ALL), good)
+            self.assertLess(secs, 1.8 * self.WAIT)                                      # не дожидаясь молчащих
 
     def test_refused_and_cut(self):
-        """Отказал в первом сайте или оборвал — второй спрашивается (Я4б.19, chk-second)."""
+        """Отказал в первом сайте или оборвал — остальные спрашиваются (Я4б.19, chk-second)."""
         for way in (1, 2, 4, 5, "reset"):
             px = self.proxy(**{FIRST: way})
             ok, err, _ = self.check(px)
-            self.assertEqual((ok, err, px.asked), (True, None, [FIRST, SECOND]), way)
+            self.assertEqual((ok, err, px.asked[0]), (True, None, FIRST), way)
+
+    def test_burst_by_the_site_that_answers(self):
+        """Понимает ли прокси одну отправку — спрашивать сайтом, который ответил: молчание другого — не о прокси."""
+        px = self.proxy(**{x: "silent" for x in ALL if x != REST[-1]})
+        self.assertIs(socks.check(px.conf(burst=True))["burst"], True)
+        self.assertEqual(px.asked[-1], REST[-1])
+        self.assertNotIn("burst", socks.check(px.conf()))
+
+    def test_panel_out_of_threads(self):
+        """Сбой самой панели — не повод ждать вечно."""
+        real, seen = socks.connect_check, []
+
+        def broken(*a, **kw):
+            seen.append(a[4][0])
+            if len(seen) > 1:
+                raise MemoryError
+            return real(*a, **kw)
+        px = self.proxy(**{FIRST: 5})
+        with mock.patch.object(socks, "connect_check", broken):
+            self.assertEqual(self.check(px)[:2], (False, "socks.connect_failed"))
+        self.assertEqual(sorted(seen), ALL)
 
     def test_first_site_answers(self):
         px = self.proxy()
         self.assertTrue(self.check(px)[0])
         self.assertEqual(px.asked, [FIRST])
 
-    def test_both_silent(self):
-        px = self.proxy(**{FIRST: "silent", SECOND: "silent"})
+    def test_all_silent(self):
+        """За прокси нет ничего — два срока, а не четыре: на резерв — не минутой позже."""
+        px = self.proxy(**dict.fromkeys(ALL, "silent"))
         ok, err, secs = self.check(px)
-        self.assertEqual((ok, err, px.asked), (False, "socks.timeout", [FIRST, SECOND]))
-        self.assertLess(secs, 3 * self.WAIT)
+        self.assertEqual((ok, err, sorted(px.asked)), (False, "socks.timeout", ALL))
+        self.assertLess(secs, 2.8 * self.WAIT)
 
     def test_proxy_itself_is_silent(self):
         """Молчит уже на приветствие — не ждать вдвое дольше: клиенты ушли бы с него на резерв позже."""
@@ -168,9 +199,9 @@ class RefusedTest(CheckCase):
     """Я4б.16: 3proxy на неверный логин отвечает «принят», а потом — код 2 на любой сайт."""
 
     def test_words(self):
-        px = self.proxy(**{FIRST: 2, SECOND: 2})
+        px = self.proxy(**dict.fromkeys(ALL, 2))
         self.assertEqual(self.check(px)[:2], (False, "socks.refused"))
-        px = self.proxy(**{FIRST: 5, SECOND: 5})
+        px = self.proxy(**dict.fromkeys(ALL, 5))
         got = socks.check(px.conf())["error"]
         self.assertEqual((got.key, got.p), ("socks.connect_failed", {"code": 5, "reason": "connection refused"}))
 
@@ -204,10 +235,12 @@ class LoopbackTest(CheckCase):
         rows = ["Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT",
                 "eth0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0",               # сама сеть — без шлюза
                 "awgr1\t00000000\t00000000\t0001\t0\t0\t0\t00000080\t0\t0\t0",              # 0.0.0.0/1 — не «по умолчанию»
-                "eth1\t00000000\t0100000A\t0002\t0\t0\t0\t0000FFFF\t0\t0\t0",
+                "eth1\t00000000\t0100000A\t0003\t0\t0\t0\t0000FFFF\t0\t0\t0",
+                "eth1\t0200000A\t0100000A\t0003\t0\t0\t0\t00000000\t0\t0\t0",
+                "awgr2\t00000000\t00000000\t0001\t0\t0\t0\t00000000\t0\t0\t0",            # «по умолчанию» в туннель — без шлюза
                 "eth0\t00000000\t010011AC\t0003\t0\t0\t0\t00000000\t0\t0\t0"]
         with mock.patch.object(netns.sys, "byteorder", "little"):
-            for text, want in (("\n".join(rows) + "\n", "172.17.0.1"), ("\n".join(rows[:4]) + "\n", None), ("", None), (rows[0] + "\nмусор\n", None)):
+            for text, want in (("\n".join(rows) + "\n", "172.17.0.1"), ("\n".join(rows[:-1]) + "\n", None), ("", None), (rows[0] + "\nмусор\n", None)):
                 with mock.patch("builtins.open", mock.mock_open(read_data=text)) as op:
                     self.assertEqual(netns.gateway(42), want)
                 op.assert_called_once_with("/proc/42/net/route")
@@ -563,6 +596,19 @@ class WindowTest(unittest.TestCase):
             (again, _, on_socks), = self.sent(line, tab="awg")                          # вставили в окно AmneziaWG — те же слова о прокси
             self.assertEqual((again, on_socks), (conf, True))
         self.assertFalse(self.sent("https://example.com/sub/abc", tab="awg")[0][2])
+        self.assertEqual(self.sent("musor", tab="awg")[0][0], "musor")                  # конфиг AmneziaWG — как вписан
+
+    def test_saved_line_is_not_sent_again(self):
+        """Строку не трогали — её и не слать: панель хранит «!» как «%21», окно собрало бы её иначе."""
+        raw = awgconf.parse_upstream("1.2.3.4:1080:user:a!b(c)").raw
+        self.assertIn("%21", raw)
+        s = demo()
+        up = {"id": "u1", "num": 1, "name": "P", "kind": "socks5", "enabled": True, "fallback": "block", "endpoint": "1.2.3.4:1080", "refs": [],
+              "quota_action": "notify", "health": {"state": "up", "healthy": True, "kind": "socks5"}, "traffic": {"rx": 0, "tx": 0}, "total": {}}
+        got = page('''await editUpstream("u1"); await wait(5); set("#u-name", "P2"); LOG.length = 0; await press("#u-save"); const a = LOG[0]; closeModal();
+          await editUpstream("u1"); await wait(5); set("#u-sp", "1081"); LOG.length = 0; await press("#u-save"); return [a, LOG[0]];''',
+                   {**s, "upstreams": [up], "clients": [], "groups": {}, "lists": []}, srv=f'return u.includes("/config") ? {json.dumps({"config": raw})} : {{}};', tab="exits")
+        self.assertEqual([x[2] for x in got], [{"name": "P2"}, {"config": "socks5://user:a!b(c)@1.2.3.4:1081"}])
 
 
 if __name__ == "__main__":

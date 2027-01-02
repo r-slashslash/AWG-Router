@@ -4,7 +4,7 @@
 UDP — через UDP ASSOCIATE. Здесь — адрес прокси и его проверка.
 
 Здоровье выхода: раз в минуту панель подключается к прокси сама, проходит вход по логину,
-просит соединение с 1.1.1.1:443 (не вышло — с 8.8.8.8:443) и посылает туда начало TLS-рукопожатия.
+просит соединение с 1.1.1.1:443 и посылает туда начало TLS-рукопожатия; не вышло — то же с тремя другими сайтами разом.
 Выход работает, только если из-за прокси пришёл ответ. Ответа «соединение открыто» мало: прокси на
 этом же сервере (Xray и подобные) отвечает так до того, как дозвонился дальше, и всегда успешно,
 даже когда за ним ничего нет.
@@ -13,15 +13,18 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import queue
 import socket
 import struct
+import threading
 import time
 
 from . import netns
 from .awgconf import ConfigError, resolve_host
 from .i18n import Msg
+from .probe import BEYOND
 
-CHECK_TARGETS = (("1.1.1.1", 443), ("8.8.8.8", 443))
+CHECK_TARGETS = tuple((ip, 443) for ip in BEYOND)     # первый — всегда, остальные — когда он не ответил
 CHECK_EVERY = 60
 CHECK_DOWN = 15             # с: лежащий прокси — чаще: снова доступен — выход возвращается сразу, а не до минуты спустя
 CHECK_RETRY = 6             # с: неудачная проверка рабочего прокси повторяется; лежит — после двух неудач подряд (Л3.13)
@@ -175,26 +178,43 @@ def burst_check(host: str, port: int, user: str = "", password: str = "", target
     return len(got) == need and got[1] == (2 if user else 0) and (not user or got[3] == 0) and got[-2] == 5
 
 
+def _first(ask, targets) -> tuple | None:
+    """Сайты спрашиваются все разом: (кто ответил первым, за сколько мс) | None — никто."""
+    box: queue.SimpleQueue = queue.SimpleQueue()
+
+    def one(target):
+        try:
+            box.put((target, ask(target)))
+        except Exception:  # noqa: BLE001 — не ответил, чем бы это ни было
+            box.put(None)
+    for target in targets:
+        threading.Thread(target=one, args=(target,), daemon=True).start()
+    return next((x for _ in targets if (x := box.get())), None)
+
+
 def check(conf: dict) -> dict:
     """Проверка выхода: {"ok", "ms", "error", "at"}. Успех — если хоть одна цель ответила из-за
     прокси (не просто открыла соединение, см. `connect_check(data=True)`). conf["burst"] — узнать заодно, понимает ли прокси
     пачку: ответ — в "burst" (burst_check)."""
-    err = None
-    for target in CHECK_TARGETS:
-        try:
-            ms = connect_check(conf["host"], conf["port"], conf.get("user", ""),
-                               conf.get("password", ""), target, data=True, mark=int(conf.get("mark") or 0))
-            more = {"burst": burst_check(conf["host"], conf["port"], conf.get("user", ""), conf.get("password", ""), target,
-                                         max(BURST_WAIT, 3 * ms / 1000), int(conf.get("mark") or 0))} if conf.get("burst") else {}
-            return {"ok": True, "ms": ms, "error": None, "at": time.time(), **more}
-        except SocksError as e:
-            err = e.msg
-            # прокси сам не пускает — до второй цели дело не дойдёт. Впустил и молчит о первой или оборвал — спросить вторую: из России
-            # 1.1.1.1 молчит в трети случаев, и рабочий прокси считался лежащим — клиенты уходили на резерв (Я4б.10)
-            if not e.asked and e.msg.key in ("socks.unreachable", "socks.not_socks5", "socks.auth_failed",
-                                             "socks.auth_required", "socks.timeout"):
-                break
-    return {"ok": False, "ms": None, "error": err, "at": time.time()}
+    who = (conf["host"], conf["port"], conf.get("user", ""), conf.get("password", ""))
+    mark, more = int(conf.get("mark") or 0), {}
+
+    def ask(target):
+        return connect_check(*who, target, data=True, mark=mark)
+    try:
+        got, err = (CHECK_TARGETS[0], ask(CHECK_TARGETS[0])), None
+    except SocksError as e:
+        # прокси сам не пускает — до других сайтов дело не дойдёт. Впустил, а первый сайт молчит, отказал или оборван — спросить остальные:
+        # из России 1.1.1.1 молчит в трети случаев, и рабочий прокси считался лежащим — клиенты уходили на резерв (Я4б.10). Разом, а не по
+        # очереди: прокси, за которым и правда ничего нет, должен быть замечен за те же секунды, сколько бы сайтов ни было
+        shut = not e.asked and e.msg.key in ("socks.unreachable", "socks.not_socks5", "socks.auth_failed", "socks.auth_required", "socks.timeout")
+        got, err = None if shut else _first(ask, CHECK_TARGETS[1:]), e.msg
+    if got is None:
+        return {"ok": False, "ms": None, "error": err, "at": time.time()}
+    target, ms = got
+    if conf.get("burst"):
+        more = {"burst": burst_check(*who, target, max(BURST_WAIT, 3 * ms / 1000), mark)}
+    return {"ok": True, "ms": ms, "error": None, "at": time.time(), **more}
 
 
 def check_in(t, conf: dict, ip: str, timeout: int = 30) -> dict:
