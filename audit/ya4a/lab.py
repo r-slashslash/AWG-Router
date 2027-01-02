@@ -108,7 +108,7 @@ def lab_conf():
     eng, only = os.environ.get("LAB_ENG", "go"), os.environ.get("LAB_ONLY", "")
     if only:
         for k in list(CASES):
-            if not k.startswith(tuple(only.split("|"))):
+            if not (k in only[1:].split("|") if only[0] == "=" else k.startswith(tuple(only.split("|")))):
                 CASES.pop(k)
     mod = eng == "module" and sh("ip", "link", "add", "labm", "type", "amneziawg").returncode == 0
     sh("ip", "link", "del", "labm")
