@@ -274,7 +274,7 @@ def kfirst():
         x = Ex(8 - i % 2, masked=bool(i % 2), kern=not i % 2)
         pid = sh("docker", "inspect", "-f", "{{.State.Pid}}", "awg-router" if MODE == "host" else "awg-router-net").stdout.strip()
         num = max([u["num"] for u in disk()["upstreams"]] or [0]) + 1
-        tr = subprocess.Popen([sys.executable, "-c", TRACE, pid, str(0x20000 + num), "4"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) if i > 1 else None
+        tr = subprocess.Popen([sys.executable, "-c", TRACE, pid, str(0x2000 + num), "4"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) if i > 1 else None
         time.sleep(0.5)
         t0 = time.time()
         x.add("block")
