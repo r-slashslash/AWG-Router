@@ -176,6 +176,21 @@ class ValuesTest(unittest.TestCase):
         self.assertEqual(awgserver.validate_params({"RandomTrailers": "true"}), {"RandomTrailers": "on"})
 
 
+class HugeTest(unittest.TestCase):
+    """Число в тысячи цифр int() не берёт: вместо ошибки у поля был бы «внутренняя ошибка», а сохранённое — роняло бы проход."""
+    N = "9" * 5000
+
+    def test_an_error_at_the_field(self):
+        for iface, peer, ep, want in (({}, {}, "h:" + self.N, "srv.bad_port"), ({"Jc": self.N}, {}, "h:1", "srv.bad_int key=Jc"), ({"Jmin": self.N}, {}, "h:1", "srv.bad_int key=Jmin"),
+                                      ({"H1": self.N}, {}, "h:1", "srv.bad_range key=H1"), ({"RekeyAfterTime": "1-" + self.N}, {}, "h:1", "srv.bad_range key=RekeyAfterTime"),
+                                      ({}, {"PersistentKeepalive": self.N}, "h:1", "srv.bad_keepalive")):
+            text = conf({**MASK, **iface}, peer, ep=ep)
+            self.assertEqual(said(text), want)
+            pc = awgconf.parse_upstream(text)                           # сохранённое раньше: проход разбирает и не падает
+            awgconf.start_problem(pc)
+        self.assertIn("PersistentKeepalive = 25\n", awgconf.parse_upstream(conf(peer={"PersistentKeepalive": self.N})).setconf)
+
+
 class KeepaliveTest(unittest.TestCase):
     """Я4а.12: пока выход лежит, через туннель не шлёт никто — с PersistentKeepalive = 3600 он возвращался бы через час."""
 

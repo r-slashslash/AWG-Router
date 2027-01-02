@@ -506,7 +506,7 @@ def generate_params(header_protection: bool = True) -> dict[str, str]:
 
 def _parse_range(v: str) -> tuple[int, int] | None:
     v = v.strip()
-    m = re.fullmatch(r"(\d+)\s*(?:-\s*(\d+))?", v)
+    m = re.fullmatch(r"(\d{1,12})\s*(?:-\s*(\d{1,12}))?", v)
     if not m:
         return None
     a = int(m.group(1))
@@ -531,7 +531,7 @@ def validate_params(p: dict[str, str], own: bool = True) -> dict[str, str]:
             continue
         kind = AWG_PARAMS[k][0]
         if kind == "int":
-            if not (v.isascii() and v.isdigit()) or int(v) > 65535:        # «²» — isdigit(), но не число
+            if not (v.isascii() and v.isdigit()) or len(v) > 9 or int(v) > 65535:        # «²» — isdigit(), но не число; тысячи цифр int() не берёт
                 raise ServerConfError(Msg("srv.bad_int", key=k))
             v = str(int(v))
             top = (INT_MAX if own else {"Jc": 128}).get(k, 65535)

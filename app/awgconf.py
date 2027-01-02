@@ -38,7 +38,7 @@ class ConfigError(MsgError, ValueError):
     pass
 
 
-KEEPALIVE_RE = re.compile(r"(?:off|([0-9]+)(?:-([0-9]+))?)?", re.I)
+KEEPALIVE_RE = re.compile(r"(?:off|([0-9]{1,10})(?:-([0-9]{1,10}))?)?", re.I)
 KEEPALIVE_MAX = 60                  # с: реже выход не оживает сам (Я4а.12)
 
 # Сколько ждать ответа DNS при разборе имени из Endpoint (секунды)
@@ -293,7 +293,7 @@ def _bare(v: str) -> str:
 
 
 def _range_max(v: str, default: int) -> int:
-    nums = [int(x) for x in re.findall(r"\d+", v or "")]
+    nums = [int(x[:20]) for x in re.findall(r"\d+", v or "")]        # число в тысячи цифр int() не берёт: проход падал бы на таком выходе
     return max(nums) if nums else default
 
 
@@ -314,7 +314,7 @@ def endpoint_problem(endpoint: str) -> Msg | None:
     if not host.strip("[]") or not port:
         return Msg("cfg.no_endpoint")
     if port.isascii() and port.isdigit():
-        return None if 1 <= int(port) <= 65535 else Msg("srv.bad_port")
+        return None if len(port) < 10 and 1 <= int(port) <= 65535 else Msg("srv.bad_port")
     try:
         return None if socket.getservbyname(port, "udp") else Msg("srv.bad_port")
     except (OSError, ValueError):
@@ -327,7 +327,7 @@ def start_problem(pc: UpstreamConf) -> Msg | None:
     65535 — мимо буфера; ядро падает, и после загрузки панель запускала бы выход снова (стенд чата 4а, vmj.sh)."""
     if pc.endpoint and (bad := endpoint_problem(pc.endpoint)):
         return bad
-    junk = {k.lower(): int(v) for k, v in pc.params.items() if k.lower() in ("jmin", "jmax") and v.isascii() and v.isdigit()}
+    junk = {k.lower(): int(v) for k, v in pc.params.items() if k.lower() in ("jmin", "jmax") and re.fullmatch(r"[0-9]{1,9}", v)}
     return Msg("srv.jmin_jmax") if junk.get("jmin", 0) > junk.get("jmax", 0) > 0 else None
 
 
@@ -479,7 +479,7 @@ def _is_plain(params: dict, peer: list[tuple[str, str]]) -> bool:
         kl = k.lower()
         if v and kl not in WG_PEER_KEYS:
             return False
-        if kl == "persistentkeepalive" and v and v.lower() != "off" and not (v.isascii() and v.isdigit() and int(v) < 65536):
+        if kl == "persistentkeepalive" and v and v.lower() != "off" and not (v.isascii() and v.isdigit() and len(v) < 10 and int(v) < 65536):
             return False
     return True
 
